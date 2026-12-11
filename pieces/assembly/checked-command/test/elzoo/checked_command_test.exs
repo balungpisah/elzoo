@@ -5640,6 +5640,18 @@ defmodule Elzoo.CheckedCommandTest do
 
     deep = Enum.reduce(1..70, <<0>>, fn _, acc -> <<8, 1, acc::binary>> end)
     assert {:error, :invalid} = CheckedCommand.Codec.decode_term(<<"EZC1", deep::binary>>, 4_096)
+
+    # Wave 4: non-empty byte lists encode compactly under tag 11; non-canonical tag-8 byte lists
+    # and empty tag-11 lists are rejected.
+    bytes_list = [65, 66, 67]
+    encoded_bytes = CheckedCommand.Codec.encode_term(bytes_list)
+    assert encoded_bytes == <<"EZC1", 11, 3, 65, 66, 67>>
+    assert {:ok, ^bytes_list} = CheckedCommand.Codec.decode_term(encoded_bytes, 4_096)
+
+    assert {:error, :invalid} =
+             CheckedCommand.Codec.decode_term(<<"EZC1", 8, 2, 10, 65, 10, 66>>, 4_096)
+
+    assert {:error, :invalid} = CheckedCommand.Codec.decode_term(<<"EZC1", 11, 0>>, 4_096)
   end
 
   test "fold/0..1 and limits/0..1 validate options and construct a working Memory Store" do

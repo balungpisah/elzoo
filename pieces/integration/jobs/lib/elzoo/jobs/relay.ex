@@ -126,7 +126,6 @@ defmodule Elzoo.Jobs.Relay do
               {:dead_letter, reason} ->
                 case deliver_dead_letter(state, item, reason) do
                   :ok ->
-                    emit_dead_letter(reason)
                     nonce = :crypto.strong_rand_bytes(16)
 
                     {[{:dead_letter, item.idempotency_key, reason} | outcomes],
@@ -155,8 +154,12 @@ defmodule Elzoo.Jobs.Relay do
 
             {:dead_letter, key, reason}, {a, s, d} ->
               case Map.fetch!(ack_results, key) do
-                {:committed, _} -> {a, s, [{key, reason} | d]}
-                other -> {a, [{key, {:ack, other}} | s], d}
+                {:committed, _} ->
+                  emit_dead_letter(reason)
+                  {a, s, [{key, reason} | d]}
+
+                other ->
+                  {a, [{key, {:ack, other}} | s], d}
               end
 
             {:skip, key, reason}, {a, s, d} ->

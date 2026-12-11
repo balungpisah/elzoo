@@ -277,11 +277,13 @@ defmodule Elzoo.Scheduler do
     end
   end
 
-  # Commit schedule_defined and occurrence_redefined atomically in a single batch
-  # whenever they fit within max_batch_size. When the unsettled set exceeds
-  # max_batch_size - 1, batch 1 commits schedule_defined first (Ledger projects
-  # older-generation unsettled occurrences as :redefined immediately) and any
-  # remaining audit rows follow under strict revision fencing.
+  # Commit schedule_defined (and as many occurrence_redefined rows as fit in
+  # max_batch_size) atomically at head.revision. Because Ledger immediately
+  # projects older-generation unsettled occurrences as :redefined upon seeing
+  # schedule_defined, batch 1 is the atomic success point; any remaining
+  # occurrence_redefined audit rows are appended in bounded chunks refreshing
+  # the stream head on contention so a concurrent tick cannot turn an already
+  # committed redefinition into {:error, :contended}.
   defp redefine_commit(scheduler, head, defn, old_generation, superseded) do
     stream = stream(defn.schedule_id)
     encoded_superseded = Enum.map(superseded, &encode!/1)
@@ -292,15 +294,18 @@ defmodule Elzoo.Scheduler do
       end)
 
     specs = [{"schedule_defined", Record.defined_payload(defn)} | redefined_specs]
+    {first_batch, tail_specs} = Enum.split(specs, scheduler.limits.max_batch_size)
 
-    case append_specs_fenced(scheduler, stream, specs, head.revision) do
-      {:committed, target} ->
+    case append(scheduler, stream, head.revision, first_batch) do
+      {:committed, rev1} ->
+        final_rev = append_redefined_tail(scheduler, stream, tail_specs, rev1, 5)
+
         {:ok,
          %{
            redefined: defn.schedule_id,
            generation: {old_generation, defn.generation},
            superseded: encoded_superseded,
-           revision: target
+           revision: final_rev
          }}
 
       {:conflict, _} ->
@@ -311,6 +316,29 @@ defmodule Elzoo.Scheduler do
 
       other ->
         store_error(other)
+    end
+  end
+
+  defp append_redefined_tail(_scheduler, _stream, [], revision, _retries), do: revision
+
+  defp append_redefined_tail(scheduler, stream, specs, revision, retries) do
+    {chunk, rest} = Enum.split(specs, scheduler.limits.max_batch_size)
+
+    case append(scheduler, stream, revision, chunk) do
+      {:committed, next_revision} ->
+        append_redefined_tail(scheduler, stream, rest, next_revision, 5)
+
+      {:conflict, _} when retries > 0 ->
+        case Elzoo.DurableLog.Store.read(scheduler.store, :head, [stream]) do
+          {:ok, %{revision: current_rev}} ->
+            append_redefined_tail(scheduler, stream, specs, current_rev, retries - 1)
+
+          _ ->
+            revision
+        end
+
+      _ ->
+        revision
     end
   end
 

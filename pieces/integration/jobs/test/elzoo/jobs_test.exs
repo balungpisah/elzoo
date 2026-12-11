@@ -1056,6 +1056,108 @@ defmodule Elzoo.JobsTest do
     assert Jobs.state_by_id(o, done_id) == {:ok, :absent}
   end
 
+  test "Wave 4: completion trigger ignores NULL job_key and foreign-queue mismatches, backfills pre-existing terminal rows, and missing table stays transaction-safe",
+       ctx do
+    o = oban(ctx, JobsTriggerHardening)
+
+    # 1. A job with {"job_key": null} must not abort Oban state transitions.
+    {:ok, %{rows: [[null_id]]}} =
+      TestRepo.query(
+        """
+        INSERT INTO #{ctx.prefix}.oban_jobs (state, queue, worker, args)
+        VALUES ('available', 'q', 'Elzoo.Jobs.Worker', '{"job_key": null, "queue": "q"}'::jsonb)
+        RETURNING id
+        """,
+        [],
+        log: false
+      )
+
+    assert {:ok, _} =
+             TestRepo.query(
+               "UPDATE #{ctx.prefix}.oban_jobs SET state = 'cancelled' WHERE id = $1",
+               [null_id],
+               log: false
+             )
+
+    # 2. A job whose args->>'queue' disagrees with NEW.queue must not leak into elzoo_job_completions.
+    {:ok, %{rows: [[foreign_id]]}} =
+      TestRepo.query(
+        """
+        INSERT INTO #{ctx.prefix}.oban_jobs (state, queue, worker, args)
+        VALUES ('available', 'q', 'Elzoo.Jobs.Worker', '{"job_key": "k-foreign", "queue": "other_q"}'::jsonb)
+        RETURNING id
+        """,
+        [],
+        log: false
+      )
+
+    assert {:ok, _} =
+             TestRepo.query(
+               "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+               [foreign_id],
+               log: false
+             )
+
+    TestRepo.query!(
+      "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1",
+      [foreign_id],
+      log: false
+    )
+
+    assert Jobs.state(o, "q", "k-foreign") == {:ok, :absent}
+    assert Jobs.state_by_id(o, foreign_id) == {:ok, :absent}
+
+    # 3. Uninstall completions, create a pre-existing terminal row and a live row,
+    #    verify transaction-safe lookup without the completions table (like KnowledgeIngest),
+    #    then reinstall completions and verify pre-existing terminal row is backfilled!
+    TestRepo.query!(
+      "DROP TRIGGER IF EXISTS elzoo_record_job_completion_trg ON #{ctx.prefix}.oban_jobs",
+      [],
+      log: false
+    )
+
+    TestRepo.query!(
+      "DROP TABLE IF EXISTS #{ctx.prefix}.elzoo_job_completions",
+      [],
+      log: false
+    )
+
+    # Inside an active Ecto transaction, Jobs.state/3 for a missing job must NOT abort the transaction.
+    {:ok, {:absent_ok, 1}} =
+      TestRepo.transaction(fn ->
+        assert {:ok, :absent} = Jobs.state(o, "q", "missing-in-tx")
+        %{rows: [[one]]} = TestRepo.query!("SELECT 1", [], log: false)
+        {:absent_ok, one}
+      end)
+
+    {:ok, pre_done_id} = Jobs.enqueue(o, Jobs.changeset("q", "pre-done", 3))
+    {:ok, pre_live_id} = Jobs.enqueue(o, Jobs.changeset("q", "pre-live", 3))
+
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed', completed_at = now() WHERE id = $1",
+      [pre_done_id],
+      log: false
+    )
+
+    defmodule ReinstallCompletionsMigration do
+      use Ecto.Migration
+      def up, do: Elzoo.Jobs.Migration.install_completions(prefix())
+    end
+
+    :ok =
+      Ecto.Migrator.up(TestRepo, 99, ReinstallCompletionsMigration, prefix: ctx.prefix, log: false)
+
+    TestRepo.query!(
+      "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = ANY($1)",
+      [[pre_done_id, pre_live_id]],
+      log: false
+    )
+
+    assert Jobs.state_by_id(o, pre_done_id) == {:ok, {pre_done_id, "completed"}}
+    assert Jobs.state(o, "q", "pre-done") == {:ok, {pre_done_id, "completed"}}
+    assert Jobs.state_by_id(o, pre_live_id) == {:ok, :absent}
+  end
+
   test "relay dead-letters poison pills, backs off on non-progress passes, and emits bounded telemetry" do
     mem = start_supervised!({Memory, fold: @fold, limits: @limits})
     store = Memory.store(mem)

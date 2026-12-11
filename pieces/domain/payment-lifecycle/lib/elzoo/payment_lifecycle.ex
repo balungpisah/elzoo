@@ -291,7 +291,7 @@ defmodule Elzoo.PaymentLifecycle do
                  [tenant, p.payment_id, r.refund_id]
                ) do
             [[requested, amount, deadline]] ->
-              if requested == r.requested,
+              if same_requested?(requested, r),
                 do: {:ok, admission(lc, tenant, :refund, ref, amount, p.recipient, deadline)},
                 else: {:error, :conflict}
 
@@ -317,8 +317,15 @@ defmodule Elzoo.PaymentLifecycle do
   defp refund_shape(tenant, %{payment_id: id, refund_id: rid, amount: amount} = r)
        when map_size(r) == 3 do
     with true <- text?(tenant, 128) and payment_id?(id) and refund_id?(rid),
-         {:ok, requested} <- requested(rid, amount) do
-      {:ok, %{payment_id: id, refund_id: rid, amount: amount, requested: requested}}
+         {:ok, requested, value_bytes} <- requested(rid, amount) do
+      {:ok,
+       %{
+         payment_id: id,
+         refund_id: rid,
+         amount: amount,
+         requested: requested,
+         value_bytes: value_bytes
+       }}
     else
       _ -> {:error, :invalid}
     end
@@ -326,9 +333,25 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp refund_shape(_, _), do: {:error, :invalid}
 
-  defp requested(_rid, :remaining), do: {:ok, "remaining"}
+  defp requested(_rid, :remaining), do: {:ok, "remaining", nil}
   defp requested(@comp, _), do: :error
-  defp requested(_rid, amount), do: positive(amount)
+
+  defp requested(_rid, amount) do
+    with {:ok, bytes} <- positive(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok, bytes, value_bytes}
+    else
+      _ -> :error
+    end
+  end
+
+  defp same_requested?("remaining", %{amount: :remaining}), do: true
+
+  defp same_requested?(stored, %{value_bytes: value_bytes})
+       when is_binary(stored) and is_binary(value_bytes),
+       do: same_amount?(stored, value_bytes)
+
+  defp same_requested?(_, _), do: false
 
   # The refund's amount, fixed now: held is every refund that is not :failed.
   defp refund_amount(lc, tenant, p, requested) do

@@ -290,11 +290,13 @@ none of its own; the host owns the intent owners and their commands.
   that re-dispatched a refund after a final or declined observation now receive
   `refund_closed` (attested no-send, disarmed) instead of issuing another
   provider call.
-- **2026-12-10**: Switched payment amount identity checks (`create/3`,
-  `charge/3`) and approval digests (`"elzoo-payment-approval/2"`) from
-  `Elzoo.Money.Codec.encode/2` to version-free `Elzoo.Money.Codec.value_bytes/1`
-  so an ISO 4217 registry snapshot bump does not trigger spurious
-  `charge_terms_mismatch` or `approval_mismatch` failures on identical amounts.
-  What breaks: existing v1 `"elzoo-payment-approval/1"` approval digests do not
-  match v2 digests. How to move: issue approvals under the current Piece
-  revision; stored amounts remain compatible.
+- **2026-12-10 (breaking)**: Switched payment amount identity checks
+  (`create/3`, `charge/3`, `refund/3`) and approval digests
+  (`"elzoo-payment-approval/2"`) from `Elzoo.Money.Codec.encode/2` to
+  version-free `Elzoo.Money.Codec.value_bytes/1` so an ISO 4217 registry
+  snapshot bump does not trigger spurious `charge_terms_mismatch`,
+  `approval_mismatch`, or refund conflict failures on identical amounts. What
+  breaks: existing uncharged payments stored with v1
+  `"elzoo-payment-approval/1"` digests do not match v2 digests. How to move:
+  drain or settle open v1 payments before cutover (or cut over fresh per
+  breaking proposal #1608); stored amounts remain compatible.

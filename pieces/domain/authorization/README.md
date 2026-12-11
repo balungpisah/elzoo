@@ -479,14 +479,18 @@ input, output or acceptance item.
 
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.
-- **2026-12-10**: Added single-pass aggregate node and byte caps before Cure
-  boundary translation (`proposal_nodes: 8_192`, `proposal_bytes: 131_072`,
-  `authority_nodes: 32_768`, `authority_bytes: 524_288`, exposed in `bounds/0`)
-  and refactored `cure/elzoo/authorization.cure` to pre-filter rules per action
-  and fold rule evaluation in a single pass while preserving all Cure proofs.
-  What breaks: proposals or authorities whose combined write/payload sizes
-  exceed the aggregate caps now fail closed with `{:invalid_input,
-  {:bound_exceeded, :proposal_nodes | :proposal_bytes}}` or
-  `{:unavailable_context, {:bound_exceeded, :authority_nodes |
-  :authority_bytes}}` before Cure encoding. How to move: keep combined
-  proposal and authority payloads within the aggregate bounds.
+- **2026-12-10 (breaking)**: Added single-pass aggregate node and byte caps
+  before Cure boundary translation (`proposal_nodes: 8_192`,
+  `proposal_bytes: 131_072`, `authority_nodes: 32_768`,
+  `authority_bytes: 524_288`, exposed in `bounds/0`) and refactored
+  `cure/elzoo/authorization.cure` to pre-filter rules per action and fold rule
+  evaluation in a single pass while preserving all Cure proofs. What breaks:
+  proposals or authorities whose combined write/payload sizes exceed the
+  aggregate caps — including historical `workflow/approval` / `workflow/run` /
+  `workflow/run-approval-release` events replayed through `validate_action/1` —
+  now fail closed with `{:invalid_input, {:bound_exceeded, :proposal_nodes |
+  :proposal_bytes}}` or `{:unavailable_context, {:bound_exceeded,
+  :authority_nodes | :authority_bytes}}` before Cure encoding. How to move:
+  keep combined proposal and authority payloads within the aggregate bounds and
+  settle/re-initialize any legacy Run streams with oversized approval bindings
+  prior to upgrade (fresh cutover per breaking proposal #1608).

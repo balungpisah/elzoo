@@ -747,5 +747,37 @@ defmodule Elzoo.RateLimitTest do
       assert map_size(final.tenants) == 5_000
       assert map_size(final.principals) == 5_000
     end
+
+    test "Wave 4: forged :gb_sets and tenant_principal_orders return {:error, :malformed} instead of crashing" do
+      {:ok, s} =
+        RateLimit.new(
+          opts(
+            tenant_rate: rate(10, 10, 1_000),
+            principal_rate: rate(10, 10, 1_000),
+            max_keys: 2,
+            tenant_max_principals: 1
+          )
+        )
+
+      {t1, s} = ok!(s, key("A", "p1"), 1, 0)
+      {:ok, s} = RateLimit.release(s, t1)
+      {t2, s} = ok!(s, key("B", "p1"), 1, 0)
+      {:ok, s} = RateLimit.release(s, t2)
+
+      forged_states = [
+        %{s | tenant_order: {2, :not_a_gb_tree}},
+        %{s | tenant_order: {2, {:bad_entry, nil, nil}}},
+        %{s | tenant_order: {2, {{0, "A"}, :corrupt_left, nil}}},
+        %{s | principal_order: {2, :not_a_gb_tree}},
+        %{s | tenant_principal_orders: %{"A" => :bogus}},
+        %{s | tenant_principal_orders: %{"A" => {1, :corrupt}}},
+        %{s | tenant_principal_orders: %{"A" => {1, {{0, :bad_key}, nil, nil}}}}
+      ]
+
+      for forged <- forged_states do
+        assert RateLimit.admit(forged, key("A", "p2"), 1, 2_000) == {:error, :malformed}
+        assert RateLimit.admit(forged, key("C", "p1"), 1, 2_000) == {:error, :malformed}
+      end
+    end
   end
 end

@@ -1259,4 +1259,32 @@ defmodule Elzoo.DurableJobTest do
     assert phase(g, "c") == :submitted
     assert oban_state(g, "c") == :absent
   end
+
+  test "Wave 4: default DurableJob without relay_dead_letter leaves malformed submissions pending instead of silently dropping them",
+       %{prefix: prefix} do
+    f = flow(prefix, :memory)
+
+    # Inject a malformed outbox item on the submission stream directly.
+    fold = %{Run.store_fold() | initial: 0, reduce: fn n, _, _, _ -> n + 1 end}
+
+    {:ok, w} =
+      Writer.start_link(
+        store: f.store,
+        stream: Run.submission_stream(f.queue),
+        fold: fold,
+        limits: Run.limits()
+      )
+
+    {:committed, 1} =
+      Writer.append(w, [{"requested", 1, "not-valid-json"}], [{"jobs", "not-valid-json"}])
+
+    GenServer.stop(w)
+
+    assert {:ok, %{acked: [], dead_lettered: [], skipped: [{_key, :malformed}]}} =
+             relay!(f.queue)
+
+    # Item remains pending for investigation/repair because no dead-letter sink was configured.
+    assert {:ok, [_still_pending]} =
+             Elzoo.Outbox.pending(f.store, Run.submission_stream(f.queue), 10)
+  end
 end

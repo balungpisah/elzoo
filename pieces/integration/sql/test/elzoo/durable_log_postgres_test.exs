@@ -1991,6 +1991,66 @@ defmodule Elzoo.DurableLog.PostgresTest do
     assert_received {:before_write, true, :append}
   end
 
+  test "Wave 4: Postgres.ack_batch/2 rejects duplicate keys, respects caller_transaction, and never raises on unreachable Repo",
+       %{prefix: prefix} do
+    s = Postgres.store(TestRepo, prefix: String.trim(prefix, "\""), fold: fold(), limits: @limits)
+    r1 = row(1, <<101::128>>, "ack-batch")
+    r2 = row(2, <<102::128>>, "ack-batch")
+
+    i1 = Outbox.new("ack-batch", 1, 1, "sink", "p1", r1.nonce)
+    i2 = Outbox.new("ack-batch", 2, 1, "sink", "p2", r2.nonce)
+
+    assert {:committed, 1} = Postgres.append(s, "ack-batch", 0, [r1], [i1])
+    assert {:committed, 2} = Postgres.append(s, "ack-batch", 1, [r2], [i2])
+
+    # Duplicate key in one batch is rejected without acknowledging it; distinct valid key commits.
+    res =
+      Outbox.ack_batch(s, [
+        {i1.idempotency_key, <<1::128>>},
+        {i1.idempotency_key, <<2::128>>},
+        {i2.idempotency_key, <<3::128>>},
+        {"not-a-valid-key", <<4::128>>}
+      ])
+
+    assert res[i1.idempotency_key] == {:rejected, :invalid_outbox_item}
+    assert res[i2.idempotency_key] == {:committed, 2}
+    assert res["not-a-valid-key"] == {:rejected, :invalid_outbox_item}
+
+    # Inside caller transaction -> {:rejected, :caller_transaction} without mutating i1.
+    {:ok, tx_res} =
+      TestRepo.transaction(fn ->
+        Outbox.ack_batch(s, [{i1.idempotency_key, <<5::128>>}])
+      end)
+
+    assert tx_res == %{i1.idempotency_key => {:rejected, :caller_transaction}}
+
+    # Stopped Repo (where in_transaction?/0 would raise if unguarded) returns {:indeterminate, _}.
+    stopped =
+      Postgres.store(UnreachableRepo, prefix: "public", fold: fold(), limits: @limits, timeout: 150)
+
+    stopped_res = Outbox.ack_batch(stopped, [{i1.idempotency_key, <<6::128>>}])
+    assert {:indeterminate, _} = stopped_res[i1.idempotency_key]
+
+    # Running but unreachable Repo also returns {:indeterminate, _} without raising.
+    url = @url |> URI.parse() |> Map.put(:port, 1) |> URI.to_string()
+
+    start_supervised!(
+      {UnreachableRepo,
+       url: url,
+       pool_size: 1,
+       connect_timeout: 100,
+       timeout: 150,
+       queue_target: 10,
+       queue_interval: 50,
+       backoff_min: 100,
+       backoff_max: 100,
+       log: false}
+    )
+
+    down_res = Outbox.ack_batch(stopped, [{i1.idempotency_key, <<7::128>>}])
+    assert {:indeterminate, _} = down_res[i1.idempotency_key]
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])

@@ -745,26 +745,43 @@ defmodule Elzoo.DynamicUnits do
 
       entry.helper_retries >= @max_helper_retries ->
         # Bounded helper restart cap exceeded: fail closed and tear down the entry.
-        if available?(state) do
-          registered =
-            case Registry.whereis_name({state.registry, identity}) do
-              pid when is_pid(pid) -> [pid]
-              :undefined -> []
-            end
+        {state, stopped_ok?} =
+          if available?(state) do
+            case safe_whereis(state.registry, identity) do
+              {:ok, registered} ->
+                pids = Enum.uniq(Enum.filter([entry.pid | registered], &is_pid/1))
 
-          for pid <- Enum.uniq(Enum.filter([entry.pid | registered], &is_pid/1)) do
-            try do
-              stop_child(state, identity, entry.generation, pid)
-            catch
-              :exit, _ -> :ok
+                Enum.reduce(pids, {state, true}, fn pid, {acc_state, ok?} ->
+                  try do
+                    stop_child(acc_state, identity, entry.generation, pid)
+                    {acc_state, ok?}
+                  catch
+                    :exit, _ -> {%{acc_state | available: false}, false}
+                  end
+                end)
+
+              :unavailable ->
+                {%{state | available: false}, false}
             end
+          else
+            {%{state | available: false}, false}
           end
-        end
 
         waiting_reply =
-          if entry.phase == :starting, do: {:error, :start_failed}, else: {:error, :busy}
+          cond do
+            not available?(state) -> {:error, :unavailable}
+            entry.phase == :starting -> {:error, :start_failed}
+            true -> {:error, :busy}
+          end
 
-        {:noreply, drop(state, identity, waiting_reply)}
+        cancel_reply =
+          cond do
+            not stopped_ok? or not available?(state) -> {:error, :unavailable}
+            entry.phase == :settling -> {:error, :busy}
+            true -> :ok
+          end
+
+        {:noreply, drop(state, identity, waiting_reply, cancel_reply)}
 
       entry.phase == :starting ->
         # A barrier helper lost while its Unit may live: spawn a bounded replacement.
@@ -1203,8 +1220,9 @@ defmodule Elzoo.DynamicUnits do
   end
 
   # Removes an identity's entry, the one place that answers what still waits on it: stops get
-  # :ok (the identity is gone), starts and routes get `waiting` (busy unless said otherwise).
-  defp drop(state, identity, waiting \\ {:error, :busy}) do
+  # `cancel_reply` (:ok when the identity is confirmed gone, or :busy/:unavailable when cleanup
+  # could not confirm shutdown), starts and routes get `waiting` (busy unless said otherwise).
+  defp drop(state, identity, waiting \\ {:error, :busy}, cancel_reply \\ :ok) do
     case state.entries[identity] do
       nil ->
         state
@@ -1212,10 +1230,21 @@ defmodule Elzoo.DynamicUnits do
       entry ->
         state = clear_helper(state, identity, true)
         state = clear_unit(state, identity, true)
-        state = answer(state, entry.cancel, :ok)
+        state = answer(state, entry.cancel, cancel_reply)
         state = answer(state, entry.waiters, waiting)
         %{state | entries: Map.delete(state.entries, identity)}
     end
+  end
+
+  defp safe_whereis(registry, identity) do
+    case Registry.whereis_name({registry, identity}) do
+      pid when is_pid(pid) -> {:ok, [pid]}
+      :undefined -> {:ok, []}
+    end
+  rescue
+    ArgumentError -> :unavailable
+  catch
+    :exit, _ -> :unavailable
   end
 
   defp registered?(state, identity, pid),
