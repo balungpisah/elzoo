@@ -1,11 +1,11 @@
 # Track 3 — End-User Delivery: Canonical Platform Topology & Field Presets
 
-Status: Working conceptual draft (**v0.6** — Specified against Reviews 03–07
+Status: Working conceptual draft (**v0.7** — Specified against Reviews 03–08
 with Canonical Core + Pluggable Jurisdiction/Field Presets, aligned with
 [`01-conceptual-model.md`](01-conceptual-model.md) v0.5+,
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.5,
-[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.8, and
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.3,
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.6,
+[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.9, and
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.4,
 2026-12-11). Pre-code conceptual delivery architecture; strictly roles-only.
 
 ---
@@ -33,8 +33,8 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
 
 | Surface Level | Primary Users | Interaction Mode | Non-Negotiable Guarantees |
 | --- | --- | --- | --- |
-| **Level 0 — Incumbent Chat / Browser PWA Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Incumbent chat channels (`Path T`/`Path W` for Cohort A) or No-App-Store Offline-First Collective PWA (`Path O` for future Cohort B; requires iOS Add-to-Home-Screen `display: standalone` + permission for Web Push), bounded voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and contact-free `Edition M.C` **Candlelight** cards (`SVG + PNG` / print / offline cache displaying `generated_at` & `last_verified_online_at` separately). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, 18-key JCS preimage + hash receipt checks, 5-step individual circle-scoped `STOP`, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.5 §5). |
-| **Level 1 — Separate-Origin Hosted Control Desk** | Circle maintainers (2 distinct humans), Scribes, small teams, public-fund oversight stewards. | Dedicated separate-origin web workspace (`Cache-Control: no-store`, `< 35 KiB` lazy route chunk, [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §7) with WebAuthn/TOTP fresh human step-up proofs, `Edition M.C` timeline, Candlelight print drawer, guided 2-step roll-call re-binding, and post-Cycle-4 sealed A/B evaluation. | Pooled `$0/seat` usage credits under logical-operation pre-dispatch currency caps (`STT + LLM + templates`); zero browser-storage secrets; dual-maintainer / 24h-hold restartable `CleanExit`. |
+| **Level 0 — Incumbent Chat / Browser PWA Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Incumbent chat channels (`Path T`/`Path W` for Cohort A) or No-App-Store Offline-First Collective PWA (`Path O` for future Cohort B; requires iOS Add-to-Home-Screen `display: standalone` + permission for Web Push), bounded voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and contact-free `Edition M.C` **Candlelight** cards (`SVG + PNG` / print / offline cache displaying `generated_at` & `last_verified_online_at` separately). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, **21-key** JCS preimage + hash receipt checks (scoped to a single `handoff_id`), terminating 5-step individual circle-scoped `STOP`, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.6 §5). |
+| **Level 1 — Separate-Origin Hosted Control Desk** | Circle maintainers (2 distinct humans), Scribes, small teams, public-fund oversight stewards. | Dedicated separate-origin web workspace (`Cache-Control: no-store`, `< 35 KiB` lazy route chunk, [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §7) with WebAuthn/TOTP fresh human step-up verifications, `Edition M.C` timeline, Candlelight print drawer, guided 2-step roll-call re-binding, and post-Cycle-4 sealed A/B evaluation. | Pooled `$0/seat` usage credits under logical-operation pre-dispatch currency caps (`STT + LLM + templates`); zero browser-storage secrets; dual-maintainer / 24h-hold restartable `CleanExit`. |
 | **Level 2 — Zero-Proxy Enterprise Embed** *(Phase 2)* | Regulated firms, mid-size companies, institutions with existing internal apps. | Embedded widget/SDK inside internal apps + outbound VPC runner accessing local DBs/vaults. | **Honest Model-Vendor Egress Qualification (Review 03 fix):** Keeping databases inside a company VPC does **not** keep text or figures inside the VPC during external cloud LLM calls! True VPC containment requires either **VPC-local/self-hosted inference** or **pre-egress vault tokenization** enforced by `domain/provider-data-policy`. |
 
 ---
@@ -57,38 +57,47 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
 2. **Three-Way Channel Delivery Split (`1 Circle == 1 Space == 1 Dedicated Door`):**
    - *Group-capable bot channels* (`Path T`, `integration/chat-telegram` —
      Cohort A eligible): free proactive group prompts (`X-Telegram-Bot-Api-Secret-Token`
-     verified), addressed/reply-to return paths.
+     verified), accepted `T-7d` group `message_id` quorum before cutoff, and
+     addressed/reply-to return paths.
    - *1-to-1 windowed business APIs* (`Path W`,
      `integration/chat-whatsapp-cloud` — Cohort A eligible): raw-body
      `X-Hub-Signature-256` verified before JSON decode; 1-to-1 DMs to the fixed
      opted-in steward roster + authorized **Human Relay** group card forwarding
-     matched 1-for-1 across Baseline and Treatment. **Unofficial chat scrapers
+     matched 1-for-1 across Baseline and Treatment (quorum = `delivered|read`
+     from $\ge \lceil 0.5 \times |\text{frozen roster}| \rceil$, min 1, `131049`
+     excluded, plus Human Relay forward receipt). **Unofficial chat scrapers
      are forbidden.**
    - *Owned Sovereign Collective PWA* (`Path O`, consumer `Doors.OwnedPwa`,
      `Milestone 2.5` — future Cohort B only after 1 human-only announcement
      cycle + Cohort B `/activate` & `card_display_ack` quorum rules):
-     multi-device revocable WebCrypto `ECDSA P-256`/`Ed25519` keys signing an
-     **18-field length-framed binary envelope**, `userVisibleOnly` VAPID wakeups,
-     and atomic app-shell + `Edition M.C` offline `CacheStorage` cards displaying
-     `card_generated_at` and `last_verified_online_at` separately with the
-     action-time rule (*"Offline cache cannot see a withdrawal made 1 minute
-     ago; verify in group or with named Scribe before moving gear"*).
-3. **Split Audio vs. Text/Slots 24h Staging & Keyed-HMAC Reference-Only Intents:**
-   - Audio blobs (`intake/`, versioning OFF) and `audio_key` delete immediately
-     when STT delivers its volatile `Sink` transcript into encrypted
-     `'text_ready'` staging; `'text_ready'` deletes as soon as `SlotExtractor`
-     (`reference_only: true`, keyed `HMAC-SHA-256`) writes `'slots_ready'`;
+     multi-device revocable WebCrypto `ECDSA P-256`/`Ed25519` keys signing a
+     **20-field length-framed binary envelope** (`1..20`, with `18. issued_at_ms`,
+     `19. expires_at_ms`, `20. challenge_nonce` framed individually),
+     `userVisibleOnly` VAPID wakeups, and atomic app-shell + `Edition M.C`
+     offline `CacheStorage` cards displaying `card_generated_at` and
+     `last_verified_online_at` separately with the action-time rule (*"Offline
+     cache cannot see a withdrawal made 1 minute ago; verify in group or with
+     named Scribe before moving gear"*).
+3. **Split Audio vs. Text/Slots 24h Staging, Late-PUT Reconciliation & Keyed-HMAC Intents:**
+   - Audio blobs (`intake/`, versioning OFF, **1-day bucket lifecycle backstop**)
+     and `audio_key` delete immediately when STT delivers its volatile `Sink`
+     transcript into encrypted `'text_ready'` staging; `'text_ready'` deletes as
+     soon as `SlotExtractor` (`reference_only: true`, in-memory `hmac_key`
+     verified via constant-time `:crypto.mac`) writes `'slots_ready'`;
      `'slots_ready'` deletes on confirm/withdraw/supersede/`STOP`/`expires_at_ms`
-     (retaining a content-free tombstone through the 5-minute late-PUT window).
+     (retaining content-free object-key reconciliation across a 25h sweep whenever
+     `put_uncertain = true`).
 4. **Format-2 Scoped Vaulting & WebAuthn/TOTP Step-Up Re-Binding:**
    Both `call_sign` and `handle` are vaulted under circle-scoped subjects in
    Format-2 `state/retention-erasure` (`scoped_vault/1`). Handle re-binding
    requires fresh human step-up verification and notifies Maintainer #2.
-5. **Logical-Operation Pre-Dispatch Spend Reservations:**
+5. **Logical-Operation Pre-Dispatch Spend Reservations (Parsed-Duration STT Only):**
    Atomic per-month currency reservations (`UNIQUE logical_operation_id`) cover
-   **STT (container-duration / `<= 256 KiB` VBR ceiling) + LLM + paid templates**,
-   keeping cutoffs, `/receipt`, `Edition M.C` cards, and free out-of-band
-   Maintainer alerts operational at zero balance.
+   **STT (strictly validated container-parsed `<= 120.0s` durations rounded
+   `ceil` to the billing unit; unparseable durations refused locally with zero
+   spend and manual Scribe fallback) + LLM + paid templates**, keeping cutoffs,
+   `/receipt`, `Edition M.C` cards, and free out-of-band Maintainer alerts
+   operational at zero balance.
 
 ---
 

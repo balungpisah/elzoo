@@ -1049,7 +1049,7 @@ Status values:
   `CacheStorage` cards.
 
 ### INS-079 — Split Audio vs. Text/Slots Staging, Keyed-HMAC Reference-Only Intents & Fresh Format-2 Scoped Vaults
-- **Status:** `active`
+- **Status:** `refined` *(sharpened in `09` v0.4 via `INS-082`: >5m `put_uncertain` object-key reconciliation + 1-day `intake/` bucket lifecycle rule, in-memory `hmac_key` verification inside `ai-text`, and explicit Assumption `[A]` `to_regclass` fail-closed guard on `install_scoped/1`)*
 - **Origin:** Session 1 — Round 2 External Plan Audit Closure (2026-12-11)
 - **Idea:** Close three subtle intake & Piece-boundary defects: (1) split
   `intake_staging` into distinct `audio_state`/`audio_key` and
@@ -1066,8 +1066,8 @@ Status values:
   `elzoo_vault_*` rows) and build only Cohort A's M0-locked chat provider on
   `M1`'s critical path.
 
-### INS-080 — Three-Counter (`{M, C, E}`) Edition Model, Complete 17-Constructor Commitment Table & Once-Only Cutoff Settlement
-- **Status:** `active`
+### INS-080 — Three-Counter (`{M, C, E}`) Edition Model, Complete Commitment Table & Once-Only Cutoff Settlement
+- **Status:** `refined` *(sharpened in `09` v0.4 via `INS-082`: exact `15-command` count, `assenting_member_is_current_backup` for Scribe-witnessed shared-phone backup promotion, exact `(material_rev, card_rev)` card-pointer match, `CompleteHandoff` at `clock_at_or_past_event_start`, and phase-filtered 60s SQL scanner)*
 - **Origin:** Session 1 — Round 2 External Plan Audit Closure (2026-12-11)
 - **Idea:** Separate `material_rev` (`M`), `card_rev` (`C`, incremented **iff**
   `PublishCard` is emitted, printed as `Edition M.C`), and `event_seq` (`E`,
@@ -1083,7 +1083,7 @@ Status values:
   `T24FinalizeTick` (`ScaledDown(UndeliveredAtCutoff)`).
 
 ### INS-081 — Pre-Baseline `M0` Freeze, Denominator-Normalized $E_B, E_T \ge 2$ Formula, WebAuthn/TOTP Step-Up & 5-Step `STOP`
-- **Status:** `active`
+- **Status:** `refined` *(sharpened in `09` v0.4 & `02` v0.6 via `INS-082`: restored `Path T`/`Path W` incumbent delivery-quorum rules, exhaustive post-`T-7d` cancellation / outcome partition, terminating `STOP` post-commit dispatch boundary & `Completed`-handoff card retirement, parsed-duration-only `<= 120.0s` STT admission, 21-key JCS receipts, and 20-field `Path O` binary signatures)*
 - **Origin:** Session 1 — Round 2 External Plan Audit Closure (2026-12-11)
 - **Idea:** Finalize pre-code trial, Control Desk, and `Path O` contracts: (1)
   freeze off-system Circle Consent, Controller, Neutral Collector, fixed
@@ -1100,3 +1100,45 @@ Status values:
   specify an 18-field length-framed binary signature envelope, Cohort B
   `card_display_ack` quorum, and separate `generated_at` vs.
   `last_verified_online_at` action-time offline validity warnings for `Path O`.
+
+### INS-082 — Round 3 Final Pre-Execution Closure: Incumbent Quorum Restoration, Exhaustive Cycle-Sheet Partition, Witnessed Backup Promotion, Terminating `STOP`, Exact-Edition Card Publication & Parsed-Duration STT
+- **Status:** `active`
+- **Origin:** Session 1 — Round 3 External Plan Audit Closure (`R3B: GO TO EXECUTE`, 2026-12-11)
+- **Idea:** Fold every final pre-M0 and pre-code refinement from Round 3
+  External Audits (`08a` & `08b`) into `09` v0.4 and `02` v0.6 before starting
+  Milestone 0 & Milestone 1 execution:
+  1. **Incumbent Delivery Quorum & Exhaustive Cycle-Sheet Partition (`02` v0.6 §§4, 6):**
+     Restore Cohort A's concrete `T-7d` quorum rules (`Path T`: accepted group
+     `message_id` before cutoff; `Path W`: `delivered|read` from
+     $\ge \lceil 0.5 \times |\text{frozen roster}| \rceil$, min 1, `131049`
+     excluded, plus Human Relay group-forward receipt), and score every opened
+     `handoff_id` once by final disposition (`voluntary_cancelled` pre- or
+     post-`T-7d` excluded from $E_B, E_T$; recovered `T-30h` scale-downs scored
+     `completed`; `event_night_unfilled` with setup-window Scribe notice scored
+     `involuntary_scale_down` vs. silent failure scored `missed_handoff`; extra
+     plain-chat holdover cycles logged separately outside $\sum_B, E_B$).
+  2. **Scribe-Witnessed Shared-Phone Backup Promotion & Next-Day Closeout (`PR 1D`):**
+     Check `assenting_member_is_current_backup` (`actor` in `DirectHeld`,
+     `attested_for_member_id` in `WitnessedHeld`) on `PromoteBackupToSteward`
+     across the exact **15-command** state machine, admit `CompleteHandoff`
+     whenever `clock_at_or_past_event_start == True`, include
+     `clock_at_or_past_cutoff == True` in Cure Law 4, and trace Rehearsal 1
+     through `Edition 1.1` → `1.7`.
+  3. **Terminating `STOP` & Exact `(M, C)` Card Pointer Publication:**
+     Make Step 1 consent withdrawal + `auth_epoch + 1` the boundary for zero
+     new host-initiated addressed dispatches after commit (recording prior
+     in-flight / group forwards as residuals), retire identifying cards on
+     terminal (`Completed | Cancelled`) handoffs via `Elzoo.Artifact.delete_all/3`
+     without an illegal state transition, and require exact
+     `WHERE material_rev = $M AND card_rev = $C` match when publishing card
+     pointers so slow intermediate renders cannot resurface withdrawn stewards.
+  4. **>5m Uncertain-PUT Reconciliation, Parsed-Duration-Only STT & Exact Counts:**
+     Retain content-free `put_uncertain = true` object-key reconciliation across
+     a 25h sweep backed by a 1-day `intake/` bucket lifecycle rule; admit paid
+     STT **only** for deterministically parsed container durations `<= 120.0s`
+     rounded `ceil` to the billing unit (refusing unparseable media locally with
+     zero spend and manual Scribe fallback); guard `install_scoped/1` via
+     `to_regclass` under explicit Assumption `[A]`; verify `hmac_key` in memory
+     inside `ai-text`; and align all exact counts (**15** commands, **15** Wave
+     2B scoped tables + Table `16` in `M2.5`, **21-key** JCS receipts, and
+     **20-field** length-framed `Path O` binary signatures).

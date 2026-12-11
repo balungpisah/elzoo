@@ -80,20 +80,20 @@ recurring handoff:
 +-------------------------------+       +-------------------------------------+
 ```
 
-## Documents in This Research Folder *(Conceptual Baseline Frozen; Pre-Code Master Implementation Plan v0.3 Specified Across Two External Audit Rounds)*
+## Documents in This Research Folder *(Conceptual Baseline Frozen; Pre-Code Master Implementation Plan v0.4 Finalized Across Three External Audit Rounds)*
 
 | File | Purpose | Status |
 | --- | --- | --- |
 | [`01-conceptual-model.md`](01-conceptual-model.md) | Synthesized v0.5+ substrate: Quiet Stewardship, Modality + Full Power Map, 3 Physics Laws, 5 Working Principles (`system-recorded` provenance), 5 Dials + 4 Presets, Frozen 3-Tier Scope | Hardened & Frozen (v0.5+) |
-| [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) | **Single authoritative Stage 1 build spec:** `M0` pre-Baseline consent/roster freeze, Cohort A incumbent channel gate (`Path T`/`Path W`), `Edition M.C` 3-counter lifecycle, split audio/text 24h staging, 5-step `STOP`, and denominator-normalized 4-part A/B formula | **Specified Build Target (v0.5)** |
+| [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) | **Single authoritative Stage 1 build spec:** `M0` pre-Baseline consent/roster freeze, restored Cohort A `Path T`/`Path W` delivery-quorum rules, `Edition M.C` 3-counter lifecycle, split audio/text 24h staging with 1-day lifecycle backstop, terminating 5-step `STOP`, and exhaustive post-`T-7d` cancellation / outcome partition | **Specified Build Target (v0.6)** |
 | [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md) | Track 1 societal expansion: 4-primitive Capability–Contribution–Trust loop, Primitive #2 custody, Event-Anchored Peer Witnessing, and `RataHQ` (`f03127c`) contract realities | Hardened (v0.2 — Horizon) |
-| [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) | Track 2 Elzoo mapping: 7 source/Contract caveats, **Stage-1-caller-only** Milestone 1 PRs (`1A` Format-2 `scoped_vault/1`, `1B` `reference_only` keyed-HMAC `ai-text`, `1C`–`1E` with **one** M0-locked provider) vs. deferred `M5` candidates | Specified (v0.8) |
-| [`05-end-user-delivery.md`](05-end-user-delivery.md) | Track 3 delivery: canonical Virtual Office + Zero-Proxy topology, 3-way channel split (`1 Circle == 1 Space == 1 Door`), 18-field binary `Path O` signatures, action-time offline validity rule, and Indonesia Field Preset | Specified (v0.6) |
+| [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) | Track 2 Elzoo mapping: 7 source/Contract caveats, **Stage-1-caller-only** Milestone 1 PRs (`1A` Format-2 `scoped_vault/1`, `1B` `reference_only` keyed-HMAC `ai-text`, `1C`–`1E` with 15-command `human-commitment`, parsed-duration `<= 120.0s` STT, and **one** M0-locked provider) vs. deferred `M5` candidates | Specified (v0.9) |
+| [`05-end-user-delivery.md`](05-end-user-delivery.md) | Track 3 delivery: canonical Virtual Office + Zero-Proxy topology, 3-way channel split (`1 Circle == 1 Space == 1 Door`), 20-field binary `Path O` signatures, 21-key JCS receipts, action-time offline validity rule, and Indonesia Field Preset | Specified (v0.7) |
 | [`06-ai-network-topology.md`](06-ai-network-topology.md) | Track 4 AI network topology: 4 primitives, 4 Network Physics Laws (rate-limited non-LLM cross-div endpoints, tool-less Stage 1 intake), 8 audited Elzoo limits & Stage 1→2→3 spectrum | Hardened (v0.2 — Stage 1 v1) |
 | [`07-accountability-frameworks.md`](07-accountability-frameworks.md) | Track 5 accountability & decision kernel: 9 verbs, statutory-cure `HARD_VETO` vs. Sponsor-excluded `ESCALATABLE_OBJECTION`, Quiet *Amanah* (`T-48h` cutoff + delivery-quorum guard), and Phase 2+ presets | Hardened (v0.4 — Pilot/Ph2+) |
 | [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) | Track 6 work, cadence, contestability & exchange kernels: 4 Work Primitives (`revision + 1` inside/outside `T-48h`), 4-Step Dispute/Freeze/Remedy loop (v1 non-blocking `disputed` tag), and 4 Exchange Modes | Hardened (v0.2 — Pilot/Ph2+) |
-| [`09-master-implementation-plan.md`](09-master-implementation-plan.md) | **Pre-execution master engineering plan (v0.3):** Stage-1-caller M1 PRs, 17-constructor `human-commitment` table, `{M, C, E}` counters, 15 enumerated 2-level RLS tables, split audio/text staging, logical-op spend ledger, WebAuthn/TOTP step-up API, and `M2.5` `Path O` | **Pre-Code Spec Ready (v0.3)** |
-| [`insights-log.md`](insights-log.md) | Append-only ledger (`INS-001`–`INS-081`) reconciled across v0.5+, Tracks 1–6, Reviews 01–07 & Master Plan `09` v0.3, preserving every refined, deferred, and superseded idea | Reconciled & Frozen (v0.5+) |
+| [`09-master-implementation-plan.md`](09-master-implementation-plan.md) | **Pre-execution master engineering plan (v0.4):** Stage-1-caller M1 PRs, 15-command `human-commitment` table (Scribe-witnessed backup promotion), exact `(M, C)` card pointer, 15 Wave 2B 2-level RLS tables (+ Table 16 in `M2.5`), split audio/text staging + >5m `put_uncertain` reconciliation, parsed-duration STT reservations, 21-key receipts, terminating 5-step `STOP`, WebAuthn/TOTP step-up API, and `M2.5` 20-field `Path O` | **Pre-Code Spec Frozen (v0.4)** |
+| [`insights-log.md`](insights-log.md) | Append-only ledger (`INS-001`–`INS-082`) reconciled across v0.5+, Tracks 1–6, Reviews 01–08 & Master Plan `09` v0.4, preserving every refined, deferred, and superseded idea | Reconciled & Frozen (v0.5+) |
 | [`sidequests/01-schrodinger-note.md`](sidequests/01-schrodinger-note.md) | **Schrödinger Record & Cryptographic Deterrence** — honestly marked **Deferred Horizon** with Silent Hold retirement and 5 reopening prerequisites | Deferred Horizon (v0.4) |
 | [`simulations/01-maiyah-sinau-bareng.md`](simulations/01-maiyah-sinau-bareng.md) | Fictionalized *Sinau Bareng*-inspired Preset A composite walkthrough (non-affiliated): scale-down cutoff, fact-only checks, elder read-back, 2-person *kas* confirm, Candlelight mode | Hardened (v0.4) |
 | [`simulations/02-midsize-operating-company.md`](simulations/02-midsize-operating-company.md) | Preset B ("Clean Enterprise") walkthrough with hybrid Ops branch (60-person Indonesian operating firm): UU PDP/PKWT/LPSK baseline, Blind Receiving, human rationale, Power Map | Hardened (v0.3) |
@@ -108,24 +108,27 @@ recurring handoff:
 | [`reviews/05-external-final-audit-c.md`](reviews/05-external-final-audit-c.md) | Independent external conceptual audit C (pinned to `8f39dd9`) | Archived |
 | [`reviews/06-external-plan-audit-r1a.md`](reviews/06-external-plan-audit-r1a.md) | Independent external Master Plan Round 1 audit A (pinned to `81e048b`) | Archived |
 | [`reviews/06-external-plan-audit-r1b.md`](reviews/06-external-plan-audit-r1b.md) | Independent external Master Plan Round 1 audit B (pinned to `81e048b`) | Archived |
-| [`reviews/07-external-plan-audit-r2a.md`](reviews/07-external-plan-audit-r2a.md) | Independent external Master Plan Round 2 audit A (pinned to `7b6b08d`; specification updates addressed in `09` v0.3 & `02` v0.5) | Archived |
-| [`reviews/07-external-plan-audit-r2b.md`](reviews/07-external-plan-audit-r2b.md) | Independent external Master Plan Round 2 audit B (pinned to `7b6b08d`; specification updates addressed in `09` v0.3 & `02` v0.5) | Archived |
+| [`reviews/07-external-plan-audit-r2a.md`](reviews/07-external-plan-audit-r2a.md) | Independent external Master Plan Round 2 audit A (pinned to `7b6b08d`) | Archived |
+| [`reviews/07-external-plan-audit-r2b.md`](reviews/07-external-plan-audit-r2b.md) | Independent external Master Plan Round 2 audit B (pinned to `7b6b08d`) | Archived |
+| [`reviews/08-external-plan-audit-r3a.md`](reviews/08-external-plan-audit-r3a.md) | Independent external Master Plan Round 3 closure audit A (pinned to `c5f8617`; all pre-M0/pre-code findings folded into `09` v0.4 & `02` v0.6) | Archived |
+| [`reviews/08-external-plan-audit-r3b.md`](reviews/08-external-plan-audit-r3b.md) | Independent external Master Plan Round 3 closure audit B (pinned to `c5f8617`; verdict **`GO TO EXECUTE`**, with all conditions folded into `09` v0.4 & `02` v0.6) | Archived |
 
-## Research Freeze & Pre-Code Specification Status (`INS-067`–`INS-081`)
+## Research Freeze & Pre-Code Specification Status (`INS-067`–`INS-082`)
 
 Archived review verdicts stay strictly attached to the exact commits they
 audited (`8f39dd9` for Reviews 05A–05C; `81e048b` for Round 1 Plan Audits
-06A–06B; `7b6b08d` for Round 2 Plan Audits 07A–07B). All specification fixes
-from Round 2 are now recorded in
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md) (`v0.3`)
-and [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) (`v0.5`); **runtime
+06A–06B; `7b6b08d` for Round 2 Plan Audits 07A–07B; `c5f8617` for Round 3 Plan
+Audits 08A–08B, where Reviewer 08B returned **`GO TO EXECUTE`** with zero
+blockers). Every remaining specification update from Round 3 (08A + 08B) is now
+recorded in [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
+(`v0.4`) and [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) (`v0.6`); **runtime
 verification evidence (`Proof [P]`, `Type [T]`, `Test [X]`, `Monitor [M]`) is
 produced only as each Milestone 1–4 PR compiles and runs its checks**:
 
 1. **Track 1 — Concept Expansion (Hardened v0.2 — Deferred Horizon):** [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md)
-2. **Track 2 — Elzoo Modular Component Mapping (Specified v0.8 — Stage-1-Caller M1 Only):** [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
-3. **Track 3 — End-User Delivery & Jurisdiction Presets (Specified v0.6):** [`05-end-user-delivery.md`](05-end-user-delivery.md)
+2. **Track 2 — Elzoo Modular Component Mapping (Specified v0.9 — Stage-1-Caller M1 Only):** [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+3. **Track 3 — End-User Delivery & Jurisdiction Presets (Specified v0.7):** [`05-end-user-delivery.md`](05-end-user-delivery.md)
 4. **Track 4 — Canonical AI Network Topology (Hardened v0.2 — Stage 1 v1):** [`06-ai-network-topology.md`](06-ai-network-topology.md)
 5. **Track 5 — Canonical Accountability & Decision Aggregation (Hardened v0.4 — Pilot/Ph2+):** [`07-accountability-frameworks.md`](07-accountability-frameworks.md)
 6. **Track 6 — Canonical Work, Cadence, Contestability & Exchange (Hardened v0.2 — Pilot/Ph2+):** [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)
-7. **Master Engineering Plan (Specified v0.3 — Ready for Milestone Execution):** [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
+7. **Master Engineering Plan (Specified v0.4 — Ready for Milestone Execution):** [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
