@@ -204,9 +204,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
+            elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -326,9 +326,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
+            elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -448,9 +448,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
+            elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -560,9 +560,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
+            elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -672,9 +672,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
+            elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -784,9 +784,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
+            elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup
@@ -883,9 +883,9 @@ jobs:
             _build
             spikes/ash_foundation/deps
             spikes/ash_foundation/_build
-          key: elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
+          key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
-            elzoo-hosted-v1-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
+            elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
       - run: mix local.hex --force
       - run: mix local.rebar --force
       - run: mix setup

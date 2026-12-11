@@ -910,6 +910,54 @@ defmodule Elzoo.SearchDataTextTest do
                  "T1"
                )
     end
+
+    test "Wave 2: dynamic AppRepo instance enforces tenant scope on verify, writes, and reads", %{
+      app: app,
+      role: role
+    } do
+      url = System.fetch_env!("ELZOO_TEST_DATABASE_URL")
+
+      dyn_pid =
+        start_supervised!(
+          {AppRepo,
+           [
+             name: nil,
+             url: url,
+             types: Elzoo.SearchData.TestTypes,
+             log: false,
+             pool_size: 2,
+             after_connect: {AppRole, :set, [role]}
+           ]},
+          id: :dyn_search_app_repo
+        )
+
+      prev = AppRepo.put_dynamic_repo(dyn_pid)
+
+      try do
+        assert :ok == Store.verify(app)
+        assert {:committed, 1} = put(app, "dyn-src", 1, ["fox"], [], "T1")
+
+        assert {:ok, [%{source: "dyn-src", content: "fox"}]} =
+                 Store.query(app, vector_request(%{tenant: "T1", allowed_sources: ["dyn-src"]}))
+
+        assert {:ok, [%{source: "dyn-src", content: "fox"}]} =
+                 Store.query_text(
+                   app,
+                   text_request("fox", %{tenant: "T1", allowed_sources: ["dyn-src"]})
+                 )
+
+        assert {:ok, []} =
+                 Store.query(app, vector_request(%{tenant: "T2", allowed_sources: ["dyn-src"]}))
+
+        assert {:ok, []} =
+                 Store.query_text(
+                   app,
+                   text_request("fox", %{tenant: "T2", allowed_sources: ["dyn-src"]})
+                 )
+      after
+        AppRepo.put_dynamic_repo(prev)
+      end
+    end
   end
 
   describe "12 caller transactions and isolation level" do

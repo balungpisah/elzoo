@@ -2,7 +2,7 @@
 
 The Anthropic Message Batches provider of `integration/ai-batch`
 (`Elzoo.AiBatch.Anthropic`, implementing `Elzoo.AiBatch.Provider`): a thin own
-Adapter on the pinned Req 0.7.5, because `req_llm` 1.31.0 has no batch client.
+Adapter on the pinned Req 0.7.5, because `req_llm` 1.32.0 has no batch client.
 Item bodies reuse `integration/ai-text-anthropic` so a batched item means what the
 same synchronous call means. Apache-2.0.
 
@@ -27,7 +27,7 @@ encoded map becomes `params` after removing `"stream": false` (the batch guide
 lists `stream` as unsupported in batches; any other value is refused). Nothing is
 sent while preparing; the real key is never used for a body.
 
-**API status and upstream risk.** At req_llm 1.30.0 `prepare_request/4` and
+**API status and upstream risk.** At `req_llm` 1.32.0 `prepare_request/4` and
 `encode_body/1` are documented `ReqLLM.Provider` callbacks (the README's "Advanced
 Req Plugin API" and the "Adding a provider" guide; `COMPATIBILITY.md` protects
 documented provider callbacks). The **location** of the encoded body, the
@@ -35,9 +35,8 @@ request's `:json` option, is not documented ("intermediate maps ... are not
 contracts by themselves"). It is guarded by a drift test that compares item
 `params` and headers for a fixed corpus with the pinned snapshot
 `test/fixtures/anthropic/req-llm-1.30.0-item-bodies.json` and fails on any change.
-The root `mix.exs` declares `{:req_llm, "~> 1.30"}` and `mix.lock` locks 1.31.0,
-so a lock update could move it to a later 1.x without a `mix.exs` change; the drift
-test is the guard.
+The root `mix.exs` pins `{:req_llm, "== 1.32.0"}` (matching `mix.lock`), and the
+drift test guards future lock updates.
 
 **Batch-global headers.** `anthropic-version` is always the pin. The outer
 `anthropic-beta` is the sorted union of the items' values, each of which must be
@@ -142,13 +141,17 @@ invariant holds regardless: only the injected key is sent.
   shape.
 - **Upstream contracts.** Anthropic Message Batches semantics, limits, windows (24
   hours), retention (29 days), billing of result types and ordering as documented
-  (named, not proved); `req_llm` 1.30.0 callbacks (Hex checksum
-  `1c4b19608aa982de5ea396cc6de3d3738e72480182ba11c184e028a4af305edb`); Req 0.7.5
+  (named, not proved); `req_llm` 1.32.0 callbacks (Hex inner checksum
+  `0d4244902c0fc6cf5ee06cde102ccf4a7cdc05cf6fa50444fed001f45919c639`); Req 0.7.5
   options and `into:` streaming.
 - Telemetry `planned`; Config `supported` (construction only); Control
   `not_applicable`.
 
 ## Changes
+
+- 2026-12-10: upgraded the pinned `req_llm` lock to `== 1.32.0` (matching
+  `mix.lock`, keeping `llm_db 2026.11.6`). The drift test over the fixed corpus
+  passes on `1.32.0`; item params and headers remain unchanged.
 
 - ELZ-481 (#1114, non-breaking): the provider is now tested against the
   interface's total deadline (the kit's four deadline scenarios). The code is
@@ -163,5 +166,5 @@ invariant holds regardless: only the injected key is sent.
   `claude-fable-5-2` as before: the newer catalogue's image input for that
   model reaches synchronous requests of `integration/ai-text-anthropic` only,
   and batch behavior does not change. The code is unchanged. A consumer moves
-  its lock to req_llm 1.32.0 and llm_db 2026.11.6 with this revision. No API
+  its lock to req_llm 1.31.0 and llm_db 2026.11.6 with this revision. No API
   change.

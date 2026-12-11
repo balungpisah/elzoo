@@ -785,13 +785,14 @@ defmodule Elzoo.Skill do
       :erlang.spawn_opt(
         fn ->
           Process.flag(:trap_exit, true)
+          guard_pid = self()
           parent_mon = Process.monitor(parent)
 
           worker =
             :erlang.spawn_opt(
               fn ->
                 result = YamlElixir.read_from_string(text, [])
-                send(parent, {ref, result})
+                send(guard_pid, {ref, result})
               end,
               [
                 :link,
@@ -806,8 +807,19 @@ defmodule Elzoo.Skill do
             )
 
           receive do
+            {^ref, result} ->
+              receive do: ({:EXIT, ^worker, _} -> :ok)
+              Process.demonitor(parent_mon, [:flush])
+              send(parent, {ref, result})
+
             {:EXIT, ^worker, :normal} ->
               Process.demonitor(parent_mon, [:flush])
+
+              receive do
+                {^ref, result} -> send(parent, {ref, result})
+              after
+                0 -> :ok
+              end
 
             {:EXIT, ^worker, reason} ->
               Process.demonitor(parent_mon, [:flush])

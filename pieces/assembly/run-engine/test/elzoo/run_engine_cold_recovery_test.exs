@@ -24,10 +24,8 @@ defmodule Elzoo.RunEngineColdRecoveryTest do
     {c, engine} = writer(requests, [])
     assert {:ok, :applied} = send_input(engine)
     wait_for(engine, &(&1.outcome == :completed))
-    # Captured again at ELZ-430: the recorded state with the completion pending carries
-    # its mark (the control key stop_attempt, {Attempt, stop}); with that key removed the
-    # rows give the capture before it.
-    recover(c, engine, "3173e9095523c8a01eb8f577cb22a96670fb9c407afabe519c5973542d552e53")
+    # Captured after Wave 2 canonical EZC1 completion evidence framing.
+    recover(c, engine, "9862b975c6494b89ddf197655bcea422f6a2315950f56089ecf5a52c596f34c1")
   end
 
   test "paused explicit v1 retains an owner expiry on a fresh VM" do
