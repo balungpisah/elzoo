@@ -8,7 +8,7 @@ defmodule Elzoo.AiText.Schema do
   cycle, an unknown `$schema` or over the checker's size or depth bound fails
   to build and the request is refused `:invalid_request`. Building and
   validation run in a worker bounded by work and heap (a wall clock only as a
-  backstop); a build or validation over budget is `{:error, :schema_mismatch}`
+  backstop); a build or validation over budget is `{:error, :budget_exceeded}`
   (at admission any build failure refuses the request). Validation never casts
   or creates atoms; the caller keeps the original value.
   """

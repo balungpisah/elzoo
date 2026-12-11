@@ -50,7 +50,8 @@ real server).
   `max_tools`, `max_descriptor_bytes`, and `runtime` with `RuntimeBinding` only.
   Nothing else is accepted; no hot update.
 - `connect(config, dynamic_supervisor)` / `close(session)` — the `ExMCP.Client` runs
-  under the caller's supervisor as `:temporary`.
+  under the caller's supervisor as `:temporary`, paired with a session `Ledger` process
+  that monitors both caller and client and tears down unclosed clients on caller exit.
 - `list_tools(session)` — `{:ok, %{server, protocol_version, tools, truncated}}`; each
   descriptor is `%{"trust" => "untrusted", "name", "description", "input_schema",
   "annotations"}`. Annotations (`readOnlyHint` and others) and descriptions are

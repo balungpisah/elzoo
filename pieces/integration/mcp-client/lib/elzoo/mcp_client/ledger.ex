@@ -50,7 +50,7 @@ defmodule Elzoo.McpClient.Ledger do
   def redact(_, _, _), do: :error
 
   def stop(ledger) when is_pid(ledger) do
-    GenServer.stop(ledger, :normal, 1_000)
+    GenServer.stop(ledger, :normal, 3_000)
   catch
     _, _ -> :ok
   end

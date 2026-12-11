@@ -136,8 +136,8 @@ defmodule Elzoo.AiText.Google do
   # turn (prefill) for Gemini 3 and later, so it is refused here first. The final
   # Gemini turn is the trailing run of user and tool-result messages, which
   # req_llm merges into one user content: it must hold non-empty text
-  # (gemini-3.8-flash turn validation), unless it holds tool results only (a
-  # function-response continuation).
+  # (or image parts), unless it holds tool results only (a function-response
+  # continuation).
   defp split(messages) do
     {systems, others} = Enum.split_while(messages, &(&1.role == :system))
 
