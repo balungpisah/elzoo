@@ -1134,18 +1134,34 @@ defmodule Elzoo.JobsTest do
     {:ok, pre_live_id} = Jobs.enqueue(o, Jobs.changeset("q", "pre-live", 3))
 
     TestRepo.query!(
-      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed', completed_at = now() WHERE id = $1",
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed', completed_at = (now() AT TIME ZONE 'UTC') - interval '5 minutes' WHERE id = $1",
       [pre_done_id],
       log: false
     )
 
     defmodule ReinstallCompletionsMigration do
       use Ecto.Migration
-      def up, do: Elzoo.Jobs.Migration.install_completions(prefix())
+
+      def up do
+        execute("SET LOCAL TIME ZONE 'Asia/Tokyo'")
+        Elzoo.Jobs.Migration.install_completions(prefix())
+      end
     end
 
     :ok =
       Ecto.Migrator.up(TestRepo, 99, ReinstallCompletionsMigration, prefix: ctx.prefix, log: false)
+
+    # Verify the backfilled instant stayed in UTC (not shifted +9h earlier by Asia/Tokyo)
+    # and therefore survives a 1-hour retention prune pass.
+    %{rows: [[age_seconds]]} =
+      TestRepo.query!(
+        "SELECT EXTRACT(EPOCH FROM (now() - recorded_at))::float FROM #{ctx.prefix}.elzoo_job_completions WHERE job_id = $1",
+        [pre_done_id],
+        log: false
+      )
+
+    assert age_seconds >= 290.0 and age_seconds < 600.0
+    assert Jobs.prune_completions(o, 3_600) == {:ok, 0}
 
     TestRepo.query!(
       "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = ANY($1)",
