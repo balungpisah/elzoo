@@ -64,7 +64,7 @@ defmodule Elzoo.DurableLog.Confirmation do
       not valid_committed_rows?(committed, stream, expected, head, fold) ->
         {:unknown, :malformed}
 
-      Enum.any?(committed, &(&1.nonce != nonce)) ->
+      Enum.all?(committed, &(&1.nonce != nonce)) ->
         :superseded
 
       avail < count ->

@@ -1097,6 +1097,30 @@ class Down(ServicesCase):
         for secret in self.secrets_of(root):
             self.assertFalse(any(secret in line for line in self.lines))
 
+    def test_resume_restarts_stopped_containers_and_preserves_volumes_on_pin_mismatch(self):
+        root = self.worktree()
+        self.services(root).up()
+        n = ws.names(ws.identity(root)[1])
+        self.docker.containers[n["pg"]]["running"] = False
+        self.docker.containers[n["s3"]]["running"] = False
+        self.docker.calls.clear()
+        self.assertEqual(0, self.services(root).resume())
+        self.assertEqual(2, len(self.docker.argv_of("docker", "start")))
+        self.assertEqual([], self.docker.argv_of("docker", "rm"))
+        self.assertEqual([], self.docker.argv_of("docker", "volume"))
+
+        # Simulate a pinned image change: resume must fail closed and leave containers & volumes intact.
+        self.docker.containers[n["pg"]]["image"] = "pgvector/pgvector:old@sha256:" + "0" * 64
+        volumes_before = dict(self.docker.volumes)
+        containers_before = set(self.docker.containers)
+        self.docker.calls.clear()
+        with self.assertRaisesRegex(ws.Stop, "volumes were left intact"):
+            self.services(root).resume()
+        self.assertEqual(volumes_before, self.docker.volumes)
+        self.assertEqual(containers_before, set(self.docker.containers))
+        self.assertEqual([], self.docker.argv_of("docker", "rm"))
+        self.assertEqual([], self.docker.argv_of("docker", "volume"))
+
 
 class CommandLine(unittest.TestCase):
     def test_help_says_developer_host_only_and_never_merge_evidence(self):

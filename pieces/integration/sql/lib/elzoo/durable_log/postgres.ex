@@ -160,20 +160,36 @@ defmodule Elzoo.DurableLog.Postgres do
 
   @doc """
   Read-only check that the per-stream prefix-identity migration objects (both
-  marker tables, all three non-deferrable triggers, and all three SECURITY DEFINER
-  functions) are installed and enabled under `prefix`.
+  marker tables, a valid singleton row, all three non-deferrable triggers, and
+  all three SECURITY DEFINER functions) are installed and enabled under `prefix`.
   """
   def verify_prefix_identity(repo, prefix \\ "public") do
-    opts = %{repo: repo, prefix: prefix}
     identifier(prefix)
+    opts = %{repo: repo, prefix: prefix}
 
-    case prefix_identity_catalog(opts) do
-      {true, true, 3, 3} -> :ok
-      {false, false, 0, 0} -> {:error, :prefix_identity_unsupported}
-      _ -> {:error, :malformed}
+    try do
+      case prefix_identity_catalog(opts) do
+        {true, true, 3, 3} ->
+          marker = table(opts, "elzoo_log_prefix_identity")
+
+          case query(opts, "SELECT installation, generation FROM #{marker} WHERE singleton", []).rows do
+            [[<<installation::binary-size(16)>>, global_gen]]
+            when installation != <<0::128>> and is_integer(global_gen) and global_gen >= 0 ->
+              :ok
+
+            _ ->
+              {:error, :malformed}
+          end
+
+        {false, false, 0, 0} ->
+          {:error, :prefix_identity_unsupported}
+
+        _ ->
+          {:error, :malformed}
+      end
+    rescue
+      _ -> {:error, :unavailable}
     end
-  rescue
-    _ -> {:error, :unavailable}
   end
 
   defp read_rows(opts, stream, from, limit) do
@@ -676,6 +692,10 @@ defmodule Elzoo.DurableLog.Postgres do
 
   @max_retain_records 10_000
   @anchor_page_size 100
+
+  @doc "Maximum number of log records deleted in a single `retain/5` transaction."
+  @spec max_retain_records() :: pos_integer()
+  def max_retain_records, do: @max_retain_records
 
   @impl true
   def retain(store, stream, expected, through, nonce) do

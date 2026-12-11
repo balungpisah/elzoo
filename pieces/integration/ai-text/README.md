@@ -157,23 +157,26 @@ result, because no provider supplies a replay-safe ground.
   event or EffectIntent state; prompts and outputs never appear in errors or
   logs.
 - Tool proposals are data: no Piece executes, resolves or loads a tool. A
-  proposal whose arguments are not valid JSON, not an object, for an undeclared
-  tool, or not matching the declared schema is returned with `malformed` set and
-  `arguments: nil` (the raw text is kept), never dropped or repaired.
+  completion with more than 256 tool proposals is rejected as
+  `unknown{malformed_response}`. A proposal whose arguments are not valid JSON,
+  not an object, for an undeclared tool, not matching the declared schema, or
+  exceeding checker budget is returned with `malformed` set and `arguments: nil`
+  (the raw text is kept), never dropped or repaired.
 - A structured output is returned `{:valid, value}` only after validation
   against the requested schema, otherwise `{:invalid, reason}`.
 - Request schemas (`output_schema` and each tool `input_schema`) are treated as
   untrusted, because a tool schema is often copied from an MCP server's
   discovery: they are built and checked only by `Elzoo.PayloadSchema.Untrusted`
-  from `core/payload-schema` (JSV 0.28.1; no `$schema` or 2020-12 is checked as
+  from `core/payload-schema` (JSV 0.28.3; no `$schema` or 2020-12 is checked as
   2020-12, draft-07 as draft-07; only local JSON Pointer references; no
   in-place reference cycle such as `{"$ref":"#"}`; no anchors or dynamic
   references; at most 1,048,576 encoded bytes and 64 levels), in a short-lived
   worker bounded by work, not by load (20,000,000 reductions and a
   4,194,304-word heap, with a 30,000 ms wall-clock backstop only for a starved
   worker). A schema it refuses is `refused{invalid_request}` at
-  admission; a validation over the budget is a mismatch (`malformed:
-  :schema_mismatch`, `{:invalid, :schema_mismatch}`).
+  admission; a build or validation over the budget at completion is reported
+  distinctly as `budget_exceeded` (`malformed: :budget_exceeded`,
+  `{:invalid, :budget_exceeded}`).
 - A 2xx without a response id or a recognized stop reason, or with an invalid
   usage value, is `unknown{malformed_response}`.
 - A usage counter the provider did not report is `:unknown`, never zero.

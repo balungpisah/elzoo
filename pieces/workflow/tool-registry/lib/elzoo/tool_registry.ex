@@ -148,16 +148,19 @@ defmodule Elzoo.ToolRegistry do
       not Enum.all?(sources, &descriptors_shape?(&1["tools"])) ->
         {:error, :invalid_descriptor}
 
-      not Enum.all?(sources, fn s -> Enum.all?(s["tools"], &(&1["trust"] == "untrusted")) end) ->
-        {:error, :invalid_trust}
-
       true ->
         with {:ok, entries} <- build_entries(sources) do
-          index = Map.new(entries, &{elem(&1, 0).alias, &1})
+          cond do
+            not Enum.all?(sources, fn s -> Enum.all?(s["tools"], &(&1["trust"] == "untrusted")) end) ->
+              {:error, :invalid_trust}
 
-          if map_size(index) == length(entries),
-            do: {:ok, index},
-            else: {:error, :alias_collision}
+            true ->
+              index = Map.new(entries, &{elem(&1, 0).alias, &1})
+
+              if map_size(index) == length(entries),
+                do: {:ok, index},
+                else: {:error, :alias_collision}
+          end
         end
     end
   end
@@ -312,25 +315,35 @@ defmodule Elzoo.ToolRegistry do
     if remaining >= 0, do: {:ok, remaining}, else: :error
   end
 
-  defp walk_json(value, _depth, budget) when is_number(value) do
-    remaining = budget - 8
+  defp walk_json(value, _depth, budget) when is_integer(value) do
+    cost = if value == 0, do: 1, else: div(bit_size(:binary.encode_unsigned(abs(value))), 3) + 2
+    remaining = budget - cost
     if remaining >= 0, do: {:ok, remaining}, else: :error
   end
 
-  defp walk_json([], _depth, budget) do
-    remaining = budget - 2
+  defp walk_json(value, _depth, budget) when is_float(value) do
+    remaining = budget - 24
     if remaining >= 0, do: {:ok, remaining}, else: :error
+  end
+
+  defp walk_json([], depth, budget) do
+    remaining = budget - 2
+    if depth < @max_json_depth and remaining >= 0, do: {:ok, remaining}, else: :error
   end
 
   defp walk_json(list, depth, budget) when is_list(list) do
-    walk_json_list(list, depth + 1, budget - 2)
+    if depth >= @max_json_depth,
+      do: :error,
+      else: walk_json_list(list, depth + 1, budget - 2)
   end
 
   defp walk_json(value, depth, budget) when is_map(value) and not is_struct(value) do
-    if depth >= @max_json_depth do
+    next_budget = budget - 2
+
+    if depth >= @max_json_depth or next_budget < 0 do
       :error
     else
-      Enum.reduce_while(value, {:ok, budget - 2}, fn {key, item}, {:ok, rem_budget} ->
+      Enum.reduce_while(value, {:ok, next_budget}, fn {key, item}, {:ok, rem_budget} ->
         key_rem = if is_binary(key), do: rem_budget - byte_size(key) - 4, else: -1
 
         if is_binary(key) and key_rem >= 0 and String.valid?(key) do

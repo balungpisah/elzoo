@@ -408,15 +408,39 @@ defmodule Elzoo.LedgerCheckout do
         with true <- open != [] || {:error, :conflict},
              :ok <- start(b, tenant, c, open, token) do
           Enum.reduce_while(open, :next, fn name, acc ->
-            case outcome(name, perform(b, tenant, c.declaration, name)) do
-              {:ok, result, compensation} ->
-                recorded(record(b, tenant, c, name, {:succeeded, result, compensation}, token), acc)
+            case verify_step_lease(
+                   b,
+                   tenant,
+                   c.declaration.checkout_id,
+                   :running,
+                   name,
+                   :started,
+                   token
+                 ) do
+              :ok ->
+                case outcome(name, perform(b, tenant, c.declaration, name)) do
+                  {:ok, result, compensation} ->
+                    case record(b, tenant, c, name, {:succeeded, result, compensation}, token) do
+                      :ok ->
+                        {:cont, acc}
 
-              {:fail, reason} ->
-                recorded(record(b, tenant, c, name, {:failed, reason}, token), acc)
+                      {:error, :unavailable} = error ->
+                        reconcile_stale_effect(b, tenant, c.declaration, name, compensation)
+                        {:halt, error}
 
-              wait_or_error ->
-                {:cont, first(acc, wait_or_error)}
+                      error ->
+                        {:halt, error}
+                    end
+
+                  {:fail, reason} ->
+                    recorded(record(b, tenant, c, name, {:failed, reason}, token), acc)
+
+                  wait_or_error ->
+                    {:cont, first(acc, wait_or_error)}
+                end
+
+              {:error, _} = error ->
+                {:halt, error}
             end
           end)
         end
@@ -583,17 +607,69 @@ defmodule Elzoo.LedgerCheckout do
              do: :next
 
       step ->
-        case outcome(step.step, compensate(b, tenant, c.declaration, step)) do
-          :compensated ->
-            with :ok <- record(b, tenant, c, step.step, :compensated, token), do: :next
+        with :ok <-
+               verify_step_lease(
+                 b,
+                 tenant,
+                 c.declaration.checkout_id,
+                 :compensating,
+                 step.step,
+                 :succeeded,
+                 token
+               ) do
+          case outcome(step.step, compensate(b, tenant, c.declaration, step)) do
+            :compensated ->
+              with :ok <- record(b, tenant, c, step.step, :compensated, token), do: :next
 
-          {:fail, reason} ->
-            with :ok <- record(b, tenant, c, step.step, {:compensation_failed, reason}, token),
-                 do: :next
+            {:fail, reason} ->
+              with :ok <- record(b, tenant, c, step.step, {:compensation_failed, reason}, token),
+                   do: :next
 
-          other ->
-            other
+            other ->
+              other
+          end
         end
+    end
+  end
+
+  # Verifies lease ownership, expected checkout state, and expected step state right
+  # before invoking a Piece or Need, renewing lease_until_ms atomically.
+  defp verify_step_lease(
+         b,
+         tenant,
+         id,
+         expected_checkout_state,
+         step_name,
+         expected_step_state,
+         token
+       ) do
+    transact(b, tenant, fn ->
+      with {:ok, ^expected_checkout_state, steps} <- locked(b, tenant, id, token),
+           %{state: ^expected_step_state} <- Enum.find(steps, &(&1.step == step_name)) do
+        {:ok, :verified}
+      else
+        {:error, _} = error -> error
+        _ -> {:error, :unavailable}
+      end
+    end)
+  end
+
+  # If a forward step succeeded after this worker lost its lease and a replacement
+  # already failed or compensated the checkout/step, run the step's idempotent
+  # compensation best-effort so a late effect cannot outlive a compensated checkout.
+  defp reconcile_stale_effect(b, tenant, d, name, compensation) do
+    case load(b, tenant, d.checkout_id) do
+      {:ok, latest} ->
+        if latest.state in [:compensating, :compensated, :needs_operator] or
+             state_of(latest, name) in [:failed, :compensated, :compensation_failed] do
+          _ = compensate(b, tenant, d, %{step: name, compensation: compensation})
+          :ok
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
     end
   end
 

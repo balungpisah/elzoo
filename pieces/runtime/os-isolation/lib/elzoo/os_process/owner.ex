@@ -61,7 +61,10 @@ defmodule Elzoo.OsProcess.Owner do
 
   @impl true
   def format_status(status) do
-    Map.update(status, :state, nil, &redact_state/1)
+    status
+    |> Map.replace(:state, redact_state(Map.get(status, :state)))
+    |> Map.replace(:message, redact_message(Map.get(status, :message)))
+    |> Map.replace(:log, redact_log(Map.get(status, :log)))
   end
 
   defp redact_state(%{} = state) do
@@ -79,6 +82,24 @@ defmodule Elzoo.OsProcess.Owner do
   end
 
   defp redact_request(other), do: other
+
+  defp redact_message({:stdout, os_pid, _data}), do: {:stdout, os_pid, :redacted}
+  defp redact_message({:stderr, os_pid, _data}), do: {:stderr, os_pid, :redacted}
+  defp redact_message({:"$gen_call", from, msg}), do: {:"$gen_call", from, redact_message(msg)}
+  defp redact_message({:"$gen_cast", msg}), do: {:"$gen_cast", redact_message(msg)}
+  defp redact_message(other), do: other
+
+  defp redact_log(entries) when is_list(entries), do: Enum.map(entries, &redact_log_entry/1)
+  defp redact_log(other), do: other
+
+  defp redact_log_entry({:in, msg}), do: {:in, redact_message(msg)}
+  defp redact_log_entry({:in, msg, from}), do: {:in, redact_message(msg), from}
+
+  defp redact_log_entry({:out, msg, to, state}),
+    do: {:out, redact_message(msg), to, redact_state(state)}
+
+  defp redact_log_entry({:noreply, state}), do: {:noreply, redact_state(state)}
+  defp redact_log_entry(other), do: redact_message(other)
 
   @impl true
   def handle_continue(:spawn, state) do

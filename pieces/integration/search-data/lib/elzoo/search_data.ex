@@ -611,7 +611,11 @@ defmodule Elzoo.SearchData do
 
   @doc false
   def available?(b) do
-    pid = Process.whereis(b.repo)
+    cacheable? =
+      Code.ensure_loaded?(b.repo) and function_exported?(b.repo, :get_dynamic_repo, 0) and
+        b.repo.get_dynamic_repo() == b.repo
+
+    pid = if cacheable?, do: Process.whereis(b.repo), else: nil
 
     if is_pid(pid) and :persistent_term.get({__MODULE__, :vector_available, b.repo}, nil) == pid do
       true
@@ -733,8 +737,14 @@ defmodule Elzoo.SearchData do
   end
 
   @doc false
-  def sql!(b, query, params),
-    do: SQL.query!(b.repo, query, params, log: false, timeout: b.statement_timeout_ms + 1000)
+  def sql!(b, query, params) do
+    target =
+      if Code.ensure_loaded?(b.repo) and function_exported?(b.repo, :get_dynamic_repo, 0),
+        do: b.repo.get_dynamic_repo(),
+        else: b.repo
+
+    SQL.query!(target, query, params, log: false, timeout: b.statement_timeout_ms + 1000)
+  end
 
   @doc false
   def identifier(value), do: "\"" <> String.replace(value, "\"", "\"\"") <> "\""

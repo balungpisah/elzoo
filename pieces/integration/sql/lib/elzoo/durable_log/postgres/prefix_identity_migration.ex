@@ -158,14 +158,15 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
 
     execute(&require_transaction!/0)
     execute("LOCK TABLE #{records} IN ACCESS EXCLUSIVE MODE")
-    execute("DROP TRIGGER elzoo_log_prefix_identity_truncate ON #{records}")
-    execute("DROP TRIGGER elzoo_log_prefix_identity_delete ON #{records}")
-    execute("DROP TRIGGER elzoo_log_prefix_identity_update ON #{records}")
-    execute("DROP FUNCTION #{bump_truncate}()")
-    execute("DROP FUNCTION #{bump_delete}()")
-    execute("DROP FUNCTION #{bump_update}()")
-    execute("DROP TABLE #{stream_marker}")
-    execute("DROP TABLE #{marker}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_truncate ON #{records}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_delete ON #{records}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_update ON #{records}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_bump ON #{records}")
+    execute("DROP FUNCTION IF EXISTS #{bump_truncate}()")
+    execute("DROP FUNCTION IF EXISTS #{bump_delete}()")
+    execute("DROP FUNCTION IF EXISTS #{bump_update}()")
+    execute("DROP TABLE IF EXISTS #{stream_marker}")
+    execute("DROP TABLE IF EXISTS #{marker}")
   end
 
   # Consumer identifiers can contain dollar quotes. Pick a delimiter absent

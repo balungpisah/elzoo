@@ -104,9 +104,11 @@ defmodule Elzoo.McpClient do
 
   @doc """
   Connects under the caller's `DynamicSupervisor` (the client is `:temporary`,
-  never restarted). Sends only the protocol handshake. Returns `{:ok, session}`
-  or `{:error, reason}` with a finite reason (`:credentials_unavailable`,
-  `:authentication_failed`, `:target_refused`, `:connect_failed`).
+  never restarted) with a session `Ledger` process that monitors both caller and
+  client so an unclosed session is torn down on caller exit. Sends only the
+  protocol handshake. Returns `{:ok, session}` or `{:error, reason}` with a
+  finite reason (`:credentials_unavailable`, `:authentication_failed`,
+  `:target_refused`, `:connect_failed`).
   """
   def connect(%Config{} = c, supervisor) do
     case Transport.start(c, supervisor) do

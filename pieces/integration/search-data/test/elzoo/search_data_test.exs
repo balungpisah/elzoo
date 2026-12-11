@@ -672,5 +672,19 @@ defmodule Elzoo.SearchDataTest do
     restricted = %{b | repo: RestrictedRepo}
     assert {:error, :extension_missing} = Store.query(restricted, request())
     assert {:refused, :extension_missing} = put(restricted, "source", "blocked")
+
+    # Binding TestRepo's dynamic repo to RestrictedRepo's PID must bypass TestRepo's
+    # cached positive availability and fail closed with :extension_missing.
+    restricted_pid = Process.whereis(RestrictedRepo)
+    assert is_pid(restricted_pid)
+    previous_dynamic = TestRepo.get_dynamic_repo()
+
+    try do
+      TestRepo.put_dynamic_repo(restricted_pid)
+      assert {:error, :extension_missing} = Store.query(b, request())
+      assert {:refused, :extension_missing} = put(b, "source", "blocked-dynamic")
+    after
+      TestRepo.put_dynamic_repo(previous_dynamic)
+    end
   end
 end

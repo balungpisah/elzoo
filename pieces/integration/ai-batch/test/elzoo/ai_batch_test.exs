@@ -885,4 +885,51 @@ defmodule Elzoo.AiBatchTest do
       for word <- forbidden, do: refute(source =~ word, "#{file} references #{word}")
     end
   end
+
+  test "Wave 3: AiBatch.Completion reports :budget_exceeded (not :invalid_json) for tool proposals and structured outputs, and caps tool proposals at 256" do
+    levels = 30
+
+    defs =
+      for i <- 0..(levels - 1), into: %{"a#{levels}" => %{"type" => "object"}} do
+        next = %{"$ref" => "#/$defs/a#{i + 1}"}
+        {"a#{i}", %{"allOf" => [next, next]}}
+      end
+
+    fan_schema = %{"$defs" => defs, "$ref" => "#/$defs/a0"}
+
+    caps = %{provider: "test", wire_surface: "scripted", piece: "test/ai-text-item-provider"}
+
+    request = %{
+      model: "stub-1",
+      tools: [%{name: "fan", description: "Fan out.", input_schema: fan_schema}],
+      output_schema: fan_schema
+    }
+
+    raw =
+      TestHelper.raw("", %{
+        response_id: "resp-budget",
+        provider_model: "stub-1",
+        finish: :tool_calls,
+        tool_calls: [%{id: "c1", name: "fan", arguments_json: "{}"}],
+        structured_json: "{}"
+      })
+
+    assert {:completed, completed} = Elzoo.AiBatch.Completion.complete(caps, request, raw)
+
+    assert [%{id: "c1", name: "fan", arguments: nil, malformed: :budget_exceeded}] =
+             completed.tool_proposals
+
+    assert {:invalid, :budget_exceeded} = completed.structured
+
+    # > 256 tool proposals in one batch item completion fails closed as :malformed_response.
+    too_many =
+      for i <- 1..257, do: %{id: "c#{i}", name: "fan", arguments_json: "{}"}
+
+    assert {:failure, :malformed_response} =
+             Elzoo.AiBatch.Completion.complete(caps, %{request | output_schema: nil}, %{
+               raw
+               | tool_calls: too_many,
+                 structured_json: nil
+             })
+  end
 end

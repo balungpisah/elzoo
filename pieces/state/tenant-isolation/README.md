@@ -121,13 +121,17 @@ same arguments and identifier rule as `protect/2` (else the same `ArgumentError`
 | `:floor_missing` | no policy `elzoo_tenant_floor` that is restrictive, `FOR ALL` and `TO PUBLIC` |
 | `:floor_changed` | the floor's server deparse of USING or WITH CHECK differs from what `protect/2` creates for these arguments |
 
-`:floor_changed` compares `pg_get_expr` of the table's floor with the same policy rebuilt on a
-temporary table whose columns copy the protected columns' types (`format_type`), in one
-transaction under one `search_path`; the rebuild runs in a savepoint that is always rolled
-back, so `verify/3` also works inside a caller's transaction, except that an `:unavailable`
-result there marks the caller's transaction for rollback. A column or readers schema that
-does not exist gives `:floor_changed`. The rebuild needs the `TEMP` privilege, which PUBLIC has
-by default. `Elzoo.TenantIsolation.decide/1` is the pure decision over the read facts.
+`:floor_changed` compares `pg_get_expr` of the table's (and every inheriting child/partition's)
+floor against the canonical PostgreSQL 19 expression constructed from `pg_catalog` metadata under
+`SET LOCAL search_path = pg_catalog` and `SET LOCAL quote_all_identifiers = 'off'`, without
+creating any temporary table (so `verify/3` works on read-only standbys, inside
+`SET TRANSACTION READ ONLY`, and without `TEMP` privileges). It supports `text`,
+`character varying`, `character` (`bpchar`), and domains over those base types, and checks
+`pg_proc` metadata and exact SQL bodies for both `elzoo_tenant_id()` and `elzoo_space_ids()`
+(`LANGUAGE sql`, `prokind = 'f'`, non-set-returning, `STABLE`, `SECURITY INVOKER`, empty
+`proconfig`, shared owner, `EXECUTE` privilege). Inside a caller's transaction, `verify/3` runs in
+a savepoint that is always rolled back and released. `Elzoo.TenantIsolation.decide/1` is the pure
+decision over the read facts.
 
 Run `verify/3` connected as the application role, for each protected table, before serving.
 That role needs `USAGE` on the `prefix` schema (the readers keep PostgreSQL's default `EXECUTE`
@@ -141,10 +145,10 @@ for PUBLIC); without it every query of a protected table fails with 42501 and `v
 - The table owner can `NO FORCE`, `DISABLE` or drop policies, and a superuser or `BYPASSRLS`
   role ignores them. Production should connect as a non-owner, non-bypass application role.
   The tests exercise that boundary with the ELZ-285 application role (`ELZOO_TEST_APP_ROLE`).
-- `verify/3` checks the table and its floor, not the bodies of the two readers: the owner of
-  the `prefix` schema can replace them.
+- `verify/3` checks the table, every inheriting child/partition, and both reader bodies at the
+  instant it runs; it cannot prevent privileged DDL executed afterwards.
 - Policies of a partitioned table do not apply when a partition is queried directly: protect
-  each partition the application can name.
+  every partition with `Migration.protect/2` (verified recursively by `verify/3`).
 - Revocation applies at the next call: a running call keeps the list it started with.
 - No per-command read/write split: the floor is one `FOR ALL` policy.
 - Ready Store tables (`elzoo_log_records` and the others) are not protected by this Piece.
@@ -167,11 +171,13 @@ role that must not bypass row security. Finite scenarios, not proofs; row-level 
   - `Migration.install/1` now schema-qualifies `pg_catalog.current_setting(...)` inside
     `elzoo_tenant_id()` and `elzoo_space_ids()` so `search_path` shadowing cannot hijack them.
   - `verify/3` eliminates `CREATE TEMPORARY TABLE` so it runs cleanly on read-only standbys
-    and inside `SET TRANSACTION READ ONLY` without `TEMP` privileges.
-  - `verify/3` now verifies `pg_proc` metadata (exact body, `LANGUAGE sql`, `STABLE`,
-    `SECURITY INVOKER`, empty `proconfig`, consistent non-superuser owner, `USAGE`/`EXECUTE`
+    and inside `SET TRANSACTION READ ONLY` without `TEMP` privileges, resolving `text`,
+    `character varying`, `character` (`bpchar`), and domains over those base types.
+  - `verify/3` now verifies `pg_proc` metadata (exact body, `LANGUAGE sql`, `prokind = 'f'`,
+    non-set-returning, `STABLE`, `SECURITY INVOKER`, empty `proconfig`, shared owner, `EXECUTE`
     privileges) for both `elzoo_tenant_id()` and `elzoo_space_ids()`, returning
-    `{:error, :floor_changed}` if either reader is tampered with or missing.
+    `{:error, :floor_changed}` if either reader is tampered with or missing (and `:unavailable`
+    when schema `USAGE` is absent).
   - `verify/3` recursively inspects child partitions and inheriting tables (`pg_inherits`),
     failing closed until every partition has RLS enabled, forced, and the matching
     `elzoo_tenant_floor` policy. **To move:** re-run `Migration.install/1` to update the reader

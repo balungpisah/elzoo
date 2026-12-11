@@ -1213,6 +1213,8 @@ defmodule Elzoo.CheckedCommand do
     end
   end
 
+  @max_retain_chunk 10_000
+
   # Step 5: retain through min(checkpoint, first pending item - 1) when that is
   # above the observed low_water; the confirmed checkpoint authorizes it.
   defp retain(store, projection) do
@@ -1223,28 +1225,32 @@ defmodule Elzoo.CheckedCommand do
       through =
         if first, do: min(projection.revision, first - 1), else: projection.revision
 
-      if through > projection.low_water do
-        nonce = :crypto.strong_rand_bytes(16)
-        request = StoreCodec.receipt(:retain, stream, projection.low_water, through, nonce)
-
-        case Store.write(store, :retain, [stream, projection.low_water, through, nonce], request) do
-          {:committed, ^through} ->
-            {:ok, through}
-
-          {:indeterminate, _} ->
-            case Log.confirm_retention(store, request) do
-              {:committed, ^through} -> {:ok, through}
-              _ -> {:error, :storage}
-            end
-
-          _ ->
-            {:error, :contended}
-        end
-      else
-        {:ok, projection.low_water}
-      end
+      retain_chunks(store, stream, projection.low_water, through)
     else
       _ -> {:error, :storage}
+    end
+  end
+
+  defp retain_chunks(_store, _stream, expected, through) when through <= expected,
+    do: {:ok, expected}
+
+  defp retain_chunks(store, stream, expected, through) do
+    chunk_through = min(through, expected + @max_retain_chunk)
+    nonce = :crypto.strong_rand_bytes(16)
+    request = StoreCodec.receipt(:retain, stream, expected, chunk_through, nonce)
+
+    case Store.write(store, :retain, [stream, expected, chunk_through, nonce], request) do
+      {:committed, ^chunk_through} ->
+        retain_chunks(store, stream, chunk_through, through)
+
+      {:indeterminate, _} ->
+        case Log.confirm_retention(store, request) do
+          {:committed, ^chunk_through} -> retain_chunks(store, stream, chunk_through, through)
+          _ -> {:error, :storage}
+        end
+
+      _ ->
+        {:error, :contended}
     end
   end
 

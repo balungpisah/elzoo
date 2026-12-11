@@ -1285,6 +1285,7 @@ defmodule Elzoo.WebhookOutTest do
           ip: {127, 0, 0, 1}
         ])
 
+      on_exit(fn -> :gen_tcp.close(listen) end)
       {:ok, port} = :inet.port(listen)
 
       server =
