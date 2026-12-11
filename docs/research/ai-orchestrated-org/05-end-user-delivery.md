@@ -1,11 +1,12 @@
 # Track 3 — End-User Delivery: Canonical Platform Topology & Field Presets
 
-Status: Working conceptual draft (**v0.7** — Specified against Reviews 03–08
-with Canonical Core + Pluggable Jurisdiction/Field Presets, aligned with
+Status: Working conceptual draft (**v0.8** — Specified against Reviews 03–08
+with Canonical Core + Pluggable Jurisdiction/Field Presets, updated per
+`INS-083` to elevate `Path O` as primary Stage 1 channel, aligned with
 [`01-conceptual-model.md`](01-conceptual-model.md) v0.5+,
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.6,
-[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.9, and
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.4,
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.7,
+[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.10, and
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.5,
 2026-12-11). Pre-code conceptual delivery architecture; strictly roles-only.
 
 ---
@@ -33,7 +34,7 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
 
 | Surface Level | Primary Users | Interaction Mode | Non-Negotiable Guarantees |
 | --- | --- | --- | --- |
-| **Level 0 — Incumbent Chat / Browser PWA Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Incumbent chat channels (`Path T`/`Path W` for Cohort A) or No-App-Store Offline-First Collective PWA (`Path O` for future Cohort B; requires iOS Add-to-Home-Screen `display: standalone` + permission for Web Push), bounded voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and contact-free `Edition M.C` **Candlelight** cards (`SVG + PNG` / print / offline cache displaying `generated_at` & `last_verified_online_at` separately). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, **21-key** JCS preimage + hash receipt checks (scoped to a single `handoff_id`), terminating 5-step individual circle-scoped `STOP`, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.6 §5). |
+| **Level 0 — Owned Sovereign Collective PWA / Optional Incumbent Chat Edge** *(v1 Pilot Default: `Path O`)* | Volunteer circles, village elders, field crews, casual participants. | No-App-Store Offline-First Collective PWA (`Path O` primary Stage 1 locked channel via `Doors.OwnedPwa`; requires iOS Add-to-Home-Screen `display: standalone` + permission for Web Push and 1 un-scored human-only run-in cycle before Baseline Cycle 1) — or optional/deferred incumbent chat channels (`Path T`/`Path W`) for future cohorts — with bounded voice notes, **discrete-slot read-back** (1-tap `Confirm`/`Fix` or Scribe-spoken read-aloud), and contact-free `Edition M.C` **Candlelight** cards (`SVG + PNG` / print / offline cache displaying `card_generated_at` & `last_verified_online_at` separately). | **Governance Parity:** Level 0 exposes native PWA/chat commands and cards for Power Map disclosure, **21-key** JCS preimage + hash receipt checks (scoped to a single `handoff_id`), terminating 5-step individual circle-scoped `STOP`, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.7 §5). |
 | **Level 1 — Separate-Origin Hosted Control Desk** | Circle maintainers (2 distinct humans), Scribes, small teams, public-fund oversight stewards. | Dedicated separate-origin web workspace (`Cache-Control: no-store`, `< 35 KiB` lazy route chunk, [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §7) with WebAuthn/TOTP fresh human step-up verifications, `Edition M.C` timeline, Candlelight print drawer, guided 2-step roll-call re-binding, and post-Cycle-4 sealed A/B evaluation. | Pooled `$0/seat` usage credits under logical-operation pre-dispatch currency caps (`STT + LLM + templates`); zero browser-storage secrets; dual-maintainer / 24h-hold restartable `CleanExit`. |
 | **Level 2 — Zero-Proxy Enterprise Embed** *(Phase 2)* | Regulated firms, mid-size companies, institutions with existing internal apps. | Embedded widget/SDK inside internal apps + outbound VPC runner accessing local DBs/vaults. | **Honest Model-Vendor Egress Qualification (Review 03 fix):** Keeping databases inside a company VPC does **not** keep text or figures inside the VPC during external cloud LLM calls! True VPC containment requires either **VPC-local/self-hosted inference** or **pre-egress vault tokenization** enforced by `domain/provider-data-policy`. |
 
@@ -50,34 +51,41 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
      rules (2 distinct circle maintainers, corporate IT admin, or municipal
      officer).
    - **External Infrastructure & Vendors:** **`Model Vendor`**, **`Speech
-     Vendor`**, and either **`Channel Platform` + `Umbrella Legal Entity`**
-     (`Path T`/`Path W`) or **`Owned Channel Host` + `Push-Wake Relays (FCM /
+     Vendor`**, and either **`Owned Channel Host` + `Push-Wake Relays (FCM /
      APNs — endpoint & timing metadata with opaque zero-PII wake handles)`**
-     (`Path O`), together with their separate third-party retention policies.
+     (`Path O`, primary Stage 1) or **`Channel Platform` + `Umbrella Legal
+     Entity`** (`Path T`/`Path W`, optional future incumbent cohorts), together
+     with their separate third-party retention policies.
 2. **Three-Way Channel Delivery Split (`1 Circle == 1 Space == 1 Dedicated Door`):**
-   - *Group-capable bot channels* (`Path T`, `integration/chat-telegram` —
-     Cohort A eligible): free proactive group prompts (`X-Telegram-Bot-Api-Secret-Token`
-     verified), accepted `T-7d` group `message_id` quorum before cutoff, and
-     addressed/reply-to return paths.
-   - *1-to-1 windowed business APIs* (`Path W`,
-     `integration/chat-whatsapp-cloud` — Cohort A eligible): raw-body
-     `X-Hub-Signature-256` verified before JSON decode; 1-to-1 DMs to the fixed
-     opted-in steward roster + authorized **Human Relay** group card forwarding
-     matched 1-for-1 across Baseline and Treatment (quorum = `delivered|read`
-     from $\ge \lceil 0.5 \times |\text{frozen roster}| \rceil$, min 1, `131049`
-     excluded, plus Human Relay forward receipt). **Unofficial chat scrapers
-     are forbidden.**
    - *Owned Sovereign Collective PWA* (`Path O`, consumer `Doors.OwnedPwa`,
-     `Milestone 2.5` — future Cohort B only after 1 human-only announcement
-     cycle + Cohort B `/activate` & `card_display_ack` quorum rules):
-     multi-device revocable WebCrypto `ECDSA P-256`/`Ed25519` keys signing a
-     **20-field length-framed binary envelope** (`1..20`, with `18. issued_at_ms`,
-     `19. expires_at_ms`, `20. challenge_nonce` framed individually),
-     `userVisibleOnly` VAPID wakeups, and atomic app-shell + `Edition M.C`
-     offline `CacheStorage` cards displaying `card_generated_at` and
-     `last_verified_online_at` separately with the action-time rule (*"Offline
-     cache cannot see a withdrawal made 1 minute ago; verify in group or with
-     named Scribe before moving gear"*).
+     `Milestone 2.5` elevated to **primary Stage 1 locked channel** after 1
+     un-scored human-only onboarding/run-in cycle + real iOS/Android device
+     rehearsals + symmetric `card_display_ack` quorum across Baseline and
+     Treatment): multi-device (`1..3`) revocable WebCrypto `ECDSA
+     P-256`/`Ed25519` keys signing a **20-field length-framed binary envelope**
+     (`1..20`, with `18. issued_at_ms`, `19. expires_at_ms`, `20.
+     challenge_nonce` framed individually), `userVisibleOnly` zero-PII VAPID
+     wakeups (`delivery_fetch_ack` distinct from `card_display_ack`), native
+     1-tap `Confirm`/`Fix` discrete-slot cards and Scribe shared-phone
+     witnessing UI, and atomic app-shell + `Edition M.C` offline `CacheStorage`
+     cards displaying `card_generated_at` and `last_verified_online_at`
+     separately with the action-time rule (*"VALID FOR EDITION M.C ONLY —
+     Offline cache cannot see a withdrawal made 1 minute ago; verify in group or
+     with named Scribe before moving gear"*).
+   - *Group-capable bot channels* (`Path T`, `integration/chat-telegram` —
+     optional / deferred future-cohort incumbent path; deferred out of Milestone
+     1 while `Path O` is locked): free proactive group prompts
+     (`X-Telegram-Bot-Api-Secret-Token` verified), accepted `T-7d` group
+     `message_id` quorum before cutoff, and addressed/reply-to return paths.
+   - *1-to-1 windowed business APIs* (`Path W`,
+     `integration/chat-whatsapp-cloud` — optional / deferred future-cohort
+     incumbent path; deferred out of Milestone 1 while `Path O` is locked):
+     raw-body `X-Hub-Signature-256` verified before JSON decode; 1-to-1 DMs to the
+     fixed opted-in steward roster + authorized **Human Relay** group card
+     forwarding matched 1-for-1 across Baseline and Treatment (quorum =
+     `delivered|read` from $\ge \lceil 0.5 \times |\text{frozen roster}| \rceil$,
+     min 1, `131049` excluded, plus Human Relay forward receipt). **Unofficial
+     chat scrapers are forbidden.**
 3. **Split Audio vs. Text/Slots 24h Staging, Late-PUT Reconciliation & Keyed-HMAC Intents:**
    - Audio blobs (`intake/`, versioning OFF, **1-day bucket lifecycle backstop**)
      and `audio_key` delete immediately when STT delivers its volatile `Sink`

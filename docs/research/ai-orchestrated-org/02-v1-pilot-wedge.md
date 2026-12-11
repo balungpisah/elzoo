@@ -1,10 +1,11 @@
 # v1 Pilot Wedge: Quiet Steward for One Recurring Handoff
 
-Status: **Final Pre-Code Stage 1 Pilot Specification (v0.6 — Specified across
+Status: **Final Pre-Code Stage 1 Pilot Specification (v0.7 — Specified across
 Reviews 03–05 and Plan Audits Round 1 [`81e048b`], Round 2 [`7b6b08d`], and
 Round 3 [`reviews/08-external-plan-audit-r3a.md`](reviews/08-external-plan-audit-r3a.md) &
-[`r3b.md`](reviews/08-external-plan-audit-r3b.md) at `c5f8617`, aligned with
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.4,
+[`r3b.md`](reviews/08-external-plan-audit-r3b.md) at `c5f8617`, updated per
+`INS-083` to elevate `Path O` as the primary Stage 1 locked channel and aligned
+with [`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.5,
 2026-12-11).** Single authoritative scope specification for the v1 Pilot
 (pre-code specification; runtime evidence is produced in Milestones 1–4).
 
@@ -17,32 +18,34 @@ Round 3 [`reviews/08-external-plan-audit-r3a.md`](reviews/08-external-plan-audit
   enterprise frameworks, or multi-agent routing.
 - **Bounded stakes & fast feedback:** Zero employment leverage, zero cash
   liability, and a complete feedback cycle every 30 days.
-- **Honest falsifiability:** Tests whether Quiet Steward beats a plain pinned
-  chat message carrying the **exact same social protocol, fixed roster, outbound
-  reach, quorum rule, return route, and unified neutral measurement sheet** (§6).
+- **Honest falsifiability:** Tests whether Quiet Steward beats a plain
+  human-only baseline announcement/card workflow carrying the **exact same
+  social protocol, locked channel, fixed roster, outbound reach, quorum rule,
+  return route, and unified neutral measurement sheet** (§6).
 
 ---
 
 ## 2. Pre-Cycle-1 (`M0`) Readiness, Locked Channel Gate & Tool-Less Boundary
 
 **Pre-Cycle-1 (`M0`) Off-System Gate:** Before Baseline Cycle 1 `T-7d` begins,
-Cohort A records **off-system** with the Data Controller: (1) explicit Circle
-Consent + individual opt-in of the **fixed eligible steward roster**, (2) named
-human Data Controller, (3) independent Neutral Collector (`!= builder`), (4)
-**one already-provisioned locked incumbent channel (`Path T` or `Path W`)**
-(`1 Circle == 1 Space == 1 Dedicated Door`), (5) matched outbound/return routes
-and incumbent delivery-quorum rule (§4), and (6) the 4 pre-registered monthly
-cycle dates (`B1, B2, T1, T2`) + signed §6 evaluation sheet:
+the pilot cohort records **off-system** with the Data Controller: (1) explicit
+Circle Consent + individual opt-in of the **fixed eligible steward roster**,
+(2) named human Data Controller, (3) independent Neutral Collector
+(`!= builder`), (4) **one locked channel — primary Stage 1 channel `Path O`
+(Owned Sovereign Collective PWA, bridged via consumer `Doors.OwnedPwa`, with 1
+un-scored human-only onboarding/run-in cycle on `Path O` with automation OFF
+completed before Baseline Cycle 1 so PWA install & push permissions stabilize;
+optional/deferred incumbent paths `Path T` or `Path W` remain available for
+future cohorts electing incumbent chat)** (`1 Circle == 1 Space == 1 Dedicated
+Door`), (5) matched outbound/return routes and channel delivery-quorum rule
+(§4), and (6) the 4 pre-registered monthly cycle dates (`B1, B2, T1, T2`) +
+signed §6 evaluation sheet:
 
 | Locked Channel Option | End-to-End Invitation & Return Path (Matched Across Baseline & Treatment) | Explicit Unvalidated Limits |
 | --- | --- | --- |
-| **Path T — Telegram-Native Circle** *(Cohort A Eligible)* | Privacy-mode bot in the circle's existing group (Baseline: Scribe posts pinned 1-page announcement in-group; Treatment: bot posts `T-7d`, `T-48h`, `T-24h` prompts in-group). **Return path:** Direct reply to the prompt message (or explicit `@bot` / DM), or Scribe-witnessed confirmation (§3). | Does **not** validate WhatsApp template billing, 24h windows, or zero-app elder WhatsApp friction. |
-| **Path W — WhatsApp-Native Circle** *(Cohort A Eligible)* | Official Meta WhatsApp Business Cloud API (**1-to-1 DMs** to the fixed opted-in steward roster using pre-approved fixed Utility templates outside the 24h window—unofficial scrapers strictly banned) paired with an authorized **Human Relay** forwarding the 1-page card into the existing group. **Baseline matching rule:** In Baseline Cycles 1–2, the Scribe/Relay sends the **same 1-to-1 announcement DM to the exact same fixed opted-in steward roster** AND forwards the 1-page human card into the group, with direct 1-to-1 DM or Scribe-witnessed return to the Scribe. | Requires verified umbrella legal entity lead time; treats error `131049` / Marketing recategorization as non-delivery evidence; Relay minutes counted in §6 across both arms. |
-
-*(**Parallel Sovereign PWA Track [`Path O`, Milestone 2.5]:** Built via consumer
-`Doors.OwnedPwa` with 20-field length-framed binary signatures; excluded from
-Cohort A and governed by separate Cohort B activation & `card_display_ack`
-quorum rules after 1 human-only announcement cycle.)*
+| **Path O — Owned Sovereign Collective PWA** *(Primary Stage 1 Locked Channel; consumer `Doors.OwnedPwa`)* | Dedicated circle PWA installed via Add-to-Home-Screen (`display: standalone`) with multi-device (`1..3`) revocable WebCrypto `ECDSA P-256`/`Ed25519` keys signing a **20-field length-framed binary envelope**, `userVisibleOnly` zero-PII VAPID push wakeups, native 1-tap `Confirm`/`Fix` discrete-slot cards, Scribe shared-phone witnessing UI, and atomic `Edition M.C` `CacheStorage` offline Candlelight cards. **Non-confounding run-in & Baseline matching:** Before Baseline Cycle 1 `T-7d`, the circle completes **1 un-scored human-only onboarding/run-in cycle on `Path O` (automation OFF)** so PWA installation, push permissions, and device keys stabilize; Baseline Cycles 1–2 (`B1, B2`) and Treatment Cycles 3–4 (`T1, T2`) then run **both on `Path O`** using symmetric `card_display_ack` quorum (§4) and matched discrete-slot or Scribe-witnessed return paths (Baseline uses human-posted manual cards on `Path O` with automation OFF; Treatment adds Quiet Steward scheduling, bounded voice intake, and automated Candlelight card transitions). | Requires real iOS/Android device rehearsals (standalone Web Push, battery throttling, cache eviction, and 1-min-post-sync offline withdrawal warning) before Treatment `/activate`; does **not** validate Meta Business Verification, WhatsApp template billing/24h windows, or zero-install incumbent chat adoption. |
+| **Path T — Telegram-Native Circle** *(Optional / Deferred Future-Cohort Incumbent Path)* | Privacy-mode bot in the circle's existing group (Baseline: Scribe posts pinned 1-page announcement in-group; Treatment: bot posts `T-7d`, `T-48h`, `T-24h` prompts in-group). **Return path:** Direct reply to the prompt message (or explicit `@bot` / DM), or Scribe-witnessed confirmation (§3). Deferred out of Milestone 1 (`PRs 1E-3..4` deferred to Milestone 5) while `Path O` is locked. | Does **not** validate WhatsApp template billing, 24h windows, or zero-app elder WhatsApp friction. |
+| **Path W — WhatsApp-Native Circle** *(Optional / Deferred Future-Cohort Incumbent Path)* | Official Meta WhatsApp Business Cloud API (**1-to-1 DMs** to the fixed opted-in steward roster using pre-approved fixed Utility templates outside the 24h window—unofficial scrapers strictly banned) paired with an authorized **Human Relay** forwarding the 1-page card into the existing group. **Baseline matching rule:** In Baseline Cycles 1–2, the Scribe/Relay sends the **same 1-to-1 announcement DM to the exact same fixed opted-in steward roster** AND forwards the 1-page human card into the group, with direct 1-to-1 DM or Scribe-witnessed return to the Scribe. Deferred out of Milestone 1 (`PRs 1E-3..4` deferred to Milestone 5) while `Path O` is locked. | Requires verified umbrella legal entity lead time; treats error `131049` / Marketing recategorization as non-delivery evidence; Relay minutes counted in §6 across both arms. |
 
 ### Tool-Less, Keyed-HMAC Reference-Only Model Boundary
 - Zero mutating tools (`tools: []`), using `integration/ai-text`'s enforced
@@ -56,7 +59,7 @@ quorum rules after 1 human-only announcement cycle.)*
 
 ## 3. Identity, Shared Phones, Witnessed Read-Back & Truthful Provenance
 
-Enforced across **all** channels (`Path T`, `Path W`, `Path O`) via `PR 1C`:
+Enforced across **all** channels (`Path O`, `Path T`, `Path W`) via `PR 1C`:
 
 1. **Direct Enrolled Reply (`DirectConfirm`):** Refused (`WitnessRequired`)
    whenever target has `needs_spoken_readback` or `shared_device_only`;
@@ -85,13 +88,22 @@ Enforced across **all** channels (`Path T`, `Path W`, `Path O`) via `PR 1C`:
   resends immutable `Edition M.C`).
 - **`event_seq` (`E >= 1`):** Append-only `B-ledger` event counter.
 
-### Locked Incumbent Delivery-Quorum Rules & Lifecycle Transitions
-1. **Incumbent Sufficient-Delivery Quorum (Locked Before Cycle 1 for Both Arms):**
-   - **`Path T`:** Accepted `T-7d` group prompt with `message_id` recorded prior
-     to `cutoff_at_ms` *(in Baseline, Scribe's pinned group post visible in-group
-     prior to `T-48h`, observed by Neutral Collector)*.
-   - **`Path W`:** `delivered` or `read` receipts prior to `cutoff_at_ms` from
-     **at least half of the frozen opted-in steward roster, rounded up
+### Locked Channel Delivery-Quorum Rules & Lifecycle Transitions
+1. **Sufficient-Delivery Quorum (Locked Before Cycle 1 and Applied Symmetrically Across Baseline & Treatment):**
+   - **`Path O` *(Primary Stage 1)*:** Signed **`card_display_ack`** (strictly
+     distinct from background push `delivery_fetch_ack`) from **at least half of
+     the frozen opted-in steward roster, rounded up
+     ($\ge \lceil 0.5 \times |\text{frozen opted-in steward roster}| \rceil$,
+     minimum 1)** prior to `cutoff_at_ms` *(applied symmetrically across
+     Baseline Cycles 1–2 and Treatment Cycles 3–4 after the un-scored 1-cycle
+     human-only onboarding/run-in cycle completes on `Path O`)*.
+   - **`Path T` *(Optional / Deferred Incumbent)*:** Accepted `T-7d` group
+     prompt with `message_id` recorded prior to `cutoff_at_ms` *(in Baseline,
+     Scribe's pinned group post visible in-group prior to `T-48h`, observed by
+     Neutral Collector)*.
+   - **`Path W` *(Optional / Deferred Incumbent)*:** `delivered` or `read`
+     receipts prior to `cutoff_at_ms` from **at least half of the frozen
+     opted-in steward roster, rounded up
      ($\ge \lceil 0.5 \times |\text{roster}| \rceil$, minimum 1; error `131049`
      and failures excluded), PLUS** the Human Relay's group-forward receipt *(in
      Baseline, Scribe/Relay logs 1-to-1 DM delivery ticks to $\ge \lceil 0.5
@@ -156,9 +168,9 @@ Enforced across **all** channels (`Path T`, `Path W`, `Path O`) via `PR 1C`:
 
 - **Two Pre-Registered Baseline Cycles (`B1, B2`) + Two Treatment Cycles (`T1, T2`):**
   Logged on the unified **Neutral-Collector Cycle Sheet** (individual votes held
-  off-system until Cycle 4 close). If late software requires an interim plain-chat
-  holdover cycle before `T1`, that holdover cycle is logged separately and **is
-  NOT included in the Baseline sums ($\sum_B, E_B$)**.
+  off-system until Cycle 4 close). If late software requires an interim manual
+  holdover cycle on the locked channel before `T1`, that holdover cycle is
+  logged separately and **is NOT included in the Baseline sums ($\sum_B, E_B$)**.
 - **Exhaustive, Mutually Exclusive Final Disposition Per Opened Handoff ID:**
   Every opened handoff contributes **exactly once** under its final outcome:
   1. **`voluntary_cancelled`** *(non-evaluable, excluded from $E_B, E_T$)*:

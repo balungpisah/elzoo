@@ -1142,3 +1142,42 @@ Status values:
      inside `ai-text`; and align all exact counts (**15** commands, **15** Wave
      2B scoped tables + Table `16` in `M2.5`, **21-key** JCS receipts, and
      **20-field** length-framed `Path O` binary signatures).
+
+### INS-083 — Elevation of Owned Sovereign Collective PWA (`Path O`) to Primary Stage 1 Channel (Non-Confounding 1-Cycle Run-In Preserved; `PRs 1E-3..4` Deferred)
+- **Status:** `active`
+- **Origin:** Pre-Merge Stage 1 Channel Alignment (`02` v0.7, `04` v0.10, `05` v0.8, `09` v0.5, 2026-12-11)
+- **Idea:** Elevate the Owned Sovereign Collective PWA (`Path O`, bridged via
+  consumer `Doors.OwnedPwa`) to the **primary Stage 1 locked channel**, keeping
+  incumbent chat paths (`Path T` / `Path W`) and their Elzoo adapter PRs
+  (`PRs 1E-3..4`: `integration/chat-channel`, `integration/chat-telegram`,
+  `integration/chat-whatsapp-cloud`) as optional/deferred Milestone 5 work for
+  future cohorts electing incumbent chat:
+  1. **Native Quiet Stewardship Fit Without Platform Verification Friction:**
+     `Path O` avoids third-party business verification lead times, 24-hour DM
+     windows, and per-template fees while natively supporting 1-tap
+     `Confirm`/`Fix` discrete-slot cards, Scribe shared-phone witnessing UI,
+     multi-device (`1..3`) revocable WebCrypto `ECDSA P-256`/`Ed25519` keys
+     signing the 20-field length-framed binary envelope, `userVisibleOnly`
+     zero-PII VAPID push wakeups, and atomic `Edition M.C` `CacheStorage`
+     offline Candlelight cards displaying `card_generated_at` vs.
+     `last_verified_online_at` separately with the action-time 1-minute offline
+     validity warning.
+  2. **Preserved Non-Confounding A/B Rigor (`02` v0.7 §§2, 4, 6; `09` v0.5 §§1, 6):**
+     Elevating `Path O` preserves zero channel-confounding across Baseline vs.
+     Treatment by requiring: (a) **1 un-scored human-only onboarding/run-in
+     cycle on `Path O`** (automation OFF) completed prior to Baseline Cycle 1 so
+     PWA installation, push permissions, and device keys stabilize; (b) Baseline
+     Cycles 1–2 (`B1, B2`) and Treatment Cycles 3–4 (`T1, T2`) **both on
+     `Path O`** under symmetric signed **`card_display_ack`** quorum
+     ($\ge \lceil 0.5 \times |\text{frozen opted-in steward roster}| \rceil$, min
+     1, strictly distinct from background `delivery_fetch_ack`) prior to
+     `cutoff_at_ms`; and (c) real iOS/Android `Path O` device rehearsals +
+     Rehearsals 1–4 green before Treatment `/activate`.
+  3. **Tighter Milestone 1 Critical Path & Active 16-Table Consumer Schema:**
+     Milestone 1 (`balungpisah/elzoo`) narrows strictly to Stage-1-caller PRs
+     `1A` (`state/retention-erasure`), `1B` (`integration/ai-text`), `1C`
+     (`workflow/provenance-gate`), `1D` (`workflow/human-commitment`), and
+     `1E-1..2` (`integration/ai-audio`, `integration/ai-audio-openai`), while
+     Milestone 2 promotes Table `16` (`quiet_steward_member_devices`) directly
+     into the active 16-table 2-level RLS Stage 1 schema alongside
+     `Doors.OwnedPwa`.
