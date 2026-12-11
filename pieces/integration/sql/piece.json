@@ -62,8 +62,8 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.14.0 transaction, SQL and consumer Repo integration are upstream contracts, including nested Repo.transaction joining the caller's transaction and the process-local Repo.in_transaction?/0."
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL 3.15.0 transaction, SQL and consumer Repo integration are upstream contracts, including nested Repo.transaction joining the caller's transaction and the process-local Repo.in_transaction?/0."
     },
     {
       "kind": "upstream",

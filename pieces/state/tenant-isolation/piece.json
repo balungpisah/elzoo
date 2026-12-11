@@ -45,8 +45,8 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.14.0 Repo.transact/2 results and rollback, in_transaction?/0, Ecto.Adapters.SQL.Sandbox savepoints, migration execute/1 and the query telemetry event that fires with log: false are upstream behavior; its dependency DBConnection 2.10.2 raises DBConnection.ConnectionError for an unreachable pool and refuses a statement in a transaction aborted by a failed nested transaction with the message \"transaction rolling back\" (observed in the tests)."
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0, Ecto.Adapters.SQL.Sandbox savepoints, migration execute/1 and the query telemetry event that fires with log: false are upstream behavior; its dependency DBConnection 2.10.2 raises DBConnection.ConnectionError for an unreachable pool and refuses a statement in a transaction aborted by a failed nested transaction with the message \"transaction rolling back\" (observed in the tests)."
     },
     {
       "kind": "upstream",

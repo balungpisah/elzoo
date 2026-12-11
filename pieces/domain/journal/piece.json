@@ -87,8 +87,8 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.14.0 Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",

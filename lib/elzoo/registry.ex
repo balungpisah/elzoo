@@ -436,6 +436,18 @@ defmodule Elzoo.Registry do
       )
     end
 
+    if Map.has_key?(provider, "system_env") do
+      env = provider["system_env"]
+
+      ensure!(
+        is_map(env) and
+          Enum.all?(env, fn {k, v} ->
+            is_binary(k) and Regex.match?(~r/\A[A-Z_][A-Z0-9_]*\z/, k) and is_binary(v)
+          end),
+        "provider system_env: #{id}"
+      )
+    end
+
     ensure!(
       String.starts_with?(provider["reference"] || "", "https://"),
       "provider reference: #{id}"

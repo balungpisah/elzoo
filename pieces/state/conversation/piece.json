@@ -75,7 +75,7 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
       "claim": "The PostgreSQL scenarios run the ready integration/sql Store through a test-owned Repo; they cover named scenarios on one local database only."
     },
     {

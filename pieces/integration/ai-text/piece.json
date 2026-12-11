@@ -80,8 +80,8 @@
     {
       "kind": "upstream",
       "provider": "jsv",
-      "reference": "https://hexdocs.pm/jsv/0.28.1/JSV.html",
-      "claim": "jsv 0.28.1 JSON Schema draft 2020-12 and draft-07 build and validate through core/payload-schema's Untrusted checker without remote resolution, as exercised in the listed scenarios."
+      "reference": "https://hexdocs.pm/jsv/0.28.3/JSV.html",
+      "claim": "jsv 0.28.3 JSON Schema draft 2020-12 and draft-07 build and validate through core/payload-schema's Untrusted checker without remote resolution, as exercised in the listed scenarios."
     },
     {
       "kind": "upstream",

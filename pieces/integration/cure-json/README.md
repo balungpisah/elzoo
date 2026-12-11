@@ -17,7 +17,7 @@ This directory is a source bundle. See [consumption instructions](../../../docs/
 
 - **type**: The pinned Cure compiler checks this source before emitting its BEAM. `cure/elzoo/adapter.cure`
 - **test**: The named scenarios in this ExUnit file are executable evidence, not universal proofs. `test/elzoo/cure_json_test.exs`
-- **upstream**: Relies on the pinned provider implementation and public contract. https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89
+- **upstream**: Relies on the pinned provider implementation and public contract. https://github.com/am-kantox/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5
 - **assumption**: The Jason extern signature accurately describes the upstream function; Elzoo does not prove its body. 
 
 ## Limits
