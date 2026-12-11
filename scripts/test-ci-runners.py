@@ -312,10 +312,10 @@ class CiRunnerGuardTest(unittest.TestCase):
                 self.assertEqual(1, self.run_guard().returncode)
 
     def test_rejects_success_bypass_and_pre_refusal_run_step(self):
-        # success() on a downstream job runs even when a skipped upstream job had no failure
+        # Status functions like success() / !success() can alter default skip propagation on needs
         mutated_check = CHECK_SRC.replace(
             "    if: ${{ needs.check-plan.outputs.run == 'true' }}\n",
-            "    if: ${{ success() }}\n",
+            "    if: ${{ !success() }}\n",
             1,
         )
         (self.workflows / "symbolic-check.yml").write_text(mutated_check, encoding="utf-8")
@@ -342,6 +342,17 @@ class CiRunnerGuardTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("@sha256 digest", result.stderr)
 
+        # First-class GitHub Actions services.<id>.volumes key must be rejected
+        with_volumes = CHECK_SRC.replace(
+            "        ports:\n          - 5432:5432\n",
+            "        ports:\n          - 5432:5432\n        volumes:\n          - /:/host\n",
+            1,
+        )
+        (self.workflows / "symbolic-check.yml").write_text(with_volumes, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("forbidden service key", result.stderr)
+
         for bad_opt in (
             "--privileged",
             "--cap-add=SYS_ADMIN",
@@ -349,7 +360,11 @@ class CiRunnerGuardTest(unittest.TestCase):
             "--network=host",
             "-v /:/host",
             "-v/:/host",
+            "-iv /:/host",
+            "-tv /:/host",
+            "--volumes-from=other",
             "--mount type=bind,source=/,target=/host",
+            "${{ env.DOCKER_OPTS }}",
         ):
             with self.subTest(bad_opt=bad_opt):
                 mutated = CHECK_SRC.replace("--health-cmd", f"{bad_opt} --health-cmd", 1)

@@ -1395,15 +1395,26 @@ defmodule Elzoo.Scheduler do
     end
   end
 
+  @max_retain_chunk 10_000
+
+  defp retain(_scheduler, stream, through, through),
+    do: {:ok, %{stream: stream, retained_through: through, revision: through}}
+
   defp retain(scheduler, stream, expected, through) do
+    chunk_through = min(through, expected + @max_retain_chunk)
     nonce = :crypto.strong_rand_bytes(16)
-    request = Codec.receipt(:retain, stream, expected, through, nonce)
+    request = Codec.receipt(:retain, stream, expected, chunk_through, nonce)
 
     result =
-      case Store.write(scheduler.store, :retain, [stream, expected, through, nonce], request) do
+      case Store.write(
+             scheduler.store,
+             :retain,
+             [stream, expected, chunk_through, nonce],
+             request
+           ) do
         {:indeterminate, _} = unknown ->
           case Log.confirm_retention(scheduler.store, request) do
-            {:committed, ^through} -> {:committed, through}
+            {:committed, ^chunk_through} -> {:committed, chunk_through}
             _ -> unknown
           end
 
@@ -1412,8 +1423,11 @@ defmodule Elzoo.Scheduler do
       end
 
     case result do
-      {:committed, ^through} ->
+      {:committed, ^chunk_through} when chunk_through == through ->
         {:ok, %{stream: stream, retained_through: through, revision: through}}
+
+      {:committed, ^chunk_through} ->
+        retain(scheduler, stream, chunk_through, through)
 
       {:conflict, _} ->
         {:error, :contended}

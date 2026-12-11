@@ -163,5 +163,5 @@ invariant holds regardless: only the injected key is sent.
   `claude-fable-5-2` as before: the newer catalogue's image input for that
   model reaches synchronous requests of `integration/ai-text-anthropic` only,
   and batch behavior does not change. The code is unchanged. A consumer moves
-  its lock to req_llm 1.31.0 and llm_db 2026.11.6 with this revision. No API
+  its lock to req_llm 1.32.0 and llm_db 2026.11.6 with this revision. No API
   change.

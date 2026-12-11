@@ -406,8 +406,8 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.14.0 Repo.transaction/2, in_transaction?/0, query timeouts and savepoint statements on the checked-out connection are upstream contracts."
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL 3.15.0 Repo.transaction/2, in_transaction?/0, query timeouts and savepoint statements on the checked-out connection are upstream contracts."
     },
     {
       "kind": "upstream",

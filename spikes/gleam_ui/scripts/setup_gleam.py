@@ -37,6 +37,7 @@ ATTEMPTS = 3
 REDIRECT_STATUS = {301, 302, 303, 307, 308}
 USER_AGENT = "elzoo-setup-gleam"
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 128 * 1024 * 1024
 MAX_ERROR_BYTES = 64 * 1024
 
 
@@ -119,7 +120,8 @@ def fetch_asset(asset_id, token, get=http_get, sleep=time.sleep):
     raise SystemExit(f"Gleam asset download failed: HTTP {last}")
 
 
-def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=subprocess.run):
+def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=subprocess.run,
+            max_extracted_bytes=MAX_EXTRACTED_BYTES):
     binary = root / ".tools" / "gleam"
     key = (system, machine)
     if key not in ASSETS:
@@ -135,7 +137,15 @@ def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=su
             members = [m for m in archive.getmembers() if m.isfile() and pathlib.PurePosixPath(m.name).name == "gleam"]
             if len(members) != 1:
                 raise SystemExit("Expected exactly one compiler executable")
-            compiler = archive.extractfile(members[0]).read()
+            if members[0].size > max_extracted_bytes:
+                raise SystemExit("Gleam release archive extracted binary exceeded limit")
+            extracted = archive.extractfile(members[0])
+            if extracted is None:
+                raise SystemExit("Expected exactly one compiler executable")
+            with extracted:
+                compiler = _read_bounded(extracted, max_extracted_bytes)
+    except ValueError as error:
+        raise SystemExit("Gleam release archive extracted binary exceeded limit") from error
     except (tarfile.TarError, EOFError, OSError) as error:
         raise SystemExit(f"Gleam release archive could not be read: {type(error).__name__}") from error
     binary.parent.mkdir(parents=True, exist_ok=True)

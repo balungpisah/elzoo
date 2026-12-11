@@ -43,8 +43,8 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.14.0 Repo.transact/2, in_transaction?/0, Ecto.Adapters.SQL.query!/4 with log: false, migration execute/1 and the query telemetry event are upstream behavior; DBConnection raises for an unreachable pool."
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL 3.15.0 Repo.transact/2, in_transaction?/0, Ecto.Adapters.SQL.query!/4 with log: false, migration execute/1 and the query telemetry event are upstream behavior; DBConnection raises for an unreachable pool."
     },
     {
       "kind": "upstream",

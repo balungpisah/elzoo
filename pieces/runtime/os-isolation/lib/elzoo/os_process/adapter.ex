@@ -36,8 +36,9 @@ defmodule Elzoo.OsProcess.Adapter do
   @impl true
   def format_status(status) do
     status
-    |> Map.update(:state, nil, &redact_state/1)
-    |> Map.update(:message, nil, &redact_message/1)
+    |> Map.replace(:state, redact_state(Map.get(status, :state)))
+    |> Map.replace(:message, redact_message(Map.get(status, :message)))
+    |> Map.replace(:log, redact_log(Map.get(status, :log)))
   end
 
   defp redact_state(%{} = state) do
@@ -65,6 +66,18 @@ defmodule Elzoo.OsProcess.Adapter do
     do: {:submit, :redacted, :redacted, submitter}
 
   defp redact_message(other), do: other
+
+  defp redact_log(entries) when is_list(entries), do: Enum.map(entries, &redact_log_entry/1)
+  defp redact_log(other), do: other
+
+  defp redact_log_entry({:in, msg}), do: {:in, redact_message(msg)}
+  defp redact_log_entry({:in, msg, from}), do: {:in, redact_message(msg), from}
+
+  defp redact_log_entry({:out, msg, to, state}),
+    do: {:out, redact_message(msg), to, redact_state(state)}
+
+  defp redact_log_entry({:noreply, state}), do: {:noreply, redact_state(state)}
+  defp redact_log_entry(other), do: redact_message(other)
 
   @impl true
   def handle_call(:tid, _from, state), do: {:reply, state.tid, state}

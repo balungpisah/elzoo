@@ -1186,6 +1186,37 @@ defmodule Elzoo.OsProcessTest do
     refute adapter_status =~ env_secret
     refute adapter_status =~ arg_secret
 
+    # Direct format_status/1 verification: :message and :log redact stdout/stderr/submit payloads,
+    # and absent :message key is never injected into status maps.
+    out_secret = "SENSITIVE_STDOUT_SECRET_777"
+
+    owner_fmt =
+      Elzoo.OsProcess.Owner.format_status(%{
+        state: %{request: %{args: [arg_secret], env: [env_secret]}, output: out_secret},
+        message: {:stdout, 123, out_secret},
+        log: [{:in, {:stderr, 123, out_secret}}]
+      })
+
+    owner_fmt_str = inspect(owner_fmt, limit: :infinity)
+    refute owner_fmt_str =~ out_secret
+    refute owner_fmt_str =~ arg_secret
+    refute owner_fmt_str =~ env_secret
+    refute Map.has_key?(Elzoo.OsProcess.Owner.format_status(%{state: %{}}), :message)
+
+    adapter_fmt =
+      Elzoo.OsProcess.Adapter.format_status(%{
+        state: %{queued: %{}},
+        message: {:submit, %{args: [arg_secret]}, [max_run_ms: 1], self()},
+        log: [
+          {:in, {:"$gen_call", {self(), make_ref()}, {:submit, %{env: env_secret}, [], self()}}}
+        ]
+      })
+
+    adapter_fmt_str = inspect(adapter_fmt, limit: :infinity)
+    refute adapter_fmt_str =~ arg_secret
+    refute adapter_fmt_str =~ env_secret
+    refute Map.has_key?(Elzoo.OsProcess.Adapter.format_status(%{state: %{queued: %{}}}), :message)
+
     assert {:ok, :requested} = OsProcess.cancel(sup, ref2)
     assert %{status: :rejected, reason: :cancelled} = result(ref2)
     assert {:ok, :requested} = OsProcess.cancel(sup, ref1)
