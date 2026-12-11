@@ -1506,6 +1506,39 @@ defmodule Elzoo.TenantIsolationTest do
     scope_expect(:callback_result, expected, result)
   end
 
+  test "Wave 1: transact/4 and verify/3 honor Ecto dynamic repos via get_dynamic_repo/0", %{p: p} do
+    seed_flat(p)
+    {:ok, dyn_pid} = TestRepo.start_link(name: nil, url: Harness.url!(), pool_size: 1, log: false)
+    on_exit(fn -> Supervisor.stop(dyn_pid) end)
+
+    prev = TestRepo.put_dynamic_repo(dyn_pid)
+
+    try do
+      assert :ok == TI.verify(TestRepo, {p, "flat"}, tenant: "tenant", prefix: p)
+
+      assert {:ok, ["a", "b", "dyn"]} =
+               TI.transact(TestRepo, %{tenant: "T1"}, fn ->
+                 TestRepo.query!(
+                   "INSERT INTO #{p}.flat (tenant, body) VALUES ($1, $2)",
+                   ["T1", "dyn"],
+                   log: false
+                 )
+
+                 {:ok, TestRepo.all(from(r in "flat", select: r.body, order_by: r.body), prefix: p)}
+               end)
+
+      # Settings were cleared on the dynamic repo connection before commit.
+      assert %{rows: [[nil, nil]]} =
+               TestRepo.query!(
+                 "SELECT #{p}.elzoo_tenant_id(), #{p}.elzoo_space_ids()",
+                 [],
+                 log: false
+               )
+    after
+      TestRepo.put_dynamic_repo(prev)
+    end
+  end
+
   defp marker_count(marker) do
     receive do
       ^marker -> 1 + marker_count(marker)
