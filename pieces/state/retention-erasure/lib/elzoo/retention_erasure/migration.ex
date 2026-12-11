@@ -14,7 +14,10 @@ defmodule Elzoo.RetentionErasure.Migration do
   all three tables (`space_column: nil`).
 
   `verify_scoped/2` runs `Elzoo.TenantIsolation.verify/3` across all three tenant-scoped vault
-  tables in `prefix`.
+  tables in `prefix` and verifies that each table retains the permissive `elzoo_tenant_allow`
+  (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`) policy in a read-only catalog inspection
+  (safe inside open and `SET TRANSACTION READ ONLY` transactions, with `search_path = pg_catalog`
+  and `quote_all_identifiers = 'off'` pinned locally).
 
   The prefix must match `^[a-z_][a-z0-9_]{0,62}$` and is quoted; anything else raises
   `ArgumentError` with a fixed message before any DDL or query runs.
@@ -151,6 +154,9 @@ defmodule Elzoo.RetentionErasure.Migration do
   `Elzoo.TenantIsolation.verify/3` (`tenant_column: "tenant"`, `space_column: nil`) and retain
   the permissive `elzoo_tenant_allow` (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`)
   policy so key and entry deletion cannot be silently hidden by a narrowed permissive policy.
+  Catalog inspection runs inside a rolled-back read-only transaction (or savepoint when already
+  in a caller transaction) with `search_path = pg_catalog` and `quote_all_identifiers = 'off'`
+  pinned locally.
 
   Raises `ArgumentError` with a fixed message if `repo` is not a module atom or `prefix` is
   malformed. Returns `:ok` or the first `{:error, reason}` (`:unavailable`, `:bypass_role`,
@@ -172,9 +178,10 @@ defmodule Elzoo.RetentionErasure.Migration do
                space_column: nil
              ) do
           :ok ->
-            if allow_policy_ok?(repo, prefix, table),
-              do: {:cont, :ok},
-              else: {:halt, {:error, :floor_changed}}
+            case check_allow_policy(repo, prefix, table) do
+              :ok -> {:cont, :ok}
+              error -> {:halt, error}
+            end
 
           error ->
             {:halt, error}
@@ -187,26 +194,88 @@ defmodule Elzoo.RetentionErasure.Migration do
     end
   end
 
-  defp allow_policy_ok?(repo, prefix, table) do
-    SQL.query!(
-      repo_target(repo),
-      """
-      SELECT pg_catalog.pg_get_expr(p.polqual, p.polrelid),
-             pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)
-      FROM pg_catalog.pg_policy p
-      JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = $1
-        AND c.relname = $2
-        AND p.polname = 'elzoo_tenant_allow'
-        AND p.polpermissive = true
-        AND p.polcmd::text = '*'
-        AND p.polroles = '{0}'::oid[]
-      """,
-      [prefix, table],
-      log: false
-    ).rows == [["true", "true"]]
+  defp check_allow_policy(repo, prefix, table) do
+    run = fn ->
+      with {:ok, _} <- query(repo, "SET LOCAL search_path = pg_catalog"),
+           {:ok, _} <- query(repo, "SET LOCAL quote_all_identifiers = 'off'"),
+           {:ok, %{rows: rows}} <-
+             query(
+               repo,
+               """
+               SELECT
+                 p.polpermissive,
+                 p.polcmd::pg_catalog.text,
+                 p.polroles OPERATOR(pg_catalog.=) '{0}'::pg_catalog.oid[],
+                 pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+                 pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)
+               FROM pg_catalog.pg_policy p
+               JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) p.polrelid
+               JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+               WHERE n.nspname OPERATOR(pg_catalog.=) $1
+                 AND c.relname OPERATOR(pg_catalog.=) $2
+                 AND p.polname OPERATOR(pg_catalog.=) 'elzoo_tenant_allow'
+               """,
+               [prefix, table]
+             ) do
+        {:ok, rows}
+      end
+    end
+
+    case run_read_only(repo, run) do
+      {:ok, [[true, "*", true, "true", "true"]]} -> :ok
+      {:ok, _} -> {:error, :floor_changed}
+      :unavailable -> {:error, :unavailable}
+    end
   end
+
+  defp run_read_only(repo, fun) do
+    if repo.in_transaction?() do
+      with {:ok, _} <- query(repo, "SAVEPOINT elzoo_vault_verify") do
+        result =
+          try do
+            fun.()
+          rescue
+            _ -> :unavailable
+          catch
+            _, _ -> :unavailable
+          end
+
+        with {:ok, _} <- query(repo, "ROLLBACK TO SAVEPOINT elzoo_vault_verify"),
+             {:ok, _} <- query(repo, "RELEASE SAVEPOINT elzoo_vault_verify"),
+             {:ok, value} <- result do
+          {:ok, value}
+        else
+          _ -> :unavailable
+        end
+      else
+        _ -> :unavailable
+      end
+    else
+      case repo.transaction(
+             fn ->
+               result =
+                 try do
+                   fun.()
+                 rescue
+                   _ -> :unavailable
+                 catch
+                   _, _ -> :unavailable
+                 end
+
+               case result do
+                 {:ok, value} -> repo.rollback({__MODULE__, {:ok, value}})
+                 _ -> repo.rollback({__MODULE__, :unavailable})
+               end
+             end,
+             log: false
+           ) do
+        {:error, {__MODULE__, {:ok, value}}} -> {:ok, value}
+        _ -> :unavailable
+      end
+    end
+  end
+
+  defp query(repo, sql, params \\ []), do: SQL.query(repo_target(repo), sql, params, log: false)
 
   defp repo_target(repo) do
     if is_atom(repo) and Code.ensure_loaded?(repo) and

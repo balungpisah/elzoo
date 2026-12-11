@@ -81,9 +81,12 @@ At startup, call `Elzoo.RetentionErasure.Migration.verify_scoped(repo, prefix)` 
 application Repo. It runs `Elzoo.TenantIsolation.verify/3` across all three tables in `prefix`
 and verifies that each table retains the permissive `elzoo_tenant_allow` (`FOR ALL TO PUBLIC
 USING (true) WITH CHECK (true)`) policy so key and entry deletion cannot be silently hidden by
-a narrowed permissive policy. Returns `:ok` or `{:error, :unavailable | :bypass_role |
-:not_enabled | :not_forced | :floor_missing | :floor_changed}` (raising the fixed
-`ArgumentError` on an invalid `repo` or `prefix`).
+a narrowed permissive policy. Catalog inspection executes inside a rolled-back read-only
+transaction (or savepoint when already in a caller transaction, safe inside `SET TRANSACTION
+READ ONLY`) with `search_path = pg_catalog` and `quote_all_identifiers = 'off'` pinned locally.
+Returns `:ok` or `{:error, :unavailable | :bypass_role | :not_enabled | :not_forced |
+:floor_missing | :floor_changed}` (raising the fixed `ArgumentError` on an invalid `repo` or
+`prefix`).
 
 ## API
 
@@ -291,9 +294,12 @@ role verification) behind fail-closed target guards, in random schemas dropped a
    `:floor_missing`, tampered floor -> `:floor_changed`, dropped or narrowed
    `elzoo_tenant_allow` -> `:floor_changed`), `erase/3` rollback when a narrowed permissive
    policy hides rows from `DELETE`, Ecto dynamic Repo routing (`get_dynamic_repo/0`) across
-   `verify_scoped/2` and all four scoped ops, tampered `elzoo_tenant_id()` reader
-   (`:floor_changed`), superuser `:bypass_role`, missing schema `USAGE` / unstarted / unreachable
-   Repo (`:unavailable`), and invalid arguments (`ArgumentError`).
+   `verify_scoped/2` and all four scoped ops, immunity to hostile `search_path` `=` operator
+   shadowing (both true-returning and raising) and `quote_all_identifiers = 'on'` while
+   preserving caller settings, open `SET TRANSACTION READ ONLY` caller-transaction savepoint
+   preservation and error recovery (`AppRepo` and `DynamicAppRepo`), tampered `elzoo_tenant_id()`
+   reader (`:floor_changed`), superuser `:bypass_role`, missing schema `USAGE` / unstarted /
+   unreachable Repo (`:unavailable`), and invalid arguments (`ArgumentError`).
 6. Cross-mode refusal (`vault/1` vs `scoped_vault/1` -> `:malformed` before `in_transaction?()`
    or KEK calls), malformed `tenant` / `subject` / `plaintext` / `ref`, and `scoped_vault/1`
    option validation.

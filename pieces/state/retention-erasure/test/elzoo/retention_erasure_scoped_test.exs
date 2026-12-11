@@ -888,6 +888,387 @@ defmodule Elzoo.RetentionErasureScopedTest do
         DynamicAppRepo.put_dynamic_repo(prev)
       end
     end
+
+    test "verify_scoped/2 is immune to hostile search_path operator shadowing and quote_all_identifiers = 'on' while preserving caller settings",
+         %{role: role} do
+      p = Harness.install_scoped!(ScopedAdminRepo, role)
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, p) end)
+
+      shad = Harness.create_schema!(ScopedAdminRepo, "elzshad_")
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, shad) end)
+      admin!(~s|GRANT USAGE ON SCHEMA "#{shad}" TO "#{role}"|)
+
+      admin!("""
+      CREATE FUNCTION "#{shad}".always_eq_text(text, text) RETURNS boolean
+      LANGUAGE sql IMMUTABLE AS $$ SELECT true $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad}".= (
+        LEFTARG = text,
+        RIGHTARG = text,
+        PROCEDURE = "#{shad}".always_eq_text
+      )
+      """)
+
+      admin!("""
+      CREATE FUNCTION "#{shad}".always_eq_oid_arr(oid[], oid[]) RETURNS boolean
+      LANGUAGE sql IMMUTABLE AS $$ SELECT true $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad}".= (
+        LEFTARG = oid[],
+        RIGHTARG = oid[],
+        PROCEDURE = "#{shad}".always_eq_oid_arr
+      )
+      """)
+
+      # Narrow elzoo_tenant_allow to FOR UPDATE TO role (blocking DELETE and not targeting PUBLIC).
+      admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p}".elzoo_vault_entries|)
+
+      admin!(
+        ~s|CREATE POLICY elzoo_tenant_allow ON "#{p}".elzoo_vault_entries AS PERMISSIVE FOR UPDATE TO "#{role}" USING (true) WITH CHECK (true)|
+      )
+
+      # 1. Open caller transaction with SET LOCAL hostile search_path and quote_all_identifiers = 'on'.
+      assert {:ok, :verified} =
+               AppRepo.transaction(fn ->
+                 Harness.query!(AppRepo, ~s|SET LOCAL search_path = "#{shad}", pg_catalog|)
+                 Harness.query!(AppRepo, "SET LOCAL quote_all_identifiers = 'on'")
+
+                 [[expected_sp]] =
+                   Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows
+
+                 # Positive proof that the shadowed '=' operators are active for the app role.
+                 assert Harness.query!(
+                          AppRepo,
+                          "SELECT ('a'::text = 'b'::text), ('{1}'::oid[] = '{0}'::oid[])"
+                        ).rows == [[true, true]]
+
+                 assert Migration.verify_scoped(AppRepo, p) == {:error, :floor_changed}
+
+                 assert Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows ==
+                          [[expected_sp]]
+
+                 assert Harness.query!(
+                          AppRepo,
+                          "SELECT pg_catalog.current_setting('quote_all_identifiers')"
+                        ).rows == [["on"]]
+
+                 assert Harness.query!(AppRepo, "SELECT 1").rows == [[1]]
+                 :verified
+               end)
+
+      # 2. Session-level hostile search_path and quote_all_identifiers = 'on' (outside a transaction).
+      {:ok, host_pid} =
+        DynamicAppRepo.start_link(
+          name: nil,
+          url: Harness.url!(),
+          pool_size: 1,
+          log: false,
+          after_connect:
+            {Harness, :connect,
+             [
+               role,
+               [
+                 ~s|SET search_path = "#{shad}", pg_catalog|,
+                 "SET quote_all_identifiers = 'on'"
+               ]
+             ]}
+        )
+
+      Process.unlink(host_pid)
+
+      on_exit(fn ->
+        try do
+          Supervisor.stop(host_pid)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      prev = DynamicAppRepo.put_dynamic_repo(host_pid)
+
+      try do
+        [[session_sp]] =
+          Harness.query!(host_pid, "SELECT pg_catalog.current_setting('search_path')").rows
+
+        assert Harness.query!(
+                 host_pid,
+                 "SELECT ('a'::text = 'b'::text), ('{1}'::oid[] = '{0}'::oid[])"
+               ).rows == [[true, true]]
+
+        assert Migration.verify_scoped(DynamicAppRepo, p) == {:error, :floor_changed}
+
+        assert Harness.query!(host_pid, "SELECT pg_catalog.current_setting('search_path')").rows ==
+                 [[session_sp]]
+
+        assert Harness.query!(
+                 host_pid,
+                 "SELECT pg_catalog.current_setting('quote_all_identifiers')"
+               ).rows == [["on"]]
+
+        # Also isolate oid[] '=' shadowing: FOR ALL with matching USING/WITH CHECK, wrong polroles.
+        admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p}".elzoo_vault_entries|)
+
+        admin!(
+          ~s|CREATE POLICY elzoo_tenant_allow ON "#{p}".elzoo_vault_entries AS PERMISSIVE FOR ALL TO "#{role}" USING (true) WITH CHECK (true)|
+        )
+
+        assert Migration.verify_scoped(DynamicAppRepo, p) == {:error, :floor_changed}
+
+        # Restore canonical elzoo_tenant_allow and verify :ok under both hostile environments.
+        admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p}".elzoo_vault_entries|)
+
+        admin!(
+          ~s|CREATE POLICY elzoo_tenant_allow ON "#{p}".elzoo_vault_entries AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true)|
+        )
+
+        assert Migration.verify_scoped(DynamicAppRepo, p) == :ok
+
+        assert Harness.query!(host_pid, "SELECT pg_catalog.current_setting('search_path')").rows ==
+                 [[session_sp]]
+
+        assert Harness.query!(
+                 host_pid,
+                 "SELECT pg_catalog.current_setting('quote_all_identifiers')"
+               ).rows == [["on"]]
+      after
+        DynamicAppRepo.put_dynamic_repo(prev)
+      end
+
+      assert {:ok, :verified} =
+               AppRepo.transaction(fn ->
+                 Harness.query!(AppRepo, ~s|SET LOCAL search_path = "#{shad}", pg_catalog|)
+                 Harness.query!(AppRepo, "SET LOCAL quote_all_identifiers = 'on'")
+
+                 [[expected_sp]] =
+                   Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows
+
+                 assert Migration.verify_scoped(AppRepo, p) == :ok
+
+                 assert Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows ==
+                          [[expected_sp]]
+
+                 assert Harness.query!(
+                          AppRepo,
+                          "SELECT pg_catalog.current_setting('quote_all_identifiers')"
+                        ).rows == [["on"]]
+
+                 assert Harness.query!(AppRepo, "SELECT 1").rows == [[1]]
+                 :verified
+               end)
+
+      # 3. Hostile raising '=' operator on (text, text) never executes or poisons the caller tx.
+      shad_err = Harness.create_schema!(ScopedAdminRepo, "elzshaderr_")
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, shad_err) end)
+      admin!(~s|GRANT USAGE ON SCHEMA "#{shad_err}" TO "#{role}"|)
+
+      admin!("""
+      CREATE FUNCTION "#{shad_err}".boom_eq_text(text, text) RETURNS boolean
+      LANGUAGE plpgsql IMMUTABLE AS $$
+      BEGIN
+        RAISE EXCEPTION 'hostile eq operator';
+      END;
+      $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad_err}".= (
+        LEFTARG = text,
+        RIGHTARG = text,
+        PROCEDURE = "#{shad_err}".boom_eq_text
+      )
+      """)
+
+      assert {:ok, :verified} =
+               AppRepo.transaction(fn ->
+                 Harness.query!(AppRepo, ~s|SET LOCAL search_path = "#{shad_err}", pg_catalog|)
+
+                 # Prove the hostile raising operator is live inside a disposable savepoint.
+                 Harness.query!(AppRepo, "SAVEPOINT probe_boom")
+
+                 assert {:error, %Postgrex.Error{postgres: %{message: "hostile eq operator"}}} =
+                          SQL.query(AppRepo, "SELECT ('a'::text = 'b'::text)", [], log: false)
+
+                 Harness.query!(AppRepo, "ROLLBACK TO SAVEPOINT probe_boom")
+                 Harness.query!(AppRepo, "RELEASE SAVEPOINT probe_boom")
+
+                 [[expected_sp]] =
+                   Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows
+
+                 assert Migration.verify_scoped(AppRepo, p) == :ok
+
+                 assert Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows ==
+                          [[expected_sp]]
+
+                 assert Harness.query!(AppRepo, "SELECT 1").rows == [[1]]
+                 :verified
+               end)
+    end
+
+    test "verify_scoped/2 runs safely inside open SET TRANSACTION READ ONLY transactions on AppRepo and DynamicAppRepo with savepoint preservation and error recovery",
+         %{p: p, role: role} do
+      p_broken = Harness.install_scoped!(ScopedAdminRepo, role)
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_broken) end)
+      admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p_broken}".elzoo_vault_entries|)
+
+      # 1. AppRepo open SET TRANSACTION READ ONLY: valid schema -> :ok, caller settings & tx intact.
+      assert {:ok, :healthy} =
+               AppRepo.transaction(fn ->
+                 Harness.query!(AppRepo, "SET TRANSACTION READ ONLY")
+                 Harness.query!(AppRepo, ~s|SET LOCAL search_path = "#{p}", pg_catalog|)
+                 Harness.query!(AppRepo, "SET LOCAL quote_all_identifiers = 'on'")
+
+                 [[expected_sp]] =
+                   Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows
+
+                 assert Migration.verify_scoped(AppRepo, p) == :ok
+
+                 assert Harness.query!(
+                          AppRepo,
+                          "SELECT pg_catalog.current_setting('transaction_read_only')"
+                        ).rows == [["on"]]
+
+                 assert Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows ==
+                          [[expected_sp]]
+
+                 assert Harness.query!(
+                          AppRepo,
+                          "SELECT pg_catalog.current_setting('quote_all_identifiers')"
+                        ).rows == [["on"]]
+
+                 assert Harness.query!(AppRepo, "SELECT 1").rows == [[1]]
+                 :healthy
+               end)
+
+      # 2. AppRepo open SET TRANSACTION READ ONLY: broken allow policy -> :floor_changed, outer tx intact.
+      assert {:ok, :healthy} =
+               AppRepo.transaction(fn ->
+                 Harness.query!(AppRepo, "SET TRANSACTION READ ONLY")
+                 Harness.query!(AppRepo, ~s|SET LOCAL search_path = "#{p_broken}", pg_catalog|)
+                 Harness.query!(AppRepo, "SET LOCAL quote_all_identifiers = 'on'")
+
+                 [[expected_sp]] =
+                   Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows
+
+                 assert Migration.verify_scoped(AppRepo, p_broken) == {:error, :floor_changed}
+
+                 assert Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows ==
+                          [[expected_sp]]
+
+                 assert Harness.query!(
+                          AppRepo,
+                          "SELECT pg_catalog.current_setting('quote_all_identifiers')"
+                        ).rows == [["on"]]
+
+                 assert Harness.query!(AppRepo, "SELECT 1").rows == [[1]]
+                 :healthy
+               end)
+
+      # 3. DynamicAppRepo open SET TRANSACTION READ ONLY: positive and negative controls, outer tx intact.
+      {:ok, dyn_pid} =
+        DynamicAppRepo.start_link(
+          name: nil,
+          url: Harness.url!(),
+          pool_size: 2,
+          log: false,
+          after_connect: {Harness, :connect, [role, []]}
+        )
+
+      Process.unlink(dyn_pid)
+
+      on_exit(fn ->
+        try do
+          Supervisor.stop(dyn_pid)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      prev = DynamicAppRepo.put_dynamic_repo(dyn_pid)
+
+      try do
+        assert {:ok, :healthy} =
+                 DynamicAppRepo.transaction(fn ->
+                   Harness.query!(dyn_pid, "SET TRANSACTION READ ONLY")
+                   assert Migration.verify_scoped(DynamicAppRepo, p) == :ok
+
+                   assert Migration.verify_scoped(DynamicAppRepo, p_broken) ==
+                            {:error, :floor_changed}
+
+                   assert Harness.query!(dyn_pid, "SELECT 1").rows == [[1]]
+                   :healthy
+                 end)
+      after
+        DynamicAppRepo.put_dynamic_repo(prev)
+      end
+
+      # 4. Deterministic PostgreSQL lock_timeout error inside open SET TRANSACTION READ ONLY tx:
+      #    verify_scoped/2 returns {:error, :unavailable} while savepoint rollback keeps the outer
+      #    transaction healthy and caller settings intact.
+      test = self()
+
+      locker =
+        Task.async(fn ->
+          ScopedAdminRepo.transact(fn ->
+            Harness.query!(
+              ScopedAdminRepo,
+              ~s|LOCK TABLE "#{p}".elzoo_vault_entries IN ACCESS EXCLUSIVE MODE|
+            )
+
+            send(test, :locked)
+
+            receive do
+              :release -> {:ok, :ok}
+            end
+          end)
+        end)
+
+      assert_receive :locked, 5_000
+
+      try do
+        assert {:ok, :healthy} =
+                 AppRepo.transaction(fn ->
+                   Harness.query!(AppRepo, "SET TRANSACTION READ ONLY")
+                   Harness.query!(AppRepo, "SET LOCAL lock_timeout = '25ms'")
+                   Harness.query!(AppRepo, ~s|SET LOCAL search_path = "#{p}", pg_catalog|)
+                   Harness.query!(AppRepo, "SET LOCAL quote_all_identifiers = 'on'")
+
+                   [[expected_sp]] =
+                     Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows
+
+                   assert Migration.verify_scoped(AppRepo, p) == {:error, :unavailable}
+
+                   assert Harness.query!(
+                            AppRepo,
+                            "SELECT pg_catalog.current_setting('search_path')"
+                          ).rows == [[expected_sp]]
+
+                   assert Harness.query!(
+                            AppRepo,
+                            "SELECT pg_catalog.current_setting('quote_all_identifiers')"
+                          ).rows == [["on"]]
+
+                   assert Harness.query!(AppRepo, "SELECT 1").rows == [[1]]
+                   :healthy
+                 end)
+      after
+        send(locker.pid, :release)
+        assert Task.await(locker) == {:ok, :ok}
+      end
+
+      # 5. Already-aborted caller transaction (25P02): verify_scoped/2 fails closed without raising.
+      assert {:error, :already_aborted} =
+               AppRepo.transaction(fn ->
+                 assert {:error, %Postgrex.Error{postgres: %{code: :division_by_zero}}} =
+                          SQL.query(AppRepo, "SELECT 1 / 0", [], log: false)
+
+                 assert Migration.verify_scoped(AppRepo, p) == {:error, :unavailable}
+                 AppRepo.rollback(:already_aborted)
+               end)
+    end
   end
 
   describe "6. cross-mode refusal, option validation, and refusal precedence" do
