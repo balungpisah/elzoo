@@ -2,7 +2,8 @@
 defmodule Elzoo.SelectionTest do
   use ExUnit.Case, async: false
   alias Elzoo.Selection
-  @source File.read!(Path.expand("../../cure/elzoo/selection.cure", __DIR__))
+  @source_path Path.expand("../../cure/elzoo/selection.cure", __DIR__)
+  @source File.read!(@source_path)
   @roots Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
 
   defp port(id, direction, schema) do
@@ -264,6 +265,10 @@ defmodule Elzoo.SelectionTest do
 
   test "Cure audit and measured record tuples" do
     assert {:ok, env} = Cure.Compiler.check_source(@source, source_roots: @roots)
+
+    assert {:ok, env, _paths} =
+             Cure.Audit.TrustClosure.expand(env, @source_path, source_roots: @roots)
+
     audit = Cure.Audit.Ledger.audit_env(env)
 
     for field <- [:unaudited, :unresolved, :holes, :axioms, :not_proven_total],

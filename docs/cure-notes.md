@@ -8,10 +8,9 @@ the language/compiler is not automatically a claim about an Elzoo assembly.
 ## Pin and source
 
 Use the exact Cure commit
-[`208248063d64e621782cd26dd30698ee42850a89`](https://github.com/balungpisah/cure-lang/commit/208248063d64e621782cd26dd30698ee42850a89)
-from `mix.exs`. The upstream repository has both a branch and a tag named
-`v0.35.0`; a bare branch/tag selection is not reproducible. The target
-toolchain is Elixir 1.20.5 / OTP 29.1.3.
+[`23592b0e6c6b00f60e219424c80b72b70d4cb5e5`](https://github.com/cure-lang/cure-lang/commit/23592b0e6c6b00f60e219424c80b72b70d4cb5e5)
+(`v0.40.0`) from `mix.exs`. Always pin the exact commit SHA rather than a bare
+branch or tag name. The target toolchain is Elixir 1.20.5 / OTP 29.2.
 
 The pinned Cure README describes dependent types, records, effects, typed
 actors/supervisors and compilation to BEAM. The Elzoo bootstrap deliberately
@@ -180,10 +179,11 @@ that no Elzoo runtime modules are loaded before compiling copied source.
 Cure higher-order arguments use curried BEAM functions. Passing an Elixir
 `fn state, input -> ... end` to compose raises BadArityError; use
 `fn state -> fn input -> ... end end`. The composition bundle tests exercise
-this boundary. Exported MFA calls still use the exported arity. Auditing
-modules with cross-bundle imports requires `Compiler.check_source/2` with
-source_roots followed by `Audit.Ledger.audit_env/1`; audit_source/2 does not
-accept project source roots.
+this boundary. Exported MFA calls still use the exported arity. Auditing modules with cross-bundle imports requires `Compiler.check_source/2`
+with `source_roots`, followed by `Cure.Audit.TrustClosure.expand/3` (which
+expands opaque imported interfaces to their defining module bodies) and
+`Audit.Ledger.audit_env/1`; `audit_source/2` does not accept project source
+roots.
 
 For an imported nullary type across source roots, use the qualified spelling
 `Elzoo.Idempotency.Message`. Bare `Message` compiled but produced W001
@@ -227,3 +227,14 @@ Cure release reports migration warning W001 ("uppercase type variable can be
 lowercased") for it. Qualify imported types (`Elzoo.RetryPolicy.RetryDecision`),
 as `delivery/windowed-idempotency` already does for `Elzoo.Idempotency.Message`;
 constructors such as `DecideRetry()` stay unqualified.
+
+## Cure v0.40.0 note: implicit binders across folded definitions
+
+In Cure v0.40.0, unifying an implicit argument (such as `{r: Bool}` in
+`and_left_false(l, {r}, hl) -> IsTrue(not(and(l, r)))`) against a folded helper
+expression (such as `fact_support(facts, target, now)`) can trigger deep
+δ-normalization in `Cure.Core.Normalise`. Passing the structurally exposed head
+expression (`` `and`(any_attr(...), `not`(any_veto(...))) ``) at the call site
+while keeping the theorem return type over the original folded definition
+(`Equivalent(Bool, fact_support(facts, target, now), False())`) solves the
+implicit argument structurally without weakening the law.

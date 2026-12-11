@@ -322,8 +322,8 @@ defmodule Elzoo.OsProcessTest do
     assert members(os_pid) == []
   end
 
-  test "T13 a TERM-ignoring member after the leader exit is reported as unknown{group_alive} with members (D4)" do
-    sup = start(observe_timeout_ms: 1_200)
+  test "T13 a TERM-ignoring member that outlives observe_timeout_ms is reported as unknown{group_alive} with members (D4)" do
+    sup = start(grace_s: 5, observe_timeout_ms: 400)
     {:ok, ref} = OsProcess.submit(sup, spec("linger-ignore", [30]), max_run_ms: 5_000)
 
     assert %{
@@ -338,6 +338,14 @@ defmodule Elzoo.OsProcessTest do
     assert Enum.all?(pids, &is_integer/1)
     kill_group(os_pid)
     assert :ok = wait_empty(os_pid)
+  end
+
+  test "T13b erlexec 2.6.8 escalates at-exit group cleanup to SIGKILL after grace_s" do
+    sup = start(grace_s: 1, observe_timeout_ms: 3_000)
+    {:ok, ref} = OsProcess.submit(sup, spec("linger-ignore", [30]), max_run_ms: 5_000)
+
+    assert %{status: :completed, exit_code: 0, leftovers: :reaped, os_pid: os_pid} = result(ref)
+    assert members(os_pid) == []
   end
 
   test "T15 a deadline command that ignores TERM and exits leaves the group empty before the result arrives" do
@@ -732,7 +740,7 @@ defmodule Elzoo.OsProcessTest do
   end
 
   test "R3 a cancel after the leader has exited is refused: the provider can no longer stop the group" do
-    sup = start(observe_timeout_ms: 2_000)
+    sup = start(grace_s: 5, observe_timeout_ms: 1_500)
     {:ok, ref} = OsProcess.submit(sup, spec("linger-ignore", [30]), max_run_ms: 20_000)
     assert :ok = wait_until(fn -> match?(%{status: :exited}, OsProcess.info(sup, ref)) end, 5_000)
     %{os_pid: os_pid} = OsProcess.info(sup, ref)
@@ -1124,7 +1132,7 @@ defmodule Elzoo.OsProcessTest do
     priv = :code.priv_dir(:erlexec)
     assert is_list(priv)
     assert File.dir?(priv)
-    [exe] = Path.wildcard(Path.join([to_string(priv), "*", "exec-port"]))
+    [exe] = Path.wildcard(Path.join(to_string(priv), "**/exec-port"))
     assert File.regular?(exe)
     assert is_pid(Process.whereis(:exec))
   end

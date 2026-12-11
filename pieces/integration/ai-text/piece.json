@@ -80,13 +80,13 @@
     {
       "kind": "upstream",
       "provider": "jsv",
-      "reference": "https://hexdocs.pm/jsv/0.28.1/JSV.html",
-      "claim": "jsv 0.28.1 JSON Schema draft 2020-12 and draft-07 build and validate through core/payload-schema's Untrusted checker without remote resolution, as exercised in the listed scenarios."
+      "reference": "https://hexdocs.pm/jsv/0.28.3/JSV.html",
+      "claim": "jsv 0.28.3 JSON Schema draft 2020-12 and draft-07 build and validate through core/payload-schema's Untrusted checker without remote resolution, as exercised in the listed scenarios."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89",
+      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "claim": "Relies on pinned compilation and nullary-sum erasure; not a local proof of the compiler."
     },
     {

@@ -9,10 +9,10 @@ Workflow depends on these public commands:
 
 The bootstrap uses:
 
-- Cure v0.35.0 at exact commit
-  208248063d64e621782cd26dd30698ee42850a89, not a moving same-named ref;
+- Cure v0.40.0 at exact commit
+  23592b0e6c6b00f60e219424c80b72b70d4cb5e5, not a moving same-named ref;
 - Elixir 1.20.5;
-- OTP 29.1.3.
+- OTP 29.2.
 
 mix setup must be reproducible without a Zoo checkout. mix check must compile
 real Cure, run selected proof checks, meaningful ExUnit/OTP and boundary tests,

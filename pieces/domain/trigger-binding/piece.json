@@ -33,7 +33,7 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89",
+      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "claim": "Pinned Cure nominal String and structural equality implement the pure selection decision; compiler soundness is not locally proved."
     },
     {

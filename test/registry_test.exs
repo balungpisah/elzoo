@@ -126,6 +126,30 @@ defmodule Elzoo.RegistryTest do
     end
   end
 
+  test "provider system_env requires a map of uppercase env names to strings" do
+    root = fixture()
+    file = "registry/providers.json"
+    original = File.read!(Path.join(root, file))
+
+    for bad <- [
+          nil,
+          [],
+          "REBUILD_ERLEXEC=1",
+          %{"lowercase" => "1"},
+          %{"1BAD" => "1"},
+          %{"BAD-NAME" => "1"},
+          %{"REBUILD_ERLEXEC" => 1},
+          %{"REBUILD_ERLEXEC" => true}
+        ] do
+      File.write!(Path.join(root, file), original)
+      change_json(root, file, &put_in(&1, ["providers", "erlexec", "system_env"], bad))
+
+      assert_raise ArgumentError, ~r/provider system_env: erlexec/, fn ->
+        Elzoo.Registry.load!(root)
+      end
+    end
+  end
+
   test "missing source, unlisted source and fake proof cannot become ready metadata" do
     root = fixture()
     file = Path.join(root, "pieces/core/operator/cure/elzoo/composition.cure")

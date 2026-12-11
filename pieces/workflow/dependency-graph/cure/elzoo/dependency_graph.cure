@@ -447,7 +447,7 @@ mod Elzoo.DependencyGraph
 
   @total true
   fn unknown_never_satisfies(facts: List(DgFact), target: Int, now: Int, u: DgUnattributed(facts, target, now)) -> Equivalent(Bool, fact_support(facts, target, now), False()) =
-    false_of(fact_support(facts, target, now), and_left_false(any_attr(facts, target, now), unattributed_no_attr(u)))
+    false_of(`and`(any_attr(facts, target, now), `not`(any_veto(facts, target, now))), and_left_false(any_attr(facts, target, now), unattributed_no_attr(u)))
 
   # Law 2: satisfaction order and lifecycle table (reduction).
   @total true

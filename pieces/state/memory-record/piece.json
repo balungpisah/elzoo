@@ -84,20 +84,20 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.14.0 Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false migration execute/1 commands, strings and zero-arity callbacks alike, queued during up/0 and run in order on the migration's connection after it returns, and a migration's repo/0 whose in_transaction?/0 is false under @disable_ddl_transaction are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL 3.15.0 Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false migration execute/1 commands, strings and zero-arity callbacks alike, queued during up/0 and run in order on the migration's connection after it returns, and a migration's repo/0 whose in_transaction?/0 is false under @disable_ddl_transaction are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89",
+      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "claim": "Relies on the pinned Cure compiler, kernel and audit for the selected laws and the compiled decisions."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash/2",
-      "claim": "OTP 29.1.3 crypto:hash(sha256, Data) computes the proposal digest, the lock key and the candidate content hash."
+      "claim": "OTP 29.2 crypto:hash(sha256, Data) computes the proposal digest, the lock key and the candidate content hash."
     },
     {
       "kind": "upstream",

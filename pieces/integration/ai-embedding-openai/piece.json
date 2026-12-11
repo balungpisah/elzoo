@@ -32,7 +32,7 @@
       "reason": "Otherwise req_llm loads a .env file from the working directory when its application starts under Mix."
     }
   ],
-  "contract": "OpenAI embeddings provider of integration/ai-embedding through req_llm 1.31's documented provider-callback API (prepare_request(:embedding) then Req.request): POST /v1/embeddings with input always an array, encoding_format float and dimensions only when requested; req_http_options max_retries 0; one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm decode or error value); key only from the injected Need as api_key; models text-embedding-3-small (1536, reducible 1..1536) and text-embedding-3-large (3072, reducible 1..3072); input_type unspecified only; declared provider option user; items passed on as listed for the interface's checks; usage prompt_tokens as input_uncached_tokens with cache and output :unknown; provenance with the served model and x-request-id; documented error statuses mapped to the interface's failure tags (429 throttled; 503 and, by the family rule, 529 overloaded).",
+  "contract": "OpenAI embeddings provider of integration/ai-embedding through req_llm 1.32.0's documented provider-callback API (prepare_request(:embedding) then Req.request): POST /v1/embeddings with input always an array, encoding_format float and dimensions only when requested; req_http_options max_retries 0; one HTTP exchange with every response halted by an Elzoo step (no redirect, no retry, no req_llm decode or error value); key only from the injected Need as api_key; models text-embedding-3-small (1536, reducible 1..1536) and text-embedding-3-large (3072, reducible 1..3072); input_type unspecified only; declared provider option user; items passed on as listed for the interface's checks; usage prompt_tokens as input_uncached_tokens with cache and output :unknown; provenance with the served model and x-request-id; documented error statuses mapped to the interface's failure tags (429 throttled; 503 and, by the family rule, 529 overloaded).",
   "limits": [
     "Stub evidence only (R5): conformance to the pinned documented format, never current live behaviour, embedding quality, cost, latency or rate limits; a periodic live check is a later owner decision.",
     "receive_timeout_ms is Req's per-wait inactivity bound, not a call bound; the interface's total_timeout_ms starts stopping the call at that bound: an answer or crash of the call that reaches the guard before the work is ended wins (in either form, including one queued behind the stop, and under a named supervisor one given in its 500 ms stop window under ordinary scheduling), otherwise the call's process is ended, within ELZ-507's Limits (ELZ-507 P4). One deadline test uses a disposable loopback socket on 127.0.0.1; still no live call.",
@@ -62,8 +62,8 @@
     {
       "kind": "upstream",
       "provider": "req_llm",
-      "reference": "https://hexdocs.pm/req_llm/1.30.0/readme.html",
-      "claim": "req_llm 1.30.0 (Hex checksum 1c4b19608aa982de5ea396cc6de3d3738e72480182ba11c184e028a4af305edb) OpenAI embedding request encoding, model resolution, bearer authentication, the documented provider-callback API prepare_request/4 plus Req.request/1 and ReqLLM.Step.Retry reading the request's max_retries; observations of the pinned version (probe transcripts in the task work record), not guarantees."
+      "reference": "https://hexdocs.pm/req_llm/1.32.0/readme.html",
+      "claim": "req_llm 1.32.0 OpenAI embedding request encoding, model resolution, bearer authentication, the documented provider-callback API prepare_request/4 plus Req.request/1 and ReqLLM.Step.Retry reading the request's max_retries; observations of the pinned version (probe transcripts in the task work record), not guarantees."
     },
     {
       "kind": "upstream",

@@ -43,7 +43,7 @@ Keep logs outside the clone if checking an empty `git status --short` afterward.
 The root commands choose their test environment themselves. No `--affected`,
 filter or targeted test substitutes for this full check. Compare the two
 lockfile hashes before/after and inspect any source change before accepting.
-Check `deps/cure` HEAD equals `208248063d64e621782cd26dd30698ee42850a89` and its
+Check `deps/cure` HEAD equals `23592b0e6c6b00f60e219424c80b72b70d4cb5e5` and its
 tracked state is clean. A separate `MIX_ENV=test mix run --no-start` inspection
 can read `:code.lib_dir(:cure)` and `:code.which(Cure.Compiler)`; these must point
 inside this clone. The emitted `_build/test/lib/elzoo/ebin/elzoo.cure.manifest`

@@ -7,7 +7,7 @@ defmodule Elzoo.Elz176YamlProviderTest do
   # literal documents. ELZ-601 adopts the exact fork revision below, preserving
   # the original result assertions and deadline.
 
-  @yaml_elixir_version "2.12.2"
+  @yaml_elixir_version "2.13.0"
   @yamerl_version "0.10.0"
   @yamerl_revision "4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f"
   @yamerl_url "https://github.com/balungpisah/yamerl.git"

@@ -107,8 +107,13 @@ defmodule Elzoo.RuntimeTest do
 
   test "selected pure modules audit without hidden assumptions" do
     for name <- ~w(core extension consumer) do
-      source = File.read!(Path.join(@root, "cure/elzoo/#{name}.cure"))
+      path = Path.join(@root, "cure/elzoo/#{name}.cure")
+      source = File.read!(path)
       assert {:ok, env} = Cure.Compiler.check_source(source, source_roots: @cure_roots)
+
+      assert {:ok, env, _paths} =
+               Cure.Audit.TrustClosure.expand(env, path, source_roots: @cure_roots)
+
       report = Cure.Audit.Ledger.audit_env(env)
       assert report.unaudited == []
       assert report.unresolved == []

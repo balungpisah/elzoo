@@ -1,6 +1,6 @@
 # integration/mcp-client
 
-One MCP server over the Streamable HTTP transport, through `ex_mcp` 1.8.1 (MIT), as a
+One MCP server over the Streamable HTTP transport, through `ex_mcp` 1.8.2 (MIT), as a
 `delivery/effect-intent` Adapter admitted from a `core/effect` declaration. Tool
 discovery is inert, bounded, untrusted data; a tool is called only when the caller
 hands over an execution request with its exact-action release reference, and at most
@@ -204,7 +204,7 @@ vocabulary words (all shorter than 24 bytes). If the ledger is gone, no content 
 loss, never disclosure). Limit: other encodings of the credential (base64, split or
 escaped forms) are not detected. Evidence limit: T32 enumerates literals only from Piece BEAM modules that expose Elixir debug_info; a module whose debug_info is unavailable contributes no literals, so this is finite test evidence for the compiled test layout, not a guarantee for stripped artifacts. Upstream limit: ex_mcp's own process state (for example transport request headers) may hold the bearer token; that is outside the Adapter's terms.
 
-## No resend (ex_mcp 1.8.1 settings, each tested)
+## No resend (ex_mcp 1.8.2 settings, each tested)
 
 - Client: the Elzoo fail-closed `auth_provider` (its 401/403 callbacks always refuse,
   so ex_mcp neither resends nor starts its inline OAuth flow, which it otherwise does
@@ -215,9 +215,9 @@ escaped forms) are not detected. Evidence limit: T32 enumerates literals only fr
 - Every `tools/list`: `retry_policy: false, http_stream_retry: :safe_only`.
 - Every `tools/call`: the same plus `max_mrtr_rounds: 0`, never `retry_safe`, sent
   through `ExMCP.Client.make_request/5`. **Upstream risk:** `make_request/5` is
-  `@doc false` at 1.8.1; it is used because `ExMCP.Client.call_tool/4` resends
+  `@doc false` at 1.8.2; it is used because `ExMCP.Client.call_tool/4` resends
   `tools/call` after a `-32020` header-mismatch error and no option disables that.
-  `ex_mcp` is pinned exactly (`== 1.8.1`), and drift tests (exactly one `tools/call`
+  `ex_mcp` is pinned exactly (`== 1.8.2`), and drift tests (exactly one `tools/call`
   for `-32020`, a killed connection, a 503, a stall, `input_required` and a refused
   401/403; a broken request-owned stream under `:safe_only`) fail loudly on an upgrade
   that changes this.
@@ -259,8 +259,8 @@ data is the result by design and is redacted.
 - Test: `test/elzoo/mcp_client_test.exs`, named scenarios against the in-process
   loopback server (ex_mcp's own server behind a recording Plug); finite evidence.
 - Monitored behavior: none.
-- Upstream contract: ex_mcp 1.8.1 as read at the pin; MCP 2025-11-25 and 2026-07-28
-  semantics named, not proved; OTP `crypto`; JSV 0.28.1 through `core/payload-schema`.
+- Upstream contract: ex_mcp 1.8.2 as read at the pin; MCP 2025-11-25 and 2026-07-28
+  semantics named, not proved; OTP `crypto`; JSV 0.28.3 through `core/payload-schema`.
 - Assumptions: an HTTP 401/403 means nothing ran; ex_mcp's `:not_sent` attestation
   holds for the reasons it lists; the host keeps its Needs truthful.
 
@@ -287,7 +287,7 @@ mode: the addresses are as fresh as the host's check, and a reconnect needs new 
 egress policy; no run-time change of a configured endpoint. The ex_mcp facts it
 relies on (`TargetPolicy.resolve/2` with `:dns_resolver`, Mint never following a
 redirect on the `BoundedClient` path) are pinned observations of `@moduledoc false`
-code at 1.8.1, held by drift tests.
+code at 1.8.2, held by drift tests.
 
 ## Changes
 

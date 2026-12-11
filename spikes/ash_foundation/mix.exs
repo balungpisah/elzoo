@@ -10,7 +10,7 @@ defmodule ElzooAshSpike.MixProject do
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       test_ignore_filters: [~r/test_helper.exs$/, ~r{/support/}],
       deps: [
-        {:ash, "== 3.38.1"},
+        {:ash, "== 3.40.1"},
         {:ash_postgres, "== 2.16.0"},
         {:ash_ai, "== 1.5.6"},
         {:simple_sat, "== 0.1.4"},

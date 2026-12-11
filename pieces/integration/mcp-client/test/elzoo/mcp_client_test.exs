@@ -2402,7 +2402,8 @@ defmodule Elzoo.McpClientTest do
   end
 
   test "T26 ex_mcp is the exact pinned version and make_request/5 is exported (upstream drift guard)" do
-    assert Application.spec(:ex_mcp, :vsn) == ~c"1.8.1"
+    assert Application.spec(:ex_mcp, :vsn) == ~c"1.8.2"
+    assert Code.ensure_loaded?(ExMCP.Client)
     assert function_exported?(ExMCP.Client, :make_request, 5)
   end
 end

@@ -15,7 +15,7 @@ The original code here is Apache-2.0. Dependencies retain their own licenses.
 
 ## Run
 
-From the Elzoo root on Elixir 1.20.5 / OTP 29.1.3:
+From the Elzoo root on Elixir 1.20.5 / OTP 29.2:
 
 ```sh
 mix setup
@@ -31,7 +31,7 @@ mix test --warnings-as-errors
 ```
 
 The lockfile records transitive versions/checksums. Direct upstream pins are
-Ash 3.38.1, AshPostgres 2.16.0, AshAi 1.5.6, AshStateMachine 0.3.1, SimpleSat
+Ash 3.40.1, AshPostgres 2.16.0, AshAi 1.5.6, AshStateMachine 0.3.1, SimpleSat
 0.1.4, AshOban 0.10.3, Oban 2.24.2 and `:telemetry` 1.4.3. SimpleSat
 is the supported pure-Elixir SAT solver used by Ash policies; it avoids a
 native build dependency in this small experiment. No solver-performance or
@@ -100,9 +100,9 @@ graph. Foundation adoption remains conditional on durable-boundary tests.
 
 Versioned upstream references:
 
-- [Ash resource/actions](https://hexdocs.pm/ash/3.38.1/what-is-ash.html)
-- [Ash authorization](https://hexdocs.pm/ash/3.38.1/policies.html)
-- [ETS storage limits](https://hexdocs.pm/ash/3.38.1/Ash.DataLayer.Ets.html)
+- [Ash resource/actions](https://hexdocs.pm/ash/3.40.1/what-is-ash.html)
+- [Ash authorization](https://hexdocs.pm/ash/3.40.1/policies.html)
+- [ETS storage limits](https://hexdocs.pm/ash/3.40.1/Ash.DataLayer.Ets.html)
 - [AshAi tools](https://hexdocs.pm/ash_ai/1.5.6/AshAi.Tools.html)
 - [State transitions and stale records](https://hexdocs.pm/ash_state_machine/0.3.1/getting-started-with-ash-state-machine.html)
 

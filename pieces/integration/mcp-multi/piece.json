@@ -36,8 +36,8 @@
     {
       "kind": "upstream",
       "provider": "ex_mcp",
-      "reference": "https://hexdocs.pm/ex_mcp/1.8.1/ExMCP.Client.html",
-      "claim": "ex_mcp 1.8.1 at its exact pin, reached only through the ready integration/mcp-client and integration/secrets Contracts, used unchanged; the redaction of a token in server data is the ready client's, per session."
+      "reference": "https://hexdocs.pm/ex_mcp/1.8.2/ExMCP.Client.html",
+      "claim": "ex_mcp 1.8.2 at its exact pin, reached only through the ready integration/mcp-client and integration/secrets Contracts, used unchanged; the redaction of a token in server data is the ready client's, per session."
     },
     {
       "kind": "assumption",

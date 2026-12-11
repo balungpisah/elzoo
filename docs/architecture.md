@@ -74,8 +74,8 @@ existing `core/operator` transition and its laws are unchanged.
 The bootstrap is deliberately small and observable:
 
 * One Mix application, pinned to Cure commit
-  [`208248063d64e621782cd26dd30698ee42850a89`](https://github.com/balungpisah/cure-lang/commit/208248063d64e621782cd26dd30698ee42850a89),
-  Elixir 1.20.5 and OTP 29.1.3.
+  [`23592b0e6c6b00f60e219424c80b72b70d4cb5e5`](https://github.com/cure-lang/cure-lang/commit/23592b0e6c6b00f60e219424c80b72b70d4cb5e5),
+  Elixir 1.20.5 and OTP 29.2.
 * A Cure operator/assembly with a typed transition and zero-or-one output.
   The same decision code is called directly and from a supervised OTP unit.
 * A small ingest → idempotency → accumulation assembly. It demonstrates
@@ -446,7 +446,7 @@ not invent an untracked `ELZ-ARCH-*` backlog.
 
 ## Sources
 
-* [Cure pinned source and README](https://github.com/balungpisah/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89)
+* [Cure pinned source and README](https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5)
 * [Erlang/OTP design principles](https://www.erlang.org/doc/system/design_principles.html)
 * [Elixir GenServer](https://hexdocs.pm/elixir/1.20.5/GenServer.html),
   [Supervisor](https://hexdocs.pm/elixir/1.20.5/Supervisor.html),

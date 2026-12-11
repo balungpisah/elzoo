@@ -310,7 +310,8 @@ defmodule Elzoo.AiText.GoogleTest do
     assert [
              %{"role" => "user", "parts" => [%{"text" => "Q"}]},
              %{"role" => "model", "parts" => [%{"text" => "Calling."}, fc1, fc2]},
-             %{"role" => "user", "parts" => [fr1, fr2, %{"text" => "Next"}]}
+             %{"role" => "user", "parts" => [fr1, fr2]},
+             %{"role" => "user", "parts" => [%{"text" => "Next"}]}
            ] = body["contents"]
 
     assert fc1["functionCall"] == %{"id" => "c1", "name" => "lookup", "args" => %{"q" => "x"}}
@@ -603,7 +604,12 @@ defmodule Elzoo.AiText.GoogleTest do
           [image_only],
           [blank],
           # The text is in an earlier turn: the final turn is image-only.
-          [q, call, result, image_only]
+          [q, call, result, image_only],
+          # req_llm 1.32.0 keeps tool-result turns separate from user turns, so an
+          # earlier user message before a tool result does not supply text to a
+          # trailing empty or image-only user turn.
+          [q, call, q, result, image_only],
+          [q, call, q, result, %{"role" => "user", "text" => ""}]
         ] do
       req = request(%{"tools" => [@lookup], "messages" => messages})
 

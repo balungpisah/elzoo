@@ -65,7 +65,7 @@ defmodule Elz601Differential do
       IO.puts("#{mod}: #{origin}")
     end
 
-    unless Application.spec(:yaml_elixir, :vsn) == ~c"2.12.2", do: raise("wrong yaml_elixir")
+    unless Application.spec(:yaml_elixir, :vsn) == ~c"2.13.0", do: raise("wrong yaml_elixir")
     unless Application.spec(:yamerl, :vsn) == ~c"0.10.0", do: raise("wrong yamerl version")
     outcomes = outcomes()
 
@@ -102,10 +102,10 @@ defmodule Elz601Differential do
 
   defp assert_yaml!(lock) do
     unless lock.yaml_elixir ==
-             {:hex, :yaml_elixir, "2.12.2",
-              "9dd1330fb4cd9a36a7b0f502e5b12486eff632792ee4a5f0eba52a4d4ec32c9c", [:mix],
+             {:hex, :yaml_elixir, "2.13.0",
+              "018b264b5a4a8991286114ecd775e0e273d30f1194279baf4b356e51e25e16c2", [:mix],
               [{:yamerl, "~> 0.10", [hex: :yamerl, repo: "hexpm", optional: false]}], "hexpm",
-              "e7c1b10122f973e6558462d51c39026ba0e14afbc6745318e990ea82cfe9e159"},
+              "43baada644fc8123a77d63b46adebe60071c30d954a9c175d6f9c7a0c1db2868"},
            do: raise("wrong yaml_elixir lock")
   end
 

@@ -235,10 +235,27 @@ defmodule Elzoo.Export do
             if Map.has_key?(provider, option), do: ", #{option}: #{provider[option]}", else: ""
           end)
 
+        system_env =
+          case provider["system_env"] do
+            env when is_map(env) and map_size(env) > 0 ->
+              pairs =
+                env
+                |> Enum.sort()
+                |> Enum.map_join(", ", fn {k, v} -> "{#{inspect(k)}, #{inspect(v)}}" end)
+
+              ", system_env: [#{pairs}]"
+
+            _ ->
+              ""
+          end
+
         case provider["source"] do
           "hex" ->
             runtime = if provider["runtime"] == false, do: ", runtime: false", else: ""
-            ["{:#{provider["package"]}, \"== #{provider["version"]}\"#{runtime}#{options}}"]
+
+            [
+              "{:#{provider["package"]}, \"== #{provider["version"]}\"#{runtime}#{options}#{system_env}}"
+            ]
 
           "git" ->
             depth =
@@ -249,7 +266,7 @@ defmodule Elzoo.Export do
             runtime = if id == "cure", do: ", runtime: false", else: ""
 
             [
-              "{:#{provider["package"]}, git: #{inspect(provider["url"])}, ref: #{inspect(provider["revision"])}#{depth}#{runtime}#{options}}"
+              "{:#{provider["package"]}, git: #{inspect(provider["url"])}, ref: #{inspect(provider["revision"])}#{depth}#{runtime}#{options}#{system_env}}"
             ]
 
           "platform" ->
@@ -267,7 +284,7 @@ defmodule Elzoo.Export do
 
             compilers: (Mix.compilers() -- [:app]) ++ [:cure, :app]
 
-        Keep the exact Cure SHA above and Elixir 1.20.5 / OTP 29.1.3 for the recorded
+        Keep the exact Cure SHA above and Elixir 1.20.5 / OTP 29.2 for the recorded
         proof results. Cure is an exact-revision build/test dependency; runtime: false
         excludes its automatic startup in the consuming application. The compiler
         task still starts Cure during compilation. No Elzoo runtime is required.

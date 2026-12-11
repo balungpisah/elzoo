@@ -69,7 +69,7 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
       "claim": "The consumer-owned Repo and SQL transaction integration rely on Ecto SQL; the local tests cover named Store boundary scenarios only."
     },
     {
