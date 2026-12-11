@@ -991,7 +991,7 @@ Status values:
   [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §6.
 
 ### INS-076 — Stage-1-Caller-Only Milestone 1 Trim, Reference-Only `ai-text`/`ai-audio` Intents & Versioned Vault Reseal
-- **Status:** `active`
+- **Status:** `refined` *(sharpened in `09` v0.3 via `INS-079`: fresh Format-2 `scoped_vault/1` since Consumer Host has zero legacy vault rows; enforced `reference_only: true` + keyed `HMAC-SHA-256` on `ai-text`; volatile `Sink` on `ai-audio`; and only Cohort A's one M0-locked chat provider on M1 critical path)*
 - **Origin:** Session 1 — Round 1 External Plan Audit Closure (2026-12-11)
 - **Idea:** Close four Piece-layer traps before writing code: (1) cut every
   Milestone 1 change lacking a direct Stage 1 caller (`wait-for-person`
@@ -1009,7 +1009,7 @@ Status values:
   `TenantIsolation.transact` owner).
 
 ### INS-077 — Dual `Rev M.S` Sequencing, Row-Locked Outbox Serialization, Write-Ahead Audio Tombstones & Pre-Dispatch Spend Reservations
-- **Status:** `active`
+- **Status:** `refined` *(sharpened in `09` v0.3 via `INS-080`: split `audio_state` vs. `text_state` staging so `'text_ready'` & `'slots_ready'` survive immediate audio deletion; separated `{material_rev, card_rev, event_seq}` counters (`Edition M.C`); added `T24FinalizeTick`, Event-Night 2nd no-show / `BackupActive` withdrawal, fresh Backup assent on promotion, once-only `cutoff_decision`, and `logical_operation_id` spend reservations)*
 - **Origin:** Session 1 — Round 1 External Plan Audit Closure (2026-12-11)
 - **Idea:** Close distributed race and crash windows in Milestone 2: (1) split
   `material_rev` (`M`, material event shifts) from monotonic `state_seq` (`S`,
@@ -1029,7 +1029,7 @@ Status values:
   `call_sign`.
 
 ### INS-078 — Non-Confounding Incumbent Cohort Rule, Sealed Neutral-Collector Sheet, Server Step-Up Tokens & Multi-Device `Path O` Keys
-- **Status:** `active`
+- **Status:** `refined` *(sharpened in `09` v0.3 & `02` v0.5 via `INS-081`: `M0` pre-Baseline consent/roster/matched-route freeze, denominator-normalized $E_B, E_T \ge 2$ formula, WebAuthn/TOTP fresh human presence proof + pre-submit UUIDv7 reload recovery, 5-step `STOP` with `Artifact.delete_all/3`, dual-maintainer `CleanExit`, and 18-field length-framed binary `Path O` signatures)*
 - **Origin:** Session 1 — Round 1 External Plan Audit Closure (2026-12-11)
 - **Idea:** Harden experimental validity, Control Desk security, and `Path O`
   cryptography: (1) lock Cohort A strictly onto an already-provisioned incumbent
@@ -1047,3 +1047,56 @@ Status values:
   vectors), 13-field domain-separated signatures for both direct and mandatory
   shared-device Scribe witnessing, and `"LAST SYNCHRONIZED: Rev M.S"` offline
   `CacheStorage` cards.
+
+### INS-079 — Split Audio vs. Text/Slots Staging, Keyed-HMAC Reference-Only Intents & Fresh Format-2 Scoped Vaults
+- **Status:** `active`
+- **Origin:** Session 1 — Round 2 External Plan Audit Closure (2026-12-11)
+- **Idea:** Close three subtle intake & Piece-boundary defects: (1) split
+  `intake_staging` into distinct `audio_state`/`audio_key` and
+  `text_state`/`text_key` lifecycles so STT completion (via `ai-audio`'s
+  volatile `Sink`) commits encrypted `'text_ready'` *before* wiping `audio_key`
+  and deleting the `ObjectStore` blob, `'text_ready'` survives for
+  `SlotExtractor` to write `'slots_ready'`, `'slots_ready'` survives for human
+  `1. Confirm` / `2. Fix`, and a content-free tombstone persists across the
+  5-minute late-PUT fence window; (2) enforce `reference_only: true` on
+  `integration/ai-text` (`PR 1B`) using keyed `HMAC-SHA-256(text_key, raw)`
+  rather than plain SHA-256 (blocking short-reply dictionary confirmation from
+  retained `EffectIntent` rows); and (3) install fresh Format-2
+  `scoped_vault/1` in `PR 1A` (since the Consumer Host has zero legacy
+  `elzoo_vault_*` rows) and build only Cohort A's M0-locked chat provider on
+  `M1`'s critical path.
+
+### INS-080 — Three-Counter (`{M, C, E}`) Edition Model, Complete 17-Constructor Commitment Table & Once-Only Cutoff Settlement
+- **Status:** `active`
+- **Origin:** Session 1 — Round 2 External Plan Audit Closure (2026-12-11)
+- **Idea:** Separate `material_rev` (`M`), `card_rev` (`C`, incremented **iff**
+  `PublishCard` is emitted, printed as `Edition M.C`), and `event_seq` (`E`,
+  append-only `B-ledger` counter) so background delivery receipts, claimed
+  cutoffs, and disputes never invalidate printed cards or strand card renders
+  without a successor. Complete `workflow/human-commitment` (`PR 1D`) with
+  `ConfirmMode` attestation on every holder assignment (including fresh Backup
+  assent on `PromoteBackupToSteward`, distinct `DirectConfirm` vs.
+  `WitnessedConfirm` preserving manual `HumanEntered` Scribe slot edits),
+  `backup == Unoccupied` guard, `BackupActive` withdrawal & 2nd no-show
+  (`ReportActiveBackupNoShow`), once-only `cutoff_decision` settlement (with 72h
+  `occurrence_ttl_ms` + independent 60s SQL due-cutoff scanner), and
+  `T24FinalizeTick` (`ScaledDown(UndeliveredAtCutoff)`).
+
+### INS-081 — Pre-Baseline `M0` Freeze, Denominator-Normalized $E_B, E_T \ge 2$ Formula, WebAuthn/TOTP Step-Up & 5-Step `STOP`
+- **Status:** `active`
+- **Origin:** Session 1 — Round 2 External Plan Audit Closure (2026-12-11)
+- **Idea:** Finalize pre-code trial, Control Desk, and `Path O` contracts: (1)
+  freeze off-system Circle Consent, Controller, Neutral Collector, fixed
+  roster, matched `Path W` 1-to-1 DM + group-forward baseline reach, and
+  late-Cycle-3 plain-chat deferral rule in `M0` before Cycle 1, normalizing the
+  4-part formula by evaluable handoffs ($E_B \ge 2, E_T \ge 2$, counting
+  `undelivered_at_cutoff` as involuntary, defining `missed_handoffs`, and
+  requiring `unresolved_stops == 0` across all 4 cycles); (2) require fresh
+  human presence proof (`WebAuthn` user-verified passkey or TOTP/password) +
+  pre-submit client-UUIDv7 `Idempotency-Key` reload recovery on `/stewardship/*`
+  step-up actions, a 5-step durable `STOP` withdrawing active roles and calling
+  `Elzoo.Artifact.delete_all/3` across `card_manifests`, and dual-maintainer /
+  24h-hold `CleanExit` with restricted `SECURITY DEFINER` row purge; and (3)
+  specify an 18-field length-framed binary signature envelope, Cohort B
+  `card_display_ack` quorum, and separate `generated_at` vs.
+  `last_verified_online_at` action-time offline validity warnings for `Path O`.

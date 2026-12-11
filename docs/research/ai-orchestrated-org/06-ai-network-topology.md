@@ -265,30 +265,31 @@ initiatives) must explicitly supply:
 | **Async Mailboxes & Envelopes** | `delivery/durable-mailbox`, `delivery/room`, `assembly/run-engine` | **Limit 7:** `durable-mailbox` carries only `{sender, address, message}` (no built-in Envelope provenance/scope/depth headers, no expiry or dead-lettering) and grants `NO DELETE` (permanent text requiring zero-free-text / pre-write PII vaulting). |
 | **Context Selection & Compaction** | `workflow/context-selection`, `workflow/context-compaction`, `workflow/tool-result-limit` | **Limit 8:** `workflow/context-compaction` is an **LLM `model_call`** emitting `trust: "derived"` (not deterministic compaction), with no built-in trigger policy or anti-injection guarantee. |
 
-### Settled Elzoo Evolution Path (Aligned With `04` v0.7 & `09` v0.2)
-Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.7 and
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.2 §4,
+### Settled Elzoo Evolution Path (Aligned With `04` v0.8 & `09` v0.3)
+Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.8 and
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.3 §4,
 **no burn-down rewrite of Elzoo** will be performed, and **Milestone 1 touches
-only Pieces with a direct Stage 1 caller** (`PR 1A` versioned tenant-floored
-`state/retention-erasure`, `PR 1B` `integration/ai-text` `text_ref` staging
-Need, `PR 1C` minimal `workflow/provenance-gate`, `PR 1D` policy-neutral
-`workflow/human-commitment`, and `PR 1E` `integration/ai-audio` +
-`integration/chat-channel` providers). Because Stage 1 uses zero RAG, memory,
-or search, **Limit 1's 2-level space migration on `state/memory-record` &
+only Pieces with a direct Stage 1 caller** (`PR 1A` Format-2 `scoped_vault/1`
+on `state/retention-erasure`, `PR 1B` enforced `reference_only: true` keyed-HMAC
+`staged_texts` Need on `integration/ai-text`, `PR 1C` Stage 1
+`workflow/provenance-gate`, `PR 1D` policy-neutral `workflow/human-commitment`,
+and `PR 1E` volatile-Sink `integration/ai-audio` + Cohort A's single locked
+`integration/chat-channel` provider). Because Stage 1 uses zero RAG, memory, or
+search, **Limit 1's 2-level space migration on `state/memory-record` &
 `integration/search-data` and chunk-reference migration on
 `assembly/knowledge-ingest` / `integration/ai-embedding` are deferred strictly
 to Milestone 5 (`Phase 2+`, alongside Stage 2 Division Specialists and Limits 2
-& 4–8)** behind the Pre-Registered 4-Part Continuation Formula
-(`02-v1-pilot-wedge.md` v0.4 §6).
+& 4–8)** behind the Denominator-Normalized 4-Part Continuation Formula
+(`02-v1-pilot-wedge.md` v0.5 §6).
 
 ---
 
 ## 6. Cross-References
 
 - Core conceptual model, Physics Laws & Protected Parameters: [`01-conceptual-model.md`](01-conceptual-model.md)
-- Falsifiable Stage 1 pilot wedge (`v0.4`): [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
-- Contract-audited Elzoo mapping (`v0.7`): [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
-- Delivery surfaces & Two-Tier `Operator/Admin` (`v0.5`): [`05-end-user-delivery.md`](05-end-user-delivery.md)
-- Pre-execution master implementation plan (`v0.2`): [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
-- Review 04 & Round 1 Plan Audits: [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md), [`reviews/06-external-plan-audit-r1a.md`](reviews/06-external-plan-audit-r1a.md), [`reviews/06-external-plan-audit-r1b.md`](reviews/06-external-plan-audit-r1b.md)
-- Append-only evolution ledger (`INS-051`–`INS-055`, `INS-063`–`INS-078`): [`insights-log.md`](insights-log.md)
+- Falsifiable Stage 1 pilot wedge (`v0.5`): [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
+- Contract-audited Elzoo mapping (`v0.8`): [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+- Delivery surfaces & Two-Tier `Operator/Admin` (`v0.6`): [`05-end-user-delivery.md`](05-end-user-delivery.md)
+- Pre-execution master implementation plan (`v0.3`): [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
+- Review 04 & Plan Audits: [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md), [`reviews/06-external-plan-audit-r1a.md`](reviews/06-external-plan-audit-r1a.md), [`reviews/06-external-plan-audit-r1b.md`](reviews/06-external-plan-audit-r1b.md), [`reviews/07-external-plan-audit-r2a.md`](reviews/07-external-plan-audit-r2a.md), [`reviews/07-external-plan-audit-r2b.md`](reviews/07-external-plan-audit-r2b.md)
+- Append-only evolution ledger (`INS-051`–`INS-055`, `INS-063`–`INS-081`): [`insights-log.md`](insights-log.md)
