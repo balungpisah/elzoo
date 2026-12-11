@@ -555,6 +555,32 @@ class Services:
                  f"load it with: . {STATE_DIR}/{ENV_FILE}")
         return 0
 
+    def resume(self):
+        started = self.clock()
+        try:
+            workflow = (self.root / WORKFLOW).read_text(encoding="utf-8")
+        except OSError as error:
+            raise Stop(f"cannot read {WORKFLOW} ({type(error).__name__})") from error
+        image = postgres_image(workflow)
+        with self._locked(create=False) as present:
+            if not present:
+                raise Stop("no worker services state found; run `python3 scripts/worker-services.py up` to create them")
+            values = read_env(self.env_path)
+            reused = self._reusable(image, values)
+            if not reused:
+                raise Stop(
+                    "existing worker services do not match the current pinned image or configuration; "
+                    "volumes were left intact. Preserve any needed data, then run "
+                    "`python3 scripts/worker-services.py up` to recreate"
+                )
+            for role in ("pg", "s3"):
+                if not reused[role]["State"]["Running"]:
+                    must(self.runner, ["docker", "start", self.n[role]], f"docker start {role}")
+            values = self._ready(values)
+            write_private(self.env_path, env_text(values))
+        self.out(f"ELZOO SERVICES resume: id={self.ident} mode=reused seconds={self.clock() - started:.1f}")
+        return 0
+
     # -- the state directory and its lock
 
     def _state_stat(self, create):
@@ -839,8 +865,9 @@ def main(argv=None, runner=run, out=print, env=None):
     parser = argparse.ArgumentParser(
         prog="worker-services.py", description=__doc__.split("\n\n")[0], epilog=HELP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("up", "status", "down", "list"),
-                        help="up: start or reuse; status: this worktree; down: remove this worktree's services; "
+    parser.add_argument("command", choices=("up", "resume", "status", "down", "list"),
+                        help="up: start or reuse; resume: restart existing services without recreating volumes; "
+                             "status: this worktree; down: remove this worktree's services; "
                              "list: every worker-services container on this host")
     parser.add_argument("--worktree", default=".", help="worktree path (default: the current one)")
     args = parser.parse_args(argv)
@@ -861,6 +888,8 @@ def main(argv=None, runner=run, out=print, env=None):
         services = Services(root, runner=runner, env=env, out=out)
         if args.command == "up":
             return services.up()
+        if args.command == "resume":
+            return services.resume()
         return services.status() if args.command == "status" else services.down()
     except Stop as error:
         out(f"ELZOO SERVICES {args.command} failed: {error}")
