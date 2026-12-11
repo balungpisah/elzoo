@@ -186,13 +186,13 @@ defmodule Elzoo.DurableLog.PostgresHarness do
   defp pop(controller, op),
     do:
       Agent.get_and_update(controller, fn state ->
-        {mode, faults} = Map.pop(state.faults, op)
+        {mode, faults} = pop_fault(state.faults, op)
         {mode, %{state | faults: faults}}
       end)
 
   defp read_fault(controller, op) do
     Agent.get_and_update(controller, fn state ->
-      {mode, faults} = Map.pop(state.faults, op)
+      {mode, faults} = pop_fault(state.faults, op)
 
       result =
         case mode do
@@ -204,6 +204,23 @@ defmodule Elzoo.DurableLog.PostgresHarness do
       {result, %{state | faults: faults}}
     end)
   end
+
+  defp pop_fault(faults, op) do
+    case Map.pop(faults, op) do
+      {nil, _} ->
+        case fault_alias(op) do
+          nil -> {nil, faults}
+          fallback -> Map.pop(faults, fallback)
+        end
+
+      found ->
+        found
+    end
+  end
+
+  defp fault_alias(:pending_snapshot), do: :pending
+  defp fault_alias(:checkpoint_snapshot), do: :latest_checkpoint
+  defp fault_alias(_), do: nil
 
   defp dispatch(controller, op, request, run) do
     case pop(controller, op) do

@@ -2051,6 +2051,24 @@ defmodule Elzoo.DurableLog.PostgresTest do
     assert {:indeterminate, _} = down_res[i1.idempotency_key]
   end
 
+  test "PostgresHarness aliases :pending and :latest_checkpoint faults to snapshot reads",
+       %{prefix: prefix} do
+    ctrl = start_supervised!(PostgresHarness)
+    s = PostgresHarness.attach(TestRepo, String.trim(prefix, "\""), fold(), @limits, ctrl)
+
+    PostgresHarness.hook(s, :inject, [:pending, :unavailable])
+    assert {:error, :unavailable} = Outbox.pending(s, "alias-stream", 10)
+    assert {:ok, []} = Outbox.pending(s, "alias-stream", 10)
+
+    PostgresHarness.hook(s, :inject, [:latest_checkpoint, :unavailable])
+
+    assert {:error, :unavailable} =
+             Postgres.checkpoint_snapshot(s, "alias-stream", 1)
+
+    assert {:ok, %{revision: 0, low_water: 0}, :none} =
+             Postgres.checkpoint_snapshot(s, "alias-stream", 1)
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])
