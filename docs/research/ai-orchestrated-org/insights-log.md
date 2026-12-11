@@ -663,7 +663,7 @@ Status values:
   `context-compaction` is an LLM `model_call`).
 
 ### INS-055 — Strategic Option: Hard-Cut Overhaul of Elzoo Is on the Table
-- **Status:** `refined` *(pre-pilot hard-cut overhaul rejected after Review 04; consumer pilot first + 3 targeted post-pilot in-place Piece evolutions adopted in `04-elzoo-piece-mapping.md` §4)*
+- **Status:** `refined` *(burn-down overhaul rejected; surgical Stage 1 Elzoo foundation during plain-chat Baseline Cycles 1–2 + hard Phase 2+ freeze adopted in `04-elzoo-piece-mapping.md` v0.6 & `09-master-implementation-plan.md` via `INS-073`)*
 - **Origin:** Session 1 — Post-Track 4 Strategic Direction (2026-12-11)
 - **Original idea:** Architecture and capability design are explicitly **not**
   locked into working permanently around legacy Elzoo Piece Contract friction
@@ -681,6 +681,12 @@ Status values:
   intentional sound Elzoo invariants. Settled plan: keep Elzoo intact for the
   v1 Pilot consumer assembly, then evolve only 3 targeted seams in-place under
   stable Piece IDs post-pilot (`04-elzoo-piece-mapping.md` §4).
+- **Refinement (Master Plan `09` / `INS-073`):** Because Baseline Cycles 1–2
+  run for ~60 days on plain pinned chat with zero software, we neither tear down
+  Elzoo's core runtime nor ship throwaway consumer duct tape over un-floored
+  vaults: Milestone 1 lands the surgical Stage 1 Elzoo foundation (`Waves
+  1A–1E`) cleanly during the Baseline runway while keeping 100% of Phase 2–3
+  scope (`M5`) frozen behind `02` §6.
 
 ### INS-056 — Canonical Accountability Kernel (9 Atomic Verbs + Escalation Binding)
 - **Status:** `refined` *(hardened against Review 04: `VETO` split, `PERFORM` safety bound, `VERIFY` modality split, Preset A vs. CRIB `BACKUP` split; see `INS-064`–`INS-065`)*
@@ -838,7 +844,7 @@ Status values:
   statutory erasure (UU PDP).
 
 ### INS-067 — Frozen Research Baseline & Pre-Build Validation Discipline
-- **Status:** `active` *(all 5 final external build blockers closed in `02-v1-pilot-wedge.md` v0.2 via `INS-068`–`INS-072`; research baseline now frozen for Stage 1 build)*
+- **Status:** `refined` *(conceptual baseline frozen; Stage 1 surgical Elzoo foundation `M1` scheduled during zero-software Baseline Cycles 1–2 via `INS-073`, while 100% of Phase 2–3 scope `M5` stays gated behind `02` §6)*
 - **Origin:** Session 1 — Review 04 Synthesis (2026-12-11)
 - **Idea:** Freeze `docs/research/ai-orchestrated-org/` (`01`–`08`, `INS-001`–
   `INS-072`) keeping **Active v1 Pilot** strictly governed by
@@ -847,9 +853,14 @@ Status values:
   while holding Tracks 4–6's Stage 2 and enterprise presets cleanly in
   **Phase 2+ Post-Pilot Candidate Scope** until the **Full Continuation Rule**
   (`02` §6) passes.
+- **Refinement (`09-master-implementation-plan.md` / `INS-073`):** Use the
+  ~60-day zero-software Baseline Cycles 1–2 runway to land Milestone 1's narrow
+  surgical Stage 1 foundation in Elzoo (`Waves 1A–1E`, leaving Elzoo's core
+  runtime intact), and hold **two rounds of independent external cold-read
+  review** on `09-master-implementation-plan.md` before writing production code.
 
 ### INS-068 — Locked Pre-Cycle-1 Channel Gate & Tool-Less Stage 1 Model Boundary
-- **Status:** `active`
+- **Status:** `refined` *(expanded to 3 locked channel options `Path T`, `Path W`, or `Path O` Owned Sovereign Collective PWA via `INS-075`, preserving the strict single-channel non-confounding A/B rule)*
 - **Origin:** Session 1 — Reviews 05A/05B/05C Pilot Closure (2026-12-11)
 - **Idea:** Do not migrate a consenting circle off its existing app; lock
   exactly one end-to-end channel path before Baseline Cycle 1 (`Path T`
@@ -859,6 +870,10 @@ Status values:
   Stage 1 AI model strictly **tool-less / draft-only** while deterministic
   consumer code commits authenticated transitions. See
   [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §2.
+- **Refinement (`INS-075`):** Added `Path O` (Owned Sovereign Collective PWA) as
+  the third locked option (`02` v0.3 §2), requiring any `Path O` pilot circle
+  to run **both** Baseline Cycles 1–2 and Quiet Steward Cycles 3–4 on `Path O`
+  so channel choice never confounds the A/B comparison.
 
 ### INS-069 — Shared Phones, Scribe-Witnessed Elder Read-Back & Out-of-Band Re-Binding
 - **Status:** `active`
@@ -913,3 +928,56 @@ Status values:
   **neutral circle member other than the builder**, and require the **Full
   Continuation Rule** (`02-v1-pilot-wedge.md` §6 — never the bare 25%
   shorthand) to unlock any post-pilot Phase 2 or Elzoo Piece work.
+- **Refinement (`INS-073`):** Clarified that while Milestone 1 lands the narrow
+  Stage 1 foundation Pieces during Baseline Cycles 1–2, **all Phase 2+ /
+  Milestone 5 enterprise, multi-agent, `M-of-N` dual-control, and
+  `integration/ratahq` work** remains strictly gated behind all four criteria
+  of `02` §6.
+
+### INS-073 — Surgical Stage 1 Elzoo Foundation Upgrade During Plain-Chat Baseline Runway
+- **Status:** `active`
+- **Origin:** Session 1 — Master Implementation Planning (2026-12-11)
+- **Idea:** Reject both extreme build strategies—(A) a burn-down rewrite of
+  Elzoo's tested runtime / universal mega-Piece and (B) shipping permanent
+  consumer duct tape over un-floored vaults and `:ambiguous_ask` limits. Use
+  the ~60-day zero-software plain-chat Baseline Cycles 1–2 runway to land five
+  surgical Stage 1 foundation waves in Elzoo (`1A` `workflow/provenance-gate`,
+  `1B` `workflow/wait-for-person` `route_correlated/3`, `1C` tenant-floored
+  `retention-erasure` + 2-level `space_column` `memory-record`/`search-data` +
+  `knowledge-ingest` digest-only effect intents, `1D`
+  `workflow/human-commitment`, and `1E` provider-split `integration/ai-audio` +
+  `integration/chat-channel`), while keeping 100% of Phase 2–3 scope (`M5`)
+  frozen behind `02-v1-pilot-wedge.md` §6. See
+  [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §§1 & 4.
+
+### INS-074 — 6-Band × Bounded-Context × Acyclic Port-and-Edge Graph Weld & Design-First Level 1 UI Overhaul
+- **Status:** `active`
+- **Origin:** Session 1 — Master Implementation Planning (2026-12-11)
+- **Idea:** Weld three complementary architectural lenses so growing capability
+  never degrades into spaghetti: (1) **Six Downward Security & Dependency
+  Bands** (`Around` → `Edge` → `Center` → `Callable` → `Gate` → `Foundation`),
+  (2) **Domain Bounded Contexts** with acyclic compile dependencies, and (3) an
+  **Acyclic Port-and-Edge Graph** separating synchronous `Fused` pure Cure
+  transitions from `{handoff_id, expected_revision}`-fenced asynchronous `Hop`
+  boundaries, paired with pure-BEAM `SVG + PNG` Candlelight rendering and a
+  **from-scratch, design-first (`M3.0` prototype-before-code) Level 1 Control
+  Desk**. See [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
+  §§2, 5 & 7.
+
+### INS-075 — Greenfield Owned Sovereign Collective PWA Channel (`Path O`)
+- **Status:** `active`
+- **Origin:** Session 1 — Owned Channel Planning (2026-12-11)
+- **Idea:** Build a purpose-built, zero-install **Offline-First Collective PWA
+  & Signed Channel Service (`Path O`)** in a clean greenfield repository
+  (`Milestone 2.5`, non-blocking to `Path T`/`Path W`) behind
+  `integration/chat-webhook-pwa`: (1) in-person QR enrollment creates a
+  phone-number-free WebCrypto `ECDSA P-256` / `Ed25519` device keypair (killing
+  60–90 day prepaid SIM-recycle hijacking) with explicit Scribe Mode for shared
+  family phones; (2) zero-PII VAPID WebPush wakeups trigger TLS prompt fetches
+  and device-signed `delivery_ack` receipts (degrading safely to
+  `invite_delivered = false` → `T-48h` Maintainer alert if iOS home-screen
+  install is skipped or OEM battery savers throttle wakeups, with FCM/APNs
+  push-wake relays disclosed in the Power Map); and (3) a Service Worker
+  automatically caches confirmed `Rev N` `SVG + PNG` Candlelight cards for
+  zero-signal Event-Night offline viewing. See
+  [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §6.

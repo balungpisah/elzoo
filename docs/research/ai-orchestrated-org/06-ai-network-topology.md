@@ -265,15 +265,18 @@ initiatives) must explicitly supply:
 | **Async Mailboxes & Envelopes** | `delivery/durable-mailbox`, `delivery/room`, `assembly/run-engine` | **Limit 7:** `durable-mailbox` carries only `{sender, address, message}` (no built-in Envelope provenance/scope/depth headers, no expiry or dead-lettering) and grants `NO DELETE` (permanent text requiring zero-free-text / pre-write PII vaulting). |
 | **Context Selection & Compaction** | `workflow/context-selection`, `workflow/context-compaction`, `workflow/tool-result-limit` | **Limit 8:** `workflow/context-compaction` is an **LLM `model_call`** emitting `trust: "derived"` (not deterministic compaction), with no built-in trigger policy or anti-injection guarantee. |
 
-### Settled Elzoo Evolution Path (Post-Reviews 04–05)
-Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §4 and refined
-`INS-055`, **no pre-pilot hard-cut overhaul of Elzoo** will be performed.
-The v1 Pilot runs strictly on **Stage 1 (tool-less Single Quiet Steward)**
-inside a thin consumer assembly using Elzoo as-is; only after passing the
-**Full Continuation Rule** (`02-v1-pilot-wedge.md` §6) will Elzoo proceed with
-its three post-pilot initiatives (2 in-place evolutions + Post-Pilot Wave 1
-admission trio), while Limits 2 and 4–8 above remain explicitly host-owned
-unless separately proposed in Phase 2+.
+### Settled Elzoo Evolution Path (Aligned With `04` v0.6 & `09` Master Plan)
+Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §4 and
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) §4, **no
+burn-down rewrite of Elzoo** will be performed. During the ~60-day plain-chat
+Baseline Cycles 1–2 runway, Milestone 1 lands the surgical Stage 1 Elzoo
+foundation (`Waves 1A–1E`—including Wave `1C`'s database-floor 2-level
+`Tenant × Space` RLS on `memory-record`/`search-data`, tenant-floored
+`retention-erasure`, and `knowledge-ingest` intent chunk redaction closing Limit
+1's database floor). Meanwhile, the v1 Pilot itself runs strictly on **Stage 1
+(tool-less Single Quiet Steward)**, and Stage 2 multi-agent topology alongside
+Limits 2 and 4–8 above remain strictly frozen until the **Full Continuation
+Rule** (`02-v1-pilot-wedge.md` §6) passes.
 
 ---
 
@@ -281,7 +284,8 @@ unless separately proposed in Phase 2+.
 
 - Core conceptual model, Physics Laws & Protected Parameters: [`01-conceptual-model.md`](01-conceptual-model.md)
 - Falsifiable Stage 1 pilot wedge: [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
-- Contract-audited Elzoo mapping & post-pilot evolution plan: [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+- Contract-audited Elzoo mapping & surgical Stage 1 foundation: [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
 - Delivery surfaces & Two-Tier `Operator/Admin`: [`05-end-user-delivery.md`](05-end-user-delivery.md)
+- Pre-execution master implementation plan: [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
 - Review 04 cold-read critique: [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md)
 - Append-only evolution ledger (`INS-051`–`INS-055`, `INS-063`–`INS-067`): [`insights-log.md`](insights-log.md)

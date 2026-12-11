@@ -1,11 +1,13 @@
 # Track 3 — End-User Delivery: Canonical Platform Topology & Field Presets
 
-Status: Working conceptual draft (**v0.3** — Hardened against Reviews 03–05
-with Canonical Core + Pluggable Jurisdiction/Field Presets, 2026-12-11; aligned
-with [`01-conceptual-model.md`](01-conceptual-model.md) v0.5+,
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.2, and
-[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.5). Conceptual
-delivery architecture only; strictly roles-only for public repository hygiene.
+Status: Working conceptual draft (**v0.4** — Hardened against Reviews 03–05
+with Canonical Core + Pluggable Jurisdiction/Field Presets, and aligned with
+[`01-conceptual-model.md`](01-conceptual-model.md) v0.5+,
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.3,
+[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.6, and
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md),
+2026-12-11). Conceptual delivery architecture only; strictly roles-only for
+public repository hygiene.
 
 ---
 
@@ -32,8 +34,8 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
 
 | Surface Level | Primary Users | Interaction Mode | Non-Negotiable Guarantees |
 | --- | --- | --- | --- |
-| **Level 0 — Zero-App Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Existing chat channels, short voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and revision-stamped, contact-free 1-page visual **Candlelight** cards (PNG/PDF/print). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, receipt checks, private stop/opt-out, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §5 is the authoritative v1 Pilot list; full self-service multi-store erasure activates in Phase 2+). |
-| **Level 1 — Hosted Virtual Office Console** | Circle maintainers (bus factor $\ge 2$), small teams, public-fund oversight stewards. | Web workspace managing rooms, versioned shared notes, posture config, Protected Parameters, durable human approval receipts, and Friction Digests. | Pooled `$0/seat` usage credits under hard monthly spend caps; clean data export/exit; optional thin culturally tailored skins over the same API later. |
+| **Level 0 — Zero-App / Zero-Install Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Existing chat channels (`Path T`/`Path W`) or zero-install Offline-First Collective PWA (`Path O`), short voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and revision-stamped, contact-free 1-page visual **Candlelight** cards (`SVG + PNG` / print / offline Service-Worker cache). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, receipt checks, private stop/opt-out, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §5 is the authoritative v1 Pilot list; full self-service multi-store erasure activates in Phase 2+). |
+| **Level 1 — Hosted Virtual Office Console** | Circle maintainers (bus factor $\ge 2$), Scribes, small teams, public-fund oversight stewards. | Calm, purpose-built web workspace ([`09-master-implementation-plan.md`](09-master-implementation-plan.md) §7) managing pre-launch readiness gates, revision timelines, Candlelight print/share cards, roll-call re-binding, Protected Parameters, and aggregate Friction Digests. | Pooled `$0/seat` usage credits under hard monthly spend caps; zero browser-storage secrets; clean data export/exit. |
 | **Level 2 — Zero-Proxy Enterprise Embed** *(Phase 2)* | Regulated firms, mid-size companies, institutions with existing internal apps. | Embedded widget/SDK inside internal apps + outbound VPC runner accessing local DBs/vaults. | **Honest Model-Vendor Egress Qualification (Review 03 fix):** Keeping databases inside a company VPC does **not** keep text or figures inside the VPC during external cloud LLM calls! True VPC containment requires either **VPC-local/self-hosted inference** or **pre-egress vault tokenization** enforced by `domain/provider-data-policy`. |
 
 ---
@@ -48,26 +50,38 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
    - **Tenant Steward Admin:** Configures collective schedules, roles, and
      rules (e.g., circle maintainer, corporate IT admin, or municipal officer).
    - **External Infrastructure & Vendors:** **`Model Vendor`**, **`Speech
-     Vendor`**, **`Channel Platform`** (WhatsApp/Telegram), and **`Umbrella
-     Legal Entity`** (holding business-sender verification), together with
+     Vendor`**, and either **`Channel Platform` + `Umbrella Legal Entity`**
+     (`Path T`/`Path W`) or **`Owned Channel Host` + `Push-Wake Relays (FCM /
+     APNs — opaque zero-PII wakeup pings only)`** (`Path O`), together with
      their separate third-party retention policies.
-2. **Channel Delivery Split (Group Bots vs. Windowed 1-to-1 APIs):**
+2. **Three-Way Channel Delivery Split (Group Bots vs. Windowed 1-to-1 APIs vs. Owned Offline-First PWA):**
    Because Quiet Steward **inverts initiation** (sending proactive scheduled
-   prompts at `T-7d` / `T-48h`), delivery must distinguish two structurally
-   different channel models (split into separate post-pilot Elzoo provider
-   Pieces in [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)):
-   - *Group-capable bot channels* (e.g., Telegram, Slack, Discord): support
-     free proactive group prompts, noting that privacy-mode bots see only
-     direct replies or addressed commands (not ordinary unaddressed chat).
-   - *1-to-1 windowed business APIs* (e.g., official WhatsApp Business Cloud
-     API): enforce 1-to-1 business messaging (platform-created Groups API is
-     invite-only / 8-participant capped and cannot adopt existing community
-     groups), require pre-approved fixed templates outside 24h (carrying
-     Utility→Marketing recategorization, error `131049`, and AI-assistant
-     policy risk), and require a verified legal-entity sender + an authorized
-     **Human Relay** forwarding contact-free revision-stamped cards into the
-     human group with explicit DM or Scribe-witnessed return paths.
-     **Unofficial reverse-engineered chat scrapers are forbidden.**
+   prompts at `T-7d` / `T-48h`), delivery distinguishes three structurally
+   different channel models (split into separate Elzoo provider Pieces in
+   [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §2A):
+   - *Group-capable bot channels* (`Path T`, `integration/chat-telegram`):
+     support free proactive group prompts, noting that privacy-mode bots see
+     only direct replies or addressed commands (not ordinary unaddressed chat).
+   - *1-to-1 windowed business APIs* (`Path W`,
+     `integration/chat-whatsapp-cloud`): enforce 1-to-1 business messaging
+     (platform-created Groups API is invite-only / 8-participant capped and
+     cannot adopt existing community groups), require pre-approved fixed
+     templates outside 24h (carrying Utility→Marketing recategorization, error
+     `131049`, and AI-assistant policy risk), and require a verified
+     legal-entity sender + an authorized **Human Relay** forwarding contact-free
+     revision-stamped cards into the human group with explicit DM or
+     Scribe-witnessed return paths. **Unofficial reverse-engineered chat
+     scrapers are forbidden.**
+   - *Owned Sovereign Collective PWA* (`Path O`,
+     `integration/chat-webhook-pwa`,
+     [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §6):
+     eliminates third-party platform fees, 24h windows, and prepaid SIM-recycle
+     hijacking via phone-number-free WebCrypto device keys (`ECDSA P-256` /
+     `Ed25519`), zero-PII VAPID WebPush wakeups paired with device-signed
+     `delivery_ack` receipts (falling back safely to `invite_delivered = false`
+     → `T-48h` Maintainer alert if iOS home-screen install is skipped or OEM
+     battery saver throttles wakeups), automatic Service-Worker offline `Rev N`
+     Candlelight cache, and explicit Scribe read-aloud mode.
 3. **Voice STT / Biometric Privacy Hygiene & Hard Intake TTL:**
    - Enforce hard audio duration/byte caps *before* STT inference.
    - Use **discrete structured confirmation slots** (*Role / Date / Location —
