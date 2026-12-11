@@ -27,8 +27,8 @@ defmodule Elzoo.DurableLog.Writer do
   `{:rejected, :invalid_stream}` for another stream, and otherwise what
   `take` replies; an indeterminate write stops the Writer, as before.
   """
-  def checkpoint(writer, stream, version, encode),
-    do: GenServer.call(writer, {:checkpoint, stream, version, encode})
+  def checkpoint(writer, stream, version, encode, timeout \\ 5_000),
+    do: GenServer.call(writer, {:checkpoint, stream, version, encode}, timeout)
 
   @impl true
   def init(opts) do

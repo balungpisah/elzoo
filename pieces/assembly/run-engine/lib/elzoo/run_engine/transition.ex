@@ -659,14 +659,14 @@ defmodule Elzoo.RunEngine.Transition do
       is_integer(record.cursor) and record.cursor >= 0 and is_integer(record.at_ms) and
       record.at_ms > 0 and permitted?(state, slot, record.at_ms) and
       record.id ==
-        Elzoo.RunEngine.event_activation_id(
+        event_activation_id(
           control.run_id,
           record.attempt_id,
           key,
           source.id
         ) and
       record.ticket ==
-        Elzoo.RunEngine.event_ticket(
+        event_ticket(
           control.tenant,
           control.principal,
           control.run_id,
@@ -836,98 +836,107 @@ defmodule Elzoo.RunEngine.Transition do
         {classify(state, :incompatible), false, slot.callable}
 
       true ->
-        record =
-          if input["kind"] == "outside_event" do
-            %{record | context: Map.put(record.context, :verified_event, event_verification(input))}
-          else
-            record
-          end
+        case decode_step(input, state.version) do
+          {:ok, checked} ->
+            settle_protocol_checked(state, c, record, key, slot, input, at, checked)
 
-        request = c.trackers[elem(key, 0)]
-        {:ok, checked} = decode_step(input, state.version)
-        # Charge closure changes generation permission, not the original tracker.
-        # Deadline/cancel/stale/restart rules still classify the same occurrence.
-        retained = retains?(c, slot, at)
-
-        {state, acceptance} =
-          cond do
-            retained or
-              slot.kind in [
-                "local_work",
-                "nested_callable",
-                "finish",
-                "resource_open",
-                "resource_use",
-                "resource_close"
-              ] or slot.phase == :refusing or
-                (slot.phase == :approval and input["outcome"] == "expired") ->
-              {next, allowed} = local_precedence(state, record, retained or slot.phase == :refusing)
-
-              if allowed,
-                do: {next, PatternStep.accept(request.tracker, checked)},
-                else: {next, {:late, request.tracker}}
-
-            true ->
-              life = lifecycle(state, elem(key, 0))
-
-              case lifecycle_decide(
-                     life,
-                     checked,
-                     life_context(state, record.context, record.attempt_id, false, at),
-                     state.version
-                   ) do
-                {:ok, life, decision} ->
-                  next = install_lifecycle(state, life, decision)
-
-                  accepted =
-                    if life.tracker != request.tracker,
-                      do: {:applied, life.tracker},
-                      else: {:late, request.tracker}
-
-                  {next, accepted}
-
-                _ ->
-                  {state, {:late, request.tracker}}
-              end
-          end
-
-        case acceptance do
-          {:applied, tracker} ->
-            actual = if slot.kind == "wait_event", do: 0, else: record.correlation[:actual]
-
-            join_correlation =
-              if slot.kind == "wait_event",
-                do: %{actual: 0, dispatch: "not_dispatched"},
-                else: record.correlation
-
-            state = put_in(state.control.trackers[elem(key, 0)].tracker, tracker)
-            state = settle_join(state, key, input, join_correlation)
-            state = settle_budget(state, key, actual, at)
-            state = remove_slot_wait(state, slot)
-
-            slot = settled_event_slot(slot, input, record, actual)
-
-            state = put_in(state.slots[key], slot)
-
-            state =
-              if slot.kind == "nested_callable",
-                do: close_child_callables(state, occurrence_id(key)),
-                else: state
-
-            state =
-              if active_count(state) == 0 and state.control.lifecycle.phase == :waiting,
-                do: put_in(state.control.lifecycle.phase, :active),
-                else: state
-
-            {state, _} = local_precedence(state, record, retained)
-            {classify(restore_waiting(state), :applied), true, slot.callable}
-
-          {:late, _} ->
-            {classify(state, :late), false, slot.callable}
-
-          {:refused, _, _} ->
+          _ ->
             {classify(state, :incompatible), false, slot.callable}
         end
+    end
+  end
+
+  defp settle_protocol_checked(state, c, record, key, slot, input, at, checked) do
+    record =
+      if input["kind"] == "outside_event" do
+        %{record | context: Map.put(record.context, :verified_event, event_verification(input))}
+      else
+        record
+      end
+
+    request = c.trackers[elem(key, 0)]
+    # Charge closure changes generation permission, not the original tracker.
+    # Deadline/cancel/stale/restart rules still classify the same occurrence.
+    retained = retains?(c, slot, at)
+
+    {state, acceptance} =
+      cond do
+        retained or
+          slot.kind in [
+            "local_work",
+            "nested_callable",
+            "finish",
+            "resource_open",
+            "resource_use",
+            "resource_close"
+          ] or slot.phase == :refusing or
+            (slot.phase == :approval and input["outcome"] == "expired") ->
+          {next, allowed} = local_precedence(state, record, retained or slot.phase == :refusing)
+
+          if allowed,
+            do: {next, PatternStep.accept(request.tracker, checked)},
+            else: {next, {:late, request.tracker}}
+
+        true ->
+          life = lifecycle(state, elem(key, 0))
+
+          case lifecycle_decide(
+                 life,
+                 checked,
+                 life_context(state, record.context, record.attempt_id, false, at),
+                 state.version
+               ) do
+            {:ok, life, decision} ->
+              next = install_lifecycle(state, life, decision)
+
+              accepted =
+                if life.tracker != request.tracker,
+                  do: {:applied, life.tracker},
+                  else: {:late, request.tracker}
+
+              {next, accepted}
+
+            _ ->
+              {state, {:late, request.tracker}}
+          end
+      end
+
+    case acceptance do
+      {:applied, tracker} ->
+        actual = if slot.kind == "wait_event", do: 0, else: record.correlation[:actual]
+
+        join_correlation =
+          if slot.kind == "wait_event",
+            do: %{actual: 0, dispatch: "not_dispatched"},
+            else: record.correlation
+
+        state = put_in(state.control.trackers[elem(key, 0)].tracker, tracker)
+        state = settle_join(state, key, input, join_correlation)
+        state = settle_budget(state, key, actual, at)
+        state = remove_slot_wait(state, slot)
+
+        slot = settled_event_slot(slot, input, record, actual)
+
+        state = put_in(state.slots[key], slot)
+
+        state =
+          if slot.kind == "nested_callable",
+            do: close_child_callables(state, occurrence_id(key)),
+            else: state
+
+        state =
+          if active_count(state) == 0 and state.control.lifecycle.phase == :waiting,
+            do: put_in(state.control.lifecycle.phase, :active),
+            else: state
+
+        {state, _} = local_precedence(state, record, retained)
+        {classify(restore_waiting(state), :applied), true, slot.callable}
+
+      {:late, _} ->
+        {classify(state, :late), false, slot.callable}
+
+      {:refused, _, _} ->
+        {classify(state, :incompatible), false, slot.callable}
     end
   end
 
@@ -1023,7 +1032,7 @@ defmodule Elzoo.RunEngine.Transition do
       record.correlation.source_head_revision >= record.correlation.source_sequence and
       record.correlation.source_head_revision >= slot.event_cursor and
       record.correlation.event_digest ==
-        Elzoo.RunEngine.event_digest(
+        event_digest(
           input["event_id"],
           input["source_id"],
           input["correlation_id"],

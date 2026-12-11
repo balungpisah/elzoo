@@ -400,14 +400,32 @@ defmodule Elzoo.CheckedCommandHardeningTest do
              CheckedCommand.execute(res_handle, ask_ctx, request("op-a2", "res-a", 1, "a2", 150))
 
     identity = {"tenant-1", "actor-1", "op-a2"}
-    assert elem(key, 0) == Values.approval_owner(identity)
+    assert elem(key, 0) == Values.approval_owner(identity, stream_a)
+    refute elem(key, 0) == Values.approval_owner(identity)
+
+    # Start a second ASK with the same operation identity on res-b and grant the
+    # reviewer authority over BOTH res-a and res-b.
+    ask_ctx_b =
+      context("res-b", 150, %{
+        policy: policy(:ask),
+        own: [%{target: "res-b", field: "v", value: {:text, "a2"}}]
+      })
+
+    assert {:approval_pending, %{key: key_b}} =
+             CheckedCommand.execute(res_handle, ask_ctx_b, request("op-a2", "res-b", 1, "a2", 150))
+
+    assert elem(key_b, 0) == Values.approval_owner(identity, stream_b)
+    refute elem(key_b, 0) == elem(key, 0)
 
     release_ctx =
       Map.merge(ask_ctx, %{
         now: 160,
         approver: %{
           identity: "reviewer-1",
-          authority: [%{target: "res-a", field: "v", value: {:text, "a2"}}]
+          authority: [
+            %{target: "res-a", field: "v", value: {:text, "a2"}},
+            %{target: "res-b", field: "v", value: {:text, "a2"}}
+          ]
         },
         revoked: []
       })
@@ -426,6 +444,11 @@ defmodule Elzoo.CheckedCommandHardeningTest do
         expiry: 50_000
       }
     }
+
+    # Approval evidence issued for res-a cannot authorize res-b even with the same
+    # operation_id and a reviewer holding authority over both resources.
+    assert {:release_refused, :invalid_request} =
+             CheckedCommand.release(res_handle, release_ctx, "res-b", identity, envelope)
 
     # Wrong arities fail closed across tenant/resource scopes.
     assert {:refused, :invalid_request} =
@@ -450,20 +473,28 @@ defmodule Elzoo.CheckedCommandHardeningTest do
     assert {:error, :invalid_request} =
              CheckedCommand.maintain(tenant_handle, "tenant-1", "res-a", 2_000)
 
-    # Release via release/5 commits on res-a without touching res-b.
+    # Release via release/5 commits on res-a without touching res-b (res-b still at rev 2 from its ASK).
     assert {:completed, %{revision: 2}} =
              CheckedCommand.release(res_handle, release_ctx, "res-a", identity, envelope)
 
-    assert {:ok, %{revision: 1}} = Elzoo.DurableLog.Store.read(store, :head, [stream_b])
+    assert {:ok, %{revision: 2}} = Elzoo.DurableLog.Store.read(store, :head, [stream_b])
 
-    # Maintain res-a independently via maintain/4.
+    # Maintain res-a independently via maintain/4 (verifying checkpoint decode with stream-bound approval owner).
     assert 2 == ack_stream(store, stream_a)
 
     assert {:ok, %{checkpoint: 4, low_water: 4}} =
              CheckedCommand.maintain(res_handle, "tenant-1", "res-a", 2_000)
 
-    # res-b is unaffected (still unmaintained at revision 1, low_water 0).
-    assert {:ok, %{revision: 1, low_water: 0}} =
+    # res-b is unaffected (still unmaintained at revision 2, low_water 0, and still pending approval).
+    assert {:ok, %{revision: 2, low_water: 0}} =
              Elzoo.DurableLog.Store.read(store, :head, [stream_b])
+
+    assert {:approval_pending, %{key: ^key_b}} =
+             CheckedCommand.result(
+               res_handle,
+               %{tenant: "tenant-1", actor: "actor-1"},
+               "res-b",
+               identity
+             )
   end
 end

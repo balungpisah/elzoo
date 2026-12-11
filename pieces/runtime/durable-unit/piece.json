@@ -52,12 +52,12 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Required store, stream, operator, retention_count, max_record_bytes, max_checkpoint_bytes and offer fixed at start; optional ordinary OTP name; positive integer inclusive byte limits, FIFO completed-input count; no hot reconfiguration.",
+      "contract": "Required store, stream, operator, retention_count, max_record_bytes, max_checkpoint_bytes and offer fixed at start; optional ordinary OTP name, on_transition_failure (:stop default or :quarantine), and checkpoint_every (nil default or positive integer step cadence); positive integer inclusive byte limits, FIFO completed-input count; no hot reconfiguration.",
       "evidence": ["test/elzoo/durable_unit_test.exs"]
     },
     "control": {
       "status": "supported",
-      "contract": "checkpoint returns ready Checkpoint.take/4 result unchanged (indeterminate stops); offer_pending returns {:ok, offered_count} or {:error, :offer_unavailable}, at most 64 offers per pass. Ordinary OTP lifecycle; no pause/drain/resume.",
+      "contract": "checkpoint returns ready Checkpoint.take/4 result unchanged (indeterminate stops); automatic checkpoint_every calls Checkpoint.take/5 under the step caller timeout; offer_pending returns {:ok, offered_count} or {:error, :offer_unavailable}, at most 64 offers per pass. Ordinary OTP lifecycle; no pause/drain/resume.",
       "evidence": ["test/elzoo/durable_unit_test.exs"]
     }
   }

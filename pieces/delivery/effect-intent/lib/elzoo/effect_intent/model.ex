@@ -7,6 +7,7 @@ defmodule Elzoo.EffectIntent.Model do
   @priority [:settlement, :contradiction, :refused]
   @routine [:Pending, :Lost, :TimedOut, :Failed, :Resume]
   @routine_budget 1024
+  @max_optional_evidence 256
   def routine_budget, do: @routine_budget
 
   @codec_magic "EZC1"
@@ -34,7 +35,7 @@ defmodule Elzoo.EffectIntent.Model do
       versions: [1],
       reduce: fn model, "intent", 1, bytes ->
         with {:ok, delta} <- decode_term(bytes, 131_072),
-             {:ok, next, _} <- apply_delta(model, delta, binding) do
+             {:ok, next, _} <- apply_delta(model, delta, binding, :replay) do
           next
         else
           _ -> raise ArgumentError, "invalid intent event"
@@ -274,7 +275,9 @@ defmodule Elzoo.EffectIntent.Model do
 
   def transition(event, attempt, now, options \\ %{}), do: {:step, 1, event, attempt, now, options}
 
-  def apply_delta(nil, {:admit, 1, identity, args, schema, deadline, now}, binding) do
+  def apply_delta(model, delta, binding, mode \\ :admit)
+
+  def apply_delta(nil, {:admit, 1, identity, args, schema, deadline, now}, binding, _mode) do
     with true <- valid_identity?(identity),
          [_, account, adapter, operation, _] <- identity,
          true <-
@@ -306,8 +309,8 @@ defmodule Elzoo.EffectIntent.Model do
     end
   end
 
-  def apply_delta(m, {:step, 1, event, attempt, now, opts}, binding)
-      when is_map(m) and is_map(opts) do
+  def apply_delta(m, {:step, 1, event, attempt, now, opts}, binding, mode)
+      when is_map(m) and is_map(opts) and mode in [:admit, :replay] do
     with true <- m.binding == binding.digest and Policy.event?(event),
          true <- is_integer(attempt) and attempt in 0..length(m.attempts),
          true <- Enum.all?(Map.keys(opts), &(&1 in [:arguments, :schema, :evidence])),
@@ -318,7 +321,7 @@ defmodule Elzoo.EffectIntent.Model do
          {:Decision, policy, action} <- Policy.decide(m.policy, event, attempt, config),
          {:ok, next} <-
            decorate(%{m | policy: policy, events: m.events + 1}, m, event, opts, action, now),
-         {:ok, next} <- retain(next, opts, normalized, attempt) do
+         {:ok, next} <- retain(next, opts, normalized, attempt, mode) do
       finish(next, action)
     else
       false -> {:error, :event}
@@ -329,7 +332,7 @@ defmodule Elzoo.EffectIntent.Model do
     _ -> {:error, :event}
   end
 
-  def apply_delta(_, _, _), do: {:error, :event}
+  def apply_delta(_, _, _, _), do: {:error, :event}
 
   defp routine_capacity(m, event) do
     if event in @routine and m.pending + m.unavailable >= @routine_budget,
@@ -369,7 +372,7 @@ defmodule Elzoo.EffectIntent.Model do
 
   defp decorate(next, _, _, _, _, _), do: {:ok, next}
 
-  defp retain(next, opts, event, attempt) do
+  defp retain(next, opts, event, attempt, mode) do
     case Map.fetch(opts, :evidence) do
       :error ->
         {:ok, next}
@@ -395,7 +398,13 @@ defmodule Elzoo.EffectIntent.Model do
         slot = if reserved, do: {attempt, category}, else: {:optional, next.events}
         # A second result never replaces the first priority record.
         slot = if Map.has_key?(next.evidence, slot), do: {:optional, next.events}, else: slot
-        {:ok, %{next | evidence: Map.put(next.evidence, slot, bytes)}}
+
+        if mode == :admit and match?({:optional, _}, slot) and
+             optional_used(next) >= @max_optional_evidence do
+          {:error, :capacity}
+        else
+          {:ok, %{next | evidence: Map.put(next.evidence, slot, bytes)}}
+        end
 
       _ ->
         {:error, :evidence_limit}
@@ -406,8 +415,6 @@ defmodule Elzoo.EffectIntent.Model do
     do:
       match?({:Intended, _, _}, Policy.phase(m.policy)) and
         Policy.count(m.policy) + Policy.revisions(m.policy) < 256
-
-  @max_optional_evidence 256
 
   def max_optional_evidence, do: @max_optional_evidence
 
@@ -422,9 +429,11 @@ defmodule Elzoo.EffectIntent.Model do
 
   def held(m), do: 3 * length(m.attempts) - priority_used(m) + if(planned?(m), do: 3, else: 0)
 
+  # Historical replay and checkpoint recovery accept stored intents up to the
+  # 1,024-entry evidence bound (including pre-cap histories with >256 optional
+  # entries); live admission enforces @max_optional_evidence in retain/5.
   def capacity?(m) do
-    optional_used(m) <= @max_optional_evidence and
-      map_size(m.evidence) + held(m) <= 1024 and
+    map_size(m.evidence) + held(m) <= 1024 and
       m.events + held(m) + if(planned?(m), do: 1, else: 0) <= 4096 and
       Policy.count(m.policy) + Policy.revisions(m.policy) <= 256
   end

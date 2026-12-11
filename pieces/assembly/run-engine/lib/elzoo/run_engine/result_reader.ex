@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.RunEngine.ResultReader do
   alias Elzoo.{DurableLog, DurableUnit}
+  alias Elzoo.RunEngine.{Capacity, Transition}
 
   @record_bytes 16_777_216
   @completion_keys [:action_id, :attempt_id, :operation_id, :run_id]
@@ -923,7 +924,7 @@ defmodule Elzoo.RunEngine.ResultReader do
   # The recorded step equals (===) the projection of the step under one of @folds.
   defp replays_exactly?(before, record, after_state) do
     Enum.any?(@folds, fn fold ->
-      case Elzoo.RunEngine.project_event_wait_transition(before, record, fold) do
+      case Transition.project_event_wait_transition(before, record, fold) do
         {:ok, projected} -> projected === after_state
         _ -> false
       end
@@ -935,7 +936,7 @@ defmodule Elzoo.RunEngine.ResultReader do
   # wrote is damaged history, also while its stop stays pending.
   defp validate_stop_mark(%{state: before}, %{state: after_state})
        when is_map(before) and is_map(after_state) do
-    if Elzoo.RunEngine.stop_mark?(before, after_state), do: :ok, else: {:error, :history}
+    if Capacity.stop_mark?(before, after_state), do: :ok, else: {:error, :history}
   end
 
   defp validate_stop_mark(_, _), do: {:error, :history}
@@ -956,7 +957,7 @@ defmodule Elzoo.RunEngine.ResultReader do
 
       Enum.any?(
         @folds,
-        &(Elzoo.RunEngine.valid_event_wait_close_transition?(before, record, after_state, &1) ==
+        &(Transition.valid_event_wait_close_transition?(before, record, after_state, &1) ==
               :ok)
       ) ->
         :ok
@@ -1207,7 +1208,7 @@ defmodule Elzoo.RunEngine.ResultReader do
     if input["schema_id"] == "elzoo.run-engine.refusal" and
          record.correlation[:occurrence] == key and input["action_id"] == slot.action_id and
          is_map(input["payload"]) and is_map(before) and
-         Elzoo.RunEngine.own_settlement?(before, %{record | input: input}, key),
+         Transition.own_settlement?(before, %{record | input: input}, key),
        do: input["payload"]["reason"],
        else: nil
   end
@@ -1242,10 +1243,10 @@ defmodule Elzoo.RunEngine.ResultReader do
 
   defp valid_wait_step?(before_state, record, after_state, provenance, fold) do
     with {:ok, expected_state} <-
-           Elzoo.RunEngine.project_event_wait_transition(before_state, record, fold),
+           Transition.project_event_wait_transition(before_state, record, fold),
          :ok <- validate_pure_wait_transition_result(record, expected_state, after_state),
          :ok <-
-           Elzoo.RunEngine.valid_event_wait_close_transition?(
+           Transition.valid_event_wait_close_transition?(
              before_state,
              record,
              after_state,
@@ -1505,14 +1506,14 @@ defmodule Elzoo.RunEngine.ResultReader do
       is_integer(record.cursor) and record.cursor >= 0 and is_integer(record.at_ms) and
       record.at_ms > 0 and record.at_ms < record.deadline_ms and
       record.id ==
-        Elzoo.RunEngine.event_activation_id(
+        Capacity.event_activation_id(
           control.run_id,
           record.attempt_id,
           record.occurrence,
           source.id
         ) and
       record.ticket ==
-        Elzoo.RunEngine.event_ticket(
+        Capacity.event_ticket(
           control.tenant,
           control.principal,
           control.run_id,
@@ -1557,14 +1558,14 @@ defmodule Elzoo.RunEngine.ResultReader do
          control.tenant == audit.tenant and control.principal == audit.principal and
          control.event_source == %{id: audit.source_id, version: audit.source_version} and
          activation.activation_id ==
-           Elzoo.RunEngine.event_activation_id(
+           Capacity.event_activation_id(
              owner.id,
              owner.current_attempt,
              key,
              audit.source_id
            ) and
          activation.ticket ==
-           Elzoo.RunEngine.event_ticket(
+           Capacity.event_ticket(
              audit.tenant,
              audit.principal,
              owner.id,
@@ -1755,7 +1756,7 @@ defmodule Elzoo.RunEngine.ResultReader do
          true <- is_binary(input["event_id"]),
          true <-
            correlation.event_digest ==
-             Elzoo.RunEngine.event_digest(
+             Capacity.event_digest(
                input["event_id"],
                source_id,
                ticket,

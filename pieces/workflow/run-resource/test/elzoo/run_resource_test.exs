@@ -103,9 +103,18 @@ defmodule Elzoo.RunResourceTest do
         store: store,
         clock: {:manual, lease_clock},
         test_hook: fn phase, _ ->
-          if phase == :before_write and
-               Agent.get_and_update(inject, fn n -> {n == 1, max(0, n - 1)} end),
-             do: Memory.fault(store, :append, :reply_loss)
+          if phase == :before_write do
+            case Agent.get_and_update(inject, fn
+                   {1, fault} -> {fault, 0}
+                   {n, fault} when n > 1 -> {nil, {n - 1, fault}}
+                   1 -> {:reply_loss, 0}
+                   n when is_integer(n) and n > 1 -> {nil, n - 1}
+                   other -> {nil, other}
+                 end) do
+              nil -> :ok
+              fault -> Memory.fault(store, :append, fault)
+            end
+          end
         end
       )
 
@@ -1993,5 +2002,80 @@ defmodule Elzoo.RunResourceTest do
     mid = Enum.at(seqs, div(length(seqs), 2))
     {:ok, tail} = RunResource.read(f.owner, mid)
     assert Enum.map(tail.entries, & &1.seq) == Enum.filter(seqs, &(&1 > mid))
+  end
+
+  test "post_renew_unavailable_on_expire_first_preserves_revision" do
+    f = fixture() |> open()
+    Agent.update(f.clock, fn _ -> 1_000_000 end)
+    orig_limits = :sys.get_state(f.owner).lease.limits
+
+    # Force Lease.write (client-side Record.records check in expire_first) to reject while
+    # Lease.renew (evaluated inside Lease.Memory backend) succeeds and advances revision R -> R+1.
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits.max_record_bytes, 250) end)
+
+    # 1. Timer path: handle_info(:renew) renews R -> R+1, then expire_first fails :unavailable.
+    rev_before = :sys.get_state(f.owner).held.live.revision
+    send(f.owner, :renew)
+    # Wait for handle_info(:renew) to finish processing before restoring limits for read/2.
+    assert :sys.get_state(f.owner).held.live.revision == rev_before + 1
+    assert Process.alive?(f.owner)
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits, orig_limits) end)
+    assert {:ok, %{state: %{phase: :open}}} = RunResource.read(f.owner, 0)
+    rev_after_timer = rev_before + 1
+
+    # 2. Command path: execute_new renews R+1 -> R+2, then expire_first fails :unavailable.
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits.max_record_bytes, 250) end)
+    assert {:error, :unavailable} = cmd(f, "after-deadline", :tick)
+    assert Process.alive?(f.owner)
+    assert :sys.get_state(f.owner).held.live.revision == rev_after_timer + 1
+
+    # Updated post-renew revision must be preserved so read/2 does not self-fence with :ownership_lost.
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits, orig_limits) end)
+    assert {:ok, %{state: %{phase: :open}}} = RunResource.read(f.owner, 0)
+    assert :sys.get_state(f.owner).model["expired"] == false
+
+    # Confirm the retried command commits expiry cleanly.
+    assert {:ok, _} = cmd(f, "after-deadline", :tick)
+    assert snapshot(f).state.phase == :closing
+    assert :sys.get_state(f.owner).model["expired"] == true
+  end
+
+  test "deadline_unavailable_retries_with_backoff_without_spawning_renew_chains" do
+    f = fixture() |> open()
+    initial_renew_timer = :sys.get_state(f.owner).renew_timer
+    assert is_reference(initial_renew_timer)
+
+    Agent.update(f.clock, fn _ -> 1_000_000 end)
+    Memory.fault(f.store, :head, :unavailable)
+    send(f.owner, :deadline)
+    Process.sleep(15)
+
+    assert Process.alive?(f.owner)
+    state = :sys.get_state(f.owner)
+    assert state.renew_timer == initial_renew_timer
+    assert is_reference(state.deadline_timer)
+
+    # Once storage is healthy, the backed-off :deadline timer fires and commits expiry cleanly.
+    Process.sleep(200)
+    assert snapshot(f).state.phase == :closing
+    assert :sys.get_state(f.owner).model["expired"] == true
+  end
+
+  test "post_dispatch_unavailable_returns_unknown_and_stops_owner" do
+    f = fixture()
+    command = action(f, "open", "resource_open")
+    assert {:ok, %{disposition: :accepted}} = RunResource.command(f.owner, command)
+    descriptor = intent("open", "resource_open")
+    intent_owner = effect(f, descriptor)
+    ref = Process.monitor(f.owner)
+
+    # #1 pre-dispatch renew, #2 pre-dispatch commit, #3 post-dispatch renew (fails :unavailable).
+    Agent.update(f.inject, fn _ -> {3, :unavailable} end)
+
+    assert {:unknown, %{command_id: "send-open"}} =
+             dispatch(f, "send-open", descriptor, intent_owner)
+
+    assert_receive {:DOWN, ^ref, :process, _, :normal}, 1_000
+    assert_receive {:provider_call, _, _}, 1_000
   end
 end

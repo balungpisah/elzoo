@@ -958,7 +958,8 @@ defmodule Elzoo.RunHost.Runner do
   # One AsyncWork local work outcome, checked against the Run's lease through the host
   # before it reaches the engine; an unreadable lease is tried again shortly, and any other
   # refusal (a terminal or lost Run) gives no input.
-  defp local(%{terminal: false, engine: engine} = s, msg) when is_pid(engine) do
+  defp local(%{terminal: false, engine: engine} = s, {:durable_unit_input, id, _} = msg)
+       when is_pid(engine) do
     case admit_lease(s) do
       :ok ->
         send(engine, msg)
@@ -972,7 +973,7 @@ defmodule Elzoo.RunHost.Runner do
         s
 
       other ->
-        report(s, "a local work outcome refused by lease admission (#{inspect(other)})", msg)
+        report(s, "a local work outcome refused by lease admission (#{inspect(other)})", id)
     end
   end
 

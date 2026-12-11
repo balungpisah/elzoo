@@ -44,6 +44,8 @@ defmodule Elzoo.RunResource do
            clock: clock,
            ttl: ttl,
            lease_checked_mono: System.monotonic_time(:millisecond),
+           renew_timer: nil,
+           deadline_timer: nil,
            model: nil,
            entries: []
          },
@@ -52,8 +54,7 @@ defmodule Elzoo.RunResource do
          # A recovered closed resource writes nothing, its startup renewal included.
          {:ok, s} <- if(closed?(s.model), do: {:ok, s}, else: renew(s)),
          {:ok, s} <- initialize(s, descriptor) do
-      if s.model["phase"] != "closed", do: Process.send_after(self(), :renew, max(1, div(ttl, 2)))
-      deadline_timer(s)
+      s = s |> arm_renew(max(1, div(ttl, 2))) |> arm_deadline()
       {:ok, s}
     else
       false -> {:stop, :incompatible_recovery}
@@ -131,40 +132,79 @@ defmodule Elzoo.RunResource do
   @impl true
   # A closed resource renews nothing and arms nothing: it never writes again.
   def handle_info(message, %{model: %{"phase" => "closed"}} = s)
-      when message in [:renew, :deadline],
-      do: {:noreply, s}
+      when message in [:renew, :deadline] do
+    if s.renew_timer, do: Process.cancel_timer(s.renew_timer)
+    if s.deadline_timer, do: Process.cancel_timer(s.deadline_timer)
+    {:noreply, %{s | renew_timer: nil, deadline_timer: nil}}
+  end
 
   def handle_info(message, s) when message in [:renew, :deadline] do
     # A timer renews the lease and commits expiry when it is due; it commits nothing else,
     # so an idle owner adds no state record and no receipt.
-    with {:ok, s} <- renew(s),
-         {:ok, s} <- expire_first(s, now(s)) do
-      if message == :renew and s.model["phase"] != "closed",
-        do: Process.send_after(self(), :renew, max(1, div(s.ttl, 2)))
+    s =
+      if message == :renew,
+        do: %{s | renew_timer: nil},
+        else: %{s | deadline_timer: nil}
 
-      if message == :deadline, do: deadline_timer(s)
-      {:noreply, s}
-    else
-      {:error, :unavailable} ->
-        remaining = lease_remaining_ms(s)
+    case renew(s) do
+      {:ok, s} ->
+        case expire_first(s, now(s)) do
+          {:ok, s} ->
+            s =
+              case message do
+                :renew -> arm_renew(s, max(1, div(s.ttl, 2)))
+                :deadline -> arm_deadline(s)
+              end
 
-        if remaining > 0 do
-          Process.send_after(self(), :renew, min(100, max(1, div(remaining, 2))))
-          if message == :deadline, do: deadline_timer(s)
-          {:noreply, s}
-        else
-          {:stop, :normal, s}
+            {:noreply, s}
+
+          {:error, reason} ->
+            handle_timer_failure(message, s, reason)
         end
 
-      {:error, _} ->
-        {:stop, :normal, s}
+      {:error, reason} ->
+        handle_timer_failure(message, s, reason)
     end
   end
 
-  defp deadline_timer(s) do
+  defp handle_timer_failure(message, s, :unavailable) do
+    remaining = lease_remaining_ms(s)
+
+    if remaining > 0 do
+      delay = min(100, max(1, div(remaining, 2)))
+
+      s =
+        case message do
+          :renew -> arm_renew(s, delay)
+          :deadline -> arm_deadline(s, delay)
+        end
+
+      {:noreply, s}
+    else
+      {:stop, :normal, s}
+    end
+  end
+
+  defp handle_timer_failure(_message, s, _reason), do: {:stop, :normal, s}
+
+  defp arm_renew(s, delay_ms) do
+    if s.renew_timer, do: Process.cancel_timer(s.renew_timer)
+
+    if s.model["phase"] != "closed" do
+      %{s | renew_timer: Process.send_after(self(), :renew, delay_ms)}
+    else
+      %{s | renew_timer: nil}
+    end
+  end
+
+  defp arm_deadline(s, delay_ms \\ nil) do
+    if s.deadline_timer, do: Process.cancel_timer(s.deadline_timer)
+
     if not s.model["expired"] and s.model["phase"] != "closed" do
-      delay = max(0, s.model["resource"]["deadline_ms"] - now(s))
-      Process.send_after(self(), :deadline, min(delay, 4_294_967_295))
+      delay = delay_ms || max(0, s.model["resource"]["deadline_ms"] - now(s))
+      %{s | deadline_timer: Process.send_after(self(), :deadline, min(delay, 4_294_967_295))}
+    else
+      %{s | deadline_timer: nil}
     end
   end
 
@@ -192,14 +232,23 @@ defmodule Elzoo.RunResource do
 
   defp execute_new(s, command, key, normalized) do
     # One clock sample decides expiry and intent deadlines; it is never stored.
-    with {:ok, s} <- renew(s),
-         sample = now(s),
-         {:ok, s} <- expire_first(s, sample) do
-      if s.model["phase"] == "closed",
-        do: closed_answer(s, key, normalized),
-        else: transitioned(s, command, key, normalized, sample)
-    else
-      {:error, reason} -> storage_failure(s, reason, command.id)
+    # Preserve updated post-renew state if expire_first fails transiently so held.live.revision never regresses.
+    case renew(s) do
+      {:ok, s} ->
+        sample = now(s)
+
+        case expire_first(s, sample) do
+          {:ok, s} ->
+            if s.model["phase"] == "closed",
+              do: closed_answer(s, key, normalized),
+              else: transitioned(s, command, key, normalized, sample)
+
+          {:error, reason} ->
+            storage_failure(s, reason, command.id)
+        end
+
+      {:error, reason} ->
+        storage_failure(s, reason, command.id)
     end
   end
 
@@ -269,11 +318,22 @@ defmodule Elzoo.RunResource do
         s.model
       end
 
-    with {:ok, s} <- renew(s),
-         {:ok, s} <- commit(s, m, key, normalized, receipt, [], [], nil) do
-      {receipt_view(receipt), s}
-    else
-      {:error, reason} -> storage_failure(s, reason, id)
+    # EffectIntent.advance/2 has already executed; if post-dispatch renewal or commit
+    # fails transiently or uncertainly, fail closed as :unknown and stop so recovery
+    # reconciles from the durable pre-call reservation.
+    case renew(s) do
+      {:ok, s} ->
+        case commit(s, m, key, normalized, receipt, [], [], nil) do
+          {:ok, s} -> {receipt_view(receipt), s}
+          {:error, :ownership_lost} -> storage_failure(s, :ownership_lost, id)
+          {:error, _reason} -> storage_failure(s, :unknown, id)
+        end
+
+      {:error, :ownership_lost} ->
+        storage_failure(s, :ownership_lost, id)
+
+      {:error, _reason} ->
+        storage_failure(s, :unknown, id)
     end
   end
 

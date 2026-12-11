@@ -253,12 +253,13 @@ defmodule Elzoo.CheckedCommand do
              context.tenant,
              handle.descriptor.approval.verifiers
            ),
+         stream = Codec.stream(context.tenant, resource_id),
          true <-
-           elem(evidence.request, 0) == Values.approval_owner(identity) and
+           elem(evidence.request, 0) == Values.approval_owner(identity, stream) and
              elem(evidence.request, 1) == elem(identity, 2) do
       command = %{
         context: context,
-        stream: Codec.stream(context.tenant, resource_id),
+        stream: stream,
         identity: identity,
         evidence: evidence
       }
@@ -573,7 +574,11 @@ defmodule Elzoo.CheckedCommand do
             record.({writes, response}, {:denied, {:authorization, reason}}, :none, [], decision)
 
           {:ok, %{verdict: :ask, requirement: %{scope: :once} = requirement} = decision} ->
-            owner = Values.approval_owner({context.tenant, context.actor, request.operation_id})
+            owner =
+              Values.approval_owner(
+                {context.tenant, context.actor, request.operation_id},
+                projection.stream
+              )
 
             case Approval.request(projection.approval, owner, decision) do
               {:ok, _state, %{key: key}, event} when not is_nil(event) ->
@@ -815,7 +820,7 @@ defmodule Elzoo.CheckedCommand do
        ) do
     context = command.context
     proposal = proposal(context, handle.descriptor, request, portable_payload, writes)
-    owner = Values.approval_owner(command.identity)
+    owner = Values.approval_owner(command.identity, projection.stream)
     {:approval_pending, %{key: key}} = receipt.outcome
 
     approval_context = %{

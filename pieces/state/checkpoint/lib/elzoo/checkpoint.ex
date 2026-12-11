@@ -6,7 +6,7 @@ defmodule Elzoo.Checkpoint do
   defstruct [:stream, :sequence, :fold_version, :model, :cursor, :seen, :nonce, :digest]
 
   def take(writer, stream, version, encode) when is_pid(writer),
-    do: Log.Writer.checkpoint(writer, stream, version, encode)
+    do: take(writer, stream, version, encode, 5_000)
 
   def take({store, state, limits}, stream, version, encode) do
     try do
@@ -45,6 +45,9 @@ defmodule Elzoo.Checkpoint do
       _, _ -> {:error, :encode_failure}
     end
   end
+
+  def take(writer, stream, version, encode, timeout) when is_pid(writer),
+    do: Log.Writer.checkpoint(writer, stream, version, encode, timeout)
 
   def canonical_bytes(c), do: Codec.checkpoint_bytes(c)
   def valid?(c), do: Codec.checkpoint_valid?(c)

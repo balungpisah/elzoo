@@ -1031,6 +1031,120 @@ defmodule Elzoo.EffectIntentTest do
     assert Intent.status(pid2).phase == {:Dispatched, :Fresh, 1}
     assert Intent.status(pid2).evidence == 1
   end
+
+  test "Wave 5: reopens historical journal-only and checkpointed intents with >256 optional entries, refuses new optional admissions, and settles priority completion",
+       c do
+    alias Elzoo.{Checkpoint, DurableLog}
+
+    for mode <- [:journal_only, :checkpointed] do
+      store_pid =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Memory, fold: Model.fold(c.binding), limits: Model.limits()},
+            id: {:hist_store, mode}
+          )
+        )
+
+      store = Memory.store(store_pid)
+
+      host_pid =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Memory, fold: StoreHost.fold(), limits: StoreHost.limits()},
+            id: {:hist_host, mode}
+          )
+        )
+
+      host_store = Memory.store(host_pid)
+
+      authority =
+        start_supervised!(Supervisor.child_spec({Agent, fn -> :fresh end}, id: {:hist_auth, mode}))
+
+      host = %{
+        store: host_store,
+        authorize: fn _, generation ->
+          case Agent.get(authority, & &1) do
+            :fresh -> :fresh
+            :recover -> {:recovered, generation}
+            _ -> :deny
+          end
+        end
+      }
+
+      opts =
+        c.opts
+        |> Keyword.put(:store, store)
+        |> Keyword.put(:host, {StoreHost, host})
+        |> Keyword.put(:identity, ["tenant", "account", "test", "refund", "hist-#{mode}"])
+
+      pid = owner(opts)
+      assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      assert_receive {:physical_send, _, req}, 5_000
+      wait_intent_tasks(pid)
+      stream = Model.stream(Intent.status(pid).key)
+      GenServer.stop(pid)
+
+      # Append 301 historical :Refused observations directly to the journal (1 priority +
+      # 300 optional entries, exceeding the new 256 live optional cap).
+      {:ok, %{revision: rev}} = Store.read(store, :head, [stream])
+
+      {:ok, writer} =
+        DurableLog.Writer.start_link(
+          store: store,
+          stream: stream,
+          fold: Model.fold(c.binding),
+          limits: Model.limits(),
+          checkpoint: %{
+            fold_version: 1,
+            decode: &Model.decode(&1, c.binding),
+            recover: &Checkpoint.recover/5,
+            take: &Checkpoint.take/4
+          }
+        )
+
+      final_rev =
+        Enum.reduce(1..301, rev, fn i, cur_rev ->
+          delta =
+            Model.transition(:Refused, 1, 100, %{
+              evidence: Model.evidence(:Refused, 1, 100, {:historical, i})
+            })
+
+          {:committed, next_rev} =
+            DurableLog.Writer.append(writer, [{"intent", 1, Model.binary(delta)}], [])
+
+          assert next_rev == cur_rev + 1
+          next_rev
+        end)
+
+      assert final_rev == rev + 301
+
+      if mode == :checkpointed do
+        assert {:committed, ^final_rev} = Checkpoint.take(writer, stream, 1, &Model.encode/1)
+
+        assert {:ok, %{sequence: ^final_rev}} =
+                 Store.read(store, :latest_checkpoint, [stream, 1])
+      end
+
+      GenServer.stop(writer)
+
+      # Reopen owner after restart: both journal-only and checkpointed historical intents must recover.
+      Agent.update(authority, fn _ -> :recover end)
+      reopened = owner(opts)
+
+      assert %{active: true, phase: {:Dispatched, :Fresh, 1}, revision: ^final_rev} =
+               Intent.status(reopened)
+
+      # Live admission of a 301st optional refusal must be refused by the 256 optional cap.
+      bad_correlated = Map.put(completed(req), "outcome", "invalid_outcome")
+      assert {:not_retained, :capacity} = Intent.observe(reopened, bad_correlated)
+      assert Intent.status(reopened).active
+
+      # Priority settlement on the reopened intent must still succeed cleanly.
+      assert {:ok, :retained} = Intent.observe(reopened, completed(req))
+      assert %{phase: {:Confirmed, 1}, evidence: 302} = Intent.status(reopened)
+      GenServer.stop(reopened)
+    end
+  end
 end
 
 defmodule Elzoo.EffectIntent.HistoryTest do

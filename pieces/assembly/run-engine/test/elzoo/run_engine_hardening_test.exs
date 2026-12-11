@@ -286,7 +286,7 @@ defmodule Elzoo.RunEngineHardeningTest do
       assert Process.alive?(engine2)
     end
 
-    test "resource dispatch {:unknown, _} moves slot to :reconcile holding reservation instead of settling refused" do
+    test "uncertain initial resource_open command holds reservation in :reconcile and replays cleanly across restart (uncommitted and committed)" do
       open_action = %{
         "id" => "open",
         "kind" => "resource_open",
@@ -295,8 +295,82 @@ defmodule Elzoo.RunEngineHardeningTest do
         "payload" => %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
       }
 
-      c = fixture(pattern: {TestPattern, :step, %{requests: [request([open_action])]}})
+      for commit_before_unknown? <- [false, true] do
+        c = fixture(pattern: {TestPattern, :step, %{requests: [request([open_action])]}})
+        {real_owner, bindings} = resource(c)
+        phase = start_supervised!({Agent, fn -> :inject end}, id: make_ref())
+
+        proxy =
+          start_supervised!(
+            {ResourceProxy,
+             target: real_owner,
+             notify: self(),
+             mode: fn
+               :command, %{body: {:action, _, _, _}} = cmd ->
+                 case Agent.get_and_update(phase, fn
+                        :inject -> {:inject, :normal}
+                        other -> {other, other}
+                      end) do
+                   :inject ->
+                     if commit_before_unknown?, do: GenServer.call(real_owner, {:command, cmd})
+                     {:unknown, %{command_id: cmd.id}}
+
+                   :normal ->
+                     :forward
+                 end
+
+               :command, _cmd ->
+                 :forward
+
+               :read, _cursor ->
+                 :forward
+             end},
+            id: make_ref()
+          )
+
+        engine = start(c, bindings: bindings, resources: %{"document" => proxy})
+        assert {:error, :resource_dispatch_unknown} = send_input(engine)
+        assert_receive {:resource_command, %{body: {:action, _, _, _}} = first_cmd}, 5_000
+
+        state = unit_state(c)
+        slot = state.slots[{1, 0}]
+        assert slot.phase == :reconcile
+        assert slot.reconciliation == :resource_action_unknown
+        assert is_nil(slot[:outcome])
+        assert {:BudgetState, _, _, _, _, _, reserved, _} = state.control.budgets["root"].state
+        assert reserved > 0
+        GenServer.stop(engine)
+
+        # Restart with clock moved forward: recover_intents replays the exact idempotent
+        # {:action, ...} command (same id and at_ms), transitions to :running, and dispatches
+        # the intent so the provider executes rather than hitting a late disposition.
+        Agent.update(c.host_mode, fn _ -> :recover end)
+        Agent.update(c.clock, fn t -> t + 4_000 end)
+        engine2 = start(c, bindings: bindings, resources: %{"document" => proxy})
+
+        assert_receive {:resource_command, %{body: {:action, _, _, _}} = replayed_cmd}, 5_000
+        assert replayed_cmd.id == first_cmd.id
+        assert replayed_cmd.at_ms == first_cmd.at_ms
+        assert_receive {:resource_command, %{body: {:dispatch, _, _}}}, 5_000
+        assert_receive {:effect_started, provider, _}, 5_000
+        assert view(engine2).slots[{1, 0}].phase == :running
+        send(provider, {:result, %{"ok" => true}})
+        GenServer.stop(engine2)
+      end
+    end
+
+    test "uncertain initial resource_close command replays cleanly across restart without requiring slot.intent" do
+      close_action = %{
+        "id" => "close",
+        "kind" => "resource_close",
+        "schema_id" => "elzoo.run-resource.action",
+        "schema_version" => 1,
+        "payload" => %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+      }
+
+      c = fixture(pattern: {TestPattern, :step, %{requests: [request([close_action])]}})
       {real_owner, bindings} = resource(c)
+      phase = start_supervised!({Agent, fn -> :inject end}, id: make_ref())
 
       proxy =
         start_supervised!(
@@ -304,23 +378,47 @@ defmodule Elzoo.RunEngineHardeningTest do
            target: real_owner,
            notify: self(),
            mode: fn
-             :command, cmd -> {:unknown, %{command_id: cmd.id}}
-             :read, _cursor -> :forward
+             :command, %{body: {:action, %{"kind" => "resource_close"}, _, nil}} = cmd ->
+               case Agent.get_and_update(phase, fn
+                      :inject -> {:inject, :normal}
+                      other -> {other, other}
+                    end) do
+                 :inject -> {:unknown, %{command_id: cmd.id}}
+                 :normal -> :forward
+               end
+
+             :command, _cmd ->
+               :forward
+
+             :read, _cursor ->
+               :forward
            end},
           id: make_ref()
         )
 
       engine = start(c, bindings: bindings, resources: %{"document" => proxy})
       assert {:error, :resource_dispatch_unknown} = send_input(engine)
-      assert_receive {:resource_command, _}, 5_000
 
-      state = unit_state(c)
-      slot = state.slots[{1, 0}]
-      assert slot.phase == :reconcile
-      assert slot.reconciliation == :resource_unknown
-      assert is_nil(slot[:outcome])
-      assert {:BudgetState, _, _, _, _, _, reserved, _} = state.control.budgets["root"].state
-      assert reserved > 0
+      assert_receive {:resource_command,
+                      %{body: {:action, %{"kind" => "resource_close"}, _, nil}} = first_cmd},
+                     5_000
+
+      assert unit_state(c).slots[{1, 0}].reconciliation == :resource_action_unknown
+      GenServer.stop(engine)
+
+      # Restart: recover_intents replays resource_close without crashing on nil slot.intent,
+      # and handles refusal or acceptance cleanly.
+      Agent.update(c.host_mode, fn _ -> :recover end)
+      engine2 = start(c, bindings: bindings, resources: %{"document" => proxy})
+
+      assert_receive {:resource_command,
+                      %{body: {:action, %{"kind" => "resource_close"}, _, nil}} = replayed_cmd},
+                     5_000
+
+      assert replayed_cmd.id == first_cmd.id
+      assert replayed_cmd.at_ms == first_cmd.at_ms
+      assert Process.alive?(engine2)
+      GenServer.stop(engine2)
     end
 
     test "dead cached EffectIntent process is cleaned up via monitor without crashing engine" do

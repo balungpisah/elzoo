@@ -82,8 +82,29 @@ defmodule Elzoo.CheckedCommand.Values do
 
   def approval_key(_), do: {:error, :evidence}
 
-  @doc "The opaque, versioned Approval owner (request line run) of one identity."
-  def approval_owner({tenant, actor, operation_id}) do
+  @doc """
+  The opaque, versioned Approval owner (request line run) of one identity.
+
+  Tenant-scoped (`nil` or `"cc1:"`) streams use version 1 `{tenant, actor, operation_id}`.
+  Resource-scoped (`"cc2:"`) streams use version 2 `{stream, tenant, actor, operation_id}`
+  so one-time approval evidence for one resource shard cannot authorize another resource
+  sharing the same operation identity.
+  """
+  def approval_owner(identity, stream \\ nil)
+
+  def approval_owner({tenant, actor, operation_id}, "cc2:" <> _ = stream) do
+    digest =
+      :crypto.hash(
+        :sha256,
+        Elzoo.CheckedCommand.Codec.encode_term(
+          {:checked_command_owner, 2, stream, tenant, actor, operation_id}
+        )
+      )
+
+    "command:" <> Base.encode16(digest, case: :lower)
+  end
+
+  def approval_owner({tenant, actor, operation_id}, _stream) do
     digest =
       :crypto.hash(
         :sha256,

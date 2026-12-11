@@ -850,7 +850,7 @@ defmodule Elzoo.RunEngine.Coordinator do
               source_head_revision: head.revision,
               activation_id: slot.activation_id,
               event_digest:
-                Elzoo.RunEngine.event_digest(
+                event_digest(
                   event.id,
                   event.source_id,
                   event.correlation_id,
@@ -1449,7 +1449,7 @@ defmodule Elzoo.RunEngine.Coordinator do
 
     fold =
       DurableUnit.fold(
-        operator: {Elzoo.RunEngine, :step, empty_state(version)},
+        operator: {Elzoo.RunEngine.Transition, :step, empty_state(version)},
         retention_count: 1
       )
 
@@ -2509,22 +2509,7 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp dispatch(s, key, %{kind: kind} = slot)
        when kind in ["resource_open", "resource_use", "resource_close"] do
-    resource = s.opts.resources[slot.resource_name]
-    {state, s} = read_state(s)
-    {action, s} = read_action(s, state, key)
-    at_ms = slot[:admitted_at] || s.opts.clock.()
-
-    command = %{
-      id: slot.action_id,
-      at_ms: at_ms,
-      body:
-        {:action, action,
-         %{
-           run_id: s.opts.run_id,
-           scope: if(slot.callable == "root", do: :owner, else: :nested),
-           resource_names: s.opts.context.().resource_names
-         }, slot[:intent]}
-    }
+    {resource, command, s} = resource_action_command(s, key, slot)
 
     case RunResource.command(resource, command) do
       {:ok, _} ->
@@ -2536,7 +2521,7 @@ defmodule Elzoo.RunEngine.Coordinator do
         internal_outcome(s, key, "refused", "resource_refused", %{actual: 0})
 
       _unknown_or_conflict ->
-        case continuation(s, key, :reconcile, %{reconciliation: :resource_unknown}) do
+        case continuation(s, key, :reconcile, %{reconciliation: :resource_action_unknown}) do
           {:ok, s} ->
             {:error, :resource_dispatch_unknown,
              %{s | halted: :resource_dispatch_unknown, state: nil, decoded: %{}}}
@@ -2585,12 +2570,33 @@ defmodule Elzoo.RunEngine.Coordinator do
     end
   end
 
+  defp resource_action_command(s, key, slot) do
+    resource = s.opts.resources[slot.resource_name]
+    {state, s} = read_state(s)
+    {action, s} = read_action(s, state, key)
+    at_ms = slot[:admitted_at] || s.opts.clock.()
+
+    command = %{
+      id: slot.action_id,
+      at_ms: at_ms,
+      body:
+        {:action, action,
+         %{
+           run_id: s.opts.run_id,
+           scope: if(slot.callable == "root", do: :owner, else: :nested),
+           resource_names: s.opts.context.().resource_names
+         }, slot[:intent]}
+    }
+
+    {resource, command, s}
+  end
+
   defp activate_event_wait(s, key, slot) do
     source = s.opts.event_source
     {state, s} = read_state(s)
 
     activation_id =
-      Elzoo.RunEngine.event_activation_id(
+      event_activation_id(
         s.opts.run_id,
         state.control.attempt_id,
         key,
@@ -2598,7 +2604,7 @@ defmodule Elzoo.RunEngine.Coordinator do
       )
 
     ticket =
-      Elzoo.RunEngine.event_ticket(
+      event_ticket(
         s.opts.tenant,
         s.opts.principal,
         s.opts.run_id,
@@ -2817,7 +2823,7 @@ defmodule Elzoo.RunEngine.Coordinator do
     slot = Map.fetch!(state.slots, key)
 
     if class in ["refused", "out_of_budget"] and
-         slot.phase in [:ready, :approval, :running, :opening] do
+         slot.phase in [:ready, :approval, :running, :opening, :reconcile] do
       with {:ok, s} <- continuation(s, key, :refusing, %{refusal: reason}),
            do: internal_outcome(s, key, class, reason, correlation, result)
     else
@@ -3587,55 +3593,88 @@ defmodule Elzoo.RunEngine.Coordinator do
 
     Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
       if slot.phase in [:running, :reconcile] and
-           slot.kind in ["model_call", "tool_call", "resource_open", "resource_use"] and
+           slot.kind in [
+             "model_call",
+             "tool_call",
+             "resource_open",
+             "resource_use",
+             "resource_close"
+           ] and
            is_nil(slot[:request_key]) do
-        with {:ok, acc, owner} <- intent(acc, key, slot) do
-          view = EffectIntent.status(owner)
+        cond do
+          slot.phase == :reconcile and slot[:reconciliation] == :resource_action_unknown and
+              slot.kind in ["resource_open", "resource_use", "resource_close"] ->
+            # The initial {:action, ...} command returned unknown/conflict before
+            # confirming admission; replay the exact idempotent command (preserving
+            # slot.action_id and slot[:admitted_at]) before dispatching any intent.
+            {resource, command, acc} = resource_action_command(acc, key, slot)
 
-          result =
-            cond do
-              not view.active ->
-                continuation(acc, key, :reconcile, %{reconciliation: :read_only})
-
-              slot.kind in ["resource_open", "resource_use"] ->
-                # A durable running or reconcile Resource slot proves the
-                # Resource accepted the action command, which is never sent
-                # again. dispatch_resource/3 takes the first-dispatch decision
-                # on the intent alone: an intent with attempts stays untouched
-                # and open for its cursor; an untried active intent gets only
-                # the {:dispatch, ...} under its deterministic ID; an inactive
-                # one moves to :reconcile with read_only. The slot keeps its
-                # phase so drain/1 does not select it and resend the action; a
-                # :reconcile slot whose intent is active again carries
-                # reconciliation :active, not the stale :read_only.
-                with {:ok, acc} <- dispatch_resource(acc, key, slot),
-                     {:ok, acc} <- reactivate_reconcile(acc, key, slot) do
-                  {:ok, acc}
-                end
-
-              view.attempts > 0 ->
-                recover_loss(acc, key, "unknown", "lost_outcome", %{dispatch: "unknown"})
-
-              true ->
-                facts = %{reconciliation: :active}
-
-                with {:ok, acc} <- continuation(acc, key, :ready, facts) do
-                  {acc_state, acc} = read_state(acc)
-
-                  if acc_state.control.lifecycle.phase == :paused do
-                    {:ok, acc}
-                  else
-                    progress(acc, key, Map.merge(slot, Map.put(facts, :phase, :ready)))
+            result =
+              case RunResource.command(resource, command) do
+                {:ok, _} ->
+                  with {:ok, acc} <-
+                         continuation(acc, key, :running, %{reconciliation: :active}) do
+                    dispatch_resource(acc, key, slot)
                   end
-                end
+
+                {:refused, reason} when reason != :id_conflict ->
+                  internal_outcome(acc, key, "refused", "resource_refused", %{actual: 0})
+
+                _unknown_or_conflict ->
+                  {:error, :resource_dispatch_unknown,
+                   %{acc | halted: :resource_dispatch_unknown, state: nil, decoded: %{}}}
+              end
+
+            case result do
+              {:ok, acc} -> {:cont, {:ok, acc}}
+              other -> {:halt, other}
             end
 
-          case result do
-            {:ok, acc} -> {:cont, {:ok, acc}}
-            other -> {:halt, other}
-          end
-        else
-          other -> {:halt, other}
+          slot.kind == "resource_close" ->
+            {:cont, {:ok, acc}}
+
+          true ->
+            with {:ok, acc, owner} <- intent(acc, key, slot) do
+              view = EffectIntent.status(owner)
+
+              result =
+                cond do
+                  not view.active ->
+                    continuation(acc, key, :reconcile, %{reconciliation: :read_only})
+
+                  slot.kind in ["resource_open", "resource_use"] ->
+                    # A durable running or non-action-unknown reconcile Resource slot proves
+                    # the Resource accepted the action command, which is never sent again.
+                    # dispatch_resource/3 takes the first-dispatch decision on the intent alone.
+                    with {:ok, acc} <- dispatch_resource(acc, key, slot),
+                         {:ok, acc} <- reactivate_reconcile(acc, key, slot) do
+                      {:ok, acc}
+                    end
+
+                  view.attempts > 0 ->
+                    recover_loss(acc, key, "unknown", "lost_outcome", %{dispatch: "unknown"})
+
+                  true ->
+                    facts = %{reconciliation: :active}
+
+                    with {:ok, acc} <- continuation(acc, key, :ready, facts) do
+                      {acc_state, acc} = read_state(acc)
+
+                      if acc_state.control.lifecycle.phase == :paused do
+                        {:ok, acc}
+                      else
+                        progress(acc, key, Map.merge(slot, Map.put(facts, :phase, :ready)))
+                      end
+                    end
+                end
+
+              case result do
+                {:ok, acc} -> {:cont, {:ok, acc}}
+                other -> {:halt, other}
+              end
+            else
+              other -> {:halt, other}
+            end
         end
       else
         {:cont, {:ok, acc}}
@@ -4150,7 +4189,7 @@ defmodule Elzoo.RunEngine.Coordinator do
           reader.retention_count,
           opts.bindings,
           reader_config(s),
-          {Elzoo.RunEngine, :step, empty_state(protocol_version(s))},
+          {Elzoo.RunEngine.Transition, :step, empty_state(protocol_version(s))},
           s.verified_prefix,
           s.prefix_exhausted,
           s.prefix_limits
@@ -4328,7 +4367,7 @@ defmodule Elzoo.RunEngine.Coordinator do
       limits,
       s.opts.bindings,
       reader_config(s),
-      {Elzoo.RunEngine, :step, empty_state(protocol_version(s))}
+      {Elzoo.RunEngine.Transition, :step, empty_state(protocol_version(s))}
     ]
 
     args =
@@ -4532,7 +4571,7 @@ defmodule Elzoo.RunEngine.Coordinator do
              limits,
              s.opts.bindings,
              reader_config(s),
-             {Elzoo.RunEngine, :step, empty_state(protocol_version(s))},
+             {Elzoo.RunEngine.Transition, :step, empty_state(protocol_version(s))},
              Map.get(s, :verified_prefix)
            ),
          {:ok, current} <- result_owner(s),
@@ -4574,7 +4613,7 @@ defmodule Elzoo.RunEngine.Coordinator do
              limits,
              s.opts.bindings,
              reader_config(s),
-             {Elzoo.RunEngine, :step, empty_state(protocol_version(s))},
+             {Elzoo.RunEngine.Transition, :step, empty_state(protocol_version(s))},
              Map.get(s, :verified_prefix)
            ),
          {:ok, current} <- result_owner(s),

@@ -204,10 +204,10 @@ defmodule Elzoo.DurableUnit do
                 case finish_pending(state, timeout) do
                   {:ok, :applied, state} ->
                     offer_pass(state)
-                    maybe_checkpoint(state, {:ok, :applied})
+                    maybe_checkpoint(state, {:ok, :applied}, timeout)
 
                   {:ok, :quarantined, state} ->
-                    maybe_checkpoint(state, {:error, :durable_unit_transition_failed})
+                    maybe_checkpoint(state, {:error, :durable_unit_transition_failed}, timeout)
 
                   stopped ->
                     stopped
@@ -271,13 +271,15 @@ defmodule Elzoo.DurableUnit do
     end
   end
 
-  defp maybe_checkpoint(%{checkpoint_every: nil} = state, reply), do: {:ok, reply, state}
+  defp maybe_checkpoint(%{checkpoint_every: nil} = state, reply, _timeout), do: {:ok, reply, state}
 
-  defp maybe_checkpoint(state, reply) do
+  defp maybe_checkpoint(state, reply, timeout) do
     count = state.applied_since_checkpoint + 1
 
     if count >= state.checkpoint_every do
-      case writer_call(fn -> Checkpoint.take(state.writer, state.stream, 1, &encode/1) end) do
+      case writer_call(fn ->
+             Checkpoint.take(state.writer, state.stream, 1, &encode/1, timeout)
+           end) do
         {:indeterminate, info} ->
           {:stop, :durable_unit_indeterminate, {:indeterminate, info},
            %{state | applied_since_checkpoint: 0}}
