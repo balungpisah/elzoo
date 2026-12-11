@@ -21,6 +21,7 @@ defmodule Elzoo.RetentionErasure.Migration do
   """
   import Ecto.Migration, only: [execute: 1]
 
+  alias Ecto.Adapters.SQL
   alias Elzoo.TenantIsolation
   alias Elzoo.TenantIsolation.Migration, as: Floor
 
@@ -147,7 +148,9 @@ defmodule Elzoo.RetentionErasure.Migration do
   @doc """
   Verify at startup that `repo` connects as a non-bypass role and that all three tenant-scoped
   vault tables in `prefix` plus the `Elzoo.TenantIsolation` setting readers pass
-  `Elzoo.TenantIsolation.verify/3` (`tenant_column: "tenant"`, `space_column: nil`).
+  `Elzoo.TenantIsolation.verify/3` (`tenant_column: "tenant"`, `space_column: nil`) and retain
+  the permissive `elzoo_tenant_allow` (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`)
+  policy so key and entry deletion cannot be silently hidden by a narrowed permissive policy.
 
   Raises `ArgumentError` with a fixed message if `repo` is not a module atom or `prefix` is
   malformed. Returns `:ok` or the first `{:error, reason}` (`:unavailable`, `:bypass_role`,
@@ -168,8 +171,13 @@ defmodule Elzoo.RetentionErasure.Migration do
                tenant_column: "tenant",
                space_column: nil
              ) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
+          :ok ->
+            if allow_policy_ok?(repo, prefix, table),
+              do: {:cont, :ok},
+              else: {:halt, {:error, :floor_changed}}
+
+          error ->
+            {:halt, error}
         end
       end)
     rescue
@@ -177,6 +185,34 @@ defmodule Elzoo.RetentionErasure.Migration do
     catch
       :exit, _ -> {:error, :unavailable}
     end
+  end
+
+  defp allow_policy_ok?(repo, prefix, table) do
+    SQL.query!(
+      repo_target(repo),
+      """
+      SELECT pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+             pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)
+      FROM pg_catalog.pg_policy p
+      JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1
+        AND c.relname = $2
+        AND p.polname = 'elzoo_tenant_allow'
+        AND p.polpermissive = true
+        AND p.polcmd::text = '*'
+        AND p.polroles = '{0}'::oid[]
+      """,
+      [prefix, table],
+      log: false
+    ).rows == [["true", "true"]]
+  end
+
+  defp repo_target(repo) do
+    if is_atom(repo) and Code.ensure_loaded?(repo) and
+         function_exported?(repo, :get_dynamic_repo, 0),
+       do: repo.get_dynamic_repo(),
+       else: repo
   end
 
   @doc false

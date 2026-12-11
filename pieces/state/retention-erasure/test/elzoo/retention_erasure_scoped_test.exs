@@ -16,6 +16,7 @@ defmodule Elzoo.RetentionErasureScopedTest do
     AppLogRepo,
     AppRepeatableRepo,
     AppRepo,
+    DynamicAppRepo,
     Harness,
     IdleRepo,
     ScopedAdminRepo,
@@ -788,6 +789,103 @@ defmodule Elzoo.RetentionErasureScopedTest do
 
       for bad_prefix <- ["", "A", "1a", "a-b", "a;b", String.duplicate("a", 64), :p, nil] do
         assert_raise ArgumentError, @message, fn -> Migration.verify_scoped(AppRepo, bad_prefix) end
+      end
+    end
+
+    test "verify_scoped/2 rejects dropped or narrowed elzoo_tenant_allow and erase/3 rolls back if DELETE is hidden by RLS",
+         %{role: role, kek: kek} do
+      # Narrowed permissive policy on elzoo_vault_keys (SELECT + INSERT only, no DELETE):
+      p_keys = Harness.install_scoped!(ScopedAdminRepo, role)
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_keys) end)
+      v_keys = scoped_vault(p_keys, TestKek.need(kek))
+      ref_k = put!(v_keys, "tenant-a", "S-key", "secret-key")
+
+      admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p_keys}".elzoo_vault_keys|)
+
+      admin!(
+        ~s|CREATE POLICY allow_key_read ON "#{p_keys}".elzoo_vault_keys AS PERMISSIVE FOR SELECT TO PUBLIC USING (true)|
+      )
+
+      admin!(
+        ~s|CREATE POLICY allow_key_insert ON "#{p_keys}".elzoo_vault_keys AS PERMISSIVE FOR INSERT TO PUBLIC WITH CHECK (true)|
+      )
+
+      assert Migration.verify_scoped(AppRepo, p_keys) == {:error, :floor_changed}
+      assert RE.erase(v_keys, "tenant-a", "S-key") == {:error, :unavailable}
+      assert RE.status(v_keys, "tenant-a", "S-key") == {:ok, :active}
+      assert count_scoped(p_keys, "elzoo_vault_keys", "tenant-a", "S-key") == 1
+      assert count_scoped(p_keys, "elzoo_vault_entries", "tenant-a", "S-key") == 1
+      assert RE.fetch(v_keys, "tenant-a", ref_k) == {:ok, "secret-key"}
+
+      # Narrowed permissive policy on elzoo_vault_entries (SELECT + INSERT only, no DELETE):
+      p_entries = Harness.install_scoped!(ScopedAdminRepo, role)
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_entries) end)
+      v_entries = scoped_vault(p_entries, TestKek.need(kek))
+      ref_e = put!(v_entries, "tenant-a", "S-entry", "secret-entry")
+
+      admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p_entries}".elzoo_vault_entries|)
+
+      admin!(
+        ~s|CREATE POLICY allow_entry_read ON "#{p_entries}".elzoo_vault_entries AS PERMISSIVE FOR SELECT TO PUBLIC USING (true)|
+      )
+
+      admin!(
+        ~s|CREATE POLICY allow_entry_insert ON "#{p_entries}".elzoo_vault_entries AS PERMISSIVE FOR INSERT TO PUBLIC WITH CHECK (true)|
+      )
+
+      assert Migration.verify_scoped(AppRepo, p_entries) == {:error, :floor_changed}
+      assert RE.erase(v_entries, "tenant-a", "S-entry") == {:error, :unavailable}
+      assert RE.status(v_entries, "tenant-a", "S-entry") == {:ok, :active}
+      assert count_scoped(p_entries, "elzoo_vault_keys", "tenant-a", "S-entry") == 1
+      assert count_scoped(p_entries, "elzoo_vault_entries", "tenant-a", "S-entry") == 1
+      assert RE.fetch(v_entries, "tenant-a", ref_e) == {:ok, "secret-entry"}
+
+      # Dropped elzoo_tenant_allow on elzoo_vault_subjects:
+      p_subj = Harness.install_scoped!(ScopedAdminRepo, role)
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_subj) end)
+      admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p_subj}".elzoo_vault_subjects|)
+      assert Migration.verify_scoped(AppRepo, p_subj) == {:error, :floor_changed}
+    end
+
+    test "verify_scoped/2 and all scoped vault operations honor Ecto dynamic repos via get_dynamic_repo/0",
+         %{p: p, role: role, kek: kek} do
+      # DynamicAppRepo has no default named pool running; any unrouted query fails closed.
+      assert Migration.verify_scoped(DynamicAppRepo, p) == {:error, :unavailable}
+
+      {:ok, dyn_pid} =
+        DynamicAppRepo.start_link(
+          name: nil,
+          url: Harness.url!(),
+          pool_size: 2,
+          log: false,
+          after_connect: {Harness, :connect, [role, []]}
+        )
+
+      Process.unlink(dyn_pid)
+
+      on_exit(fn ->
+        try do
+          Supervisor.stop(dyn_pid)
+        catch
+          :exit, _ -> :ok
+        end
+      end)
+
+      prev = DynamicAppRepo.put_dynamic_repo(dyn_pid)
+
+      try do
+        assert :ok == Migration.verify_scoped(DynamicAppRepo, p)
+        v = scoped_vault(p, TestKek.need(kek), DynamicAppRepo)
+        ref = put!(v, "tenant-dyn", "subject-dyn", "dynamic-pool-secret")
+        assert RE.fetch(v, "tenant-dyn", ref) == {:ok, "dynamic-pool-secret"}
+        assert RE.status(v, "tenant-dyn", "subject-dyn") == {:ok, :active}
+        assert RE.erase(v, "tenant-dyn", "subject-dyn") == :ok
+        assert RE.status(v, "tenant-dyn", "subject-dyn") == {:ok, :erased}
+        assert RE.fetch(v, "tenant-dyn", ref) == {:error, :not_found}
+        assert count_scoped(p, "elzoo_vault_keys", "tenant-dyn", "subject-dyn") == 0
+        assert count_scoped(p, "elzoo_vault_entries", "tenant-dyn", "subject-dyn") == 0
+      after
+        DynamicAppRepo.put_dynamic_repo(prev)
       end
     end
   end

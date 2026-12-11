@@ -134,14 +134,14 @@ defmodule Elzoo.RetentionErasure do
       ref = "v1_" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
       case TenantIsolation.transact(v.repo, %{tenant: tenant}, fn ->
-             if read_committed?(v) do
-               q!(
+             if scoped_read_committed?(v) do
+               scoped_q!(
                  v,
                  "INSERT INTO #{v.prefix}.elzoo_vault_subjects (tenant, subject, state) VALUES ($1, $2, 'active') ON CONFLICT (tenant, subject) DO NOTHING",
                  [tenant, subject]
                )
 
-               case q!(
+               case scoped_q!(
                       v,
                       "SELECT state FROM #{v.prefix}.elzoo_vault_subjects WHERE tenant = $1 AND subject = $2 FOR UPDATE",
                       [tenant, subject]
@@ -220,7 +220,7 @@ defmodule Elzoo.RetentionErasure do
     call(vault, :scoped, subject?(tenant) and ref?(ref), fn v ->
       case TenantIsolation.transact(v.repo, %{tenant: tenant}, fn ->
              {:ok,
-              q!(
+              scoped_q!(
                 v,
                 """
                 SELECT e.subject, e.key_version, e.envelope, k.wrapped
@@ -310,10 +310,10 @@ defmodule Elzoo.RetentionErasure do
   def erase(vault, tenant, subject) do
     call(vault, :scoped, subject?(tenant) and subject?(subject), fn v ->
       case TenantIsolation.transact(v.repo, %{tenant: tenant}, fn ->
-             if read_committed?(v) do
+             if scoped_read_committed?(v) do
                # The upsert takes the (tenant, subject) row lock that put/4 holds FOR UPDATE.
                # The first erasure time is kept.
-               q!(
+               scoped_q!(
                  v,
                  """
                  INSERT INTO #{v.prefix}.elzoo_vault_subjects AS s (tenant, subject, state, erased_at)
@@ -324,19 +324,39 @@ defmodule Elzoo.RetentionErasure do
                  [tenant, subject]
                )
 
-               q!(
+               scoped_q!(
                  v,
                  "DELETE FROM #{v.prefix}.elzoo_vault_entries WHERE tenant = $1 AND subject = $2",
                  [tenant, subject]
                )
 
-               q!(
-                 v,
-                 "DELETE FROM #{v.prefix}.elzoo_vault_keys WHERE tenant = $1 AND subject = $2",
-                 [tenant, subject]
-               )
+               # Fail closed (and roll back) if any visible entry or wrapped key survived DELETE
+               # (for example, under a narrowed permissive RLS policy blocking DELETE).
+               entries_left =
+                 scoped_q!(
+                   v,
+                   "SELECT 1 FROM #{v.prefix}.elzoo_vault_entries WHERE tenant = $1 AND subject = $2 LIMIT 1",
+                   [tenant, subject]
+                 )
 
-               {:ok, :ok}
+               if entries_left == [] do
+                 scoped_q!(
+                   v,
+                   "DELETE FROM #{v.prefix}.elzoo_vault_keys WHERE tenant = $1 AND subject = $2",
+                   [tenant, subject]
+                 )
+
+                 keys_left =
+                   scoped_q!(
+                     v,
+                     "SELECT 1 FROM #{v.prefix}.elzoo_vault_keys WHERE tenant = $1 AND subject = $2 LIMIT 1",
+                     [tenant, subject]
+                   )
+
+                 if keys_left == [], do: {:ok, :ok}, else: {:error, :unavailable}
+               else
+                 {:error, :unavailable}
+               end
              else
                {:error, :unavailable}
              end
@@ -378,7 +398,7 @@ defmodule Elzoo.RetentionErasure do
   def status(vault, tenant, subject) do
     call(vault, :scoped, subject?(tenant) and subject?(subject), fn v ->
       case TenantIsolation.transact(v.repo, %{tenant: tenant}, fn ->
-             case q!(
+             case scoped_q!(
                     v,
                     "SELECT state FROM #{v.prefix}.elzoo_vault_subjects WHERE tenant = $1 AND subject = $2",
                     [tenant, subject]
@@ -398,6 +418,12 @@ defmodule Elzoo.RetentionErasure do
 
   defp read_committed?(v) do
     q!(v, "SELECT pg_catalog.current_setting('transaction_isolation')", []) == [["read committed"]]
+  end
+
+  defp scoped_read_committed?(v) do
+    scoped_q!(v, "SELECT pg_catalog.current_setting('transaction_isolation')", []) == [
+      ["read committed"]
+    ]
   end
 
   # Mode and shape first, then the caller's transaction, both before any query or Need call. Any
@@ -433,7 +459,7 @@ defmodule Elzoo.RetentionErasure do
   defp seal_scoped_entry(v, tenant, subject, ref, plaintext) do
     with {:ok, key} <- scoped_subject_key(v, tenant, subject),
          {:ok, envelope} <- Encryption.seal(plaintext, entry_aad(tenant, ref), subject, key) do
-      q!(
+      scoped_q!(
         v,
         "INSERT INTO #{v.prefix}.elzoo_vault_entries (tenant, ref, subject, key_version, envelope) VALUES ($1, $2, $3, $4, $5)",
         [tenant, ref, subject, key.version, envelope]
@@ -470,7 +496,7 @@ defmodule Elzoo.RetentionErasure do
 
   defp newest_scoped_key(v, tenant, subject),
     do:
-      q!(
+      scoped_q!(
         v,
         "SELECT version, wrapped FROM #{v.prefix}.elzoo_vault_keys WHERE tenant = $1 AND subject = $2 ORDER BY version DESC LIMIT 1",
         [tenant, subject]
@@ -507,7 +533,7 @@ defmodule Elzoo.RetentionErasure do
 
     with {:ok, kek} <- current_kek(v),
          {:ok, wrapped} <- Encryption.seal(key, wrap_aad(tenant, subject, 1), @kek_id, kek) do
-      case q!(
+      case scoped_q!(
              v,
              "INSERT INTO #{v.prefix}.elzoo_vault_keys (tenant, subject, version, wrapped) VALUES ($1, $2, 1, $3) ON CONFLICT (tenant, subject, version) DO NOTHING RETURNING version",
              [tenant, subject, wrapped]
@@ -583,6 +609,15 @@ defmodule Elzoo.RetentionErasure do
     do: %Credential{value: key, version: version, expires_at_unix_ms: 0}
 
   defp q!(v, sql, params), do: SQL.query!(v.repo, sql, params, log: false).rows
+
+  defp scoped_q!(v, sql, params), do: SQL.query!(repo_target(v.repo), sql, params, log: false).rows
+
+  defp repo_target(repo) do
+    if is_atom(repo) and Code.ensure_loaded?(repo) and
+         function_exported?(repo, :get_dynamic_repo, 0),
+       do: repo.get_dynamic_repo(),
+       else: repo
+  end
 
   defp valid_repo?(repo), do: is_atom(repo) and not is_nil(repo) and not is_boolean(repo)
 

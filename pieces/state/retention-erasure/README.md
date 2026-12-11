@@ -79,9 +79,11 @@ GRANT SELECT, INSERT, DELETE ON "<prefix>".elzoo_vault_keys, "<prefix>".elzoo_va
 
 At startup, call `Elzoo.RetentionErasure.Migration.verify_scoped(repo, prefix)` on the
 application Repo. It runs `Elzoo.TenantIsolation.verify/3` across all three tables in `prefix`
-and returns `:ok` or `{:error, :unavailable | :bypass_role | :not_enabled | :not_forced |
-:floor_missing | :floor_changed}` (raising the fixed `ArgumentError` on an invalid `repo` or
-`prefix`).
+and verifies that each table retains the permissive `elzoo_tenant_allow` (`FOR ALL TO PUBLIC
+USING (true) WITH CHECK (true)`) policy so key and entry deletion cannot be silently hidden by
+a narrowed permissive policy. Returns `:ok` or `{:error, :unavailable | :bypass_role |
+:not_enabled | :not_forced | :floor_missing | :floor_changed}` (raising the fixed
+`ArgumentError` on an invalid `repo` or `prefix`).
 
 ## API
 
@@ -150,8 +152,9 @@ scoped = Elzoo.RetentionErasure.scoped_vault(repo: MyApp.AppRepo, prefix: "publi
 ### Format-2 tenant-scoped operations
 
 Every scoped operation executes inside a single `Elzoo.TenantIsolation.transact(repo, %{tenant:
-tenant}, ...)` transaction (no nested `repo.transact/2`) over forced-RLS tables and explicitly
-filters, joins, and locks on `(tenant, ...)`:
+tenant}, ...)` transaction (no nested `repo.transact/2`), honors Ecto dynamic repos via
+`get_dynamic_repo/0`, operates over forced-RLS tables, and explicitly filters, joins, and locks
+on `(tenant, ...)`:
 
 - `put(scoped, tenant, subject, plaintext)` returns `{:ok, ref}` (same `"v1_"` ref format) or
   `{:error, :malformed | :in_transaction | :unavailable | :erased}`. Enforces `READ COMMITTED`,
@@ -163,8 +166,9 @@ filters, joins, and locks on `(tenant, ...)`:
   database connection, and opens the envelope using Format-2 AADs.
 - `erase(scoped, tenant, subject)` returns `:ok` or
   `{:error, :malformed | :in_transaction | :unavailable}`. Enforces `READ COMMITTED`, upserts
-  `(tenant, subject)` as `erased` (preserving the first `erased_at`), and deletes that tenant
-  subject's entries and keys in one transaction.
+  `(tenant, subject)` as `erased` (preserving the first `erased_at`), deletes that tenant
+  subject's entries and keys, and fails closed (rolling back as `:unavailable`) if any visible
+  entry or wrapped key remains after `DELETE`.
 - `status(scoped, tenant, subject)` returns `{:ok, :absent | :active | :erased}` or
   `{:error, :malformed | :in_transaction | :unavailable}`.
 
@@ -284,7 +288,10 @@ role verification) behind fail-closed target guards, in random schemas dropped a
    already ran in `prefix`.
 5. `Migration.verify_scoped/2` positive and negative controls independently on every one of the
    three tables (`NO FORCE` -> `:not_forced`, `DISABLE RLS` -> `:not_enabled`, dropped floor ->
-   `:floor_missing`, tampered floor -> `:floor_changed`), tampered `elzoo_tenant_id()` reader
+   `:floor_missing`, tampered floor -> `:floor_changed`, dropped or narrowed
+   `elzoo_tenant_allow` -> `:floor_changed`), `erase/3` rollback when a narrowed permissive
+   policy hides rows from `DELETE`, Ecto dynamic Repo routing (`get_dynamic_repo/0`) across
+   `verify_scoped/2` and all four scoped ops, tampered `elzoo_tenant_id()` reader
    (`:floor_changed`), superuser `:bypass_role`, missing schema `USAGE` / unstarted / unreachable
    Repo (`:unavailable`), and invalid arguments (`ArgumentError`).
 6. Cross-mode refusal (`vault/1` vs `scoped_vault/1` -> `:malformed` before `in_transaction?()`

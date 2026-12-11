@@ -48,6 +48,11 @@ defmodule Elzoo.RetentionErasure.ScopedDownRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+defmodule Elzoo.RetentionErasure.DynamicAppRepo do
+  # Never started under its default module name: only reachable via put_dynamic_repo/1.
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.RetentionErasure.TestMigration do
   @moduledoc false
   use Ecto.Migration
