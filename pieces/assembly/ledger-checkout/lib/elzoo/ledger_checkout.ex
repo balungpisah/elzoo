@@ -753,7 +753,7 @@ defmodule Elzoo.LedgerCheckout do
             reason =
               case other do
                 {:fail, r} -> reason_text(r)
-                _ -> "stale_compensation_incomplete"
+                _ -> reason_text(:unexpected)
               end
 
             _ =
@@ -764,19 +764,30 @@ defmodule Elzoo.LedgerCheckout do
                        [tenant, d.checkout_id]
                      ) do
                   [["compensated"]] ->
-                    query(
-                      b,
-                      "UPDATE #{table(b, :steps)} SET state = 'compensation_failed', result = $4, compensation = $5, failure = $6, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3 AND state = 'failed'",
-                      [tenant, d.checkout_id, Atom.to_string(name), text(result), encoded, reason]
-                    )
+                    case query(
+                           b,
+                           "UPDATE #{table(b, :steps)} SET state = 'compensation_failed', result = $4, compensation = $5, failure = $6, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3 AND state = 'failed'",
+                           [
+                             tenant,
+                             d.checkout_id,
+                             Atom.to_string(name),
+                             text(result),
+                             encoded,
+                             reason
+                           ]
+                         ) do
+                      %{num_rows: 1} ->
+                        query(
+                          b,
+                          "UPDATE #{table(b, :checkouts)} SET state = 'needs_operator', revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND state = 'compensated'",
+                          [tenant, d.checkout_id]
+                        )
 
-                    query(
-                      b,
-                      "UPDATE #{table(b, :checkouts)} SET state = 'needs_operator', revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND state = 'compensated'",
-                      [tenant, d.checkout_id]
-                    )
+                        {:ok, :escalated}
 
-                    {:ok, :escalated}
+                      _ ->
+                        {:ok, :noop}
+                    end
 
                   _ ->
                     {:ok, :noop}
@@ -889,6 +900,11 @@ defmodule Elzoo.LedgerCheckout do
         cond do
           {row.state, row.result, row.compensation_bytes, row.failure} ==
               {state, result, compensation, failure} ->
+            {:ok, :recorded}
+
+          row.state == :succeeded and state == :succeeded and
+            row.result in [:applied, :duplicate] and result in [:applied, :duplicate] and
+            row.compensation_bytes == compensation and row.failure == nil and failure == nil ->
             {:ok, :recorded}
 
           allowed?(row.state, state) ->

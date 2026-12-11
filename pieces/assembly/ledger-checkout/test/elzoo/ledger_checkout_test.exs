@@ -1137,6 +1137,31 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert_rows!(ctx)
     end
 
+    test "an active replacement observing :duplicate after a stale holder recorded :applied completes without :conflict",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-dup")
+      open!(short, invoice_payment("c-stale-dup"))
+      charged!(%{ctx | b: short}, "c-stale-dup")
+
+      # Pause stale holder right after verify_step_lease commits for :invoice.
+      stale = held(short, "c-stale-dup", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-dup")
+
+      # Pause replacement right after verify_step_lease commits for :invoice (before Invoice.apply_payment).
+      replacement = held(ctx.b, "c-stale-dup", [@steps_insert, "commit", "commit"])
+
+      # Stale holder applies the invoice payment (:applied) and durably records :succeeded (:applied).
+      assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-dup", "checkout/c-stale-dup"] in applications(ctx)
+
+      # Replacement runs Invoice.apply_payment -> {:ok, :duplicate}, records against :applied cleanly, and settles.
+      assert release(replacement) == {:ok, %{state: :completed, wait: nil}}
+      assert %{state: :completed} = get!(ctx.b, "c-stale-dup")
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-dup")
+      assert_rows!(ctx)
+    end
+
     test "list_running/3 before and after; limit bounds and more at the edge", ctx do
       for id <- ["la", "lb"], do: open!(ctx.b, top_up(id))
       assert list(ctx.b, :open) == {:ok, %{checkout_ids: ["la", "lb"], more: false}}
