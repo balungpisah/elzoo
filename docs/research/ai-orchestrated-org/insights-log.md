@@ -647,3 +647,38 @@ Status values:
   `state/memory-record` and `state/retention-erasure`). A clean **hard-cut
   overhaul of Elzoo** to natively embody these canonical collective and AI
   network primitives is on the table once conceptual closure is reached.
+
+### INS-056 — Canonical Accountability Kernel (9 Atomic Verbs + Escalation Binding)
+- **Status:** `active`
+- **Origin:** Session 1 — Track 5 Accountability Frameworks (2026-12-11)
+- **Idea:** Rather than hardcoding RACI or building separate engines per
+  management framework, compile every responsibility system onto **nine
+  orthogonal runtime verbs** (`DRIVE`, `PERFORM`, `ASSIST`, `INPUT`, `VETO`,
+  `DECIDE`, `VERIFY`, `BACKUP`, `OBSERVE`) plus one structural **Sponsor /
+  Escalation & Timeout Binding**. Each verb carries explicit AI-eligibility
+  bounds enforcing the Three Physics Laws (AI may facilitate `DRIVE`, `ASSIST`,
+  and advisory `INPUT`, may raise flags but never clear `VETO`, and may never
+  hold `DECIDE` outside explicit Preset D `ai-cleared` opt-in or physical
+  `VERIFY`). See [`07-accountability-frameworks.md`](07-accountability-frameworks.md).
+
+### INS-057 — Ready-to-Use Pluggable Accountability Presets & Per-Work-Type Mixing
+- **Status:** `active`
+- **Origin:** Session 1 — Track 5 Accountability Frameworks (2026-12-11)
+- **Idea:** Package **RACI**, **RASCI / RACI-VS**, **DACI**, **RAPID**,
+  **MOCHA**, **CRIB**, **Quiet *Amanah***, and **Custom Composites** (e.g.,
+  RAPID + CRIB) as declarative presets over the 9-verb kernel—each specifying
+  role labels, compile-time cardinality/segregation-of-duties rules (e.g.,
+  `exactly 1 DECIDE`, `VERIFY ≠ PERFORM`, mandatory `BACKUP ≠ PERFORM`), and
+  prompting sequence. Collectives can mix presets per work type inside the same
+  organization (e.g., RAPID for major decisions, MOCHA for tasks, CRIB for
+  shifts/handoffs).
+
+### INS-058 — Unifying Human Commitment Primitives for a Potential Elzoo Overhaul
+- **Status:** `active`
+- **Origin:** Session 1 — Track 5 Elzoo Synthesis (2026-12-11)
+- **Idea:** Expressing responsibility frameworks via the 9-verb kernel directly
+  illuminates how a hard-cut Elzoo redesign (`INS-055`) could replace today's
+  fragmented `workflow/work-item` + `workflow/wait-for-person` + `workflow/approval`
+  + host-glue split with one pure, schema-driven human/agent commitment kernel
+  supporting 1-of-N claims, `BACKUP` failover, `VETO` gates, dual-control, and
+  segregation of duties natively.
