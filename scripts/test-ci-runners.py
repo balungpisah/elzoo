@@ -373,6 +373,41 @@ class CiRunnerGuardTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode)
                 self.assertIn("forbidden container option", result.stderr)
 
+        # POSIX vs .NET quoting differential bypasses in services.<id>.options must be rejected
+        for bad_health in (
+            "--health-cmd 'pg_isready --privileged -v /:/host'",
+            r"--health-cmd pg_isready\ --privileged",
+            r"--health-cmd=pg_isready\ --privileged",
+            '--health-cmd "pg_isready""--privileged"',
+            '--health-cmd pg"isready --privileged"',
+            '--health-cmd=""',
+            '--health-cmd "unterminated',
+            "--health-cmd pg_isready\n          --privileged",
+        ):
+            with self.subTest(bad_health=bad_health):
+                mutated = CHECK_SRC.replace(
+                    '--health-cmd "pg_isready -U postgres"', bad_health, 1
+                )
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+
+        # Unquoted actions/runner services.<id>.ports injection must be rejected
+        for bad_ports in (
+            '          - "5432:5432 --privileged -v /:/host"\n',
+            '          - "5432:5432 ${{ env.DOCKER_OPTS }}"\n',
+            '          - "70000:5432"\n',
+            '          - "0:5432"\n',
+            '          - "5432:5432/sctp"\n',
+            '          - true\n',
+        ):
+            with self.subTest(bad_ports=bad_ports):
+                mutated = CHECK_SRC.replace("          - 5432:5432\n", bad_ports, 1)
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("port", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

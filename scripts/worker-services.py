@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable test services for one worktree on a developer host: `up`, `status`, `down`.
+"""Disposable test services for one worktree on a developer host: `up`, `resume`, `status`, `down`.
 
 Developer host only. This command is never merge evidence: the hosted check (`symbolic-check.yml`) on the exact
 pull request head is. It gives each worktree its own services, so that several workers on one host do not share a

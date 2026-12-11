@@ -106,14 +106,16 @@ or a `.env` file.
   can have an "error" key"). A tool result that answers no earlier call is
   refused `invalid_request` (the function name is required). A final model turn
   is refused `unsupported_feature` (`req_llm` refuses prefill for Gemini 3 and
-  later). Consecutive user and tool-result messages are merged by `req_llm`
-  into one `user` content, so the final Gemini turn is the trailing run of
-  them: it must hold non-empty text (the gemini-3.8-flash migration page:
-  "ensure the final user turn contains non-empty text"), so a question and its
-  image in two consecutive user messages are sent, and an image-only final turn
-  is refused `unsupported_feature`. A final turn of tool results only is a
-  function-response continuation and is sent. Parallel tool results are sent in transcript order with
-  their call ids: the function-calling page says results need not follow call
+  later). `req_llm` 1.32.0 merges consecutive user messages into one `user`
+  content and consecutive tool-result messages into a separate `user` content
+  (it does not merge user and tool-result turns together), so the final Gemini
+  turn is either the trailing run of tool results (a function-response
+  continuation, which is sent) or the trailing run of user messages, which must
+  hold non-empty text (the gemini-3.8-flash migration page: "ensure the final
+  user turn contains non-empty text"), so a question and its image in two
+  consecutive user messages are sent, while an empty or image-only final user
+  turn (even after an earlier user message and tool result) is refused
+  `unsupported_feature`. Parallel tool results are sent with their call ids: the function-calling page says results need not follow call
   order, because the API maps each one to its call by `id`.
 - Replayed function calls carry `req_llm`'s `thoughtSignature`: the base64
   encoding of `skip_thought_signature_validator`. The Thought signatures page
@@ -278,8 +280,8 @@ seconds (`"1.5s"` gives 2). A value over 86,400 seconds or malformed gives
   ending the process of a direct call closes its connection. No test here
   observes a socket that the interface's deadline itself closed.
 - **Upstream contracts.** Gemini API semantics as documented on the pages named
-  above (named, not proved); `req_llm` 1.30.0 Google encoding and
-  provider-callback API; `llm_db` 2026.11.0 model metadata; Req 0.7.5 steps and
+  above (named, not proved); `req_llm` 1.32.0 Google encoding and
+  provider-callback API; `llm_db` 2026.11.6 model metadata; Req 0.7.5 steps and
   `Req.Request.halt/2`.
 - One model, one API surface (`generateContent`), an API key only. Kept open:
   Vertex AI with a service account, streaming, batch, more models, reasoning,
@@ -289,6 +291,16 @@ seconds (`"1.5s"` gives 2). A value over 86,400 seconds or malformed gives
   only). Control `not_applicable`.
 
 ## Changes
+
+- 2026-12-10: upgraded the pinned `req_llm` provider from `1.31.0` to `1.32.0`
+  (keeping `llm_db 2026.11.6`). `req_llm 1.32.0` no longer merges `user`
+  messages and `tool_result` messages into one Gemini `user` content; updated
+  `final_turn?/1` so a trailing empty or image-only user turn after an earlier
+  user message and tool result is refused `unsupported_feature` rather than
+  borrowing text from before the tool result, and updated the mixed-transcript
+  test expectation and docs. Migration: ensure any trailing user message after
+  a tool result includes non-empty text (or omit the trailing user message for
+  a function-response continuation) and move the lock to `req_llm 1.32.0`.
 
 - ELZ-476 (#1114, non-breaking): the provider is now tested against the
   interface's total deadline (the kit's deadline scenario through the owner

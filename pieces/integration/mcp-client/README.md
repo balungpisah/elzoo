@@ -1,6 +1,6 @@
 # integration/mcp-client
 
-One MCP server over the Streamable HTTP transport, through `ex_mcp` 1.8.1 (MIT), as a
+One MCP server over the Streamable HTTP transport, through `ex_mcp` 1.8.2 (MIT), as a
 `delivery/effect-intent` Adapter admitted from a `core/effect` declaration. Tool
 discovery is inert, bounded, untrusted data; a tool is called only when the caller
 hands over an execution request with its exact-action release reference, and at most
@@ -260,7 +260,7 @@ data is the result by design and is redacted.
   loopback server (ex_mcp's own server behind a recording Plug); finite evidence.
 - Monitored behavior: none.
 - Upstream contract: ex_mcp 1.8.2 as read at the pin; MCP 2025-11-25 and 2026-07-28
-  semantics named, not proved; OTP `crypto`; JSV 0.28.1 through `core/payload-schema`.
+  semantics named, not proved; OTP `crypto`; JSV 0.28.3 through `core/payload-schema`.
 - Assumptions: an HTTP 401/403 means nothing ran; ex_mcp's `:not_sent` attestation
   holds for the reasons it lists; the host keeps its Needs truthful.
 
