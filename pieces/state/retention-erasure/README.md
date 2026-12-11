@@ -17,7 +17,7 @@ acceptance (ELZ-286) proves that composition, and this Piece's tests do not use 
 `mix elzoo.take state/retention-erasure --to <consumer>` copies this Piece with
 `integration/encryption` (every seal and open) and `integration/secrets`
 (`%Elzoo.Secrets.Credential{}` for the KEK). Add `:crypto` to `extra_applications`. Providers:
-`ecto_sql` 3.14.0 and `postgrex` 0.23.0, `elixir` 1.20.5 and `otp` 29.1.3
+`ecto_sql` 3.15.0 and `postgrex` 0.22.4, `elixir` 1.20.5 and `otp` 29.2
 (`:crypto.strong_rand_bytes/1`). Source is Apache-2.0; see
 [consuming](../../../docs/consuming.md). Grounding per claim is in [piece.json](piece.json).
 
@@ -31,7 +31,8 @@ migration, creates in the existing schema `prefix`:
 - `elzoo_vault_keys`: `subject` referencing the subjects table, `version bigint`,
   `wrapped bytea NOT NULL`, `PRIMARY KEY (subject, version)`;
 - `elzoo_vault_entries`: `ref text PRIMARY KEY`, `subject` referencing the subjects table,
-  `key_version bigint NOT NULL`, `envelope bytea NOT NULL`, with an index on `subject`.
+  `key_version bigint NOT NULL`, composite foreign key `(subject, key_version)` referencing
+  `elzoo_vault_keys(subject, version)`, `envelope bytea NOT NULL`, with an index on `subject`.
 
 `prefix` follows the `state/tenant-isolation` identifier rule `^[a-z_][a-z0-9_]{0,62}$` and is
 quoted; anything else raises `ArgumentError` with the fixed message
@@ -65,12 +66,12 @@ vault = Elzoo.RetentionErasure.vault(repo: MyApp.Repo, prefix: "vault", kek: kek
 - `put(vault, subject, plaintext)` returns `{:ok, ref}` or
   `{:error, :malformed | :in_transaction | :unavailable | :erased}`. `ref` is `"v1_"` and 22
   base64url characters of 16 random bytes (the `integration/pii-redaction` reference rule). In
-  one transaction it inserts the subject as `active` if absent, locks the subject row
-  `FOR SHARE` and gives `:erased` for an erased subject, takes the newest key version (or makes
-  version 1 from 32 random bytes, sealed under the current KEK; two concurrent first puts store
-  one version 1 by `ON CONFLICT DO NOTHING` and a re-read), and inserts the entry sealed under
-  key ID `subject` with `aad` equal to `ref`. Any KEK or seal failure rolls back and is
-  `:unavailable`.
+  one `READ COMMITTED` transaction it inserts the subject as `active` if absent, locks the subject
+  row `FOR UPDATE` and gives `:erased` for an erased subject, takes the newest key version (or
+  makes version 1 from 32 random bytes, sealed under the current KEK; two concurrent first puts
+  store one version 1 by `ON CONFLICT DO NOTHING` and a re-read), and inserts the entry sealed
+  under key ID `subject` with `aad` equal to `ref`. Any non-`READ COMMITTED` session, KEK, or seal
+  failure rolls back and is `:unavailable`.
 - `fetch(vault, ref)` returns `{:ok, plaintext}` or
   `{:error, :malformed | :in_transaction | :not_found | :unavailable | :invalid}`. It reads the
   entry and its stored key version in one statement and opens it with `Elzoo.Encryption.open/3`
@@ -78,10 +79,10 @@ vault = Elzoo.RetentionErasure.vault(repo: MyApp.Repo, prefix: "vault", kek: kek
   which includes every entry of an erased subject, is `:not_found`; `:invalid` from Encryption
   stays `:invalid`; anything else is `:unavailable`.
 - `erase(vault, subject)` returns `:ok` or `{:error, :malformed | :in_transaction |
-  :unavailable}`. In one transaction it upserts the subject as `erased` (taking the row lock
-  that conflicts with `put`'s `FOR SHARE`; the first `erased_at` is kept) and deletes the
-  subject's entry and key rows. An absent or already erased subject is `:ok`, and it stays
-  erased: a later `put` is `:erased` and creates no key.
+  :unavailable}`. In one `READ COMMITTED` transaction it upserts the subject as `erased` (taking
+  the row lock that conflicts with `put`'s `FOR UPDATE`; the first `erased_at` is kept) and
+  deletes the subject's entry and key rows. An absent or already erased subject is `:ok`, and it
+  stays erased: a later `put` is `:erased` and creates no key.
 - `status(vault, subject)` returns `{:ok, :absent | :active | :erased}` or
   `{:error, :malformed | :in_transaction | :unavailable}`.
 

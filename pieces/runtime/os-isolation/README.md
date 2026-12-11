@@ -2,7 +2,7 @@
 
 `Elzoo.OsProcess` runs one external OS command per request with bounded
 concurrency, an absolute deadline and group-scoped termination. The command is
-spawned, grouped, timed, signalled and reaped by **erlexec 2.6.0**'s port
+spawned, grouped, timed, signalled and reaped by **erlexec 2.6.8**'s port
 program (BSD-2-Clause); Elzoo owns admission, the bounded queue, the deadline
 conversion, the output bound, the group observation and the result schema.
 **The Adapter never sends a signal itself.** Apache-2.0 for the Elzoo source.
@@ -28,21 +28,24 @@ receive do {Elzoo.OsProcess, ^ref, result} -> result end
 {:ok, delivery_result, result} = Elzoo.OsProcess.to_delivery_result(result, %{"message_id" => "m"})
 ```
 
-Needs: the erlexec 2.6.0 package (its port program is built from the pinned
-Hex package with the host C++ toolchain and found through
-`:code.priv_dir(:erlexec)`), the host `pgrep` and `id` utilities, the
-executable path and version declared by the caller, a working directory and an
-explicit environment allowlist. `start_link/1` starts the erlexec application
+Needs: the erlexec 2.6.8 package (its port program is built from the pinned
+Hex package source with `REBUILD_ERLEXEC=1` and the host C++ toolchain, and
+found through `:code.priv_dir(:erlexec)`), the host `pgrep` and `id` utilities,
+the executable path and version declared by the caller, a working directory and
+an explicit environment allowlist. `start_link/1` starts the erlexec application
 when it is not running (`Elzoo.OsProcess.Provider`). erlexec's port program
 refuses to run as root without an effective user: when `id -u` reports 0 and
 the consumer has not configured erlexec's `root`/`user` environment, the
 provider is started with `root: true, user: provider_user` (default
 `"nobody"`), so the port program and every child run as that unprivileged
 user; when `SHELL` is unset it is set to `/bin/sh` for the VM, because the
-port program requires it. Declare the dependency as `{:erlexec, "== 2.6.0",
-runtime: false}` so it is not started before the Piece can configure it, or
-start and configure erlexec yourself: a consumer that already configured or
-started erlexec keeps its configuration, and the Piece then uses it as is. `cwd: nil` inherits the VM's working
+port program requires it. Declare the dependency as `{:erlexec, "== 2.6.8",
+runtime: false, system_env: [{"REBUILD_ERLEXEC", "1"}]}` so it builds from the
+locked Hex source (avoiding incompatible precompiled Linux binaries) and is not
+started before the Piece can configure it, or start and configure erlexec
+yourself: a consumer that already configured or started erlexec keeps its
+configuration, and the Piece then uses it as is. `cwd: nil` inherits the VM's
+working
 directory. The child's environment is `set` plus the
 `inherit` names present in the VM environment; everything else is unset. The
 child's stdin is `/dev/null`. stdout and stderr are merged into `output` in
@@ -175,7 +178,7 @@ registry. If the VM exits, the port program's `finalize` stops every child.
 | T3/T4/T5 | queue full / queue timer / deadline while queued | `rejected{queue_full}` / `rejected{queue_timeout}` / `expired` |
 | T6/T7 | submitter dies queued / cancel queued | dropped / `rejected{cancelled}` |
 | T9 | validation fails | `rejected{spawn_failed}` |
-| T11/T12/T13 | leader exits: no members / members reaped by the provider's at-exit TERM / members survive the bound | `completed{leftovers: :none}` / `completed{leftovers: :reaped}` / `unknown{group_alive}` |
+| T11/T12/T13/T13b | leader exits: no members / members reaped by at-exit TERM / members survive the observation bound / TERM-ignoring member reaped by at-exit SIGKILL escalation after `kill_timeout` | `completed{leftovers: :none}` / `completed{leftovers: :reaped}` / `unknown{group_alive}` / `completed{leftovers: :reaped}` |
 | T14/T15/T16 | deadline: SIGTERM honoured / ignored / with a member | `unknown{signal_after_deadline, signal: :sigterm}` / `… signal: :sigkill` / `unknown{signal_after_deadline}`; group observed empty |
 | B1 | the command signals itself after the deadline | `unknown{signal_after_deadline}` (indistinguishable from the provider) |
 | T8/T30 | deadline passes while the slot frees / late timer after settlement | `expired` / ignored |
@@ -194,7 +197,7 @@ registry. If the VM exits, the port program's `finalize` stops every child.
 Grounding: tests over the rows above with real `/bin/sh` processes and the
 fixture `test/elzoo/os_process_fixture.sh`; group emptiness asserted by the
 test's own `pgrep -g`; the delivery rows validated by
-`Elzoo.Envelope.validate_result/1`. Upstream: erlexec 2.6.0 documented
+`Elzoo.Envelope.validate_result/1`. Upstream: erlexec 2.6.8 documented
 options and the pinned observations named in `piece.json`; Elixir/OTP process
 semantics. No Cure proof is claimed. Observations are finite and taken on
 macOS and Ubuntu; no cross-platform or universal-cleanup claim.

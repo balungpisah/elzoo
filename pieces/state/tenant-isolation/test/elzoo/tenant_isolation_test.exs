@@ -644,6 +644,57 @@ defmodule Elzoo.TenantIsolationTest do
       protect_sql.("events_2")
       assert TI.verify(TestRepo, {p, "events"}, flat(p)) == :ok
     end
+
+    test "Wave 1: verify/3 accepts DOMAIN over text, DOMAIN over varchar, and char(N) columns",
+         %{p: p} do
+      admin!("CREATE DOMAIN #{p}.tenant_key AS text")
+      admin!("CREATE DOMAIN #{p}.space_key AS varchar(64)")
+
+      admin!("""
+      CREATE TABLE #{p}.domain_notes (
+        tenant #{p}.tenant_key NOT NULL,
+        space #{p}.space_key NOT NULL,
+        tag char(8) NOT NULL
+      )
+      """)
+
+      floor =
+        ~s|("tenant" = (SELECT "#{p}".elzoo_tenant_id()) AND "space" = ANY ((SELECT "#{p}".elzoo_space_ids())::text[]))|
+
+      admin!("ALTER TABLE #{p}.domain_notes ENABLE ROW LEVEL SECURITY")
+      admin!("ALTER TABLE #{p}.domain_notes FORCE ROW LEVEL SECURITY")
+
+      admin!(
+        "CREATE POLICY elzoo_tenant_floor ON #{p}.domain_notes AS RESTRICTIVE FOR ALL TO PUBLIC USING (#{floor}) WITH CHECK (#{floor})"
+      )
+
+      admin!(
+        "CREATE POLICY elzoo_tenant_allow ON #{p}.domain_notes AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true)"
+      )
+
+      assert TI.verify(TestRepo, {p, "domain_notes"}, spaced(p)) == :ok
+
+      # Also verify a char(N) tenant column passes unmodified.
+      admin!("""
+      CREATE TABLE #{p}.bpchar_notes (
+        tenant char(12) NOT NULL
+      )
+      """)
+
+      bp_floor = ~s|"tenant" = (SELECT "#{p}".elzoo_tenant_id())|
+      admin!("ALTER TABLE #{p}.bpchar_notes ENABLE ROW LEVEL SECURITY")
+      admin!("ALTER TABLE #{p}.bpchar_notes FORCE ROW LEVEL SECURITY")
+
+      admin!(
+        "CREATE POLICY elzoo_tenant_floor ON #{p}.bpchar_notes AS RESTRICTIVE FOR ALL TO PUBLIC USING (#{bp_floor}) WITH CHECK (#{bp_floor})"
+      )
+
+      admin!(
+        "CREATE POLICY elzoo_tenant_allow ON #{p}.bpchar_notes AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true)"
+      )
+
+      assert TI.verify(TestRepo, {p, "bpchar_notes"}, flat(p)) == :ok
+    end
   end
 
   describe "7 shape" do
@@ -777,7 +828,7 @@ defmodule Elzoo.TenantIsolationTest do
   def hold_after_clear(
         _event,
         _measurements,
-        %{query: "SELECT set_config('elzoo.tenant_id', ''," <> _},
+        %{query: "SELECT pg_catalog.set_config('elzoo.tenant_id', ''," <> _},
         parent
       ) do
     send(parent, :cleared)

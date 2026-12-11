@@ -2408,20 +2408,24 @@ defmodule Elzoo.Artifact do
     end
   end
 
+  @max_retain_chunk 10_000
+
   defp retain(_art, stream, through, through), do: compacted(stream, through)
 
   defp retain(art, stream, expected, through) do
+    chunk_through = min(through, expected + @max_retain_chunk)
     nonce = :crypto.strong_rand_bytes(16)
-    request = Codec.receipt(:retain, stream, expected, through, nonce)
+    request = Codec.receipt(:retain, stream, expected, chunk_through, nonce)
 
     result =
-      case Store.write(art.store, :retain, [stream, expected, through, nonce], request) do
+      case Store.write(art.store, :retain, [stream, expected, chunk_through, nonce], request) do
         {:indeterminate, _} -> Log.confirm_retention(art.store, request)
         other -> other
       end
 
     case result do
-      {:committed, ^through} -> compacted(stream, through)
+      {:committed, ^chunk_through} when chunk_through == through -> compacted(stream, through)
+      {:committed, ^chunk_through} -> retain(art, stream, chunk_through, through)
       {:conflict, _} -> {:error, :contended}
       {:rejected, reason} -> {:error, {:invalid, reason}}
       _ -> {:error, :store_unavailable}

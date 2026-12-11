@@ -521,5 +521,11 @@ defmodule Elzoo.ToolRegistryTest do
 
     assert ToolRegistry.check(%{held | input_schema: %{"$ref" => "#"}}, compiled, %{"query" => 123}) ==
              {:error, {:validator_disagreement, :schema_mismatch}}
+
+    # Descriptor schema validation precedes trust validation (:invalid_descriptor before :invalid_trust).
+    bad_both = tool("both", %{"trust" => "trusted", "input_schema" => %{"$ref" => "#"}})
+
+    assert ToolRegistry.snapshot([source("mcp", "host_listing", [bad_both])]) ==
+             {:error, :invalid_descriptor}
   end
 end

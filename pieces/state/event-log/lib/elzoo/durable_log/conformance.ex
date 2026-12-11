@@ -257,11 +257,16 @@ defmodule Elzoo.DurableLog.Conformance do
     equal(hook(store, opts, :inject, [:append, :reply_loss]), :ok)
     indeterminate(append(store, [row]))
     equal(Log.confirm(store, row.stream, 0, row.nonce, [row]), {:committed, 1})
-    equal(hook(store, opts, :inject, [:read, :unavailable]), :ok)
+    equal(hook(store, opts, :inject, [:read_at, :unavailable]), :ok)
     equal(Log.confirm(store, row.stream, 0, row.nonce, [row]), {:unknown, :unavailable})
-    equal(hook(store, opts, :inject, [:read, :malformed]), :ok)
+    equal(hook(store, opts, :inject, [:read_at, :malformed]), :ok)
     equal(Log.confirm(store, row.stream, 0, row.nonce, [row]), {:unknown, :malformed})
-    unknown(Log.confirm(store, row.stream, 0, row.nonce, [row, row(opts, 2, row.nonce)]))
+    two_rows = [row, row(opts, 2, row.nonce)]
+    equal(hook(store, opts, :inject, [:read, :unavailable]), :ok)
+    equal(Log.confirm(store, row.stream, 0, row.nonce, two_rows), {:unknown, :unavailable})
+    equal(hook(store, opts, :inject, [:read, :malformed]), :ok)
+    equal(Log.confirm(store, row.stream, 0, row.nonce, two_rows), {:unknown, :malformed})
+    unknown(Log.confirm(store, row.stream, 0, row.nonce, two_rows))
   end
 
   defp checkpoint_bounded_by_tail(store, opts) do

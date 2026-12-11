@@ -39,7 +39,8 @@ defmodule Elzoo.ExportTest do
     erlexec = Elzoo.Export.plan!(ctx.registry, ["runtime/os-isolation"], ctx.destination)
     erlexec_instructions = erlexec.files[erlexec.instructions]
 
-    assert erlexec_instructions =~ ~s({:erlexec, "== 2.6.8", runtime: false})
+    assert erlexec_instructions =~
+             ~s({:erlexec, "== 2.6.8", runtime: false, system_env: [{"REBUILD_ERLEXEC", "1"}]})
 
     jason = Elzoo.Export.plan!(ctx.registry, ["integration/json"], ctx.destination)
     jason_instructions = jason.files[jason.instructions]

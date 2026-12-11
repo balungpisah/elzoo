@@ -1096,4 +1096,89 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
       0 -> statements
     end
   end
+
+  test "Wave 2: verify_prefix_identity/2 rejects invalid prefix and missing/zeroed singleton marker",
+       c do
+    assert_raise ArgumentError, fn -> Postgres.verify_prefix_identity(TestRepo, "bad\0prefix") end
+
+    assert {:error, :prefix_identity_unsupported} =
+             Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    assert :ok = migrate(c)
+    assert :ok = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    # Missing singleton row fails closed as :malformed.
+    sql("DELETE FROM #{c.schema}.elzoo_log_prefix_identity")
+    assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    # Restoring the singleton row restores :ok; dropping one trigger fails closed as :malformed.
+    sql(
+      "INSERT INTO #{c.schema}.elzoo_log_prefix_identity (singleton, installation, generation) VALUES (true, $1, 0)",
+      [:crypto.strong_rand_bytes(16)]
+    )
+
+    assert :ok = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+    sql("DROP TRIGGER elzoo_log_prefix_identity_update ON #{records(c)}")
+    assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+  end
+
+  test "Wave 2: PrefixIdentityMigration.down/0 cleanly removes a legacy v1 installation before v2 up/1",
+       c do
+    records = records(c)
+    marker = c.schema <> ".elzoo_log_prefix_identity"
+    bump = c.schema <> ".elzoo_log_bump_prefix_identity"
+
+    # Install a legacy v1 prefix-identity setup (single marker table + single trigger).
+    sql("""
+    CREATE TABLE #{marker} (
+      singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+      installation bytea NOT NULL CHECK (octet_length(installation) = 16 AND installation <> decode('00000000000000000000000000000000', 'hex')),
+      generation bigint NOT NULL CHECK (generation >= 0)
+    )
+    """)
+
+    sql("INSERT INTO #{marker} (singleton, installation, generation) VALUES (true, $1, 0)", [
+      :crypto.strong_rand_bytes(16)
+    ])
+
+    sql("""
+    CREATE FUNCTION #{bump}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+    BEGIN
+      UPDATE #{marker} SET generation = generation + 1 WHERE singleton;
+      RETURN NULL;
+    END;
+    $$
+    """)
+
+    sql("""
+    CREATE TRIGGER elzoo_log_prefix_identity_bump
+    AFTER UPDATE OR DELETE OR TRUNCATE ON #{records}
+    FOR EACH STATEMENT EXECUTE FUNCTION #{bump}()
+    """)
+
+    # Record version 2 in schema_migrations to mirror a previously migrated v1 installation.
+    sql(
+      "INSERT INTO #{c.schema}.schema_migrations (version, inserted_at) VALUES (2, now()) ON CONFLICT DO NOTHING"
+    )
+
+    # Legacy v1 objects fail v2 verification as :malformed until upgraded.
+    assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    # Running v2 down/0 tears down legacy v1 objects cleanly, then up/1 installs v2.
+    assert :ok =
+             Ecto.Migrator.down(TestRepo, 2, TestPrefixIdentityMigration,
+               prefix: c.prefix,
+               log: false
+             )
+
+    assert {:error, :prefix_identity_unsupported} =
+             Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    assert :ok = migrate(c)
+    assert :ok = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    append(c.store, "pg", 0, 1)
+    assert {:ok, [_], %{revision: 1}, token} = attested(c.store)
+    assert byte_size(token) == 32
+  end
 end

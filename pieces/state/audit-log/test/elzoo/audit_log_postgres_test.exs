@@ -2936,22 +2936,53 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert length(tx2.changes) == 3
     assert length(tx3.changes) == 1
 
-    # Single transaction exceeding max_changes returns {:error, :page_too_large} rather than truncating.
-    assert {:error, :page_too_large} =
+    # Single transaction exceeding max_changes returns {:error, {:page_too_large, tx_id}} rather than truncating.
+    assert {:error, {:page_too_large, oversized_id}} =
              AuditLog.read(TestRepo, c.carbonite,
                after: tx1.transaction_id,
                limit: 10,
                max_changes: 2
              )
 
-    # Stream-filtered read applies the exact same max_changes bound.
-    assert {:error, :page_too_large} =
+    assert oversized_id == tx2.transaction_id
+
+    # Stream-filtered read applies the exact same max_changes bound and reports the offending tx_id.
+    assert {:error, {:page_too_large, ^oversized_id}} =
              AuditLog.read(TestRepo, c.carbonite,
                stream: "b",
                after: tx1.transaction_id,
                limit: 10,
                max_changes: 2
              )
+
+    # read_transaction/4 consumes the oversized transaction in bounded change-ID order,
+    # allowing the reader to advance past it and resume read/3 with after: oversized_id.
+    assert {:ok, page1} =
+             AuditLog.read_transaction(TestRepo, c.carbonite, oversized_id, limit: 2)
+
+    assert page1.transaction_id == oversized_id
+    assert length(page1.changes) == 2
+    assert is_integer(page1.next_change_id)
+
+    assert {:ok, page2} =
+             AuditLog.read_transaction(TestRepo, c.carbonite, oversized_id,
+               limit: 2,
+               after_change_id: page1.next_change_id
+             )
+
+    assert length(page2.changes) == 1
+    assert page2.next_change_id == nil
+    assert Enum.map(page1.changes ++ page2.changes, & &1.sequence) == [3, 4, 5]
+
+    # Resuming read/3 after oversized_id reaches tx3 cleanly without deadlocking.
+    assert {:ok, [resumed_tx3]} =
+             AuditLog.read(TestRepo, c.carbonite,
+               after: oversized_id,
+               limit: 10,
+               max_changes: 2
+             )
+
+    assert resumed_tx3.transaction_id == tx3.transaction_id
 
     # Invalid max_changes options are refused cleanly.
     assert {:error, :invalid_option} = AuditLog.read(TestRepo, c.carbonite, max_changes: 0)

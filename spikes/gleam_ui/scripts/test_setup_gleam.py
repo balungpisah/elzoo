@@ -308,6 +308,20 @@ class SetupGleamTest(unittest.TestCase):
         self.assertEqual(502, status)
         self.assertEqual(setup_gleam.MAX_ERROR_BYTES, len(body))
 
+    def test_extracted_compiler_exceeding_limit_fails_closed(self):
+        big = archive(content=b"a" * 64)
+        target, asset_id, _size, _sha = setup_gleam.ASSETS[KEY]
+        setup_gleam.ASSETS[KEY] = (target, asset_id, len(big), hashlib.sha256(big).hexdigest())
+        fake = FakeHttp(big)
+        with self.assertRaisesRegex(SystemExit, "extracted binary exceeded limit"):
+            setup_gleam.install(
+                self.root, KEY[0], KEY[1], "job-token",
+                get=fake.get, sleep=fake.sleep,
+                run=lambda argv, check: self.ran.append((argv, check)),
+                max_extracted_bytes=32,
+            )
+        self.assertFalse((self.root / ".tools" / "gleam").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

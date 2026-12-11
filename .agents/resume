@@ -2,9 +2,11 @@
 # Makes sure the test services from .agents/setup or scripts/worker-services.py are running after wake.
 set -euo pipefail
 
-if [ -f ".elzoo-services/env.sh" ]; then
-  python3 scripts/worker-services.py up >/dev/null
-  echo "Docker worker services (PostgreSQL 19 and MinIO) are ready."
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [ -f "$repo_root/.elzoo-services/env.sh" ]; then
+  python3 "$repo_root/scripts/worker-services.py" resume --worktree "$repo_root"
+  echo "Docker worker services (PostgreSQL and MinIO) are ready."
   exit 0
 fi
 
