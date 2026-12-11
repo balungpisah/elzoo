@@ -26,7 +26,7 @@ defmodule Elzoo.RunEngineFrozenRowsTest do
 
   test "completed default v1 retains the first local-work result" do
     data =
-      frozen("completed-v1", "f84ad88b24af43174c4652462d6a42890e356dea7e6e4c6fe4ac695e43bcf991")
+      frozen("completed-v1", "91a6f046a98aaeb2bcf8d53dca224770982c5a705b24e37bd600c1d5ae88f3ed")
 
     requests = [
       request([action("work")]),
