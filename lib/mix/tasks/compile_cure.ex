@@ -38,7 +38,10 @@ defmodule Mix.Tasks.Compile.Cure do
     fatal? = warnings_as_errors?(args)
 
     source_roots =
-      Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
+      Mix.Project.config()
+      |> Keyword.get(:cure_paths, ["cure"])
+      |> Enum.map(&Path.expand/1)
+      |> Enum.uniq()
 
     sources =
       source_roots

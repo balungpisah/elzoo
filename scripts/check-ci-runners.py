@@ -16,9 +16,13 @@ workflow steps verbatim:
 - Every step `uses:` action is pinned to a full 40-char commit SHA with a valid
   GitHub owner/repo path (no relative `.` or `..` segments).
 - Every job reachable on a fork `pull_request` (any entry job without `needs` or
-  any job using `always()`/`failure()`/`cancelled()`) enforces a fork-PR guard
-  either in its job `if:` (exact safe disjunction) or in an unconditional
-  refusal step before any `uses:` action.
+  any job using `always()`/`failure()`/`cancelled()`/`success()`) enforces a
+  fork-PR guard either in its job `if:` (exact safe disjunction) or in an
+  unconditional first-step refusal before any `uses:` or other `run:` step.
+- Every job `services:` entry pins its image to a `@sha256:` digest, uses only
+  permitted service keys (`image`, `env`, `ports`, `options`), forbids
+  `${{ ... }}` expressions in `options`, and permits only Docker `--health-*`
+  options.
 """
 import os
 import sys
@@ -52,21 +56,14 @@ SHA_PIN = re.compile(
 SERVICE_IMAGE_DIGEST = re.compile(
     r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
 )
-FORBIDDEN_SERVICE_OPTIONS = {
-    "--privileged",
-    "--cap-add",
-    "--security-opt",
-    "--device",
-    "--pid",
-    "--ipc",
-    "--network",
-    "--net",
-    "-v",
-    "--volume",
-    "--mount",
-    "--userns",
-    "--uts",
-    "--cgroupns",
+ALLOWED_SERVICE_KEYS = {"image", "env", "ports", "options"}
+ALLOWED_SERVICE_OPTION_FLAGS = {
+    "--health-cmd",
+    "--health-interval",
+    "--health-timeout",
+    "--health-retries",
+    "--health-start-period",
+    "--health-start-interval",
 }
 SAFE_NON_PR_CLAUSE = r"github\.event_name\s*==\s*'(?:push|workflow_dispatch|schedule)'"
 SAFE_PR_CLAUSE = (
@@ -253,6 +250,12 @@ def validate_services(path, services, job_name):
         if not isinstance(svc, dict):
             fail(path, f"job {job_name} service {svc_name}: service definition must be a mapping")
         require_lowercase_keys(path, svc, f"job {job_name} service {svc_name}")
+        extra_keys = sorted(set(svc.keys()) - ALLOWED_SERVICE_KEYS)
+        if extra_keys:
+            fail(
+                path,
+                f"job {job_name} service {svc_name}: forbidden service key(s): {', '.join(extra_keys)}",
+            )
         image = svc.get("image")
         if not isinstance(image, str) or not SERVICE_IMAGE_DIGEST.fullmatch(image):
             fail(
@@ -263,17 +266,38 @@ def validate_services(path, services, job_name):
             options = svc["options"]
             if not isinstance(options, str):
                 fail(path, f"job {job_name} service {svc_name}: options must be a string")
+            if "${{" in options:
+                fail(
+                    path,
+                    f"job {job_name} service {svc_name}: forbidden container option expression in options",
+                )
             try:
                 tokens = shlex.split(options)
             except ValueError as error:
                 fail(path, f"job {job_name} service {svc_name}: invalid options: {error}")
-            for token in tokens:
-                flag = token.split("=", 1)[0]
-                if flag in FORBIDDEN_SERVICE_OPTIONS or (token.startswith("-v") and len(token) > 2):
-                    fail(
-                        path,
-                        f"job {job_name} service {svc_name}: forbidden container option {flag!r}",
-                    )
+            index = 0
+            while index < len(tokens):
+                token = tokens[index]
+                if "=" in token:
+                    flag, value = token.split("=", 1)
+                    if flag not in ALLOWED_SERVICE_OPTION_FLAGS or not value:
+                        fail(
+                            path,
+                            f"job {job_name} service {svc_name}: forbidden container option {flag!r}",
+                        )
+                    index += 1
+                else:
+                    if token not in ALLOWED_SERVICE_OPTION_FLAGS:
+                        fail(
+                            path,
+                            f"job {job_name} service {svc_name}: forbidden container option {token!r}",
+                        )
+                    if index + 1 >= len(tokens):
+                        fail(
+                            path,
+                            f"job {job_name} service {svc_name}: container option {token!r} requires a value",
+                        )
+                    index += 2
 
 
 def validate_workflow(parser, path, required_jobs):
