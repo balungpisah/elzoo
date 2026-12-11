@@ -27,6 +27,7 @@ defmodule Elzoo.CheckedCommand do
   @default_checkpoint_rows 64
   @max_checkpoint_rows 1_024
   @max_reloads 3
+  @read_acks_batch_size 500
 
   defmodule Handle do
     @moduledoc false
@@ -46,8 +47,23 @@ defmodule Elzoo.CheckedCommand do
   end
 
   @doc """
-  Decode a canonical `"cc1:"` stream name back to `{:ok, tenant}`, or `:error`
-  for any malformed, oversized, non-canonical, or invalid-tenant stream name.
+  Return the canonical DurableLog stream name for `{tenant, resource}` under
+  `stream_scope: :resource` (`"cc2:"` + lowercase SHA-256 hex digest), or
+  `{:error, :invalid_request}` when either identity is invalid.
+  """
+  def stream(tenant, resource) do
+    with {:ok, valid_tenant} <- Values.identity(tenant),
+         {:ok, valid_resource} <- Values.identity(resource) do
+      {:ok, Codec.stream(valid_tenant, valid_resource)}
+    else
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  @doc """
+  Decode a canonical `"cc1:"` tenant stream name back to `{:ok, tenant}`, or
+  `:error` for any malformed, oversized, non-canonical, `"cc2:"`, or
+  invalid-tenant stream name.
   """
   def decode_stream(stream_name) do
     with true <- StoreCodec.stream?(stream_name),
@@ -166,6 +182,7 @@ defmodule Elzoo.CheckedCommand do
       command = %{
         context: context,
         request: request,
+        stream: resolve_stream(handle.descriptor, context.tenant, request.resource),
         portable_payload: portable_payload,
         pattern: pattern,
         canonical: canonical
@@ -188,9 +205,10 @@ defmodule Elzoo.CheckedCommand do
     _, _ -> {:refused, :invalid_request}
   end
 
-  @doc "Release one retained ASK using fresh command-purpose evidence."
+  @doc "Release one retained ASK on a `:tenant`-scoped handle using fresh command-purpose evidence."
   def release(handle, context, identity, envelope) do
     with {:ok, handle} <- validate_handle_local(handle),
+         :tenant <- stream_scope(handle.descriptor),
          {:ok, context} <- validate_context(context, handle.descriptor, :release),
          {:ok, identity} <- Values.validate_identity(identity),
          true <- elem(identity, 0) == context.tenant and elem(identity, 1) == context.actor,
@@ -203,7 +221,13 @@ defmodule Elzoo.CheckedCommand do
          true <-
            elem(evidence.request, 0) == Values.approval_owner(identity) and
              elem(evidence.request, 1) == elem(identity, 2) do
-      command = %{context: context, identity: identity, evidence: evidence}
+      command = %{
+        context: context,
+        stream: Codec.stream(context.tenant),
+        identity: identity,
+        evidence: evidence
+      }
+
       release_attempt(handle, command, 0, false)
     else
       {:error, :context} -> {:unavailable, :context}
@@ -215,25 +239,49 @@ defmodule Elzoo.CheckedCommand do
     _, _ -> {:release_refused, :invalid_request}
   end
 
-  @doc "Return a retained terminal or pending result within the exact identity scope."
+  @doc "Release one retained ASK on a `:resource`-scoped handle using fresh command-purpose evidence."
+  def release(handle, context, resource_id, identity, envelope) do
+    with {:ok, handle} <- validate_handle_local(handle),
+         :resource <- stream_scope(handle.descriptor),
+         {:ok, resource_id} <- Values.identity(resource_id),
+         {:ok, context} <- validate_context(context, handle.descriptor, :release),
+         {:ok, identity} <- Values.validate_identity(identity),
+         true <- elem(identity, 0) == context.tenant and elem(identity, 1) == context.actor,
+         {:ok, evidence} <-
+           validate_evidence_envelope(
+             envelope,
+             context.tenant,
+             handle.descriptor.approval.verifiers
+           ),
+         stream = Codec.stream(context.tenant, resource_id),
+         true <-
+           elem(evidence.request, 0) == Values.approval_owner(identity, stream) and
+             elem(evidence.request, 1) == elem(identity, 2) do
+      command = %{
+        context: context,
+        stream: stream,
+        identity: identity,
+        evidence: evidence
+      }
+
+      release_attempt(handle, command, 0, false)
+    else
+      {:error, :context} -> {:unavailable, :context}
+      _ -> {:release_refused, :invalid_request}
+    end
+  rescue
+    _ -> {:release_refused, :invalid_request}
+  catch
+    _, _ -> {:release_refused, :invalid_request}
+  end
+
+  @doc "Return a retained terminal or pending result within the exact identity scope on a `:tenant`-scoped handle."
   def result(handle, scope, identity) do
     with {:ok, scope} <- validate_result_scope(scope),
          {:ok, identity} <- Values.validate_identity(identity),
-         {:ok, handle} <- validate_handle_local(handle) do
-      if elem(identity, 0) == scope.tenant and elem(identity, 1) == scope.actor do
-        case load(handle.store, scope.tenant, 0) do
-          {:ok, projection} ->
-            case Map.get(projection.receipts, identity) do
-              nil -> {:unknown, :not_observed}
-              receipt -> receipt.outcome
-            end
-
-          {:error, reason} ->
-            history_error(reason)
-        end
-      else
-        :not_found
-      end
+         {:ok, handle} <- validate_handle_local(handle),
+         :tenant <- stream_scope(handle.descriptor) do
+      do_result(handle, scope, Codec.stream(scope.tenant), identity)
     else
       _ -> {:refused, :invalid_request}
     end
@@ -243,13 +291,49 @@ defmodule Elzoo.CheckedCommand do
     _, _ -> {:unknown, :storage}
   end
 
+  @doc "Return a retained terminal or pending result within the exact identity scope on a `:resource`-scoped handle."
+  def result(handle, scope, resource_id, identity) do
+    with {:ok, scope} <- validate_result_scope(scope),
+         {:ok, resource_id} <- Values.identity(resource_id),
+         {:ok, identity} <- Values.validate_identity(identity),
+         {:ok, handle} <- validate_handle_local(handle),
+         :resource <- stream_scope(handle.descriptor) do
+      do_result(handle, scope, Codec.stream(scope.tenant, resource_id), identity)
+    else
+      _ -> {:refused, :invalid_request}
+    end
+  rescue
+    _ -> {:unknown, :storage}
+  catch
+    _, _ -> {:unknown, :storage}
+  end
+
+  defp do_result(handle, scope, stream, identity) do
+    if elem(identity, 0) == scope.tenant and elem(identity, 1) == scope.actor do
+      case load(handle.store, scope.tenant, stream, 0) do
+        {:ok, projection} ->
+          case Map.get(projection.receipts, identity) do
+            nil -> {:unknown, :not_observed}
+            receipt -> receipt.outcome
+          end
+
+        {:error, reason} ->
+          history_error(reason)
+      end
+    else
+      :not_found
+    end
+  end
+
   @doc "Read one host-authorized resource snapshot."
   def resource(handle, scope, resource_id) do
     with {:ok, scope} <- validate_resource_scope(scope),
          {:ok, resource_id} <- Values.identity(resource_id),
          true <- resource_id in scope.resources,
          {:ok, handle} <- validate_handle_local(handle) do
-      case load(handle.store, scope.tenant, 0) do
+      stream = resolve_stream(handle.descriptor, scope.tenant, resource_id)
+
+      case load(handle.store, scope.tenant, stream, 0) do
         {:ok, projection} ->
           value = Projection.resource_view(projection, resource_id)
 
@@ -275,15 +359,16 @@ defmodule Elzoo.CheckedCommand do
   end
 
   @doc """
-  Run one maintenance cycle for `tenant` at the trusted time `now` (Unix ms):
-  evict expired receipts, write and confirm a checkpoint, and retain the rows
-  it covers.
+  Run one maintenance cycle for `tenant` (on a `:tenant`-scoped handle) at the
+  trusted time `now` (Unix ms): evict expired receipts, write and confirm a
+  checkpoint, and retain the rows it covers.
   """
   def maintain(handle, tenant, now) do
     with {:ok, handle} <- validate_handle_local(handle),
+         :tenant <- stream_scope(handle.descriptor),
          {:ok, tenant} <- Values.identity(tenant),
          true <- Values.uint?(now, 0, @max_i64) do
-      cycle(handle, tenant, now)
+      cycle(handle, tenant, Codec.stream(tenant), now)
     else
       _ -> {:error, :invalid_request}
     end
@@ -291,6 +376,36 @@ defmodule Elzoo.CheckedCommand do
     _ -> {:error, :storage}
   catch
     _, _ -> {:error, :storage}
+  end
+
+  @doc """
+  Run one maintenance cycle for `{tenant, resource}` (on a `:resource`-scoped
+  handle) at the trusted time `now` (Unix ms): evict expired receipts, write
+  and confirm a checkpoint, and retain the rows it covers.
+  """
+  def maintain(handle, tenant, resource_id, now) do
+    with {:ok, handle} <- validate_handle_local(handle),
+         :resource <- stream_scope(handle.descriptor),
+         {:ok, tenant} <- Values.identity(tenant),
+         {:ok, resource_id} <- Values.identity(resource_id),
+         true <- Values.uint?(now, 0, @max_i64) do
+      cycle(handle, tenant, Codec.stream(tenant, resource_id), now)
+    else
+      _ -> {:error, :invalid_request}
+    end
+  rescue
+    _ -> {:error, :storage}
+  catch
+    _, _ -> {:error, :storage}
+  end
+
+  defp stream_scope(descriptor), do: Map.get(descriptor, :stream_scope, :tenant)
+
+  defp resolve_stream(descriptor, tenant, resource_id) do
+    case stream_scope(descriptor) do
+      :tenant -> Codec.stream(tenant)
+      :resource -> Codec.stream(tenant, resource_id)
+    end
   end
 
   # ------------------------------------------------------------------ execute
@@ -314,7 +429,7 @@ defmodule Elzoo.CheckedCommand do
   defp execute_attempt(handle, command, reloads, compacted) do
     context = command.context
 
-    case Projection.load(handle.store, context.tenant) do
+    case Projection.load(handle.store, context.tenant, command.stream) do
       {:ok, projection} ->
         case clock_checks(handle.descriptor, projection, context.now) do
           :ok ->
@@ -459,7 +574,11 @@ defmodule Elzoo.CheckedCommand do
             record.({writes, response}, {:denied, {:authorization, reason}}, :none, [], decision)
 
           {:ok, %{verdict: :ask, requirement: %{scope: :once} = requirement} = decision} ->
-            owner = Values.approval_owner({context.tenant, context.actor, request.operation_id})
+            owner =
+              Values.approval_owner(
+                {context.tenant, context.actor, request.operation_id},
+                projection.stream
+              )
 
             case Approval.request(projection.approval, owner, decision) do
               {:ok, _state, %{key: key}, event} when not is_nil(event) ->
@@ -552,7 +671,7 @@ defmodule Elzoo.CheckedCommand do
   defp release_attempt(handle, command, reloads, compacted) do
     context = command.context
 
-    case Projection.load(handle.store, context.tenant) do
+    case Projection.load(handle.store, context.tenant, command.stream) do
       {:ok, projection} ->
         case clock_checks(handle.descriptor, projection, context.now) do
           :ok ->
@@ -701,7 +820,7 @@ defmodule Elzoo.CheckedCommand do
        ) do
     context = command.context
     proposal = proposal(context, handle.descriptor, request, portable_payload, writes)
-    owner = Values.approval_owner(command.identity)
+    owner = Values.approval_owner(command.identity, projection.stream)
     {:approval_pending, %{key: key}} = receipt.outcome
 
     approval_context = %{
@@ -822,8 +941,8 @@ defmodule Elzoo.CheckedCommand do
   # decision is made again from the Store, never from memory.
   defp no_room(_handle, _context, _projection, _again, true, mode), do: capacity(mode)
 
-  defp no_room(handle, context, _projection, again, false, _mode) do
-    _ = cycle(handle, context.tenant, context.now, false)
+  defp no_room(handle, context, projection, again, false, _mode) do
+    _ = cycle(handle, context.tenant, projection.stream, context.now, false)
     again.(0, true)
   end
 
@@ -897,7 +1016,7 @@ defmodule Elzoo.CheckedCommand do
     threshold = checkpoint_rows(handle.descriptor)
 
     if next.revision - next.anchor >= threshold do
-      with {:ok, current} <- cycle_load(handle.store, context.tenant, 0),
+      with {:ok, current} <- cycle_load(handle.store, context.tenant, next.stream, 0),
            true <- current.revision - current.anchor >= threshold do
         cycle_with(handle, current, context.now, false)
       end
@@ -933,17 +1052,17 @@ defmodule Elzoo.CheckedCommand do
     _, _ -> {:unknown, :storage}
   end
 
-  defp load(store, tenant, reloads) do
-    case Projection.load(store, tenant) do
-      {:error, :changed} when reloads < @max_reloads -> load(store, tenant, reloads + 1)
+  defp load(store, tenant, stream, reloads) do
+    case Projection.load(store, tenant, stream) do
+      {:error, :changed} when reloads < @max_reloads -> load(store, tenant, stream, reloads + 1)
       other -> other
     end
   end
 
   # ------------------------------------------------------------------ maintenance
 
-  defp cycle(handle, tenant, now, retain? \\ true) do
-    with {:ok, projection} <- cycle_load(handle.store, tenant, 0),
+  defp cycle(handle, tenant, stream, now, retain? \\ true) do
+    with {:ok, projection} <- cycle_load(handle.store, tenant, stream, 0),
          do: cycle_with(handle, projection, now, retain?)
   rescue
     _ -> {:error, :storage}
@@ -978,13 +1097,22 @@ defmodule Elzoo.CheckedCommand do
   defp maybe_retain(store, projection, true), do: retain(store, projection)
   defp maybe_retain(_store, projection, false), do: {:ok, projection.low_water}
 
-  defp cycle_load(store, tenant, reloads) do
-    case Projection.load(store, tenant) do
-      {:ok, projection} -> {:ok, projection}
-      {:error, :changed} when reloads < @max_reloads -> cycle_load(store, tenant, reloads + 1)
-      {:error, :changed} -> {:error, :contended}
-      {:error, :storage} -> {:error, :storage}
-      {:error, _} -> {:error, :unresolved}
+  defp cycle_load(store, tenant, stream, reloads) do
+    case Projection.load(store, tenant, stream) do
+      {:ok, projection} ->
+        {:ok, projection}
+
+      {:error, :changed} when reloads < @max_reloads ->
+        cycle_load(store, tenant, stream, reloads + 1)
+
+      {:error, :changed} ->
+        {:error, :contended}
+
+      {:error, :storage} ->
+        {:error, :storage}
+
+      {:error, _} ->
+        {:error, :unresolved}
     end
   end
 
@@ -998,13 +1126,7 @@ defmodule Elzoo.CheckedCommand do
               receipt.issued_at_ms > projection.watermark - window_ms,
               do: receipt
 
-        {freed, items} =
-          Enum.reduce_while(later, {false, %{}}, fn receipt, {false, cache} ->
-            case item_free?(store, projection, receipt.item, cache) do
-              {true, cache} -> {:halt, {true, cache}}
-              {false, cache} -> {:cont, {false, cache}}
-            end
-          end)
+        {freed, items} = any_receipt_free?(store, projection, later, %{})
 
         if freed do
           with {:ok, marked} <- append_marker(store, projection, now),
@@ -1018,16 +1140,133 @@ defmodule Elzoo.CheckedCommand do
     end
   end
 
+  defp any_receipt_free?(store, projection, receipts, cache) do
+    if supports_read_acks?(store) do
+      if Enum.any?(receipts, &is_nil(&1.item)) do
+        {true, cache}
+      else
+        receipts
+        |> Enum.chunk_every(@read_acks_batch_size)
+        |> Enum.reduce_while({false, cache}, fn chunk, {false, acc_cache} ->
+          uncached =
+            chunk
+            |> Enum.reduce([], fn receipt, acc ->
+              if Map.has_key?(acc_cache, receipt.item), do: acc, else: [receipt.item | acc]
+            end)
+            |> Enum.uniq()
+
+          next_cache = prefetch_items(store, projection, uncached, acc_cache)
+
+          if Enum.any?(chunk, &Map.get(next_cache, &1.item, false)),
+            do: {:halt, {true, next_cache}},
+            else: {:cont, {false, next_cache}}
+        end)
+      end
+    else
+      Enum.reduce_while(receipts, {false, cache}, fn receipt, {false, acc_cache} ->
+        case item_free?(store, projection, receipt.item, acc_cache) do
+          {true, next_cache} -> {:halt, {true, next_cache}}
+          {false, next_cache} -> {:cont, {false, next_cache}}
+        end
+      end)
+    end
+  end
+
   defp evictable(store, projection, watermark, items) do
-    projection
-    |> Projection.time_evictable(watermark)
-    |> Enum.reduce({[], items}, fn {identity, receipt}, {evicted, cache} ->
-      case item_free?(store, projection, receipt.item, cache) do
-        {true, cache} -> {[identity | evicted], cache}
-        {false, cache} -> {evicted, cache}
+    candidates = Projection.time_evictable(projection, watermark)
+
+    cache =
+      if supports_read_acks?(store) do
+        uncached =
+          candidates
+          |> Enum.reduce([], fn {_identity, receipt}, acc ->
+            case receipt.item do
+              nil -> acc
+              item -> if Map.has_key?(items, item), do: acc, else: [item | acc]
+            end
+          end)
+          |> Enum.uniq()
+
+        prefetch_items(store, projection, uncached, items)
+      else
+        items
+      end
+
+    Enum.reduce(candidates, {[], cache}, fn {identity, receipt}, {evicted, acc_cache} ->
+      case item_free?(store, projection, receipt.item, acc_cache) do
+        {true, next_cache} -> {[identity | evicted], next_cache}
+        {false, next_cache} -> {evicted, next_cache}
       end
     end)
   end
+
+  defp supports_read_acks?({module, _opts}) when is_atom(module),
+    do: Code.ensure_loaded?(module) and function_exported?(module, :read_acks, 2)
+
+  defp supports_read_acks?(_), do: false
+
+  defp prefetch_items(_store, _projection, [], cache), do: cache
+
+  defp prefetch_items(store, projection, items, cache) do
+    {next_cache, _head_lw} =
+      items
+      |> Enum.chunk_every(@read_acks_batch_size)
+      |> Enum.reduce({cache, :unset}, fn chunk, {acc_cache, head_lw} ->
+        keyed =
+          Enum.map(chunk, fn {sequence, _nonce} = item ->
+            {item, StoreCodec.item_key(projection.stream, sequence, 1)}
+          end)
+
+        keys = Enum.map(keyed, &elem(&1, 1))
+
+        case Store.read(store, :read_acks, [keys]) do
+          {:ok, rows} when is_map(rows) ->
+            Enum.reduce(keyed, {acc_cache, head_lw}, fn {{sequence, nonce} = item, key},
+                                                        {inner_cache, lw_state} ->
+              case Map.get(rows, key, :error) do
+                :absent ->
+                  if sequence <= projection.low_water do
+                    {Map.put(inner_cache, item, true), lw_state}
+                  else
+                    next_lw = fetch_head_low_water(store, projection.stream, lw_state)
+
+                    free =
+                      case next_lw do
+                        {:ok, lw} -> sequence <= lw
+                        :error -> false
+                      end
+
+                    {Map.put(inner_cache, item, free), next_lw}
+                  end
+
+                row when is_map(row) ->
+                  free =
+                    StoreCodec.item_valid?(row) and row.idempotency_key == key and
+                      row.nonce == nonce and row.state == :acked
+
+                  {Map.put(inner_cache, item, free), lw_state}
+
+                _ ->
+                  {Map.put(inner_cache, item, false), lw_state}
+              end
+            end)
+
+          _ ->
+            {Enum.reduce(chunk, acc_cache, &Map.put(&2, &1, false)), head_lw}
+        end
+      end)
+
+    next_cache
+  end
+
+  defp fetch_head_low_water(store, stream, :unset) do
+    case Store.read(store, :head, [stream]) do
+      {:ok, %{low_water: lw}} -> {:ok, lw}
+      _ -> :error
+    end
+  end
+
+  defp fetch_head_low_water(_store, _stream, cached), do: cached
 
   # An outbox item no longer blocks eviction when its known key and nonce read
   # acknowledged, or when it is absent at or below a valid low_water (confirmed
@@ -1213,6 +1452,8 @@ defmodule Elzoo.CheckedCommand do
     end
   end
 
+  @max_retain_chunk 10_000
+
   # Step 5: retain through min(checkpoint, first pending item - 1) when that is
   # above the observed low_water; the confirmed checkpoint authorizes it.
   defp retain(store, projection) do
@@ -1223,28 +1464,32 @@ defmodule Elzoo.CheckedCommand do
       through =
         if first, do: min(projection.revision, first - 1), else: projection.revision
 
-      if through > projection.low_water do
-        nonce = :crypto.strong_rand_bytes(16)
-        request = StoreCodec.receipt(:retain, stream, projection.low_water, through, nonce)
-
-        case Store.write(store, :retain, [stream, projection.low_water, through, nonce], request) do
-          {:committed, ^through} ->
-            {:ok, through}
-
-          {:indeterminate, _} ->
-            case Log.confirm_retention(store, request) do
-              {:committed, ^through} -> {:ok, through}
-              _ -> {:error, :storage}
-            end
-
-          _ ->
-            {:error, :contended}
-        end
-      else
-        {:ok, projection.low_water}
-      end
+      retain_chunks(store, stream, projection.low_water, through)
     else
       _ -> {:error, :storage}
+    end
+  end
+
+  defp retain_chunks(_store, _stream, expected, through) when through <= expected,
+    do: {:ok, expected}
+
+  defp retain_chunks(store, stream, expected, through) do
+    chunk_through = min(through, expected + @max_retain_chunk)
+    nonce = :crypto.strong_rand_bytes(16)
+    request = StoreCodec.receipt(:retain, stream, expected, chunk_through, nonce)
+
+    case Store.write(store, :retain, [stream, expected, chunk_through, nonce], request) do
+      {:committed, ^chunk_through} ->
+        retain_chunks(store, stream, chunk_through, through)
+
+      {:indeterminate, _} ->
+        case Log.confirm_retention(store, request) do
+          {:committed, ^chunk_through} -> retain_chunks(store, stream, chunk_through, through)
+          _ -> {:error, :storage}
+        end
+
+      _ ->
+        {:error, :contended}
     end
   end
 
@@ -1362,7 +1607,7 @@ defmodule Elzoo.CheckedCommand do
   defp response_value(response) do
     with {:ok, response} <- Values.portable_value(response),
          true <-
-           byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes do
+           byte_size(Codec.encode_term(response)) <= @max_response_bytes do
       {:ok, response}
     else
       _ -> {:error, :response}
@@ -1624,7 +1869,7 @@ defmodule Elzoo.CheckedCommand do
       :approval
     ]
 
-    optional = [:outbox, :window_ms, :max_skew_ms, :checkpoint_rows]
+    optional = [:outbox, :window_ms, :max_skew_ms, :checkpoint_rows, :stream_scope]
 
     with true <- Values.exact_keys?(descriptor, required, optional),
          {:ok, _} <- Values.identity(descriptor.id),
@@ -1636,6 +1881,7 @@ defmodule Elzoo.CheckedCommand do
          true <- valid_gate?(descriptor.gate),
          true <- valid_approval?(descriptor.approval),
          true <- valid_outbox?(Map.get(descriptor, :outbox)),
+         true <- stream_scope(descriptor) in [:tenant, :resource],
          {window_ms, max_skew_ms} = window(descriptor),
          true <- Values.uint?(window_ms, 1, @max_i64),
          true <- Values.uint?(max_skew_ms, 0, @max_i64),

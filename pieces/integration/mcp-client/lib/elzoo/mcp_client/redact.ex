@@ -34,18 +34,24 @@ defmodule Elzoo.McpClient.Redact do
   end
 
   def value(term, []), do: term
-  def value(term, secrets), do: walk(term, Enum.uniq(secrets))
 
-  defp walk(s, secrets) when is_binary(s), do: :binary.replace(s, secrets, @mark, [:global])
+  def value(term, secrets) when is_list(secrets) do
+    case secrets |> Enum.filter(&(is_binary(&1) and byte_size(&1) > 0)) |> Enum.uniq() do
+      [] -> term
+      patterns -> walk(term, :binary.compile_pattern(patterns))
+    end
+  end
 
-  defp walk(m, secrets) when is_map(m) and not is_struct(m),
-    do: Map.new(m, fn {k, v} -> {key(k, secrets), walk(v, secrets)} end)
+  defp walk(s, pattern) when is_binary(s), do: :binary.replace(s, pattern, @mark, [:global])
 
-  defp walk(l, secrets) when is_list(l), do: Enum.map(l, &walk(&1, secrets))
+  defp walk(m, pattern) when is_map(m) and not is_struct(m),
+    do: Map.new(m, fn {k, v} -> {key(k, pattern), walk(v, pattern)} end)
+
+  defp walk(l, pattern) when is_list(l), do: Enum.map(l, &walk(&1, pattern))
   defp walk(other, _), do: other
 
-  defp key(k, secrets) when is_binary(k) do
-    if MapSet.member?(@vocabulary, k), do: k, else: walk(k, secrets)
+  defp key(k, pattern) when is_binary(k) do
+    if MapSet.member?(@vocabulary, k), do: k, else: walk(k, pattern)
   end
 
   defp key(k, _), do: k

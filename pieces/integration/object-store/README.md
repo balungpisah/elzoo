@@ -201,3 +201,10 @@ The `:gcs` dialect:
   `region: "auto"`, give the HMAC key's role read access to the bucket, and do not use
   `if_absent: true`, streamed bodies or a presigned PUT. Objects written to GCS before with the S3
   dialect read `sha256: nil`, and `reconcile_put/4` answers `:mismatch` for them.
+- **2026-12-10 (breaking):** `Config.new/1` now rejects non-UTF-8 or control-character `endpoint`
+  strings and boolean `finch` values (`true`/`false`). `Request` omits `connect_options` when a
+  named `finch:` pool is configured (avoiding Req's option conflict) and uses a fixed connect
+  timeout when `finch:` is `nil` so `Req.FinchSupervisor` does not leak dynamic pools across
+  varying `deadline_ms` values (`BoundedCall` and `receive_timeout` continue to enforce the per-call
+  deadline). **To move:** pass valid UTF-8 HTTP(S) endpoints and an explicit Finch pool atom (or
+  `nil`) for `finch:`.

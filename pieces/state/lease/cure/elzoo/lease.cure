@@ -167,6 +167,15 @@ mod Elzoo.Lease
 
   @total true
   @reducible
+  fn complete(status: LeaseStatus) -> LeaseDecision =
+    match status
+      LeaseFree() -> Permit()
+      LeaseActive() -> Permit()
+      LeaseStale() -> Permit()
+      LeaseAmbiguous() -> RefuseAmbiguous()
+
+  @total true
+  @reducible
   fn decide(op: LeaseOp, status: LeaseStatus, caller: LeaseActor) -> LeaseDecision =
     match op
       OpClaim() -> claim(status, caller)
@@ -174,7 +183,7 @@ mod Elzoo.Lease
       OpRenew() -> renew(status, caller)
       OpRelease() -> release(status, caller)
       OpSeize() -> Permit()
-      OpComplete() -> Permit()
+      OpComplete() -> complete(status)
 
   # ── comparison specification mirror (structural, law-covered) ────────
 
@@ -347,7 +356,16 @@ mod Elzoo.Lease
   fn stale_other_refuses_release() -> Equivalent(LeaseDecision, decide(OpRelease(), LeaseStale(), LeaseOther()), RefuseNotHolder()) =
     reflexive(RefuseNotHolder())
 
-  fn complete_permits(status: LeaseStatus, caller: LeaseActor) -> Equivalent(LeaseDecision, decide(OpComplete(), status, caller), Permit()) =
+  fn ambiguous_refuses_complete(caller: LeaseActor) -> Equivalent(LeaseDecision, decide(OpComplete(), LeaseAmbiguous(), caller), RefuseAmbiguous()) =
+    reflexive(RefuseAmbiguous())
+
+  fn free_permits_complete(caller: LeaseActor) -> Equivalent(LeaseDecision, decide(OpComplete(), LeaseFree(), caller), Permit()) =
+    reflexive(Permit())
+
+  fn active_permits_complete(caller: LeaseActor) -> Equivalent(LeaseDecision, decide(OpComplete(), LeaseActive(), caller), Permit()) =
+    reflexive(Permit())
+
+  fn stale_permits_complete(caller: LeaseActor) -> Equivalent(LeaseDecision, decide(OpComplete(), LeaseStale(), caller), Permit()) =
     reflexive(Permit())
 
   # ── comparison specification laws (S1–S6) ────────────────────────────

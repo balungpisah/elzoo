@@ -255,7 +255,7 @@ defmodule Elzoo.DurableLog do
             else: state.model
 
         {applied, _, _} = state.cursor
-        seen = if seq > applied, do: Map.put(state.seen, seq, row.digest), else: state.seen
+        seen = if seq > applied, do: %{seq => row.digest}, else: state.seen
         {:ok, %{state | model: model, cursor: cursor, seen: seen}}
       catch
         _, _ -> {:error, damage(state, {:corrupt, seq, :reducer_failure})}

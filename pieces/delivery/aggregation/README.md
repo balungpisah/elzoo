@@ -239,3 +239,9 @@ Evidence concerns these recorded bytes and named claims, not downstream edits.
   already called `:crypto`; only the declaration was missing, so this is not
   a breaking change. To move: a consumer that copied an earlier revision adds
   `:crypto` to `extra_applications` in its `mix.exs`, or takes again.
+- **2026-12-10** (breaking): `value_digest/1` now hashes an OTP-invariant
+  canonical length-prefixed encoding with sorted map keys instead of
+  non-deterministic `:erlang.term_to_binary/1`, preventing false `:conflicted`
+  branches when joins holding atom-keyed or large (>32-key) maps are persisted
+  and restored across VMs. **To move:** drain or discard pre-change serialized
+  volatile join snapshots before upgrading.

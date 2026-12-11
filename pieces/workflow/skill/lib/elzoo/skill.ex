@@ -19,6 +19,8 @@ defmodule Elzoo.Skill do
   @max_folder_bytes 8_388_608
   @max_path_bytes 1_024
   @max_frontmatter_bytes 16_384
+  @max_parse_heap_words 1_048_576
+  @max_parse_ms 5_000
 
   @type reason ::
           :invalid_input
@@ -28,6 +30,7 @@ defmodule Elzoo.Skill do
           | :invalid_utf8
           | :missing_frontmatter
           | :frontmatter_too_large
+          | :frontmatter_too_complex
           | :invalid_yaml
           | :not_a_map
           | :tab_indentation
@@ -560,7 +563,7 @@ defmodule Elzoo.Skill do
   defp flow_bytes(<<"!<", rest::binary>>, {:start, _quote, _depth} = state, _blank, alias?) do
     case :binary.split(rest, ">") do
       [_tag, more] -> flow_bytes(more, state, false, alias?)
-      [_tag] -> {:ok, state, alias?}
+      [_tag] -> {:error, :invalid_yaml}
     end
   end
 
@@ -596,12 +599,13 @@ defmodule Elzoo.Skill do
   defp blank?(text), do: Regex.match?(~r/\A[ \t]*\z/, text)
   defp comment?(text), do: String.starts_with?(text, "#")
 
-  # Drops each leading `- ` or `: ` with its spaces and a last lone `-`;
-  # `indicator` is the column of the last one dropped. A `? ` is not dropped:
-  # `scan_node/5` refuses it.
-  defp drop_indicators(<<c, " ", more::binary>>, column, _indicator) when c in [?-, ?:] do
-    {spaces, rest} = drop_spaces(more)
-    drop_indicators(rest, column + 2 + spaces, column)
+  # Drops each leading `-` or `:` followed by spaces/tabs and a last lone `-`;
+  # `indicator` is the column of the last one dropped. A `?` indicator is not
+  # dropped: `scan_node/5` refuses it.
+  defp drop_indicators(<<c, b, more::binary>>, column, _indicator)
+       when c in [?-, ?:] and b in [?\s, ?\t] do
+    {blanks, rest} = drop_blanks(more)
+    drop_indicators(rest, column + 2 + blanks, column)
   end
 
   defp drop_indicators("-", column, _indicator), do: {"", column + 1, column}
@@ -634,15 +638,22 @@ defmodule Elzoo.Skill do
 
   defp scan_node("?", _column, _region, _top?, _seen), do: {:error, :invalid_yaml}
 
-  defp scan_node("!" <> _ = text, column, region, top?, seen) do
-    case :binary.split(text, [" ", "\t"]) do
-      [_tag] ->
-        {:ok, nil, seen}
-
+  defp scan_node("!<" <> rest, column, region, top?, seen) do
+    case :binary.split(rest, ">") do
       [tag, more] ->
-        {blanks, rest} = drop_blanks(more)
-        scan_node(rest, column + byte_size(tag) + 1 + blanks, region, top?, seen)
+        {blanks, next} = drop_blanks(more)
+        scan_node(next, column + 2 + byte_size(tag) + 1 + blanks, region, top?, seen)
+
+      [_unclosed] ->
+        {:error, :invalid_yaml}
     end
+  end
+
+  defp scan_node("!" <> rest, column, region, top?, seen) do
+    after_tag = drop_tag(rest)
+    tag_len = 1 + byte_size(rest) - byte_size(after_tag)
+    {blanks, next} = drop_blanks(after_tag)
+    scan_node(next, column + tag_len + blanks, region, top?, seen)
   end
 
   defp scan_node(<<c, _::binary>> = text, _column, region, _top?, seen) when c in [?[, ?{] do
@@ -767,10 +778,100 @@ defmodule Elzoo.Skill do
   end
 
   defp parse(text) do
-    case YamlElixir.read_from_string(text, []) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      {:ok, _other} -> {:error, :not_a_map}
-      {:error, _error} -> {:error, :invalid_yaml}
+    parent = self()
+    ref = make_ref()
+
+    {guard, mon} =
+      :erlang.spawn_opt(
+        fn ->
+          Process.flag(:trap_exit, true)
+          guard_pid = self()
+          parent_mon = Process.monitor(parent)
+
+          worker =
+            :erlang.spawn_opt(
+              fn ->
+                result = YamlElixir.read_from_string(text, [])
+                send(guard_pid, {ref, result})
+              end,
+              [
+                :link,
+                {:max_heap_size,
+                 %{
+                   size: @max_parse_heap_words,
+                   kill: true,
+                   error_logger: false,
+                   include_shared_binaries: true
+                 }}
+              ]
+            )
+
+          receive do
+            {^ref, result} ->
+              receive do: ({:EXIT, ^worker, _} -> :ok)
+              Process.demonitor(parent_mon, [:flush])
+              send(parent, {ref, result})
+
+            {:EXIT, ^worker, :normal} ->
+              Process.demonitor(parent_mon, [:flush])
+
+              receive do
+                {^ref, result} -> send(parent, {ref, result})
+              after
+                0 -> :ok
+              end
+
+            {:EXIT, ^worker, reason} ->
+              Process.demonitor(parent_mon, [:flush])
+              exit(reason)
+
+            {:DOWN, ^parent_mon, :process, ^parent, _reason} ->
+              Process.exit(worker, :kill)
+              exit(:normal)
+          after
+            @max_parse_ms ->
+              Process.exit(worker, :kill)
+              Process.demonitor(parent_mon, [:flush])
+              exit(:killed)
+          end
+        end,
+        [:monitor]
+      )
+
+    receive do
+      {^ref, {:ok, map}} when is_map(map) ->
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
+        {:ok, map}
+
+      {^ref, {:ok, _other}} ->
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
+        {:error, :not_a_map}
+
+      {^ref, {:error, _error}} ->
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
+        {:error, :invalid_yaml}
+
+      {:DOWN, ^mon, :process, ^guard, :killed} ->
+        drain_parse_result(ref)
+        {:error, :frontmatter_too_complex}
+
+      {:DOWN, ^mon, :process, ^guard, _reason} ->
+        drain_parse_result(ref)
+        {:error, :invalid_yaml}
+    after
+      @max_parse_ms + 50 ->
+        Process.exit(guard, :kill)
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
+        drain_parse_result(ref)
+        {:error, :frontmatter_too_complex}
+    end
+  end
+
+  defp drain_parse_result(ref) do
+    receive do
+      {^ref, _} -> :ok
+    after
+      0 -> :ok
     end
   end
 

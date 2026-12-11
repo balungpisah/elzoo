@@ -31,7 +31,7 @@ defmodule Elzoo.DurableJob.TestMigration do
 
   def up do
     # prefix/0 is Ecto.Migration's: the migrator's :prefix option.
-    Oban.Migration.up(prefix: prefix())
+    Elzoo.Jobs.Migration.up(prefix: prefix())
     Elzoo.DurableLog.Postgres.Migration.up()
     Elzoo.DurableLog.Postgres.LookupMigration.up()
   end

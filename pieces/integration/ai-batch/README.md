@@ -344,6 +344,9 @@ the socket closed by the client). The kit keeps no stub server and no process.
 
 ## Changes
 
+- **2026-12-10 (breaking):** `Elzoo.AiBatch.Completion` parity with `integration/ai-text`:
+  - Tool proposal and structured output validation now report `:budget_exceeded` (`malformed: :budget_exceeded` / `{:invalid, :budget_exceeded}`) instead of falling through to `:invalid_json` when `Elzoo.AiText.Schema` exceeds checker budget; tool schemas are compiled once per completion instead of once per proposal, and completions with more than 256 tool proposals are rejected as `{:failure, :malformed_response}`. **To move:** handle `:budget_exceeded` in batch completion consumers.
+
 - ELZ-480 (#1114, breaking): each provider call (submit, cancel, status,
   results) is bounded in total by the new `total_timeout_ms` (1..3,600,000,
   default 600,000), and the new optional `call_supervisor` names where it

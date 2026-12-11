@@ -212,3 +212,12 @@ sub-minor-unit strings, has no ratio allocation, and persists equal values as
 different bytes. ex_money remains a reasonable choice for formatting or
 exchange rates, which are out of scope. AshMoney applies only where an Ash
 resource owns the amount.
+
+## Changes
+
+- **2026-12-10**: Added version-free canonical value encoding
+  `Elzoo.Money.Codec.value_bytes/2` (`"elzoo-money-value/1 <alpha> <numeric>
+  <exponent> <minor_units>"`) and `Elzoo.Money.equal?/3` so downstream Pieces
+  can compare and digest monetary values across ISO 4217 registry snapshots
+  without embedding `registry_version` in comparison bytes. `Codec.encode/2`
+  and `Money` arithmetic semantics are unchanged.

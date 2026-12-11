@@ -95,6 +95,31 @@ defmodule ElzooAshSpike.LogStore do
   def head({__MODULE__, opts}, stream),
     do: read(opts, :head, fn -> {:ok, fetch_head(opts, stream)} end)
 
+  def read({__MODULE__, opts}, stream, from, limit) do
+    read(opts, :read, fn ->
+      h = fetch_head(opts, stream)
+
+      cond do
+        from <= h.low_water ->
+          {:error, {:pruned, h.low_water}}
+
+        from > h.revision ->
+          {:ok, [], h}
+
+        true ->
+          to = min(h.revision, from + limit - 1)
+
+          rows =
+            LogRecord
+            |> Ash.Query.filter(stream == ^stream and sequence >= ^from and sequence <= ^to)
+            |> Ash.Query.sort(:sequence)
+            |> Ash.read!(tenant: opts.prefix)
+
+          {:ok, Enum.map(rows, &decode_record(&1, opts)), h}
+      end
+    end)
+  end
+
   def read_at({__MODULE__, opts}, stream, sequence) do
     read(opts, :read_at, fn ->
       h = fetch_head(opts, stream)

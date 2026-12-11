@@ -563,27 +563,28 @@ defmodule Elzoo.DurableLog.PostgresTest do
 
     assert PostgresHarness.hook(s, :snapshot, []) == before
     receipt = Codec.ack_receipt(item.idempotency_key, <<2::128>>)
-    PostgresHarness.hook(s, :inject, [:ack, {:pause, :head_locked, :after_head_lock}])
+    PostgresHarness.hook(s, :inject, [:ack, {:pause, :item_locked, :after_item_lock}])
     assert {:indeterminate, _} = Postgres.ack(s, item.idempotency_key, receipt.nonce)
     assert {:unknown, :unfenced} = Log.confirm_ack(s, receipt)
 
-    assert {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} =
-             SQL.query(
+    # ack locks only the target outbox row, never elzoo_log_heads, so concurrent appends proceed
+    assert [[1]] =
+             SQL.query!(
                TestRepo,
                "SELECT revision FROM #{prefix}.elzoo_log_heads WHERE stream='pg' FOR UPDATE NOWAIT",
                [],
                log: false
-             )
+             ).rows
 
-    assert [[1]] =
-             SQL.query!(
+    assert {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} =
+             SQL.query(
                TestRepo,
                "SELECT sequence FROM #{prefix}.elzoo_outbox WHERE stream='pg' FOR UPDATE NOWAIT",
                [],
                log: false
-             ).rows
+             )
 
-    assert {:committed, 1} = PostgresHarness.hook(s, :release, [:head_locked])
+    assert {:committed, 1} = PostgresHarness.hook(s, :release, [:item_locked])
     assert {:committed, 1} = Log.confirm_ack(s, receipt)
     assert {:ok, []} = Outbox.pending(s, "pg", 10)
   end
@@ -1686,8 +1687,12 @@ defmodule Elzoo.DurableLog.PostgresTest do
         do: assert({:error, {:pruned, ^through}} = result),
         else: assert(%{model: 6, cursor: {6, false, []}} = result)
 
-      assert drain_store_reads([]) ==
-               [:head, :latest_checkpoint] ++ List.duplicate(:read_checkpoint, probes) ++ [:read]
+      expected_reads =
+        if probes == 0,
+          do: [:checkpoint_snapshot, :read],
+          else: [:checkpoint_snapshot, :previous_checkpoint, :read]
+
+      assert drain_store_reads([]) == expected_reads
     end
   end
 
@@ -1920,6 +1925,236 @@ defmodule Elzoo.DurableLog.PostgresTest do
 
     assert PostgresHarness.failure_message(%ArgumentError{message: "x"}) ==
              "PostgreSQL test database refused the first query: a reason of kind exception"
+  end
+
+  test "Wave 2: migration creates partial outbox, checkpoint, and lease indexes; retain paginates > 100 anchors",
+       %{store: s, prefix: prefix} do
+    schema_name = String.trim(prefix, "\"")
+
+    indexes =
+      SQL.query!(
+        TestRepo,
+        "SELECT indexname FROM pg_indexes WHERE schemaname = $1 ORDER BY indexname",
+        [schema_name],
+        log: false
+      ).rows
+      |> List.flatten()
+
+    assert "elzoo_outbox_pending_idx" in indexes
+    assert "elzoo_checkpoints_stream_version_seq_idx" in indexes
+    assert "elzoo_log_records_lease_kind_idx" in indexes
+
+    # Seed 105 damaged checkpoints at higher fold versions and 1 valid anchor at fold_version 1
+    # so retain/5 must paginate past the first 100-row batch to find the valid anchor.
+    r1 = row(1, <<1::128>>, "paginated-retain")
+    r2 = row(2, <<1::128>>, "paginated-retain")
+    assert {:committed, 2} = Postgres.append(s, "paginated-retain", 0, [r1, r2], [])
+    valid = checkpoint_at([r1, r2], 2, 1, <<10::128>>)
+    assert {:committed, 2} = Postgres.put_checkpoint(s, valid)
+
+    damaged_base = %{valid | cursor: {2, true, [{2, :gap}]}}
+
+    for v <- 2..106 do
+      d = %{damaged_base | fold_version: v, nonce: <<v::128>>}
+      d = %{d | digest: Codec.hash(Codec.checkpoint_bytes(d))}
+      assert {:committed, 2} = Postgres.put_checkpoint(s, d)
+    end
+
+    assert {:committed, 2} = Postgres.retain(s, "paginated-retain", 0, 2, <<99::128>>)
+
+    assert {:ok, [], %{revision: 2, low_water: 2}} =
+             Postgres.pending_snapshot(s, "paginated-retain", 10)
+  end
+
+  test "Wave 5: Postgres.read_acks/2 fetches mixed outbox rows in one UNNEST query and enforces input and caller-transaction guards",
+       %{store: s} do
+    assert {:ok, %{}} = Store.read(s, :read_acks, [[]])
+
+    stream = "batch-acks"
+    r1 = row(1, <<71::128>>, stream)
+    r2 = row(2, <<72::128>>, stream)
+
+    item_for = fn r, payload ->
+      item = %{
+        stream: r.stream,
+        sequence: r.sequence,
+        position: 1,
+        destination: "sink",
+        payload: payload,
+        nonce: r.nonce,
+        state: :pending,
+        ack_nonce: nil,
+        ack_digest: nil,
+        idempotency_key: Codec.item_key(r.stream, r.sequence, 1)
+      }
+
+      Map.put(item, :digest, Codec.hash(Codec.item_bytes(item)))
+    end
+
+    i1 = item_for.(r1, "p1")
+    i2 = item_for.(r2, "p2")
+    missing = Codec.item_key(stream, 99, 1)
+
+    assert {:committed, 1} = Postgres.append(s, stream, 0, [r1], [i1])
+    assert {:committed, 2} = Postgres.append(s, stream, 1, [r2], [i2])
+    assert {:committed, 1} = Postgres.ack(s, i1.idempotency_key, <<81::128>>)
+
+    # Verify a single SQL query executes for multiple distinct + duplicate keys.
+    handler_id = {:read_acks_sql_count, make_ref()}
+    parent = self()
+
+    :ok =
+      :telemetry.attach(
+        handler_id,
+        [:elzoo, :durable_log, :test_repo, :query],
+        &__MODULE__.handle_unnest_telemetry/4,
+        parent
+      )
+
+    try do
+      assert {:ok, batch} =
+               Store.read(s, :read_acks, [
+                 [i1.idempotency_key, i2.idempotency_key, missing, i1.idempotency_key]
+               ])
+
+      assert map_size(batch) == 3
+      assert %{state: :acked, nonce: <<71::128>>} = batch[i1.idempotency_key]
+      assert %{state: :pending, nonce: <<72::128>>} = batch[i2.idempotency_key]
+      assert batch[missing] == :absent
+
+      assert_received {:unnest_query, _}
+      refute_received {:unnest_query, _}
+
+      # Malformed inputs and improper lists fail before touching SQL.
+      assert {:error, :malformed} = Store.read(s, :read_acks, [["bad-key"]])
+      assert {:error, :malformed} = Store.read(s, :read_acks, [[i1.idempotency_key | :improper]])
+      assert {:error, :malformed} = Store.read(s, :read_acks, [:not_a_list])
+      refute_received {:unnest_query, _}
+
+      # ELZ-032: caller transaction refusal applies to read_acks/2 (empty and non-empty).
+      assert {:ok, :checked} =
+               TestRepo.transaction(fn ->
+                 assert {:error, :caller_transaction} = Store.read(s, :read_acks, [[]])
+
+                 assert {:error, :caller_transaction} =
+                          Store.read(s, :read_acks, [[i1.idempotency_key]])
+
+                 :checked
+               end)
+
+      refute_received {:unnest_query, _}
+    after
+      :telemetry.detach(handler_id)
+    end
+  end
+
+  def handle_unnest_telemetry(_event, _measurements, meta, parent) do
+    if is_binary(meta[:query]) and meta.query =~ "UNNEST" do
+      send(parent, {:unnest_query, meta.query})
+    end
+  end
+
+  test "Wave 1: retain/5 enforces max_retain_records/0 bound and invokes :before_write inside the transaction",
+       %{prefix: prefix} do
+    assert Postgres.max_retain_records() == 10_000
+    s = Postgres.store(TestRepo, prefix: String.trim(prefix, "\""), fold: fold(), limits: @limits)
+
+    # Ranges strictly above max_retain_records/0 are rejected statically before any SQL.
+    assert {:rejected, :invalid_retention_range} =
+             Postgres.retain(s, "cap-stream", 0, 10_001, <<91::128>>)
+
+    # :before_write runs inside the Store write transaction (with in_transaction?/0 == true)
+    # and receives transaction opts and the write receipt before SQL mutations commit.
+    parent = self()
+    {mod, opts} = s
+
+    hooked =
+      {mod,
+       Map.put(opts, :before_write, fn tx_opts, request ->
+         send(parent, {:before_write, tx_opts.repo.in_transaction?(), request.operation})
+       end)}
+
+    record = row(1, <<92::128>>, "hook-stream")
+    assert {:committed, 1} = Postgres.append(hooked, "hook-stream", 0, [record], [])
+    assert_received {:before_write, true, :append}
+  end
+
+  test "Wave 4: Postgres.ack_batch/2 rejects duplicate keys, respects caller_transaction, and never raises on unreachable Repo",
+       %{prefix: prefix} do
+    s = Postgres.store(TestRepo, prefix: String.trim(prefix, "\""), fold: fold(), limits: @limits)
+    r1 = row(1, <<101::128>>, "ack-batch")
+    r2 = row(2, <<102::128>>, "ack-batch")
+
+    i1 = Outbox.new("ack-batch", 1, 1, "sink", "p1", r1.nonce)
+    i2 = Outbox.new("ack-batch", 2, 1, "sink", "p2", r2.nonce)
+
+    assert {:committed, 1} = Postgres.append(s, "ack-batch", 0, [r1], [i1])
+    assert {:committed, 2} = Postgres.append(s, "ack-batch", 1, [r2], [i2])
+
+    # Duplicate key in one batch is rejected without acknowledging it; distinct valid key commits.
+    res =
+      Outbox.ack_batch(s, [
+        {i1.idempotency_key, <<1::128>>},
+        {i1.idempotency_key, <<2::128>>},
+        {i2.idempotency_key, <<3::128>>},
+        {"not-a-valid-key", <<4::128>>}
+      ])
+
+    assert res[i1.idempotency_key] == {:rejected, :invalid_outbox_item}
+    assert res[i2.idempotency_key] == {:committed, 2}
+    assert res["not-a-valid-key"] == {:rejected, :invalid_outbox_item}
+
+    # Inside caller transaction -> {:rejected, :caller_transaction} without mutating i1.
+    {:ok, tx_res} =
+      TestRepo.transaction(fn ->
+        Outbox.ack_batch(s, [{i1.idempotency_key, <<5::128>>}])
+      end)
+
+    assert tx_res == %{i1.idempotency_key => {:rejected, :caller_transaction}}
+
+    # Stopped Repo (where in_transaction?/0 would raise if unguarded) returns {:indeterminate, _}.
+    stopped =
+      Postgres.store(UnreachableRepo, prefix: "public", fold: fold(), limits: @limits, timeout: 150)
+
+    stopped_res = Outbox.ack_batch(stopped, [{i1.idempotency_key, <<6::128>>}])
+    assert {:indeterminate, _} = stopped_res[i1.idempotency_key]
+
+    # Running but unreachable Repo also returns {:indeterminate, _} without raising.
+    url = @url |> URI.parse() |> Map.put(:port, 1) |> URI.to_string()
+
+    start_supervised!(
+      {UnreachableRepo,
+       url: url,
+       pool_size: 1,
+       connect_timeout: 100,
+       timeout: 150,
+       queue_target: 10,
+       queue_interval: 50,
+       backoff_min: 100,
+       backoff_max: 100,
+       log: false}
+    )
+
+    down_res = Outbox.ack_batch(stopped, [{i1.idempotency_key, <<7::128>>}])
+    assert {:indeterminate, _} = down_res[i1.idempotency_key]
+  end
+
+  test "PostgresHarness aliases :pending and :latest_checkpoint faults to snapshot reads",
+       %{prefix: prefix} do
+    ctrl = start_supervised!(PostgresHarness)
+    s = PostgresHarness.attach(TestRepo, String.trim(prefix, "\""), fold(), @limits, ctrl)
+
+    PostgresHarness.hook(s, :inject, [:pending, :unavailable])
+    assert {:error, :unavailable} = Outbox.pending(s, "alias-stream", 10)
+    assert {:ok, []} = Outbox.pending(s, "alias-stream", 10)
+
+    PostgresHarness.hook(s, :inject, [:latest_checkpoint, :unavailable])
+
+    assert {:error, :unavailable} =
+             Postgres.checkpoint_snapshot(s, "alias-stream", 1)
+
+    assert {:ok, %{revision: 0, low_water: 0}, :none} =
+             Postgres.checkpoint_snapshot(s, "alias-stream", 1)
   end
 
   defp drain_store_reads(acc) do

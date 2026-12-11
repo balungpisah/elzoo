@@ -34,6 +34,52 @@ defmodule Elzoo.OsProcess.Adapter do
   end
 
   @impl true
+  def format_status(status) do
+    status
+    |> Map.replace(:state, redact_state(Map.get(status, :state)))
+    |> Map.replace(:message, redact_message(Map.get(status, :message)))
+    |> Map.replace(:log, redact_log(Map.get(status, :log)))
+  end
+
+  defp redact_state(%{} = state) do
+    Map.update(state, :queued, %{}, fn queued ->
+      Map.new(queued, fn {ref, entry} ->
+        {ref, Map.update(entry, :request, nil, &redact_request/1)}
+      end)
+    end)
+  end
+
+  defp redact_state(other), do: other
+
+  defp redact_request(%{} = request) do
+    request
+    |> Map.put(:args, :redacted)
+    |> Map.put(:env, :redacted)
+  end
+
+  defp redact_request(other), do: other
+
+  defp redact_message({:"$gen_call", from, {:submit, _spec, _opts, submitter}}),
+    do: {:"$gen_call", from, {:submit, :redacted, :redacted, submitter}}
+
+  defp redact_message({:submit, _spec, _opts, submitter}),
+    do: {:submit, :redacted, :redacted, submitter}
+
+  defp redact_message(other), do: other
+
+  defp redact_log(entries) when is_list(entries), do: Enum.map(entries, &redact_log_entry/1)
+  defp redact_log(other), do: other
+
+  defp redact_log_entry({:in, msg}), do: {:in, redact_message(msg)}
+  defp redact_log_entry({:in, msg, from}), do: {:in, redact_message(msg), from}
+
+  defp redact_log_entry({:out, msg, to, state}),
+    do: {:out, redact_message(msg), to, redact_state(state)}
+
+  defp redact_log_entry({:noreply, state}), do: {:noreply, redact_state(state)}
+  defp redact_log_entry(other), do: redact_message(other)
+
+  @impl true
   def handle_call(:tid, _from, state), do: {:reply, state.tid, state}
 
   def handle_call(:snapshot, _from, state) do
@@ -147,17 +193,18 @@ defmodule Elzoo.OsProcess.Adapter do
     end
   end
 
-  def handle_info({:DOWN, _mon, :process, pid, reason}, state) do
+  def handle_info({:DOWN, mon, :process, pid, reason}, state) do
     cond do
-      ref = find_running(state, pid) ->
+      ref = find_running(state, mon, pid) ->
         {:noreply, owner_down(state, ref, reason)}
 
-      ref = find_queued_submitter(state, pid) ->
+      ref = find_queued_submitter(state, mon, pid) ->
         {:noreply, drop_queued(state, ref)}
 
-      Map.has_key?(state.observing, pid) ->
-        :ets.delete(state.tid, state.observing[pid])
-        {:noreply, release(%{state | observing: Map.delete(state.observing, pid)})}
+      match?({^pid, _}, state.observing[mon]) ->
+        {^pid, ref} = state.observing[mon]
+        :ets.delete(state.tid, ref)
+        {:noreply, release(%{state | observing: Map.delete(state.observing, mon)})}
 
       true ->
         {:noreply, state}
@@ -269,7 +316,7 @@ defmodule Elzoo.OsProcess.Adapter do
     tid = state.tid
     bound = config.grace_s * 1000 + config.observe_timeout_ms
 
-    {pid, _mon} =
+    {pid, mon} =
       spawn_monitor(fn ->
         receive do
           :go -> :ok
@@ -288,18 +335,18 @@ defmodule Elzoo.OsProcess.Adapter do
 
     :ets.insert(tid, {ref, owner, submitter, os_pid, {:observing, pid}})
     send(pid, :go)
-    %{state | observing: Map.put(state.observing, pid, ref)}
+    %{state | observing: Map.put(state.observing, mon, {pid, ref})}
   end
 
   defp adopt_observer(state, ref, pid) do
-    Process.monitor(pid)
+    mon = Process.monitor(pid)
 
     capacity =
       case Backpressure.admit(state.capacity) do
         {:ok, c, _} -> c
       end
 
-    %{state | observing: Map.put(state.observing, pid, ref), capacity: capacity}
+    %{state | observing: Map.put(state.observing, mon, {pid, ref}), capacity: capacity}
   end
 
   # Bounded memory of queued requests settled by cancel, so a repeated cancel stays idempotent.
@@ -393,11 +440,19 @@ defmodule Elzoo.OsProcess.Adapter do
     end
   end
 
-  defp find_running(state, pid),
-    do: Enum.find_value(state.running, fn {ref, %{owner: owner}} -> if owner == pid, do: ref end)
+  defp find_running(state, mon, pid),
+    do:
+      Enum.find_value(state.running, fn
+        {ref, %{owner: ^pid, mon: ^mon}} -> ref
+        _ -> nil
+      end)
 
-  defp find_queued_submitter(state, pid),
-    do: Enum.find_value(state.queued, fn {ref, entry} -> if entry.submitter == pid, do: ref end)
+  defp find_queued_submitter(state, mon, pid),
+    do:
+      Enum.find_value(state.queued, fn
+        {ref, %{submitter: ^pid, mon: ^mon}} -> ref
+        _ -> nil
+      end)
 
   defp ensure_dsup(%{dsup: pid} = state) when is_pid(pid), do: state
 

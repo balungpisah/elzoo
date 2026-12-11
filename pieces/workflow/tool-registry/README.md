@@ -52,8 +52,8 @@ text is data; it is not the source kind and gives no authority.
 ## Interface
 
 - `snapshot(sources)`: `{:ok, snapshot}` or the first failing reason in this
-  order: `:invalid_source`, `:invalid_descriptor`, `:invalid_trust`,
-  `:too_many_tools` (more than 64 tools in all sources; never cut),
+  order: `:invalid_source`, `:too_many_tools` (more than 64 tools in all
+  sources; never cut), `:invalid_descriptor`, `:invalid_trust`,
   `:alias_collision`.
   A `"tools"` value (or `refresh/3` descriptors) that is not a list is `:invalid_source`.
 - `refresh(snapshot, source_id, descriptors)`: replaces the listing of one
@@ -70,18 +70,19 @@ text is data; it is not the source kind and gives no authority.
   (an own name on one source too). `tool` is `%{alias:, source:, source_kind:,
   callable: {:adapter | :nested, source_id, name}, tool:, version:,
   input_schema:}`.
-- `check(tool, arguments)`: `:ok`, or `{:error, {:validator_disagreement,
-  reason}}`. First the argument bounds of `Elzoo.PayloadSchema.check/3` apply
-  unchanged, checked against a schema that accepts any JSON value
-  (`:invalid_payload`, `:too_deep` past 32 levels, `:too_large` over 65,536
-  encoded bytes); then the descriptor schema, which is untrusted discovery
-  data, is built and checked by `Elzoo.PayloadSchema.Untrusted` in a worker
-  bounded per step by work, not by load (20,000,000 reductions and a
-  4,194,304-word heap, with a 30,000 ms wall-clock backstop)
-  (`:invalid_schema`, `:schema_mismatch` or `:budget_exceeded`). It runs on
-  arguments that the ai-text proposal check passed, so any error means the two
-  checks disagree and the caller dispatches nothing. A `malformed` proposal has
-  `arguments: nil` and is never checked here.
+- `compile_schema(tool)` / `check(tool, compiled, arguments)` / `check(tool, arguments)`:
+  `:ok`, or `{:error, {:validator_disagreement, reason}}`. First the argument
+  bounds of `Elzoo.PayloadSchema.check/3` apply unchanged, checked against a
+  schema that accepts any JSON value (`:invalid_payload`, `:too_deep` past 32
+  levels, `:too_large` over 65,536 encoded bytes); then the descriptor schema,
+  which is untrusted discovery data, is built and checked by
+  `Elzoo.PayloadSchema.Untrusted` in a worker bounded per step by work, not by
+  load (20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms
+  wall-clock backstop) (`:invalid_schema`, `:schema_mismatch` or
+  `:budget_exceeded`). It runs on arguments that the ai-text proposal check
+  passed, so any error means the two checks disagree and the caller dispatches
+  nothing. A `malformed` proposal has `arguments: nil` and is never checked
+  here.
 - `outcome_note(outcome)`: `:validator_disagreement` for mcp-client
   `{:refused, :invalid_arguments}` (its admission refused what
   `check/2` passed; the refusal stays the outcome and the caller records the
@@ -110,15 +111,14 @@ outside the Contract.
   They cover the decision only, not lookup or validation.
 - Type: the pinned Cure compiler checks types and totality; the source audit
   finds no axioms, holes or unproved-total definitions.
-- Test: `mix test pieces/workflow/tool-registry/test` runs twelve named groups:
-  `unknown_and_source_kind`, `same_name_two_sources`, `alias_grammar_and_bound`,
-  `fresh_listing`, `one_validation_result`, `descriptor_rules`,
-  `laws_and_example`, `untrusted_schemas_are_bounded`,
-  `cast_keywords_are_invalid_descriptor`, `refresh_applies_the_untrusted_rule`,
-  `a_build_over_the_budget_is_invalid_descriptor`,
-  `payload_schema_build_still_narrows`. Lookup, alias, digest, description rule and map validation
-  are Elixir with tests only. Finite scenarios, not a universal proof.
-- Upstream: JSV 0.28.1 through `core/payload-schema`; the canonical encoding of
+- Test: `mix test pieces/workflow/tool-registry/test` runs named groups covering
+  resolution, alias grammar/bound, refresh, descriptor bounds, untrusted
+  cycles/fan-out budget refusal, cast-keyword refusal, draft-2020-12 dialect
+  narrowing, `>64`-tool fast fail, depth/size fast fail, `compile_schema/1` +
+  `check/3` reuse, and refusal precedence. Lookup, alias, digest, description
+  rule and map validation are Elixir with tests only. Finite scenarios, not a
+  universal proof.
+- Upstream: JSV 0.28.3 through `core/payload-schema`; the canonical encoding of
   `integration/ai-text`; Jason 1.4.5; SHA-256 of OTP `:crypto`.
 - Example: `examples/tool_registry.exs` shows two sources, a fresh listing, one
   resolved call and one changed call.
@@ -138,10 +138,10 @@ Limits: no claim about the current tool set of a source. A change or removal
 after the last listing is not detected: the tool still resolves and the
 dispatched call's outcome stands. `:removed` covers the latest listing of a
 source only; an older removal is `:unknown`. One refused descriptor refuses the
-whole call. The untrusted build of a descriptor schema and the untrusted check
-of arguments are bounded by the checker's budget; only after that bounded
-build accepts a schema does the retained `PayloadSchema.build/2` build the
-original in the caller, without that budget. No bound on snapshot bytes. The
+whole call. Listings over 64 tools and descriptor annotations/schemas over 64
+levels or 1 MiB fail fast before compilation. Both descriptor schema builds and
+argument checks run exclusively inside `Elzoo.PayloadSchema.Untrusted`'s
+bounded worker (no unbounded caller-process `PayloadSchema.build/2`). The
 digest is stable for the pinned Jason and OTP; it is not RFC 8785. No content
 mark, tool-result handling or instruction loading. Telemetry, Config and Control
 are not applicable: pure functions over intrinsic operands. Each bounded build
@@ -155,6 +155,15 @@ tag. Apache-2.0; no new dependency or pin.
 
 ## Changes
 
+- **2026-12-10 (breaking):** Enforced `@max_tools` (`64`) and bounded JSON depth/size (`64`
+  levels, `1,048,576` bytes) **before** inspecting or compiling any descriptor schema, removed
+  the unguarded caller-process `PayloadSchema.build/2` call on untrusted schemas (checking the
+  draft 2020-12 `$schema` dialect directly and compiling exclusively inside
+  `PayloadSchema.Untrusted.build/1`), and added `compile_schema/1` + `check/3` so callers can
+  reuse a compiled untrusted validator across proposals while keeping snapshot entries pure
+  plain data.
+  - Listings with more than 64 tools now return `{:error, :too_many_tools}` immediately, ahead
+    of `:invalid_descriptor` or `:invalid_trust`.
 - **ELZ-493** (#1113): descriptor schemas are untrusted MCP data, so `check/2`
   and the descriptor rule now build and check them with
   `core/payload-schema`'s bounded `Elzoo.PayloadSchema.Untrusted` (before:

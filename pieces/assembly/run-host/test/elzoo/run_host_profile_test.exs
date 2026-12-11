@@ -902,10 +902,18 @@ defmodule Elzoo.RunHostProfileTest do
 
       unit_heads_before = heads(env, "unit/" <> spec.unit)
 
-      # Release the local_work task: Runner's lease check rejects it and triggers loss without journaling.
-      send(work_pid, :finish)
-      assert_receive {:lost, :local_lost, {:lease_lost, %{holder: "other-node"}}}, 5_000
-      eventually(fn -> run(host, :local_lost) == nil end)
+      # Release the local_work task: Runner's lease check rejects it and triggers loss without journaling
+      # and without leaking the local_work payload into warning logs.
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(work_pid, :finish)
+          assert_receive {:lost, :local_lost, {:lease_lost, %{holder: "other-node"}}}, 5_000
+          eventually(fn -> run(host, :local_lost) == nil end)
+        end)
+
+      assert log =~ "lease admission"
+      refute log =~ "computed"
+      refute log =~ "99"
 
       assert heads(env, "unit/" <> spec.unit) == unit_heads_before
       refute_received {:terminal, :local_lost, _}

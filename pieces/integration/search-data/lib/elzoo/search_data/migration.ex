@@ -121,13 +121,18 @@ defmodule Elzoo.SearchData.Migration do
     end
   end
 
-  # Every distinct stored tenant, in pages of 1000 by key, decided in Elixir by the scope rule
-  # that scoped calls use, so the database encoding cannot change the decision.
+  # Every distinct stored tenant, in pages of 1000 by key using binary-order COLLATE "C" so
+  # non-C database collations cannot skip or reorder tenants across pages, decided in Elixir by
+  # the scope rule that scoped calls use.
   defp scope!(repo, table, after_tenant) do
     %{rows: rows} =
       query!(
         repo,
-        "SELECT DISTINCT tenant FROM #{table} WHERE $1::text IS NULL OR tenant > $1 ORDER BY tenant LIMIT 1000",
+        """
+        SELECT DISTINCT tenant COLLATE "C" FROM #{table}
+        WHERE $1::text IS NULL OR tenant COLLATE "C" > $1 COLLATE "C"
+        ORDER BY tenant COLLATE "C" LIMIT 1000
+        """,
         [after_tenant]
       )
 
@@ -181,14 +186,15 @@ defmodule Elzoo.SearchData.Migration do
       for name <- [Store.table_name(id), Store.mark_name(id)],
           do: Store.identifier(binding.prefix) <> "." <> Store.identifier(name)
 
-    # Runs now on the migration's connection, inside its transaction; the DDL below is queued
-    # after it. ACCESS EXCLUSIVE on both tables, in the order that the floor DDL and the writers
-    # use, before the scan: no row committed after the scan escapes it, and the floor DDL never
-    # upgrades a weaker lock, so a writer that reads a table meanwhile waits instead of
-    # deadlocking. Each scan statement reads a snapshot taken after the lock (READ COMMITTED).
-    repo = Ecto.Migration.repo()
-    query!(repo, "LOCK TABLE #{Enum.join(tables, ", ")} IN ACCESS EXCLUSIVE MODE", [])
-    for table <- tables, do: scope!(repo, table, nil)
+    # Queued in migration execution order inside the DDL transaction ahead of the floor DDL below.
+    # ACCESS EXCLUSIVE on both tables, in the order that the floor DDL and the writers use, before
+    # the scan: no row committed after the scan escapes it, and the floor DDL never upgrades a
+    # weaker lock, so a writer that reads a table meanwhile waits instead of deadlocking.
+    Ecto.Migration.execute(fn ->
+      repo = Ecto.Migration.repo()
+      query!(repo, "LOCK TABLE #{Enum.join(tables, ", ")} IN ACCESS EXCLUSIVE MODE", [])
+      for table <- tables, do: scope!(repo, table, nil)
+    end)
 
     Floor.install(p)
 

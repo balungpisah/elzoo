@@ -927,10 +927,9 @@ defmodule Elzoo.RunHost do
   # A replacement host still recovers each Run through wake/2 and its predecessor check.
   @impl true
   def terminate(_reason, s) do
-    for {_, run} <- s.runs do
-      kill_group(run.gl)
-      kill([run.gl])
-    end
+    gls = for {_, run} <- s.runs, is_pid(run.gl), do: run.gl
+    kill_groups(gls)
+    kill(gls)
 
     for pid <- Enum.reverse(s.infrastructure), do: stop_now(pid)
     :ok
@@ -1736,25 +1735,35 @@ defmodule Elzoo.RunHost do
 
   @doc false
   # The processes whose group leader is `gl`.
-  def members(gl),
-    do:
-      for(
-        pid <- Process.list(),
-        pid != gl,
-        Process.info(pid, :group_leader) == {:group_leader, gl},
-        do: pid
-      )
+  def members(gl), do: members_by_gl(MapSet.new([gl]))
+
+  defp members_by_gl(gl_set) do
+    if MapSet.size(gl_set) == 0 do
+      []
+    else
+      for pid <- Process.list(),
+          not MapSet.member?(gl_set, pid),
+          {:group_leader, gl} <- [Process.info(pid, :group_leader)],
+          MapSet.member?(gl_set, gl),
+          do: pid
+    end
+  end
 
   defp kill_group(nil), do: :ok
+  defp kill_group(gl), do: kill_groups([gl])
 
-  defp kill_group(gl) do
-    case members(gl) do
+  defp kill_groups([]), do: :ok
+
+  defp kill_groups(gls) do
+    gl_set = MapSet.new(gls)
+
+    case members_by_gl(gl_set) do
       [] ->
         :ok
 
       pids ->
         kill(pids)
-        kill_group(gl)
+        kill_groups(gls)
     end
   end
 
@@ -1797,16 +1806,29 @@ defmodule Elzoo.RunHost do
   end
 
   @doc false
-  # The live Unit of an identity and the linked processes that it started.
+  # The live Unit of an identity and the linked descendant processes that it started.
   def unit_processes(units, unit) do
     case Registry.lookup(units, unit) do
       [{pid, _}] ->
-        {:links, links} = Process.info(pid, :links) || {:links, []}
-        [pid | Enum.filter(links, &(is_pid(&1) and parent(&1) == pid))]
+        collect_descendants([pid], MapSet.new([pid]), [pid])
 
       [] ->
         []
     end
+  end
+
+  defp collect_descendants([], _seen, acc), do: Enum.reverse(acc)
+
+  defp collect_descendants([pid | rest], seen, acc) do
+    {:links, links} = Process.info(pid, :links) || {:links, []}
+
+    children =
+      Enum.filter(links, fn link ->
+        is_pid(link) and not MapSet.member?(seen, link) and parent(link) == pid
+      end)
+
+    next_seen = Enum.reduce(children, seen, &MapSet.put(&2, &1))
+    collect_descendants(rest ++ children, next_seen, Enum.reverse(children, acc))
   end
 
   defp parent(pid) do

@@ -6,8 +6,7 @@ defmodule Elzoo.RunTest do
   use ExUnit.Case, async: false
   import Elzoo.Run.TestHelper
   alias Elzoo.{Run, Approval, Lease}
-  alias Ecto.Adapters.SQL
-  alias Elzoo.DurableLog.{Store, PostgresHarness, Postgres}
+  alias Elzoo.DurableLog.{Store, PostgresHarness}
 
   setup do
     c = Elzoo.Run.TestHelper.setup()
@@ -335,9 +334,9 @@ defmodule Elzoo.RunTest do
   describe "failed_death_write_is_kept" do
     test "a death whose write failed is written with the next command", c do
       {p, child} = attached_child(c)
-      break_schema(c)
+      stop_repo(c)
       end_child(p, child)
-      repair_schema(c)
+      restart_repo(c)
       assert snapshot(p).children["child"].dead == false
 
       assert {:ok, revision, "attempt-2"} = command(p, :begin_attempt, %{attempt_id: "attempt-2"})
@@ -347,7 +346,7 @@ defmodule Elzoo.RunTest do
 
     test "a second failure keeps the death for the command after it", c do
       {p, child} = attached_child(c)
-      break_schema(c)
+      stop_repo(c)
       end_child(p, child)
       revision = snapshot(p).revision
 
@@ -355,7 +354,7 @@ defmodule Elzoo.RunTest do
                command(p, :begin_attempt, %{attempt_id: "attempt-1"})
 
       assert {:refused, :invalid_command} = Run.command(p, %{kind: :nope})
-      repair_schema(c)
+      restart_repo(c)
       assert snapshot(p).children["child"].dead == false
 
       assert {:refused, :conflict} =
@@ -367,9 +366,9 @@ defmodule Elzoo.RunTest do
 
     test "an indeterminate write of a kept death stops the owner, the command still replies", c do
       {p, child} = attached_child(c)
-      break_schema(c)
+      stop_repo(c)
       end_child(p, child)
-      repair_schema(c)
+      restart_repo(c)
       revision = snapshot(p).revision
       fault(c, :append, "runs", revision, :unavailable)
       ref = Process.monitor(p)
@@ -805,23 +804,21 @@ defmodule Elzoo.RunTest do
 
   # A write that fails with `{:error, _}`: the Store seam only yields
   # `:indeterminate`, so the shape check of the log tables fails instead.
-  defp break_schema(c) do
-    # Registered after the setup callback, so it runs before the schema is
-    # dropped: the shape is restored even when the test fails.
-    on_exit(fn -> repair_schema(c) end)
-    SQL.query!(c.repo, "ALTER TABLE #{log_records(c)} ADD COLUMN probe text", [], log: false)
+  defp stop_repo(c) do
+    on_exit(fn -> restart_repo(c) end)
+    if pid = Process.whereis(c.repo), do: Supervisor.stop(pid)
   end
 
-  defp repair_schema(c) do
-    SQL.query!(
-      c.repo,
-      "ALTER TABLE IF EXISTS #{log_records(c)} DROP COLUMN IF EXISTS probe",
-      [],
-      log: false
-    )
-  end
+  defp restart_repo(c) do
+    if is_nil(Process.whereis(c.repo)) do
+      {:ok, pid} =
+        c.repo.start_link(url: PostgresHarness.database_url!(), pool_size: 10, log: false)
 
-  defp log_records(c), do: Postgres.identifier(c.prefix) <> ".elzoo_log_records"
+      Process.unlink(pid)
+    end
+
+    :ok
+  end
 
   defp attached_child(c) do
     p = owner(c)

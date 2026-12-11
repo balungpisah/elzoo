@@ -102,9 +102,13 @@ Backpressure README documents.
   ends; a ticket that is never released holds its slots.
 - The key cap fails closed with `:keys`, so a flood of new principals in one
   tenant can refuse new principals of other tenants once `max_keys` is
-  reached. Set it above the expected active set.
-- Each call revalidates the whole state in time linear in its buckets and
-  live tickets.
+  reached unless `tenant_max_principals:` is configured to bound per-tenant
+  principal buckets.
+- State validation checks state headers and touched keys in O(1) (forged internal
+  index structures fail closed with `{:error, :malformed}`) and maintains
+  `:gb_sets` expiry indexes ordered by `{last_ms, key}` (`O(log N)` updates;
+  idle-bucket eviction scans ascending from oldest `last_ms`, stopping at the
+  first idle bucket, and can scan past busy/non-full entries in the worst case).
 - Config is construction-time; there is no hot update.
 
 ## Grounding
@@ -116,3 +120,13 @@ with an independent reference model in the test. Three negative controls fail
 under temporary edits: keeping a tenant token on a principal refusal, moving
 `last_ms` to `now_ms` on refill, and skipping the per-tenant slot bound. This
 is finite evidence, not a proof. See `examples/elzoo/rate_limit.exs`.
+
+## Changes
+
+- **2026-12-10**: Replaced O(N) full-map validation and unordered eviction scans
+  with `:gb_sets` expiry indexes (`O(1)` header and touched-key validation,
+  `O(log N)` index updates, oldest-first idle scan) and added optional
+  `tenant_max_principals:` config for per-tenant principal bucket fairness. What
+  breaks: internal opaque state keys changed to include ordered expiry indexes.
+  How to move: construct state via `Elzoo.RateLimit.new/1`; no public API call
+  signature breaks.

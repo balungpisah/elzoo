@@ -146,7 +146,7 @@ defmodule Elzoo.DurableLog.Postgres do
       # TRUNCATE can expose an empty relation to a pre-existing snapshot that
       # has not locked the relation. Lock before the first snapshot query.
       query(opts, "LOCK TABLE #{table(opts, "elzoo_log_records")} IN ACCESS SHARE MODE")
-      identity = read_prefix_identity(opts)
+      identity = read_prefix_identity(opts, stream)
       head = fetch_head(opts, stream)
       barrier(opts, :read_with_prefix_identity, :after_head_before_page)
 
@@ -158,6 +158,40 @@ defmodule Elzoo.DurableLog.Postgres do
     end)
   end
 
+  @doc """
+  Read-only check that the per-stream prefix-identity migration objects (both
+  marker tables, a valid singleton row, all three non-deferrable triggers, and
+  all three SECURITY DEFINER functions) are installed and enabled under `prefix`.
+  """
+  def verify_prefix_identity(repo, prefix \\ "public") do
+    identifier(prefix)
+    opts = %{repo: repo, prefix: prefix}
+
+    try do
+      case prefix_identity_catalog(opts) do
+        {true, true, 3, 3} ->
+          marker = table(opts, "elzoo_log_prefix_identity")
+
+          case query(opts, "SELECT installation, generation FROM #{marker} WHERE singleton", []).rows do
+            [[<<installation::binary-size(16)>>, global_gen]]
+            when installation != <<0::128>> and is_integer(global_gen) and global_gen >= 0 ->
+              :ok
+
+            _ ->
+              {:error, :malformed}
+          end
+
+        {false, false, 0, 0} ->
+          {:error, :prefix_identity_unsupported}
+
+        _ ->
+          {:error, :malformed}
+      end
+    rescue
+      _ -> {:error, :unavailable}
+    end
+  end
+
   defp read_rows(opts, stream, from, limit) do
     query(
       opts,
@@ -166,42 +200,81 @@ defmodule Elzoo.DurableLog.Postgres do
     ).rows
   end
 
-  defp read_prefix_identity(opts) do
+  # Hot path: one index lookup joining the singleton TRUNCATE marker with the
+  # target stream's generation row — no pg_trigger catalog scan per read.
+  # Only when a marker table is absent (undefined_table) do we inspect the
+  # catalog to distinguish uninstalled (:prefix_identity_unsupported) from a
+  # partially dropped installation (:malformed).
+  defp read_prefix_identity(opts, stream) do
     marker = table(opts, "elzoo_log_prefix_identity")
+    stream_marker = table(opts, "elzoo_log_stream_prefix_identity")
+
+    try do
+      case query(
+             opts,
+             """
+             SELECT m.installation, m.generation, COALESCE(s.generation, 0)
+             FROM #{marker} m
+             LEFT JOIN #{stream_marker} s ON s.stream = $1
+             WHERE m.singleton
+             """,
+             [stream]
+           ).rows do
+        [[<<installation::binary-size(16)>>, global_gen, stream_gen]]
+        when installation != <<0::128>> and is_integer(global_gen) and global_gen >= 0 and
+               is_integer(stream_gen) and stream_gen >= 0 ->
+          <<installation::binary, global_gen::signed-big-64, stream_gen::signed-big-64>>
+
+        _ ->
+          throw(:malformed)
+      end
+    rescue
+      e in Postgrex.Error ->
+        if e.postgres && e.postgres.code == :undefined_table do
+          # Transaction is aborted after undefined_table; roll back cleanly
+          # before checking catalog state on a fresh read.
+          throw(:prefix_identity_missing_table)
+        else
+          reraise(e, __STACKTRACE__)
+        end
+    end
+  end
+
+  defp prefix_identity_catalog(opts) do
+    marker = table(opts, "elzoo_log_prefix_identity")
+    stream_marker = table(opts, "elzoo_log_stream_prefix_identity")
     records = table(opts, "elzoo_log_records")
+    bump_truncate = table(opts, "elzoo_log_bump_prefix_identity") <> "()"
+    bump_delete = table(opts, "elzoo_log_bump_stream_prefix_identity_delete") <> "()"
+    bump_update = table(opts, "elzoo_log_bump_stream_prefix_identity_update") <> "()"
 
-    bump = table(opts, "elzoo_log_bump_prefix_identity") <> "()"
-
-    [[marker_exists, trigger_active, function_exists]] =
+    [[marker_exists, stream_marker_exists, trigger_count, function_count]] =
       query(
         opts,
         """
         SELECT pg_catalog.to_regclass($1) IS NOT NULL,
-               EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-                       WHERE tgrelid = pg_catalog.to_regclass($2)
-                         AND tgname = 'elzoo_log_prefix_identity_bump'
-                         AND tgenabled IN ('O', 'A')),
-               pg_catalog.to_regprocedure($3) IS NOT NULL
+               pg_catalog.to_regclass($2) IS NOT NULL,
+               (SELECT count(*)::int FROM pg_catalog.pg_trigger
+                WHERE tgrelid = pg_catalog.to_regclass($3)
+                  AND tgname IN (
+                    'elzoo_log_prefix_identity_truncate',
+                    'elzoo_log_prefix_identity_delete',
+                    'elzoo_log_prefix_identity_update'
+                  )
+                  AND tgenabled IN ('O', 'A')
+                  AND NOT tgdeferrable AND NOT tginitdeferred),
+               (SELECT count(*)::int FROM pg_catalog.pg_proc
+                WHERE oid IN (
+                  pg_catalog.to_regprocedure($4),
+                  pg_catalog.to_regprocedure($5),
+                  pg_catalog.to_regprocedure($6)
+                )
+                  AND prosecdef)
         """,
-        [marker, records, bump]
+        [marker, stream_marker, records, bump_truncate, bump_delete, bump_update]
       ).rows
 
-    case {marker_exists, trigger_active, function_exists} do
-      {false, false, false} -> throw(:prefix_identity_unsupported)
-      {true, true, true} -> fetch_prefix_identity(opts, marker)
-      _ -> throw(:malformed)
-    end
-  end
-
-  defp fetch_prefix_identity(opts, marker) do
-    case query(opts, "SELECT installation, generation FROM #{marker} WHERE singleton").rows do
-      [[<<installation::binary-size(16)>>, generation]]
-      when installation != <<0::128>> and is_integer(generation) and generation >= 0 ->
-        <<installation::binary, generation::signed-big-64>>
-
-      _ ->
-        throw(:malformed)
-    end
+    {marker_exists, stream_marker_exists, trigger_count, function_count}
   end
 
   @impl true
@@ -315,11 +388,27 @@ defmodule Elzoo.DurableLog.Postgres do
   @impl true
   def latest_checkpoint(store, stream, version) do
     read(store, :latest_checkpoint, fn opts ->
+      {:ok, fetch_latest_checkpoint(opts, stream, version)}
+    end)
+  end
+
+  @impl true
+  def checkpoint_snapshot(store, stream, version) do
+    read(store, :checkpoint_snapshot, fn opts ->
+      head = fetch_head(opts, stream)
+      latest = fetch_latest_checkpoint(opts, stream, version)
+      {:ok, head, latest}
+    end)
+  end
+
+  @impl true
+  def previous_checkpoint(store, stream, before_sequence, version, min_sequence) do
+    read(store, :previous_checkpoint, fn opts ->
       rows =
         query(
           opts,
-          "SELECT #{@checkpoint_fields} FROM #{table(opts, "elzoo_checkpoints")} WHERE stream = $1 AND fold_version = $2 ORDER BY sequence DESC LIMIT 1",
-          [stream, version]
+          "SELECT #{@checkpoint_fields} FROM #{table(opts, "elzoo_checkpoints")} WHERE stream = $1 AND fold_version = $2 AND sequence < $3 AND sequence >= $4 ORDER BY sequence DESC LIMIT 1",
+          [stream, version, before_sequence, min_sequence]
         ).rows
 
       {:ok,
@@ -328,6 +417,20 @@ defmodule Elzoo.DurableLog.Postgres do
          [c] -> checkpoint(c)
        end}
     end)
+  end
+
+  defp fetch_latest_checkpoint(opts, stream, version) do
+    rows =
+      query(
+        opts,
+        "SELECT #{@checkpoint_fields} FROM #{table(opts, "elzoo_checkpoints")} WHERE stream = $1 AND fold_version = $2 ORDER BY sequence DESC LIMIT 1",
+        [stream, version]
+      ).rows
+
+    case rows do
+      [] -> :none
+      [c] -> checkpoint(c)
+    end
   end
 
   @impl true
@@ -351,16 +454,32 @@ defmodule Elzoo.DurableLog.Postgres do
   @impl true
   def pending(store, stream, limit) do
     read(store, :pending, fn opts ->
-      rows =
-        query(
-          opts,
-          "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} WHERE stream = $1 AND state = 'pending' ORDER BY sequence, position LIMIT $2",
-          [stream, limit]
-        ).rows
-
-      decoded = Enum.map(rows, &item/1)
-      if Enum.all?(decoded, &valid_item?(opts, &1)), do: {:ok, decoded}, else: {:error, :malformed}
+      fetch_pending_items(opts, stream, limit)
     end)
+  end
+
+  @impl true
+  def pending_snapshot(store, stream, limit) do
+    read(store, :pending_snapshot, fn opts ->
+      head = fetch_head(opts, stream)
+
+      case fetch_pending_items(opts, stream, limit) do
+        {:ok, decoded} -> {:ok, decoded, head}
+        error -> error
+      end
+    end)
+  end
+
+  defp fetch_pending_items(opts, stream, limit) do
+    rows =
+      query(
+        opts,
+        "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} WHERE stream = $1 AND state = 'pending' ORDER BY sequence, position LIMIT $2",
+        [stream, limit]
+      ).rows
+
+    decoded = Enum.map(rows, &item/1)
+    if Enum.all?(decoded, &valid_item?(opts, &1)), do: {:ok, decoded}, else: {:error, :malformed}
   end
 
   @impl true
@@ -389,20 +508,84 @@ defmodule Elzoo.DurableLog.Postgres do
   end
 
   @impl true
+  def read_acks(store, []) do
+    read(store, :read_acks, fn _opts -> {:ok, %{}} end)
+  end
+
+  def read_acks(store, ids) when is_list(ids) do
+    case parse_ack_keys(ids, MapSet.new(), [], [], [], []) do
+      {:ok, unique_ids, streams, seqs, positions} ->
+        read(store, :read_acks, fn opts ->
+          rows =
+            query(
+              opts,
+              "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} o " <>
+                "JOIN UNNEST($1::text[], $2::bigint[], $3::integer[]) AS k(k_stream, k_sequence, k_position) " <>
+                "ON o.stream = k.k_stream AND o.sequence = k.k_sequence AND o.position = k.k_position",
+              [Enum.reverse(streams), Enum.reverse(seqs), Enum.reverse(positions)]
+            ).rows
+
+          decoded = Enum.map(rows, &item/1)
+
+          if Enum.all?(decoded, &valid_item?(opts, &1)) do
+            by_id = Map.new(decoded, &{&1.idempotency_key, &1})
+            {:ok, Map.new(unique_ids, &{&1, Map.get(by_id, &1, :absent)})}
+          else
+            {:error, :malformed}
+          end
+        end)
+
+      :error ->
+        {:error, :malformed}
+    end
+  end
+
+  def read_acks(_store, _), do: {:error, :malformed}
+
+  defp parse_ack_keys([], _seen, unique_ids, streams, seqs, positions),
+    do: {:ok, unique_ids, streams, seqs, positions}
+
+  defp parse_ack_keys([id | rest], seen, unique_ids, streams, seqs, positions) do
+    case Codec.parse_key(id) do
+      {:ok, {stream, seq, pos}} ->
+        if MapSet.member?(seen, id) do
+          parse_ack_keys(rest, seen, unique_ids, streams, seqs, positions)
+        else
+          parse_ack_keys(
+            rest,
+            MapSet.put(seen, id),
+            [id | unique_ids],
+            [stream | streams],
+            [seq | seqs],
+            [pos | positions]
+          )
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_ack_keys(_, _, _, _, _, _), do: :error
+
+  @impl true
   def ack(store, id, nonce) do
     with {:ok, {stream, sequence, position}} <- Codec.parse_key(id), true <- Codec.nonce?(nonce) do
       opts = options(store)
       request = Codec.ack_receipt(id, nonce)
 
       write(opts, request, fn ->
-        lock_head(opts, stream)
-
+        # Lock only the target outbox row, never elzoo_log_heads: appends write
+        # new sequences and retain only deletes acked rows after verifying no
+        # pending row exists <= through, so ack never contends with appends.
         rows =
           query(
             opts,
             "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} WHERE stream=$1 AND sequence=$2 AND position=$3 FOR UPDATE",
             [stream, sequence, position]
           ).rows
+
+        barrier(opts, :ack, :after_item_lock)
 
         case rows do
           [row] ->
@@ -429,10 +612,209 @@ defmodule Elzoo.DurableLog.Postgres do
     end
   end
 
+  @doc """
+  Acknowledge a batch of `{idempotency_key, nonce}` outbox items in one
+  PostgreSQL transaction using canonical `(stream, sequence, position)` lock
+  ordering and a single `UNNEST` update. Falls back to sequential `ack/3` when
+  test hooks or barriers are attached.
+  """
+  def ack_batch(store, pairs) when is_list(pairs) do
+    opts = options(store)
+
+    cond do
+      pairs == [] ->
+        %{}
+
+      Map.get(opts, :test_dispatch) != nil or Map.get(opts, :before_write) != nil or
+          Map.get(opts, :test_hook) != nil ->
+        {valid_pairs, rejected} = partition_ack_batch(pairs)
+
+        seq =
+          Map.new(valid_pairs, fn {id, _, _, _, nonce, _} -> {id, ack(store, id, nonce)} end)
+
+        Map.merge(rejected, seq)
+
+      true ->
+        do_ack_batch(opts, pairs)
+    end
+  end
+
+  defp partition_ack_batch(pairs) do
+    counts =
+      Enum.reduce(pairs, %{}, fn
+        {id, _nonce}, acc -> Map.update(acc, id, 1, &(&1 + 1))
+        other, acc -> Map.update(acc, other, 1, &(&1 + 1))
+      end)
+
+    {valid_rev, invalid} =
+      Enum.reduce(pairs, {[], %{}}, fn
+        {id, nonce}, {v_acc, inv_acc} ->
+          cond do
+            Map.fetch!(counts, id) > 1 ->
+              {v_acc, Map.put(inv_acc, id, {:rejected, :invalid_outbox_item})}
+
+            true ->
+              with {:ok, {stream, sequence, position}} <- Codec.parse_key(id),
+                   true <- Codec.nonce?(nonce) do
+                request = Codec.ack_receipt(id, nonce)
+                {[{id, stream, sequence, position, nonce, request} | v_acc], inv_acc}
+              else
+                _ -> {v_acc, Map.put(inv_acc, id, {:rejected, :invalid_outbox_item})}
+              end
+          end
+
+        other, {v_acc, inv_acc} ->
+          {v_acc, Map.put(inv_acc, other, {:rejected, :invalid_outbox_item})}
+      end)
+
+    {Enum.reverse(valid_rev), invalid}
+  end
+
+  defp do_ack_batch(opts, pairs) do
+    {valid, invalid} = partition_ack_batch(pairs)
+
+    if valid == [] do
+      invalid
+    else
+      ordered = Enum.sort_by(valid, fn {_, s, seq, pos, _, _} -> {s, seq, pos} end)
+
+      case safe_caller_transaction(opts) do
+        {:ok, true} ->
+          Map.merge(
+            invalid,
+            Map.new(ordered, fn {id, _, _, _, _, _} -> {id, {:rejected, :caller_transaction}} end)
+          )
+
+        {:error, cause} ->
+          Map.merge(
+            invalid,
+            Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, cause)} end)
+          )
+
+        {:ok, false} ->
+          run_ack_batch_tx(opts, ordered, invalid)
+      end
+    end
+  end
+
+  defp safe_caller_transaction(opts) do
+    {:ok, caller_transaction?(opts)}
+  rescue
+    _ in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :unavailable}
+    _ -> {:error, :unavailable}
+  catch
+    :exit, {:timeout, _} -> {:error, :timeout}
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  defp run_ack_batch_tx(opts, ordered, invalid) do
+    streams = Enum.map(ordered, &elem(&1, 1))
+    seqs = Enum.map(ordered, &elem(&1, 2))
+    positions = Enum.map(ordered, &elem(&1, 3))
+
+    batch_results =
+      try do
+        case opts.repo.transaction(
+               fn ->
+                 rows =
+                   query(
+                     opts,
+                     "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} WHERE (stream, sequence, position) IN (SELECT * FROM unnest($1::text[], $2::bigint[], $3::integer[])) ORDER BY stream, sequence, position FOR UPDATE",
+                     [streams, seqs, positions]
+                   ).rows
+
+                 locked =
+                   Map.new(rows, fn row ->
+                     i = item(row)
+                     {{i.stream, i.sequence, i.position}, i}
+                   end)
+
+                 {to_update, early} =
+                   Enum.reduce(ordered, {[], %{}}, fn {id, s, seq, pos, nonce, req}, {upd, res} ->
+                     case Map.get(locked, {s, seq, pos}) do
+                       nil ->
+                         {upd, Map.put(res, id, {:conflict, %{expected: seq, observed: :unknown}})}
+
+                       i ->
+                         cond do
+                           not valid_item?(opts, i) ->
+                             {upd, Map.put(res, id, Store.unknown(req, :unavailable))}
+
+                           i.state != :pending ->
+                             {upd,
+                              Map.put(
+                                res,
+                                id,
+                                {:conflict, %{expected: seq, observed: :unknown}}
+                              )}
+
+                           true ->
+                             {[{id, s, seq, pos, nonce, req.digest} | upd], res}
+                         end
+                     end
+                   end)
+
+                 if to_update != [] do
+                   upd_ordered = Enum.reverse(to_update)
+
+                   query(
+                     opts,
+                     "UPDATE #{table(opts, "elzoo_outbox")} AS o SET state='acked', ack_nonce=v.ack_nonce, ack_digest=v.ack_digest FROM unnest($1::text[], $2::bigint[], $3::integer[], $4::bytea[], $5::bytea[]) AS v(stream, sequence, position, ack_nonce, ack_digest) WHERE o.stream=v.stream AND o.sequence=v.sequence AND o.position=v.position AND o.state='pending'",
+                     [
+                       Enum.map(upd_ordered, &elem(&1, 1)),
+                       Enum.map(upd_ordered, &elem(&1, 2)),
+                       Enum.map(upd_ordered, &elem(&1, 3)),
+                       Enum.map(upd_ordered, &elem(&1, 4)),
+                       Enum.map(upd_ordered, &elem(&1, 5))
+                     ]
+                   )
+                 end
+
+                 Enum.reduce(to_update, early, fn {id, _s, seq, _pos, _n, _d}, acc ->
+                   Map.put(acc, id, {:committed, seq})
+                 end)
+               end,
+               timeout: Map.get(opts, :timeout, 30_000)
+             ) do
+          {:ok, results} ->
+            results
+
+          {:error, _} ->
+            Map.new(ordered, fn {id, _, _, _, _, req} ->
+              {id, Store.unknown(req, :unavailable)}
+            end)
+        end
+      rescue
+        _ in [Postgrex.Error, DBConnection.ConnectionError] ->
+          Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :unavailable)} end)
+
+        _ ->
+          Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :exception)} end)
+      catch
+        :exit, {:timeout, _} ->
+          Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :timeout)} end)
+
+        :exit, _ ->
+          Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :exit)} end)
+
+        _, _ ->
+          Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :exception)} end)
+      end
+
+    Map.merge(invalid, batch_results)
+  end
+
+  @max_retain_records 10_000
+  @anchor_page_size 100
+
+  @doc "Maximum number of log records deleted in a single `retain/5` transaction."
+  @spec max_retain_records() :: pos_integer()
+  def max_retain_records, do: @max_retain_records
+
   @impl true
   def retain(store, stream, expected, through, nonce) do
     if Codec.stream?(stream) and Codec.uint?(expected) and Codec.uint?(through) and
-         expected < through and Codec.nonce?(nonce) do
+         expected < through and through - expected <= @max_retain_records and Codec.nonce?(nonce) do
       opts = options(store)
       request = Codec.receipt(:retain, stream, expected, through, nonce)
 
@@ -450,18 +832,8 @@ defmodule Elzoo.DurableLog.Postgres do
             :ok
         end
 
-        anchors =
-          query(
-            opts,
-            "SELECT #{@checkpoint_fields} FROM #{table(opts, "elzoo_checkpoints")} WHERE stream=$1 AND sequence >= $2",
-            [stream, through]
-          ).rows
-
-        if not Enum.any?(anchors, fn row ->
-             c = checkpoint(row)
-             Codec.checkpoint_valid?(c) and not elem(c.cursor, 1)
-           end),
-           do: opts.repo.rollback({:rejected, :retention_beyond_checkpoint})
+        if not has_valid_anchor?(opts, stream, through, nil),
+          do: opts.repo.rollback({:rejected, :retention_beyond_checkpoint})
 
         pending =
           query(
@@ -503,6 +875,36 @@ defmodule Elzoo.DurableLog.Postgres do
     end
   end
 
+  defp has_valid_anchor?(opts, stream, through, cursor) do
+    {sql, params} =
+      case cursor do
+        nil ->
+          {"SELECT #{@checkpoint_fields} FROM #{table(opts, "elzoo_checkpoints")} WHERE stream=$1 AND sequence >= $2 ORDER BY sequence DESC, fold_version DESC LIMIT $3",
+           [stream, through, @anchor_page_size]}
+
+        {last_seq, last_ver} ->
+          {"SELECT #{@checkpoint_fields} FROM #{table(opts, "elzoo_checkpoints")} WHERE stream=$1 AND sequence >= $2 AND (sequence < $3 OR (sequence = $3 AND fold_version < $4)) ORDER BY sequence DESC, fold_version DESC LIMIT $5",
+           [stream, through, last_seq, last_ver, @anchor_page_size]}
+      end
+
+    rows = query(opts, sql, params).rows
+
+    cond do
+      Enum.any?(rows, fn row ->
+        c = checkpoint(row)
+        Codec.checkpoint_valid?(c) and not elem(c.cursor, 1)
+      end) ->
+        true
+
+      length(rows) < @anchor_page_size ->
+        false
+
+      true ->
+        [_, last_seq, last_ver | _] = List.last(rows)
+        has_valid_anchor?(opts, stream, through, {last_seq, last_ver})
+    end
+  end
+
   @impl true
   def read_maintenance(store, stream, :retain),
     do:
@@ -521,6 +923,9 @@ defmodule Elzoo.DurableLog.Postgres do
         opts.repo.transaction(
           fn ->
             try do
+              if is_function(before = Map.get(opts, :before_write), 2),
+                do: before.(opts, request)
+
               result = transaction.()
               barrier(opts, request.operation, :before_commit)
               result
@@ -579,6 +984,7 @@ defmodule Elzoo.DurableLog.Postgres do
     :head,
     :lookup,
     :latest_checkpoint,
+    :previous_checkpoint,
     :read_checkpoint,
     :pending,
     :read_ack,
@@ -586,8 +992,24 @@ defmodule Elzoo.DurableLog.Postgres do
   ]
 
   defp read(store, operation, fun) do
+    opts =
+      try do
+        options(store)
+      rescue
+        _ -> nil
+      catch
+        _, _ -> nil
+      end
+
+    if opts == nil do
+      {:error, :unavailable}
+    else
+      run_read(opts, operation, fun)
+    end
+  end
+
+  defp run_read(opts, operation, fun) do
     try do
-      opts = options(store)
       if caller_transaction?(opts), do: throw(:caller_transaction)
 
       case Map.get(opts, :test_read) do
@@ -634,12 +1056,37 @@ defmodule Elzoo.DurableLog.Postgres do
     rescue
       _ -> {:error, :unavailable}
     catch
-      :throw, :malformed -> {:error, :malformed}
-      :throw, :caller_transaction -> {:error, :caller_transaction}
-      :throw, :lookup_unsupported -> {:error, :lookup_unsupported}
-      :throw, :prefix_identity_unsupported -> {:error, :prefix_identity_unsupported}
-      _, _ -> {:error, :unavailable}
+      :throw, :malformed ->
+        {:error, :malformed}
+
+      :throw, :caller_transaction ->
+        {:error, :caller_transaction}
+
+      :throw, :lookup_unsupported ->
+        {:error, :lookup_unsupported}
+
+      :throw, :prefix_identity_unsupported ->
+        {:error, :prefix_identity_unsupported}
+
+      :throw, :prefix_identity_missing_table ->
+        classify_missing_prefix_identity(opts)
+
+      _, _ ->
+        {:error, :unavailable}
     end
+  end
+
+  defp classify_missing_prefix_identity(opts) do
+    case prefix_identity_catalog(
+           Map.put(opts, :direct_read_timeout, Map.get(opts, :timeout, 5_000))
+         ) do
+      {false, false, 0, 0} -> {:error, :prefix_identity_unsupported}
+      _ -> {:error, :malformed}
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    _, _ -> {:error, :unavailable}
   end
 
   defp finish_read(opts, rows, head) do

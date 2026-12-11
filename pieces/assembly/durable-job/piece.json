@@ -138,7 +138,7 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Start-time queue, Store, Repo, Oban name, handler, clock, provider slack, snooze, relay limit/interval and writer_timeout_ms (default 35_000 = Store write timeout 30_000 + 5_000 margin) (fixed, no hot change); per-submit max_attempts, backoff and absolute deadline fixed for the Run's life.",
+      "contract": "Start-time queue, Store, Repo, Oban name, handler, clock, provider slack, snooze, relay_limit, relay_interval_ms, relay_max_backoff_ms, relay_dead_letter (optional arity-2 callback), relay_dead_letter_reasons (defaults to [:malformed] only when relay_dead_letter is configured, else [] so malformed submissions stay pending unless explicitly opted in), and writer_timeout_ms (default 35_000 = Store write timeout 30_000 + 5_000 margin) (fixed, no hot change); per-submit max_attempts, backoff and absolute deadline fixed for the Run's life.",
       "evidence": [
         "test/elzoo/durable_job_test.exs"
       ]

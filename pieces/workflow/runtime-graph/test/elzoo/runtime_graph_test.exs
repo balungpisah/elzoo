@@ -625,6 +625,21 @@ defmodule Elzoo.RuntimeGraphTest do
         assert {:refused, [%{path: [], code: :invalid_shape}]} = accept(proposal([node]))
       end
     end
+
+    test "untrusted proposal schemas with cyclic refs or reserved keywords are refused" do
+      cyclic = %{
+        "$defs" => %{"a" => %{"$ref" => "#/$defs/b"}, "b" => %{"$ref" => "#/$defs/a"}},
+        "$ref" => "#/$defs/a"
+      }
+
+      dynamic_ref = %{"type" => "object", "$dynamicRef" => "#meta"}
+      jsv_cast = %{"type" => "object", "x-jsv-cast" => ["Elixir.Kernel", "apply"]}
+
+      for bad_schema <- [cyclic, dynamic_ref, jsv_cast], dir <- ~w(input output) do
+        bad_prop = put_in(proposal([ask("a")]), [dir, "schema"], bad_schema)
+        assert accept(bad_prop) == {:refused, [reason([], :invalid_schema)]}
+      end
+    end
   end
 
   # --- group 6 -------------------------------------------------------------------------

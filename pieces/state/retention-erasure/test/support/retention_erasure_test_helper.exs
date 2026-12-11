@@ -20,6 +20,10 @@ defmodule Elzoo.RetentionErasure.IdleRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+defmodule Elzoo.RetentionErasure.RepeatableRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.RetentionErasure.TestMigration do
   @moduledoc false
   use Ecto.Migration

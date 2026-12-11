@@ -14,6 +14,10 @@ defmodule Elzoo.Authorization do
   @max_depth 16
   @max_nodes 4096
   @max_value_bytes 4096
+  @max_proposal_nodes 8_192
+  @max_proposal_bytes 131_072
+  @max_authority_nodes 32_768
+  @max_authority_bytes 524_288
   @max_identity_bytes 1024
   @max_int Integer.pow(2, 256)
   @max_writes 256
@@ -55,6 +59,10 @@ defmodule Elzoo.Authorization do
       depth: @max_depth,
       nodes: @max_nodes,
       value_bytes: @max_value_bytes,
+      proposal_nodes: @max_proposal_nodes,
+      proposal_bytes: @max_proposal_bytes,
+      authority_nodes: @max_authority_nodes,
+      authority_bytes: @max_authority_bytes,
       identity_bytes: @max_identity_bytes,
       int_magnitude: @max_int,
       writes: @max_writes,
@@ -321,14 +329,16 @@ defmodule Elzoo.Authorization do
   def validate_proposal(_, _), do: {:error, {:invalid_input, :not_a_map}}
 
   defp proposal_fields(p, ctx) do
+    budget = proposal_budget()
+
     with :ok <- exact_keys(p, @proposal_required, @proposal_optional, :invalid_input),
          {:ok, tenant} <- identity_field(p.tenant, :tenant, :invalid_input),
          {:ok, resource} <- identity_field(p.resource, :resource, :invalid_input),
          {:ok, action_id} <- identity_field(p.action_id, :action_id, :invalid_input),
-         {:ok, payload} <- validate_value(p.payload),
+         {:ok, payload, budget} <- validate_value_budgeted(p.payload, budget),
          {:ok, proposer} <- optional_identity(p, :proposer),
          {:ok, class} <- optional_identity(p, :effect_class),
-         {:ok, writes} <- proposal_writes(p.writes),
+         {:ok, writes, _budget} <- proposal_writes(p.writes, budget),
          :ok <- same_or_absent(proposer, ctx.proposer, :proposer_mismatch),
          :ok <- same_or_absent(class, ctx.effect_class, :effect_class_mismatch) do
       {:ok,
@@ -344,13 +354,13 @@ defmodule Elzoo.Authorization do
     end
   end
 
-  defp proposal_writes(writes) do
+  defp proposal_writes(writes, budget) do
     with :ok <- proper_list(writes, :writes, :invalid_input),
          :ok <- count_in(writes, 0, @max_writes, :writes, :invalid_input),
-         {:ok, validated} <- map_ok(writes, &write/1),
+         {:ok, validated, budget} <- validate_write_list(writes, budget),
          :ok <- if(validated == [], do: {:error, {:invalid_input, :empty_writes}}, else: :ok) do
       case normalize_writes(validated) do
-        {:ok, ws} -> {:ok, ws}
+        {:ok, ws} -> {:ok, ws, budget}
         {:error, {:conflict, t, f}} -> {:error, {:invalid_input, {:conflicting_writes, t, f}}}
       end
     end
@@ -370,9 +380,14 @@ defmodule Elzoo.Authorization do
   # ------------------------------------------------------------------ writes
 
   defp write_set(list, max, name, class) do
+    budget =
+      if class == :unavailable_context,
+        do: authority_budget(),
+        else: proposal_budget()
+
     with :ok <- proper_list(list, name, class),
          :ok <- count_in(list, 0, max, name, class),
-         {:ok, validated} <- map_ok(list, &write/1) |> reclass(class) do
+         {:ok, validated, _budget} <- validate_write_list(list, budget) |> reclass(class) do
       normalize_writes(validated)
     end
   end
@@ -382,15 +397,29 @@ defmodule Elzoo.Authorization do
 
   defp reclass(other, _), do: other
 
-  defp write(%{target: t, field: f, value: v} = w) when map_size(w) == 3 do
-    with {:ok, t} <- identity_field(t, :target, :invalid_input),
-         {:ok, f} <- identity_field(f, :field, :invalid_input),
-         {:ok, v} <- validate_value(v) do
-      {:ok, %{target: t, field: f, value: v}}
+  defp validate_write_list(list, budget) do
+    Enum.reduce_while(list, {:ok, [], budget}, fn w, {:ok, acc, b} ->
+      case write(w, b) do
+        {:ok, v, b2} -> {:cont, {:ok, [v | acc], b2}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, acc, b} -> {:ok, Enum.reverse(acc), b}
+      error -> error
     end
   end
 
-  defp write(_), do: {:error, {:invalid_input, :write}}
+  defp write(%{target: t, field: f, value: v} = w, budget) when map_size(w) == 3 do
+    with {:ok, t} <- identity_field(t, :target, :invalid_input),
+         {:ok, f} <- identity_field(f, :field, :invalid_input),
+         {:ok, budget} <- charge_bytes(budget, byte_size(t) + byte_size(f)),
+         {:ok, v, budget} <- validate_value_budgeted(v, budget) do
+      {:ok, %{target: t, field: f, value: v}, budget}
+    end
+  end
+
+  defp write(_, _budget), do: {:error, {:invalid_input, :write}}
 
   # Coalesce identical entries, fail closed on conflicting values, sort by
   # UTF-8 byte order of (target, field). Elixir binary order is byte order.
@@ -418,11 +447,19 @@ defmodule Elzoo.Authorization do
   exactly its own normalization is rejected, never repaired or truncated.
   """
   def validate_writes(writes, min \\ 1) do
+    validate_writes_budgeted(writes, min, proposal_budget())
+    |> case do
+      {:ok, ws, _budget} -> {:ok, ws}
+      error -> error
+    end
+  end
+
+  defp validate_writes_budgeted(writes, min, budget) do
     with :ok <- proper_list(writes, :writes, :invalid_input),
          :ok <- count_in(writes, min, @max_writes, :writes, :invalid_input),
-         {:ok, validated} <- map_ok(writes, &write/1) do
+         {:ok, validated, budget} <- validate_write_list(writes, budget) do
       case normalize_writes(validated) do
-        {:ok, ^writes} -> {:ok, writes}
+        {:ok, ^writes} -> {:ok, writes, budget}
         {:ok, _} -> {:error, {:invalid_input, :writes_not_normalized}}
         {:error, {:conflict, t, f}} -> {:error, {:invalid_input, {:conflicting_writes, t, f}}}
       end
@@ -433,24 +470,26 @@ defmodule Elzoo.Authorization do
 
   @doc "Validate a normalized action as carried by a decision or approval binding."
   def validate_action(a) when is_map(a) and not is_struct(a) do
+    budget = proposal_budget()
+
     with :ok <- exact_keys(a, @action_keys, [], :invalid_input),
          {:ok, _} <- identity_field(a.proposer, :proposer, :invalid_input),
          {:ok, _} <- identity_field(a.tenant, :tenant, :invalid_input),
          {:ok, _} <- identity_field(a.resource, :resource, :invalid_input),
          {:ok, _} <- identity_field(a.action_id, :action_id, :invalid_input),
          {:ok, _} <- identity_field(a.effect_class, :effect_class, :invalid_input),
-         :ok <- normalized_value(a.payload),
-         {:ok, _} <- validate_writes(a.writes) do
+         {:ok, budget} <- normalized_value_budgeted(a.payload, budget),
+         {:ok, _, _budget} <- validate_writes_budgeted(a.writes, 1, budget) do
       {:ok, a}
     end
   end
 
   def validate_action(_), do: {:error, {:invalid_input, :action}}
 
-  defp normalized_value(v) do
-    case validate_value(v) do
-      {:ok, ^v} -> :ok
-      {:ok, _} -> {:error, {:invalid_input, :value_not_normalized}}
+  defp normalized_value_budgeted(v, budget) do
+    case validate_value_budgeted(v, budget) do
+      {:ok, ^v, budget2} -> {:ok, budget2}
+      {:ok, _, _} -> {:error, {:invalid_input, :value_not_normalized}}
       error -> error
     end
   end
@@ -476,84 +515,160 @@ defmodule Elzoo.Authorization do
 
   # ------------------------------------------------------------------ values
 
+  defp proposal_budget,
+    do: %{
+      nodes_left: @max_proposal_nodes,
+      bytes_left: @max_proposal_bytes,
+      nodes_tag: :proposal_nodes,
+      bytes_tag: :proposal_bytes
+    }
+
+  defp authority_budget,
+    do: %{
+      nodes_left: @max_authority_nodes,
+      bytes_left: @max_authority_bytes,
+      nodes_tag: :authority_nodes,
+      bytes_tag: :authority_bytes
+    }
+
+  defp single_value_budget,
+    do: %{
+      nodes_left: @max_nodes,
+      bytes_left: :infinity,
+      nodes_tag: :nodes,
+      bytes_tag: :value_bytes
+    }
+
+  defp charge_nodes(%{nodes_left: left, nodes_tag: tag} = b, count) do
+    next = left - count
+
+    if next >= 0,
+      do: {:ok, %{b | nodes_left: next}},
+      else: {:error, {:invalid_input, {:bound_exceeded, tag}}}
+  end
+
+  defp charge_bytes(%{bytes_left: :infinity} = b, _count), do: {:ok, b}
+
+  defp charge_bytes(%{bytes_left: left, bytes_tag: tag} = b, count) do
+    next = left - count
+
+    if next >= 0,
+      do: {:ok, %{b | bytes_left: next}},
+      else: {:error, {:invalid_input, {:bound_exceeded, tag}}}
+  end
+
   @doc """
   Validate and normalize one portable value. Records are given as a
   duplicate-preserving list of `{name, value}` pairs.
   """
   def validate_value(v) do
-    case value(v, 1) do
-      {:ok, normalized, nodes} when nodes <= @max_nodes -> {:ok, normalized}
-      {:ok, _, _} -> {:error, {:invalid_input, {:bound_exceeded, :nodes}}}
+    case validate_value_budgeted(v, single_value_budget()) do
+      {:ok, normalized, _budget} -> {:ok, normalized}
       {:error, _} = error -> error
     end
   end
 
-  defp value(_v, depth) when depth > @max_depth,
+  defp validate_value_budgeted(v, budget) do
+    case value(v, 1, @max_nodes, budget) do
+      {:ok, normalized, _rem_local, next_budget} -> {:ok, normalized, next_budget}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp value(_v, depth, _local_left, _budget) when depth > @max_depth,
     do: {:error, {:invalid_input, {:bound_exceeded, :depth}}}
 
-  defp value(nil, _), do: {:ok, nil, 1}
-  defp value(b, _) when is_boolean(b), do: {:ok, b, 1}
+  defp value(_v, _depth, local_left, _budget) when local_left < 1,
+    do: {:error, {:invalid_input, {:bound_exceeded, :nodes}}}
 
-  defp value(n, _) when is_integer(n) do
-    if abs(n) < @max_int,
-      do: {:ok, n, 1},
-      else: {:error, {:invalid_input, {:bound_exceeded, :integer}}}
+  defp value(nil, _depth, local_left, budget) do
+    with {:ok, budget} <- charge_nodes(budget, 1), do: {:ok, nil, local_left - 1, budget}
   end
 
-  defp value({:text, t}, _) when is_binary(t) do
-    cond do
-      byte_size(t) > @max_value_bytes -> {:error, {:invalid_input, {:bound_exceeded, :text}}}
-      not String.valid?(t) -> {:error, {:invalid_input, :invalid_utf8}}
-      true -> {:ok, {:text, t}, 1}
+  defp value(b, _depth, local_left, budget) when is_boolean(b) do
+    with {:ok, budget} <- charge_nodes(budget, 1), do: {:ok, b, local_left - 1, budget}
+  end
+
+  defp value(n, _depth, local_left, budget) when is_integer(n) do
+    if abs(n) < @max_int do
+      with {:ok, budget} <- charge_nodes(budget, 1), do: {:ok, n, local_left - 1, budget}
+    else
+      {:error, {:invalid_input, {:bound_exceeded, :integer}}}
     end
   end
 
-  defp value({:bytes, b}, _) when is_binary(b) do
-    if byte_size(b) > @max_value_bytes,
-      do: {:error, {:invalid_input, {:bound_exceeded, :bytes}}},
-      else: {:ok, {:bytes, b}, 1}
+  defp value({:text, t}, _depth, local_left, budget) when is_binary(t) do
+    cond do
+      byte_size(t) > @max_value_bytes ->
+        {:error, {:invalid_input, {:bound_exceeded, :text}}}
+
+      not String.valid?(t) ->
+        {:error, {:invalid_input, :invalid_utf8}}
+
+      true ->
+        with {:ok, budget} <- charge_nodes(budget, 1),
+             {:ok, budget} <- charge_bytes(budget, byte_size(t)) do
+          {:ok, {:text, t}, local_left - 1, budget}
+        end
+    end
   end
 
-  defp value({:list, items}, depth) when is_list(items) do
-    with :ok <- proper_list(items, :list, :invalid_input) do
-      children(items, depth, fn item -> value(item, depth + 1) end)
-      |> case do
-        {:ok, vs, n} -> {:ok, {:list, vs}, n + 1}
-        error -> error
+  defp value({:bytes, b}, _depth, local_left, budget) when is_binary(b) do
+    if byte_size(b) > @max_value_bytes do
+      {:error, {:invalid_input, {:bound_exceeded, :bytes}}}
+    else
+      with {:ok, budget} <- charge_nodes(budget, 1),
+           {:ok, budget} <- charge_bytes(budget, byte_size(b)) do
+        {:ok, {:bytes, b}, local_left - 1, budget}
       end
     end
   end
 
-  defp value({:record, pairs}, depth) when is_list(pairs) do
+  defp value({:list, items}, depth, local_left, budget) when is_list(items) do
+    with :ok <- proper_list(items, :list, :invalid_input),
+         {:ok, budget} <- charge_nodes(budget, 1),
+         {:ok, vs, rem_local, budget} <-
+           children(items, local_left - 1, budget, fn item, ll, b ->
+             value(item, depth + 1, ll, b)
+           end) do
+      {:ok, {:list, vs}, rem_local, budget}
+    end
+  end
+
+  defp value({:record, pairs}, depth, local_left, budget) when is_list(pairs) do
     with :ok <- proper_list(pairs, :record, :invalid_input),
          :ok <- pair_shapes(pairs),
-         :ok <- unique_names(pairs) do
-      children(pairs, depth, fn {name, v} ->
-        with :ok <- field_name(name),
-             {:ok, nv, n} <- value(v, depth + 1) do
-          {:ok, {name, nv}, n + 1}
-        end
-      end)
-      |> case do
-        {:ok, fields, n} -> {:ok, {:record, Enum.sort_by(fields, &elem(&1, 0))}, n + 1}
-        error -> error
-      end
+         :ok <- unique_names(pairs),
+         {:ok, budget} <- charge_nodes(budget, 1),
+         {:ok, fields, rem_local, budget} <-
+           children(pairs, local_left - 1, budget, fn {name, v}, ll, b ->
+             with :ok <- field_name(name),
+                  true <- ll >= 1 || {:error, {:invalid_input, {:bound_exceeded, :nodes}}},
+                  {:ok, b} <- charge_nodes(b, 1),
+                  {:ok, b} <- charge_bytes(b, byte_size(name)),
+                  {:ok, nv, ll2, b2} <- value(v, depth + 1, ll - 1, b) do
+               {:ok, {name, nv}, ll2, b2}
+             end
+           end) do
+      {:ok, {:record, Enum.sort_by(fields, &elem(&1, 0))}, rem_local, budget}
     end
   end
 
-  defp value(f, _) when is_float(f), do: {:error, {:invalid_input, :float}}
-  defp value(_, _), do: {:error, {:invalid_input, :unsupported_value}}
+  defp value(f, _depth, _local_left, _budget) when is_float(f),
+    do: {:error, {:invalid_input, :float}}
 
-  defp children(items, _depth, fun) do
-    Enum.reduce_while(items, {:ok, [], 0}, fn item, {:ok, acc, n} ->
-      case fun.(item) do
-        {:ok, v, m} when n + m <= @max_nodes -> {:cont, {:ok, [v | acc], n + m}}
-        {:ok, _, _} -> {:halt, {:error, {:invalid_input, {:bound_exceeded, :nodes}}}}
+  defp value(_, _depth, _local_left, _budget),
+    do: {:error, {:invalid_input, :unsupported_value}}
+
+  defp children(items, local_left, budget, fun) do
+    Enum.reduce_while(items, {:ok, [], local_left, budget}, fn item, {:ok, acc, ll, b} ->
+      case fun.(item, ll, b) do
+        {:ok, v, ll2, b2} -> {:cont, {:ok, [v | acc], ll2, b2}}
         error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, acc, n} -> {:ok, Enum.reverse(acc), n}
+      {:ok, acc, ll, b} -> {:ok, Enum.reverse(acc), ll, b}
       error -> error
     end
   end

@@ -32,7 +32,12 @@ defmodule Elzoo.JobsTest do
   end
 
   setup %{prefix: prefix} do
-    TestRepo.query!("truncate #{prefix}.oban_jobs restart identity", [], log: false)
+    TestRepo.query!(
+      "truncate #{prefix}.oban_jobs, #{prefix}.elzoo_job_completions restart identity",
+      [],
+      log: false
+    )
+
     :ok
   end
 
@@ -767,7 +772,12 @@ defmodule Elzoo.JobsTest do
       Task.Supervisor.async_nolink(supervisor, fn ->
         try do
           # Reset the isolated schema on every candidate, including minimized replays.
-          TestRepo.query!("TRUNCATE #{prefix}.oban_jobs RESTART IDENTITY", [], log: false)
+          TestRepo.query!(
+            "TRUNCATE #{prefix}.oban_jobs, #{prefix}.elzoo_job_completions RESTART IDENTITY",
+            [],
+            log: false
+          )
+
           start = %{rows: %{}, queue: hd(@queues), key: hd(@job_keys)}
           observe_admission(oban, prefix, start)
 
@@ -1002,6 +1012,228 @@ defmodule Elzoo.JobsTest do
         Process.sleep(2)
         await_transaction_end(backend, deadline)
     end
+  end
+
+  test "durable completion facts survive oban_jobs pruning while vanished non-terminal rows stay :absent",
+       ctx do
+    o = oban(ctx, JobsPruned)
+    {:ok, done_id} = Jobs.enqueue(o, Jobs.changeset("q", "done", 3))
+    {:ok, live_id} = Jobs.enqueue(o, Jobs.changeset("q", "live", 3))
+
+    # Transition done_id to completed and simulate Oban.Plugins.Pruner deleting both rows.
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+      [done_id],
+      log: false
+    )
+
+    TestRepo.query!(
+      "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = ANY($1)",
+      [[done_id, live_id]],
+      log: false
+    )
+
+    assert Jobs.state_by_id(o, done_id) == {:ok, {done_id, "completed"}}
+    assert Jobs.state(o, "q", "done") == {:ok, {done_id, "completed"}}
+    assert Jobs.states(o, "q", "done") == {:ok, [{done_id, "completed"}]}
+
+    # A row deleted before reaching any terminal state stays :absent (fail closed).
+    assert Jobs.state_by_id(o, live_id) == {:ok, :absent}
+    assert Jobs.state(o, "q", "live") == {:ok, :absent}
+    assert Jobs.states(o, "q", "live") == {:ok, []}
+
+    # prune_completions/2 removes aged completion facts without touching recent ones.
+    assert Jobs.prune_completions(o, 0) == {:error, :invalid_argument}
+    assert Jobs.prune_completions(o, 60) == {:ok, 0}
+
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.elzoo_job_completions SET recorded_at = now() - interval '2 hours' WHERE job_id = $1",
+      [done_id],
+      log: false
+    )
+
+    assert Jobs.prune_completions(o, 3_600) == {:ok, 1}
+    assert Jobs.state_by_id(o, done_id) == {:ok, :absent}
+  end
+
+  test "Wave 4: completion trigger ignores NULL job_key and foreign-queue mismatches, backfills pre-existing terminal rows, and missing table stays transaction-safe",
+       ctx do
+    o = oban(ctx, JobsTriggerHardening)
+
+    # 1. A job with {"job_key": null} must not abort Oban state transitions.
+    {:ok, %{rows: [[null_id]]}} =
+      TestRepo.query(
+        """
+        INSERT INTO #{ctx.prefix}.oban_jobs (state, queue, worker, args)
+        VALUES ('available', 'q', 'Elzoo.Jobs.Worker', '{"job_key": null, "queue": "q"}'::jsonb)
+        RETURNING id
+        """,
+        [],
+        log: false
+      )
+
+    assert {:ok, _} =
+             TestRepo.query(
+               "UPDATE #{ctx.prefix}.oban_jobs SET state = 'cancelled' WHERE id = $1",
+               [null_id],
+               log: false
+             )
+
+    # 2. A job whose args->>'queue' disagrees with NEW.queue must not leak into elzoo_job_completions.
+    {:ok, %{rows: [[foreign_id]]}} =
+      TestRepo.query(
+        """
+        INSERT INTO #{ctx.prefix}.oban_jobs (state, queue, worker, args)
+        VALUES ('available', 'q', 'Elzoo.Jobs.Worker', '{"job_key": "k-foreign", "queue": "other_q"}'::jsonb)
+        RETURNING id
+        """,
+        [],
+        log: false
+      )
+
+    assert {:ok, _} =
+             TestRepo.query(
+               "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+               [foreign_id],
+               log: false
+             )
+
+    TestRepo.query!(
+      "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1",
+      [foreign_id],
+      log: false
+    )
+
+    assert Jobs.state(o, "q", "k-foreign") == {:ok, :absent}
+    assert Jobs.state_by_id(o, foreign_id) == {:ok, :absent}
+
+    # 3. Uninstall completions, create a pre-existing terminal row and a live row,
+    #    verify transaction-safe lookup without the completions table (like KnowledgeIngest),
+    #    then reinstall completions and verify pre-existing terminal row is backfilled!
+    TestRepo.query!(
+      "DROP TRIGGER IF EXISTS elzoo_record_job_completion_trg ON #{ctx.prefix}.oban_jobs",
+      [],
+      log: false
+    )
+
+    TestRepo.query!(
+      "DROP TABLE IF EXISTS #{ctx.prefix}.elzoo_job_completions",
+      [],
+      log: false
+    )
+
+    # Inside an active Ecto transaction, Jobs.state/3 for a missing job must NOT abort the transaction.
+    {:ok, {:absent_ok, 1}} =
+      TestRepo.transaction(fn ->
+        assert {:ok, :absent} = Jobs.state(o, "q", "missing-in-tx")
+        %{rows: [[one]]} = TestRepo.query!("SELECT 1", [], log: false)
+        {:absent_ok, one}
+      end)
+
+    {:ok, pre_done_id} = Jobs.enqueue(o, Jobs.changeset("q", "pre-done", 3))
+    {:ok, pre_live_id} = Jobs.enqueue(o, Jobs.changeset("q", "pre-live", 3))
+
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed', completed_at = (now() AT TIME ZONE 'UTC') - interval '5 minutes' WHERE id = $1",
+      [pre_done_id],
+      log: false
+    )
+
+    defmodule ReinstallCompletionsMigration do
+      use Ecto.Migration
+
+      def up do
+        execute("SET LOCAL TIME ZONE 'Asia/Tokyo'")
+        Elzoo.Jobs.Migration.install_completions(prefix())
+      end
+    end
+
+    :ok =
+      Ecto.Migrator.up(TestRepo, 99, ReinstallCompletionsMigration, prefix: ctx.prefix, log: false)
+
+    # Verify the backfilled instant stayed in UTC (not shifted +9h earlier by Asia/Tokyo)
+    # and therefore survives a 1-hour retention prune pass.
+    %{rows: [[age_seconds]]} =
+      TestRepo.query!(
+        "SELECT EXTRACT(EPOCH FROM (now() - recorded_at))::float FROM #{ctx.prefix}.elzoo_job_completions WHERE job_id = $1",
+        [pre_done_id],
+        log: false
+      )
+
+    assert age_seconds >= 290.0 and age_seconds < 600.0
+    assert Jobs.prune_completions(o, 3_600) == {:ok, 0}
+
+    TestRepo.query!(
+      "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = ANY($1)",
+      [[pre_done_id, pre_live_id]],
+      log: false
+    )
+
+    assert Jobs.state_by_id(o, pre_done_id) == {:ok, {pre_done_id, "completed"}}
+    assert Jobs.state(o, "q", "pre-done") == {:ok, {pre_done_id, "completed"}}
+    assert Jobs.state_by_id(o, pre_live_id) == {:ok, :absent}
+  end
+
+  test "relay dead-letters poison pills, backs off on non-progress passes, and emits bounded telemetry" do
+    mem = start_supervised!({Memory, fold: @fold, limits: @limits})
+    store = Memory.store(mem)
+
+    writer =
+      start_supervised!({Writer, store: store, stream: "jobs/dl", fold: @fold, limits: @limits})
+
+    {:committed, _} = Writer.append(writer, [{"event", 1, "r1"}], [{"jobs", "poison"}])
+    {:committed, _} = Writer.append(writer, [{"event", 1, "r2"}], [{"jobs", "good"}])
+
+    parent = self()
+    handler_id = {__MODULE__, :relay_telemetry, make_ref()}
+
+    :telemetry.attach_many(
+      handler_id,
+      [[:elzoo, :jobs, :relay, :pass], [:elzoo, :jobs, :relay, :dead_letter]],
+      fn event, measurements, metadata, _ ->
+        send(parent, {:telemetry, event, measurements, metadata})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    relay =
+      start_supervised!(
+        {Relay,
+         store: store,
+         stream: "jobs/dl",
+         limit: 10,
+         interval_ms: :manual,
+         dead_letter: fn item, reason ->
+           send(parent, {:dead_lettered, item.payload, reason})
+           :ok
+         end,
+         dead_letter_reasons: [:malformed],
+         handle: fn item ->
+           if item.payload == "poison", do: {:skip, :malformed}, else: :done
+         end}
+      )
+
+    assert {:ok, %{acked: [_good], skipped: [], dead_lettered: [{_poison, :malformed}]}} =
+             Relay.run_once(relay)
+
+    assert_received {:dead_lettered, "poison", :malformed}
+
+    assert_received {:telemetry, [:elzoo, :jobs, :relay, :dead_letter], %{count: 1},
+                     %{reason: :malformed}}
+
+    assert_received {:telemetry, [:elzoo, :jobs, :relay, :pass],
+                     %{acked: 1, skipped: 0, dead_lettered: 1}, %{outcome: :ok}}
+
+    assert {:ok, []} = Elzoo.Outbox.pending(store, "jobs/dl", 10)
+
+    # Exponential backoff increments failures on error/non-progress passes and resets on progress.
+    Memory.fault(store, :pending, :unavailable)
+    assert {:error, :unavailable} = Relay.run_once(relay)
+    assert :sys.get_state(relay).failures == 1
+    assert {:ok, %{acked: [], skipped: [], dead_lettered: []}} = Relay.run_once(relay)
+    assert :sys.get_state(relay).failures == 0
   end
 end
 

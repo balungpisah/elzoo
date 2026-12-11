@@ -241,6 +241,21 @@ defmodule Elzoo.MoneyRegistryTest do
       {:ok, eur2} = M.parse("EUR", registry: r)
       {:ok, later} = M.from_minor_units(eur2, 5, registry: r)
       assert {:ok, %Amount{minor_units: 12350}} = M.add(amount, later, registry: r)
+
+      # Version-free value_bytes and equal?/3 stay stable across registry updates
+      # when ISO currency identity {alpha, numeric, minor_unit} is unchanged, and
+      # reject amounts whose minor unit changed between snapshots.
+      {:ok, same_eur2} = M.from_minor_units(eur2, 12345, registry: r)
+      assert {:ok, vb1} = Codec.value_bytes(amount, registry: r)
+      assert {:ok, vb2} = Codec.value_bytes(same_eur2, registry: r)
+      assert vb1 == "elzoo-money-value/1 EUR 978 2 12345"
+      assert vb1 == vb2
+      assert M.equal?(amount, same_eur2, registry: r) == {:ok, true}
+      assert M.equal?(amount, later, registry: r) == {:ok, false}
+      assert M.equal?(old, new, registry: r) == {:ok, false}
+      assert {:ok, vb_old} = Codec.value_bytes(old, registry: r)
+      assert {:ok, vb_new} = Codec.value_bytes(new, registry: r)
+      refute vb_old == vb_new
     end
 
     test "a newly retired code takes its withdrawal only from new historic rows" do

@@ -27,8 +27,8 @@ defmodule Elzoo.DurableLog.Writer do
   `{:rejected, :invalid_stream}` for another stream, and otherwise what
   `take` replies; an indeterminate write stops the Writer, as before.
   """
-  def checkpoint(writer, stream, version, encode),
-    do: GenServer.call(writer, {:checkpoint, stream, version, encode})
+  def checkpoint(writer, stream, version, encode, timeout \\ 5_000),
+    do: GenServer.call(writer, {:checkpoint, stream, version, encode}, timeout)
 
   @impl true
   def init(opts) do
@@ -353,7 +353,12 @@ defmodule Elzoo.DurableLog.Writer do
   defp reread(state, {:ok, head}, rereads), do: from_head(state, head, rereads - 1)
   defp reread(_state, other, _rereads), do: other
 
-  defp read_replay(state, from, acc) do
+  @max_replay_pages 10_000
+
+  defp read_replay(state, from, acc, pages \\ @max_replay_pages)
+  defp read_replay(_state, _from, _acc, 0), do: {:error, :unavailable}
+
+  defp read_replay(state, from, acc, pages) do
     with {:ok, rows, head} <- Log.read(state.store, state.stream, from, 1_000) do
       last =
         Enum.reduce(rows, from - 1, fn row, seq ->
@@ -365,7 +370,7 @@ defmodule Elzoo.DurableLog.Writer do
       # Pages are kept newest first and joined once: acc ++ rows per page
       # copied the whole prefix each time (#1125).
       if length(rows) == 1_000 and last >= from and last <= head.revision,
-        do: read_replay(state, last + 1, [rows | acc]),
+        do: read_replay(state, last + 1, [rows | acc], pages - 1),
         else:
           Log.replay(
             [rows | acc] |> Enum.reverse() |> Enum.concat(),

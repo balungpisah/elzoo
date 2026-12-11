@@ -103,9 +103,18 @@ defmodule Elzoo.RunResourceTest do
         store: store,
         clock: {:manual, lease_clock},
         test_hook: fn phase, _ ->
-          if phase == :before_write and
-               Agent.get_and_update(inject, fn n -> {n == 1, max(0, n - 1)} end),
-             do: Memory.fault(store, :append, :reply_loss)
+          if phase == :before_write do
+            case Agent.get_and_update(inject, fn
+                   {1, fault} -> {fault, 0}
+                   {n, fault} when n > 1 -> {nil, {n - 1, fault}}
+                   1 -> {:reply_loss, 0}
+                   n when is_integer(n) and n > 1 -> {nil, n - 1}
+                   other -> {nil, other}
+                 end) do
+              nil -> :ok
+              fault -> Memory.fault(store, :append, fault)
+            end
+          end
         end
       )
 
@@ -1216,7 +1225,7 @@ defmodule Elzoo.RunResourceTest do
     assert {:ok, _} = RunResource.command(sent.owner, action(sent, "close", "resource_close"))
     assert snapshot(sent).state.phase == :closing
     model = :sys.get_state(sent.owner).model
-    seq = List.last(:sys.get_state(sent.owner).entries)["seq"]
+    seq = hd(:sys.get_state(sent.owner).entries)["seq"]
 
     report = %{
       "command" => [0, ["observed", open_intent.identity, ["failed", "not_dispatched", nil]]],
@@ -1270,7 +1279,9 @@ defmodule Elzoo.RunResourceTest do
       assert state.model["intents"][c_key]["status"] == "reserved"
 
       [reserved_at | _] =
-        for e <- state.entries, e["command_id"] == ["dispatch", "send-close"], do: e["seq"]
+        for e <- Enum.reverse(state.entries),
+            e["command_id"] == ["dispatch", "send-close"],
+            do: e["seq"]
 
       model =
         offsets
@@ -1939,5 +1950,132 @@ defmodule Elzoo.RunResourceTest do
       {:committed, _} = module.append(store, "run-log", current.revision, rows, [])
       next
     end)
+  end
+
+  test "read_fences_ownership_and_expiry" do
+    # Seized lease causes read/2 to fail closed with :ownership_lost and stop the stale owner.
+    seized = fixture() |> open()
+    ref = Process.monitor(seized.owner)
+
+    {:held, _} =
+      Lease.seize(
+        seized.lease,
+        seized.options.held.live.key,
+        "replacement",
+        60_000,
+        :operator_takeover
+      )
+
+    assert {:error, :ownership_lost} = RunResource.read(seized.owner, 0)
+    assert_receive {:DOWN, ^ref, :process, _, :normal}, 1_000
+
+    # Expired lease (with no seizure) also fails closed on read/2 and stops the stale owner.
+    expired = fixture() |> open()
+    ref2 = Process.monitor(expired.owner)
+    :ok = Clock.advance(expired.lease_clock, 60_000_000)
+    assert {:error, :ownership_lost} = RunResource.read(expired.owner, 0)
+    assert_receive {:DOWN, ^ref2, :process, _, :normal}, 1_000
+  end
+
+  test "transient_unavailable_preserves_owner_within_ttl_and_entries_remain_ascending" do
+    f = fixture() |> open()
+    assert {:ok, _} = cmd(f, "tick-1", :tick)
+    assert {:ok, _} = cmd(f, "tick-2", :tick)
+
+    # Inject transient :unavailable on :head during :renew timer and command; owner stays alive.
+    Memory.fault(f.store, :head, :unavailable)
+    send(f.owner, :renew)
+    Process.sleep(20)
+    assert Process.alive?(f.owner)
+
+    Memory.fault(f.store, :head, :unavailable)
+    assert {:error, :unavailable} = cmd(f, "tick-3", :tick)
+    assert Process.alive?(f.owner)
+
+    # Once store recovers, commands and cursor reads work normally in ascending seq order.
+    assert {:ok, %{seq: s3}} = cmd(f, "tick-3", :tick)
+    {:ok, all} = RunResource.read(f.owner, 0)
+    seqs = Enum.map(all.entries, & &1.seq)
+    assert seqs == Enum.sort(seqs)
+    assert List.last(seqs) == s3
+
+    mid = Enum.at(seqs, div(length(seqs), 2))
+    {:ok, tail} = RunResource.read(f.owner, mid)
+    assert Enum.map(tail.entries, & &1.seq) == Enum.filter(seqs, &(&1 > mid))
+  end
+
+  test "post_renew_unavailable_on_expire_first_preserves_revision" do
+    f = fixture() |> open()
+    Agent.update(f.clock, fn _ -> 1_000_000 end)
+    orig_limits = :sys.get_state(f.owner).lease.limits
+
+    # Force Lease.write (client-side Record.records check in expire_first) to reject while
+    # Lease.renew (evaluated inside Lease.Memory backend) succeeds and advances revision R -> R+1.
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits.max_record_bytes, 250) end)
+
+    # 1. Timer path: handle_info(:renew) renews R -> R+1, then expire_first fails :unavailable.
+    rev_before = :sys.get_state(f.owner).held.live.revision
+    send(f.owner, :renew)
+    # Wait for handle_info(:renew) to finish processing before restoring limits for read/2.
+    assert :sys.get_state(f.owner).held.live.revision == rev_before + 1
+    assert Process.alive?(f.owner)
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits, orig_limits) end)
+    assert {:ok, %{state: %{phase: :open}}} = RunResource.read(f.owner, 0)
+    rev_after_timer = rev_before + 1
+
+    # 2. Command path: execute_new renews R+1 -> R+2, then expire_first fails :unavailable.
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits.max_record_bytes, 250) end)
+    assert {:error, :unavailable} = cmd(f, "after-deadline", :tick)
+    assert Process.alive?(f.owner)
+    assert :sys.get_state(f.owner).held.live.revision == rev_after_timer + 1
+
+    # Updated post-renew revision must be preserved so read/2 does not self-fence with :ownership_lost.
+    :sys.replace_state(f.owner, fn s -> put_in(s.lease.limits, orig_limits) end)
+    assert {:ok, %{state: %{phase: :open}}} = RunResource.read(f.owner, 0)
+    assert :sys.get_state(f.owner).model["expired"] == false
+
+    # Confirm the retried command commits expiry cleanly.
+    assert {:ok, _} = cmd(f, "after-deadline", :tick)
+    assert snapshot(f).state.phase == :closing
+    assert :sys.get_state(f.owner).model["expired"] == true
+  end
+
+  test "deadline_unavailable_retries_with_backoff_without_spawning_renew_chains" do
+    f = fixture() |> open()
+    initial_renew_timer = :sys.get_state(f.owner).renew_timer
+    assert is_reference(initial_renew_timer)
+
+    Agent.update(f.clock, fn _ -> 1_000_000 end)
+    Memory.fault(f.store, :head, :unavailable)
+    send(f.owner, :deadline)
+    Process.sleep(15)
+
+    assert Process.alive?(f.owner)
+    state = :sys.get_state(f.owner)
+    assert state.renew_timer == initial_renew_timer
+    assert is_reference(state.deadline_timer)
+
+    # Once storage is healthy, the backed-off :deadline timer fires and commits expiry cleanly.
+    Process.sleep(200)
+    assert snapshot(f).state.phase == :closing
+    assert :sys.get_state(f.owner).model["expired"] == true
+  end
+
+  test "post_dispatch_unavailable_returns_unknown_and_stops_owner" do
+    f = fixture()
+    command = action(f, "open", "resource_open")
+    assert {:ok, %{disposition: :accepted}} = RunResource.command(f.owner, command)
+    descriptor = intent("open", "resource_open")
+    intent_owner = effect(f, descriptor)
+    ref = Process.monitor(f.owner)
+
+    # #1 pre-dispatch renew, #2 pre-dispatch commit, #3 post-dispatch renew (fails :unavailable).
+    Agent.update(f.inject, fn _ -> {3, :unavailable} end)
+
+    assert {:unknown, %{command_id: "send-open"}} =
+             dispatch(f, "send-open", descriptor, intent_owner)
+
+    assert_receive {:DOWN, ^ref, :process, _, :normal}, 1_000
+    assert_receive {:provider_call, _, _}, 1_000
   end
 end

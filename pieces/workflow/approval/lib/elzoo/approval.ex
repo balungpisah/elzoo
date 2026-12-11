@@ -219,7 +219,7 @@ defmodule Elzoo.Approval do
   def apply_event(%State{} = state, event) do
     with :ok <- state_room(state),
          {:ok, encoded} <- encode_event_checked(event),
-         :ok <- release_has_request(state, event) do
+         :ok <- release_has_request_encoded(state, encoded) do
       {:ok, %State{cure: apply(@cure, :apply_event, [state.cure, encoded])}}
     end
   end
@@ -230,12 +230,24 @@ defmodule Elzoo.Approval do
   def replay(events) when is_list(events) do
     with :ok <- Auth.proper_list(events, :events, :invalid_input),
          :ok <- Auth.count_in(events, 0, @max_events, :events, :invalid_input) do
-      Enum.reduce_while(events, {:ok, new()}, fn event, {:ok, state} ->
-        case apply_event(state, event) do
-          {:ok, next} -> {:cont, {:ok, next}}
+      # Starting from an empty state, each event appends at most one entry to any
+      # list, so every list length stays strictly below @max_state (== @max_events)
+      # before each step. Track encoded request status/binding in a map so
+      # release_has_request stays O(1) per event without decoding the state.
+      events
+      |> Enum.reduce_while({:ok, new(), %{}}, fn event, {:ok, state, reqs} ->
+        with {:ok, encoded} <- encode_event_checked(event),
+             :ok <- release_has_request_indexed(reqs, encoded) do
+          next_cure = apply(@cure, :apply_event, [state.cure, encoded])
+          {:cont, {:ok, %State{cure: next_cure}, index_encoded_event(reqs, encoded)}}
+        else
           error -> {:halt, error}
         end
       end)
+      |> case do
+        {:ok, state, _reqs} -> {:ok, state}
+        error -> error
+      end
     end
   end
 
@@ -417,16 +429,64 @@ defmodule Elzoo.Approval do
 
   defp valid_line(_), do: {:error, {:invalid_input, :line}}
 
-  @doc "Decoded view of the state (for inspection and tests)."
+  @doc "Decoded view of the state in chronological order (for inspection and tests)."
   def inspect_state(%State{cure: {:ApprState, rs, cs, rels, consumed, revoked}}) do
     %{
-      requests: Enum.map(rs, &decode_request/1),
-      consents: Enum.map(cs, &decode_consent/1),
-      releases: Enum.map(rels, &decode_release/1),
-      consumed: Enum.map(consumed, &decode_ekey/1),
-      revoked: Enum.map(revoked, &decode_ekey/1)
+      requests: rs |> Enum.reverse() |> Enum.map(&decode_request/1),
+      consents: cs |> Enum.reverse() |> Enum.map(&decode_consent/1),
+      releases: rels |> Enum.reverse() |> Enum.map(&decode_release/1),
+      consumed: consumed |> Enum.reverse() |> Enum.map(&decode_ekey/1),
+      revoked: revoked |> Enum.reverse() |> Enum.map(&decode_ekey/1)
     }
   end
+
+  @doc "Look up one request by key without decoding the rest of the state."
+  def request_by_key(%State{cure: {:ApprState, rs, _, _, _, _}}, key) do
+    case validate_key(key) do
+      {:ok, valid} ->
+        encoded_key = encode_key(valid)
+
+        case Enum.find(rs, &(elem(&1, 1) == encoded_key)) do
+          nil -> nil
+          entry -> decode_request(entry)
+        end
+
+      {:error, _} ->
+        nil
+    end
+  end
+
+  def request_by_key(_, _), do: nil
+
+  @doc "Return true when `key` has a recorded release in `state` without decoding the state."
+  def released?(%State{cure: {:ApprState, _, _, rels, _, _}}, key) do
+    case validate_key(key) do
+      {:ok, valid} ->
+        encoded_key = encode_key(valid)
+        Enum.any?(rels, &(elem(&1, 1) == encoded_key))
+
+      {:error, _} ->
+        false
+    end
+  end
+
+  def released?(_, _), do: false
+
+  @doc "Return `[%{request_key: key, status: status}]` for `run_id` in chronological order without decoding bindings or releases."
+  def requests_for_run(%State{cure: {:ApprState, rs, _, _, _, _}}, run_id)
+      when is_binary(run_id) do
+    encoded_run = b(run_id)
+
+    Enum.reduce(rs, [], fn
+      {:ApprRequest, {:ApprKey, ^encoded_run, _, _, _, _} = k, _binding, status}, acc ->
+        [%{request_key: decode_key(k), status: decode_status(status)} | acc]
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  def requests_for_run(_, _), do: []
 
   # ------------------------------------------------------------------ validation
 
@@ -687,16 +747,70 @@ defmodule Elzoo.Approval do
 
   # A live release needs an existing open (or, on re-apply, released) request
   # with the same binding; a release for a never-requested key is rejected.
-  defp release_has_request(state, {:released, rel, _}) do
-    case Enum.find(inspect_state(state).requests, &(&1.key == rel.key)) do
-      nil -> {:error, {:invalid_input, :release_without_request}}
-      %{status: :superseded} -> {:error, {:invalid_input, :release_of_superseded_request}}
-      %{binding: b} when b != rel.binding -> {:error, {:invalid_input, :release_binding_mismatch}}
-      _ -> :ok
+  defp release_has_request_encoded(
+         %State{cure: {:ApprState, rs, _, _, _, _}},
+         {:EvReleased, {:ApprRelease, key, binding, _, _, _, _, _}, _}
+       ) do
+    case Enum.find(rs, &(elem(&1, 1) == key)) do
+      nil ->
+        {:error, {:invalid_input, :release_without_request}}
+
+      {:ApprRequest, ^key, _b, :ApprSuperseded} ->
+        {:error, {:invalid_input, :release_of_superseded_request}}
+
+      {:ApprRequest, ^key, req_binding, _status} when req_binding != binding ->
+        {:error, {:invalid_input, :release_binding_mismatch}}
+
+      _ ->
+        :ok
     end
   end
 
-  defp release_has_request(_state, _event), do: :ok
+  defp release_has_request_encoded(_state, _encoded), do: :ok
+
+  defp release_has_request_indexed(
+         reqs,
+         {:EvReleased, {:ApprRelease, key, binding, _, _, _, _, _}, _}
+       ) do
+    case Map.fetch(reqs, key) do
+      :error ->
+        {:error, {:invalid_input, :release_without_request}}
+
+      {:ok, {:ApprSuperseded, _b}} ->
+        {:error, {:invalid_input, :release_of_superseded_request}}
+
+      {:ok, {_status, req_binding}} when req_binding != binding ->
+        {:error, {:invalid_input, :release_binding_mismatch}}
+
+      {:ok, _} ->
+        :ok
+    end
+  end
+
+  defp release_has_request_indexed(_reqs, _encoded), do: :ok
+
+  defp index_encoded_event(reqs, {:EvRequested, {:ApprRequest, key, binding, status}}) do
+    Map.put_new(reqs, key, {status, binding})
+  end
+
+  defp index_encoded_event(reqs, {:EvSuperseded, old_key, {:ApprRequest, key, binding, status}}) do
+    reqs =
+      case Map.fetch(reqs, old_key) do
+        {:ok, {_st, old_binding}} -> Map.put(reqs, old_key, {:ApprSuperseded, old_binding})
+        :error -> reqs
+      end
+
+    Map.put_new(reqs, key, {status, binding})
+  end
+
+  defp index_encoded_event(reqs, {:EvReleased, {:ApprRelease, key, _binding, _, _, _, _, _}, _}) do
+    case Map.fetch(reqs, key) do
+      {:ok, {_st, req_binding}} -> Map.put(reqs, key, {:ApprReleased, req_binding})
+      :error -> reqs
+    end
+  end
+
+  defp index_encoded_event(reqs, {:EvRevoked, _}), do: reqs
 
   defp validate_event({:revoked, {v, id}}) do
     with {:ok, _} <- Auth.identity_field(v, :verifier, :invalid_input),

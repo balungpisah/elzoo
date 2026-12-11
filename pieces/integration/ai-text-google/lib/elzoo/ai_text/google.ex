@@ -492,31 +492,52 @@ defmodule Elzoo.AiText.Google do
   end
 
   @doc false
-  # Req `into:` function: accumulates the body up to 4 MiB of wire bytes; a larger
-  # body stops the transfer and is marked oversize (never kept, never classified
-  # by status).
+  # Req `into:` function: accumulates the body up to 4 MiB of wire bytes using an
+  # iodata chunk list and byte counter; a larger body stops the transfer and is
+  # marked oversize (never kept, never classified by status).
   def bounded({:data, data}, {request, response}) do
-    body = if is_binary(response.body), do: response.body, else: ""
+    size = (response.private[:elzoo_bytes] || 0) + byte_size(data)
 
-    if byte_size(body) + byte_size(data) > @max_raw_bytes do
-      {:halt, {request, Req.Response.put_private(%{response | body: ""}, :elzoo_oversize, true)}}
+    if size > @max_raw_bytes do
+      resp =
+        %{response | body: ""}
+        |> Req.Response.put_private(:elzoo_oversize, true)
+        |> Req.Response.put_private(:elzoo_chunks, nil)
+        |> Req.Response.put_private(:elzoo_bytes, size)
+
+      {:halt, {request, resp}}
     else
-      {:cont, {request, %{response | body: body <> data}}}
+      chunks = [data | response.private[:elzoo_chunks] || []]
+
+      resp =
+        %{response | body: ""}
+        |> Req.Response.put_private(:elzoo_chunks, chunks)
+        |> Req.Response.put_private(:elzoo_bytes, size)
+
+      {:cont, {request, resp}}
     end
   end
 
   @doc false
   def capture({request, response}) do
     oversize = response.private[:elzoo_oversize] == true
+    body = if oversize, do: nil, else: collected_body(response)
 
     raw = %{
       status: response.status,
       oversize: oversize,
       retry_after: header(response, "retry-after"),
-      body: if(is_binary(response.body) and not oversize, do: response.body, else: nil)
+      body: if(is_binary(body), do: body, else: nil)
     }
 
     Req.Request.halt(request, Req.Response.put_private(response, :elzoo_raw, raw))
+  end
+
+  defp collected_body(response) do
+    case response.private[:elzoo_chunks] do
+      chunks when is_list(chunks) -> chunks |> Enum.reverse() |> IO.iodata_to_binary()
+      _ -> if is_binary(response.body), do: response.body, else: nil
+    end
   end
 
   @doc false
@@ -608,20 +629,29 @@ defmodule Elzoo.AiText.Google do
   # Text parts (thought summaries skipped) and function calls; any other part
   # type was never requested and is malformed.
   defp parts(parts) do
-    Enum.reduce_while(parts, {:ok, "", []}, fn
-      %{"thought" => true}, acc ->
-        {:cont, acc}
+    case Enum.reduce_while(parts, {:ok, [], []}, fn
+           %{"thought" => true}, acc ->
+             {:cont, acc}
 
-      %{"text" => t}, {:ok, text, calls} when is_binary(t) ->
-        {:cont, {:ok, text <> t, calls}}
+           %{"text" => t}, {:ok, text_chunks, calls} when is_binary(t) ->
+             {:cont, {:ok, [t | text_chunks], calls}}
 
-      %{"functionCall" => %{"name" => name} = call}, {:ok, text, calls} when is_binary(name) ->
-        args = Jason.encode!(Map.get(call, "args", %{}))
-        {:cont, {:ok, text, calls ++ [%{id: call["id"], name: name, arguments_json: args}]}}
+           %{"functionCall" => %{"name" => name} = call}, {:ok, text_chunks, calls}
+           when is_binary(name) ->
+             args = Jason.encode!(Map.get(call, "args", %{}))
 
-      _, _ ->
-        {:halt, :error}
-    end)
+             {:cont,
+              {:ok, text_chunks, [%{id: call["id"], name: name, arguments_json: args} | calls]}}
+
+           _, _ ->
+             {:halt, :error}
+         end) do
+      {:ok, text_chunks, calls} ->
+        {:ok, text_chunks |> Enum.reverse() |> IO.iodata_to_binary(), Enum.reverse(calls)}
+
+      error ->
+        error
+    end
   end
 
   defp finish("STOP", []), do: :stop

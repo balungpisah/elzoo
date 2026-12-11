@@ -459,3 +459,11 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   directly, and the guard owns an ERTS timer. To move, keep inputs within a
   tighter caller-side bound, such as the descriptor bound in
   `integration/mcp-client`.
+
+- **2026-12-10**: `Elzoo.PayloadSchema.build/2` (`local_schema?/1`) now also
+  rejects schemas containing `"x-jsv-cast"` or `"jsv-cast"` keys anywhere in
+  the schema (`{:error, :invalid_schema}`), preventing JSV from invoking
+  arbitrary module `__jsv__/2` callbacks during build. What breaks: schemas
+  carrying JSV Elixir cast extension keys are now rejected by `build/2` as well
+  as `Untrusted.build/1,2`. How to move: remove `x-jsv-cast`/`jsv-cast` keys
+  from JSON Schemas passed to `Elzoo.PayloadSchema.build/2`.

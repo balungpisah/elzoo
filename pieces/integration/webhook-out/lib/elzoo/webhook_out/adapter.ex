@@ -142,8 +142,8 @@ defmodule Elzoo.WebhookOut.Adapter do
          retry: false,
          redirect: false,
          receive_timeout: b.send_timeout_ms,
-         # The response body is discarded as it arrives, never kept.
-         into: fn {:data, _}, acc -> {:cont, acc} end
+         # Stop reading as soon as headers and the first body chunk arrive; never drain an unbounded body.
+         into: fn {:data, _}, acc -> {:halt, acc} end
        )}
     else
       _ -> {:not_sent, :unavailable}

@@ -903,9 +903,11 @@ defmodule Elzoo.AiText.OpenAITest do
     {:cont, acc} = OpenAI.bounded({:data, chunk}, acc)
     {:cont, acc} = OpenAI.bounded({:data, chunk}, acc)
     {:cont, {_, resp} = acc} = OpenAI.bounded({:data, chunk}, acc)
-    assert byte_size(resp.body) == 4_194_304
+    assert resp.private.elzoo_bytes == 4_194_304
+    assert IO.iodata_length(resp.private.elzoo_chunks) == 4_194_304
     {:halt, {_, resp}} = OpenAI.bounded({:data, "y"}, acc)
     assert resp.body == ""
+    assert resp.private.elzoo_chunks == nil
     assert resp.private.elzoo_oversize
 
     # End to end: a body over the bound is unknown{malformed_response}, one request.

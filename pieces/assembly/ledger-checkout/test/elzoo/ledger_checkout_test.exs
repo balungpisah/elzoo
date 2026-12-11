@@ -303,12 +303,27 @@ defmodule Elzoo.LedgerCheckoutTest do
 
   # A resume/3 in its own unlinked process, held at a query by the gate and killed there.
   defp crash_at!(b, id, patterns) do
-    pid = spawn(fn -> receive(do: (:go -> resume(b, id))) end)
+    short = %{b | lease_ms: 150}
+    pid = spawn(fn -> receive(do: (:go -> resume(short, id))) end)
     Log.gate!(patterns, pid)
     send(pid, :go)
     assert_receive {:gated, ^pid}, 5_000
     Process.exit(pid, :kill)
-    Harness.await!(fn -> Harness.advisory_locks() == 0 end)
+    assert Harness.advisory_locks() == 0
+    await_lease_free!(b.prefix, id)
+  end
+
+  defp await_lease_free!(p, id, tenant \\ "T1") do
+    Harness.await!(fn ->
+      case Harness.scoped(
+             tenant,
+             ~s{SELECT lease_token IS NULL OR lease_until_ms <= (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint FROM "#{p}".elzoo_checkout_checkouts WHERE tenant = $1 AND checkout_id = $2},
+             [tenant, id]
+           ) do
+        [[true]] -> true
+        _ -> false
+      end
+    end)
   end
 
   # A resume/3 in a Task, held at a query by the gate until `release/1`.
@@ -791,10 +806,12 @@ defmodule Elzoo.LedgerCheckoutTest do
 
       # The grant Need decides the grant, then the resuming process is killed in it.
       Allowance.script(:grant, [:kill])
-      pid = spawn(fn -> resume(ctx.b, "c8") end)
+      short = %{ctx.b | lease_ms: 150}
+      pid = spawn(fn -> resume(short, "c8") end)
       ref = Process.monitor(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
-      Harness.await!(fn -> Harness.advisory_locks() == 0 end)
+      assert Harness.advisory_locks() == 0
+      await_lease_free!(ctx.p, "c8")
       assert %{state: :started} = step(ctx.b, "c8", :allowance)
       assert %{state: :succeeded, result: :duplicate} = step(ctx.b, "c8", :wallet)
 
@@ -851,7 +868,7 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert %{"wallet:alice" => 100} = balances(ctx)
     end
 
-    test "a Need longer than the Repo's :timeout keeps the lock: a second resume/3 is :busy",
+    test "a Need longer than the Repo's :timeout keeps the lease without holding a DB connection: a second resume/3 is :busy",
          ctx do
       {:ok, b} = binding(ShortRepo, ctx.p, ctx.lc, ctx.inv, ctx.journal)
       open!(b, top_up("c8", grant: "g8"))
@@ -861,12 +878,288 @@ defmodule Elzoo.LedgerCheckoutTest do
       task = Task.async(fn -> resume(b, "c8") end)
       Harness.await!(fn -> Enum.any?(Log.entries(), &match?({:grant, _, _}, &1)) end)
       Process.sleep(300)
+      assert Harness.advisory_locks() == 0
 
       assert {:ok, %{state: :running, wait: %{step: :allowance, for: :busy, admission: nil}}} =
                resume(b, "c8")
 
       assert Task.await(task) == {:ok, %{state: :completed, wait: nil}}
       assert [{:grant, _, _}] = for({:grant, _, _} = e <- Log.entries(), do: e)
+    end
+
+    test "a slow Need on a pool_size: 1 Repo holds zero DB connections and does not starve other checkouts",
+         ctx do
+      {:ok, one} = binding(FaultRepo, ctx.p, ctx.lc, ctx.inv, ctx.journal)
+      open!(one, top_up("c-slow", grant: "g-slow"))
+      charged!(%{ctx | b: one}, "c-slow")
+      open!(one, top_up("c-fast"))
+      charged!(%{ctx | b: one}, "c-fast")
+      Allowance.script(:grant, [{:sleep, 500}])
+
+      slow = Task.async(fn -> resume(one, "c-slow") end)
+      Harness.await!(fn -> Enum.any?(Log.entries(), &match?({:grant, _, _}, &1)) end)
+      assert Harness.advisory_locks() == 0
+
+      # While c-slow sleeps inside allowance.grant, c-fast completes on the SAME 1-connection Repo.
+      t0 = System.monotonic_time(:millisecond)
+      assert resume(one, "c-fast") == {:ok, %{state: :completed, wait: nil}}
+      elapsed = System.monotonic_time(:millisecond) - t0
+      assert elapsed < 350
+
+      assert Task.await(slow, 5_000) == {:ok, %{state: :completed, wait: nil}}
+      assert Harness.advisory_locks() == 0
+    end
+
+    test "a stale lease holder that wakes up after lease expiry is fenced and cannot overwrite state",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      open!(short, top_up("c-fence", grant: "g-fence"))
+      charged!(%{ctx | b: short}, "c-fence")
+      Allowance.script(:grant, [{:sleep, 400}, :ok])
+
+      stale = Task.async(fn -> resume(short, "c-fence") end)
+      Harness.await!(fn -> Enum.any?(Log.entries(), &match?({:grant, _, _}, &1)) end)
+
+      # Wait for the 150ms lease to expire while holder 1 is still sleeping inside allowance.grant.
+      await_lease_free!(ctx.p, "c-fence")
+
+      # Holder 2 acquires the expired lease and completes the checkout cleanly.
+      assert resume(ctx.b, "c-fence") == {:ok, %{state: :completed, wait: nil}}
+
+      # Holder 1 wakes up and its attempt to record is fenced by lease_token.
+      assert Task.await(stale, 5_000) == {:error, :unavailable}
+      assert get!(ctx.b, "c-fence").state == :completed
+      assert_rows!(ctx)
+    end
+
+    test "a stale holder paused after start does not apply a refunded payment to a reopened invoice",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-pre")
+      {:ok, :applied} = pay_other(ctx, "inv-c-stale-pre")
+      open!(short, invoice_payment("c-stale-pre"))
+      charged!(%{ctx | b: short}, "c-stale-pre")
+
+      # Pause stale holder right after start/5 commits the :invoice step row,
+      # before verify_step_lease and Invoice.apply_payment.
+      stale = held(short, "c-stale-pre", [@steps_insert, "commit"])
+      await_lease_free!(ctx.p, "c-stale-pre")
+
+      # Replacement acquires expired lease, sees {:state, :paid}, and refunds charge.
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(ctx.b, "c-stale-pre")
+
+      refund!(ctx, "c-stale-pre", a)
+      assert resume(ctx.b, "c-stale-pre") == {:ok, %{state: :compensated, wait: nil}}
+
+      # Host reverses the other payment, reopening the invoice.
+      {:ok, :applied} =
+        Invoice.reverse_payment(ctx.inv, "T1", %{
+          invoice_id: "inv-c-stale-pre",
+          reversal_id: "host-rev-pre",
+          payment_ref: "other",
+          amount: :remaining
+        })
+
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-pre")
+
+      # Stale holder wakes up: pre-step lease verification rejects it before calling apply_payment.
+      assert release(stale) == {:error, :unavailable}
+      assert get!(ctx.b, "c-stale-pre").state == :compensated
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-pre")
+      assert applications(ctx) == [["inv-c-stale-pre", "other"]]
+      assert_rows!(ctx)
+    end
+
+    test "a stale holder whose late invoice application runs after replacement compensation reverses its orphaned payment",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-post")
+      {:ok, :applied} = pay_other(ctx, "inv-c-stale-post")
+      open!(short, invoice_payment("c-stale-post"))
+      charged!(%{ctx | b: short}, "c-stale-post")
+
+      # Pause stale holder right after verify_step_lease commits for :invoice (2nd @steps_insert),
+      # immediately before Invoice.apply_payment enters PostgreSQL.
+      stale = held(short, "c-stale-post", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-post")
+
+      # Replacement acquires expired lease, sees {:state, :paid}, and refunds charge.
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(ctx.b, "c-stale-post")
+
+      refund!(ctx, "c-stale-post", a)
+      assert resume(ctx.b, "c-stale-post") == {:ok, %{state: :compensated, wait: nil}}
+
+      # Host reverses the other payment, reopening the invoice.
+      {:ok, :applied} =
+        Invoice.reverse_payment(ctx.inv, "T1", %{
+          invoice_id: "inv-c-stale-post",
+          reversal_id: "host-rev-post",
+          payment_ref: "other",
+          amount: :remaining
+        })
+
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-post")
+
+      # Stale holder wakes up, calls apply_payment, gets {:error, :unavailable} on record,
+      # observes the :failed step on the :compensated checkout, and reverses its late orphaned payment.
+      assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-post", "checkout/c-stale-post"] in applications(ctx)
+      assert get!(ctx.b, "c-stale-post").state == :compensated
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-post")
+      assert_rows!(ctx)
+    end
+
+    test "a stale :charge holder waking after a failed wallet reversal (:needs_operator) does not open an unrecorded refund",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      Allowance.script(:grant, [:unavailable, {:error, :refused}])
+      open!(short, top_up("c-stale-op", grant: "g-stale-op"))
+      charged!(%{ctx | b: short}, "c-stale-op")
+
+      # Pause stale holder right after verify_step_lease commits for :charge,
+      # before perform(:charge) reads the succeeded payment and attempts to record it.
+      stale = held(short, "c-stale-op", [@steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-op")
+
+      # Replacement records :charge :succeeded and :wallet :succeeded, then pauses at :allowance.
+      assert {:ok, %{state: :running, wait: %{step: :allowance, for: :retry, admission: nil}}} =
+               resume(ctx.b, "c-stale-op")
+
+      # Spend the credited wallet funds so wallet reversal fails and stops checkout for an operator.
+      {:ok, :applied} =
+        Journal.post(ctx.journal, "T1", %{
+          operation_id: "spend-stale-op",
+          actor_ref: "svc:shop",
+          reason: "spend",
+          postings: [
+            %{account_id: "wallet:alice", amount: eur(-60)},
+            %{account_id: "shop", amount: eur(60)}
+          ]
+        })
+
+      assert resume(ctx.b, "c-stale-op") == {:ok, %{state: :needs_operator, wait: nil}}
+      assert refunds(ctx, "c-stale-op") == []
+
+      # Stale :charge holder wakes up and is fenced on record; because :charge is :succeeded
+      # (not :failed), reconcile_stale_effect must NOT open a refund behind the operator's back.
+      assert release(stale) == {:error, :unavailable}
+
+      assert %{state: :needs_operator, steps: [charge, wallet, allowance]} =
+               get!(ctx.b, "c-stale-op")
+
+      assert %{step: :charge, state: :succeeded} = charge
+      assert %{step: :wallet, state: :compensation_failed} = wallet
+      assert %{step: :allowance, state: :failed} = allowance
+      assert refunds(ctx, "c-stale-op") == []
+      assert_rows!(ctx)
+    end
+
+    test "a stale holder whose late invoice application succeeds while replacement holds a refusal before recording :failed is recorded durably and never escapes compensation",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-race")
+      {:ok, :applied} = pay_other(ctx, "inv-c-stale-race")
+      open!(short, invoice_payment("c-stale-race"))
+      charged!(%{ctx | b: short}, "c-stale-race")
+
+      # Pause stale holder right after verify_step_lease commits for :invoice (2nd @steps_insert).
+      stale = held(short, "c-stale-race", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-race")
+
+      # Pause replacement immediately after Invoice.apply_payment sees {:state, :paid} refusal
+      # and rolls back its read transaction, before record/6 runs to write :failed.
+      replacement = held(ctx.b, "c-stale-race", ["elzoo_invoices", "rollback"])
+
+      assert %{
+               state: :running,
+               steps: [%{step: :charge, state: :succeeded}, %{step: :invoice, state: :started}]
+             } = get!(ctx.b, "c-stale-race")
+
+      # Host reverses the other payment, reopening the invoice.
+      {:ok, :applied} =
+        Invoice.reverse_payment(ctx.inv, "T1", %{
+          invoice_id: "inv-c-stale-race",
+          reversal_id: "host-rev-race",
+          payment_ref: "other",
+          amount: :remaining
+        })
+
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-race")
+
+      # Stale holder applies the checkout payment while :invoice is still :started,
+      # gets {:error, :unavailable}, and durably records :invoice :succeeded under FOR UPDATE.
+      assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-race", "checkout/c-stale-race"] in applications(ctx)
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-race")
+
+      # Replacement resumes into record/6, sees :already_succeeded, reloads, and completes :settle.
+      assert release(replacement) == {:ok, %{state: :completed, wait: nil}}
+      assert %{state: :completed} = get!(ctx.b, "c-stale-race")
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-race")
+      assert refunds(ctx, "c-stale-race") == []
+      assert_rows!(ctx)
+    end
+
+    test "a stale holder whose late invoice application succeeds during :compensating is reversed by backward/4 before :compensated",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-comp")
+      {:ok, :applied} = pay_other(ctx, "inv-c-stale-comp")
+      open!(short, invoice_payment("c-stale-comp"))
+      charged!(%{ctx | b: short}, "c-stale-comp")
+
+      stale = held(short, "c-stale-comp", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-comp")
+
+      # Replacement records :invoice :failed, moves to :compensating, and starts charge refund.
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(ctx.b, "c-stale-comp")
+
+      {:ok, :applied} =
+        Invoice.reverse_payment(ctx.inv, "T1", %{
+          invoice_id: "inv-c-stale-comp",
+          reversal_id: "host-rev-comp",
+          payment_ref: "other",
+          amount: :remaining
+        })
+
+      # Stale holder applies the checkout payment while checkout is :compensating and :invoice is :failed.
+      assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-comp", "checkout/c-stale-comp"] in applications(ctx)
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-comp")
+
+      # Completing the refund and resuming must reverse the stale invoice payment before :compensated.
+      refund!(ctx, "c-stale-comp", a)
+      assert resume(ctx.b, "c-stale-comp") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-comp")
+      assert_rows!(ctx)
+    end
+
+    test "an active replacement observing :duplicate after a stale holder recorded :applied completes without :conflict",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-dup")
+      open!(short, invoice_payment("c-stale-dup"))
+      charged!(%{ctx | b: short}, "c-stale-dup")
+
+      # Pause stale holder right after verify_step_lease commits for :invoice.
+      stale = held(short, "c-stale-dup", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-dup")
+
+      # Pause replacement right after verify_step_lease commits for :invoice (before Invoice.apply_payment).
+      replacement = held(ctx.b, "c-stale-dup", [@steps_insert, "commit", "commit"])
+
+      # Stale holder applies the invoice payment (:applied) and durably records :succeeded (:applied).
+      assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-dup", "checkout/c-stale-dup"] in applications(ctx)
+
+      # Replacement runs Invoice.apply_payment -> {:ok, :duplicate}, records against :applied cleanly, and settles.
+      assert release(replacement) == {:ok, %{state: :completed, wait: nil}}
+      assert %{state: :completed} = get!(ctx.b, "c-stale-dup")
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-dup")
+      assert_rows!(ctx)
     end
 
     test "list_running/3 before and after; limit bounds and more at the edge", ctx do
@@ -1045,10 +1338,12 @@ defmodule Elzoo.LedgerCheckoutTest do
 
       # The grant is decided, then the resuming process is killed inside the Need.
       Allowance.script(:grant, [:kill])
-      pid = spawn(fn -> resume(ctx.b, "c11") end)
+      short = %{ctx.b | lease_ms: 150}
+      pid = spawn(fn -> resume(short, "c11") end)
       ref = Process.monitor(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
-      Harness.await!(fn -> Harness.advisory_locks() == 0 end)
+      assert Harness.advisory_locks() == 0
+      await_lease_free!(ctx.p, "c11")
       assert %{state: :failed, failure: :unknown_account} = step(ctx.b, "c11", :wallet)
 
       # The account the journal refused is opened before recovery.
@@ -1134,7 +1429,7 @@ defmodule Elzoo.LedgerCheckoutTest do
   # ------------------------------------------------------------ the interface's bounds
 
   describe "bounds" do
-    test "new/1 takes exactly its keys", ctx do
+    test "new/1 takes exactly its keys and validates lease_ms", ctx do
       base = [
         repo: AppRepo,
         prefix: ctx.p,
@@ -1143,7 +1438,9 @@ defmodule Elzoo.LedgerCheckoutTest do
         journal: ctx.journal
       ]
 
-      assert {:ok, %LC{allowance: nil}} = LC.new(base)
+      assert {:ok, %LC{allowance: nil, lease_ms: 30_000}} = LC.new(base)
+      assert {:ok, %LC{lease_ms: 100}} = LC.new(base ++ [lease_ms: 100])
+      assert {:ok, %LC{lease_ms: 600_000}} = LC.new(base ++ [lease_ms: 600_000])
 
       for bad <- [
             Keyword.delete(base, :journal),
@@ -1151,9 +1448,23 @@ defmodule Elzoo.LedgerCheckoutTest do
             Keyword.put(base, :payments, ctx.inv),
             base ++ [allowance: %{grant: &Allowance.grant/1}],
             base ++ [allowance: nil],
+            base ++ [lease_ms: 99],
+            base ++ [lease_ms: 600_001],
+            base ++ [lease_ms: nil],
+            base ++ [lease_ms: "100"],
             base ++ [other: 1]
           ],
           do: assert(LC.new(bad) == {:error, :invalid})
+
+      [[indexdef]] =
+        Harness.q!(
+          OwnerRepo,
+          "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'elzoo_checkout_checkouts_open_idx'",
+          [ctx.p]
+        )
+
+      assert indexdef =~ "elzoo_checkout_checkouts"
+      assert indexdef =~ "WHERE"
     end
 
     test "open/3 checks every field before it stores anything; duplicate and conflict", ctx do

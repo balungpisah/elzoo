@@ -24,7 +24,7 @@ defmodule Elzoo.EffectIntent.StorageTest do
   end
 
   defp checkpoint(m) do
-    seen = Map.new(1..m.events, fn n -> {n, Model.hash(<<n::64>>)} end)
+    seen = if m.events == 0, do: %{}, else: %{m.events => Model.hash(<<m.events::64>>)}
 
     c = %Elzoo.Checkpoint{
       stream: Model.stream(m.key),
@@ -62,33 +62,42 @@ defmodule Elzoo.EffectIntent.StorageTest do
     assert_raise ArgumentError, fn -> fold.reduce.(first, "intent", 1, <<131, 100, 0>>) end
   end
 
-  test "priority reservations survive complete optional evidence saturation" do
+  test "priority reservations and permitted rearms survive complete optional evidence saturation" do
     b = descriptor()
     m = admission(b) |> event(:Arm, b)
 
     m =
-      Enum.reduce(1..1021, m, fn _, m ->
+      Enum.reduce(1..256, m, fn _, m ->
         event(m, :Refused, b, %{evidence: <<1>>})
       end)
 
-    # The first refused result used its priority slot; the other 1020 are
-    # optional, leaving exactly the other two reserved priority slots.
-    assert map_size(m.evidence) == 1021
+    # The first refused result used its priority slot; the next 255 are optional.
+    assert map_size(m.evidence) == 256
+    assert Model.optional_used(m) == 255
     assert Model.held(m) == 2
     m = event(m, :Refused, b, %{evidence: <<1>>})
-    assert map_size(m.evidence) + Model.held(m) == 1024
+    assert Model.optional_used(m) == 256
 
     assert {:error, :capacity} =
              Model.apply_delta(m, Model.transition(:Refused, 1, 100, %{evidence: <<1>>}), b)
 
-    m = event(m, :NoSend, b, %{evidence: <<2>>})
-    assert Model.held(m) == 1
-    m = event(m, :Completed, b, %{evidence: <<3>>})
-    assert Policy.flags(m.policy).quarantined
-    assert Model.held(m) == 0
-    assert map_size(m.evidence) == 1024
-    assert Model.valid?(m)
-    assert {:ok, ^m} = Model.decode(Model.encode(m), b)
+    settled = event(m, :NoSend, b, %{evidence: <<2>>})
+    assert Model.held(settled) == 1
+
+    # Permitted rearm + next attempt dispatch still succeed with full priority room reserved.
+    rearmed = event(settled, :Rearm, b)
+    assert Model.planned?(rearmed)
+    armed2 = event(rearmed, :Arm, b)
+    assert Policy.count(armed2.policy) == 2
+    assert Model.valid?(armed2)
+
+    # Contradiction on attempt 1 also still commits cleanly.
+    quarantined = event(settled, :Completed, b, %{evidence: <<3>>})
+    assert Policy.flags(quarantined.policy).quarantined
+    assert Model.held(quarantined) == 0
+    assert map_size(quarantined.evidence) == 259
+    assert Model.valid?(quarantined)
+    assert {:ok, ^quarantined} = Model.decode(Model.encode(quarantined), b)
   end
 
   test "event budget cannot borrow reserved decisive/contradictory/refused writes" do

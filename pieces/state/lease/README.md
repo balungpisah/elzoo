@@ -115,9 +115,10 @@ stamp (clock regression) refuses every operation except `seize`.
   `NULL`, so the group cannot change one; the lookup index is not read. A half
   group, a look-alike (another type, nullability or default, generated,
   identity, a domain, another or `NOT VALID` check) and any other extra column
-  or constraint still fail closed. The check runs at `new/1`, before every
-  lease transaction, before the holder's `write/4` and before every unlocked
-  read, including `confirm/2`. It reads columns and constraints only: it never
+  or constraint still fail closed. The check runs at `new/1` and on explicit
+  `Elzoo.Lease.Postgres.schema_check/1` calls (per-operation hot-path catalog
+  polling was removed; re-run `schema_check/1` or rebuild the adapter after DDL
+  changes). It reads columns and constraints only: it never
   read triggers, rules, row-level security policies or collations, and it
   still does not (a trigger can rewrite any column a lease row writes, the
   lookup column included; that is the owner's to keep away). The check turns
@@ -201,6 +202,12 @@ See [ELZ-028](../../../docs/work/ELZ-028.md) for the Contract reading, the
 review history, the ownership decision and the scenario plan.
 
 ## Changes
+
+- **2026-12-10 (breaking):** Ambiguous completion refusal, hot-path schema check removal, multi-key sweep receipts, and wrapped-Store composition:
+  - `complete/4` now refuses `LeaseAmbiguous` keys (such as `:pruned_prefix` or unreadable/corrupt latest lease records) with `{:lease_refused, %{reason: ..., status: :ambiguous, ...}}` instead of permitting completion, proved in Cure by `ambiguous_refuses_complete`, `free_permits_complete`, `active_permits_complete`, and `stale_permits_complete` (replacing `complete_permits`). **To move:** resolve ambiguous keys via `seize/5` before calling `complete/4`.
+  - `Elzoo.Lease.Postgres` runs the OD-1a `schema_check/1` at `new/2` and on demand via `schema_check/1`, removing per-call `information_schema` polling from hot-path transactions, and uses a repo-availability guard so stopped Repos return `{:error, :unavailable}` before write attempts.
+  - Indeterminate `claim_expired/5` sweeps return `info.receipts` covering every key written inside the sweep transaction so callers can confirm all keys individually.
+  - `Lease.new/1` and `Elzoo.Lease.Postgres` accept wrapped Stores implementing `unwrap/1` and `attribute_append!/4` (such as `Elzoo.AuditLog.Store`), applying transaction-local attribution to single-key and multi-key lease writes.
 
 - ELZ-551 (2026-12-03): the OD-1a schema check accepts `integration/sql`'s
   lookup migration (ELZ-454) on the Store's prefix: the `lookup_key` column

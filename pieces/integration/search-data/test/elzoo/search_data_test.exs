@@ -167,8 +167,12 @@ defmodule Elzoo.SearchDataTest do
     assert {:ok, %Pgvector{}} = Pgvector.Ecto.Vector.cast([1.0, 0.0, 0.0])
 
     for [0, d, p, v] <- rows do
-      assert :erlang.binary_to_term(d, [:safe]) == descriptor()
-      assert :erlang.binary_to_term(p, [:safe]) == provenance()
+      assert <<"EZC1", _::binary>> = d
+      assert <<"EZC1", _::binary>> = p
+      assert {:ok, decoded_d} = Store.decode(d)
+      assert {:ok, decoded_p} = Store.decode(p)
+      assert decoded_d == descriptor()
+      assert decoded_p == provenance()
       assert Pgvector.to_list(v) == [1.0, 0.0, 0.0]
     end
   end
@@ -580,5 +584,107 @@ defmodule Elzoo.SearchDataTest do
         nil -> bytes
       end
     end)
+  end
+
+  test "Wave 2: put_source/5 batches 1,100 chunks via UNNEST in 3 INSERT statements", %{
+    binding: b
+  } do
+    ref = make_ref()
+    parent = self()
+    handler_id = "search-data-wave2-batch-#{inspect(ref)}"
+
+    :telemetry.attach(
+      handler_id,
+      [:elzoo, :search_data_test, :query],
+      fn _event, _measurements, %{query: query}, _cfg ->
+        if is_binary(query) and String.contains?(query, "INSERT INTO") do
+          send(parent, {:insert_sql, ref, query})
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    chunks =
+      for i <- 0..1_099 do
+        text = "c" <> String.pad_leading(Integer.to_string(i), 4, "0")
+        start_b = i * 5
+
+        %{
+          index: i,
+          start_byte: start_b,
+          end_byte: start_b + byte_size(text),
+          content: text,
+          content_digest: :crypto.hash(:sha256, text),
+          embedding: embedding()
+        }
+      end
+
+    assert {:committed, 1_100} = Store.put_source(b, "tenant", source("batched"), chunks)
+
+    inserts =
+      for _ <- 1..3 do
+        assert_receive {:insert_sql, ^ref, sql}
+        sql
+      end
+
+    refute_receive {:insert_sql, ^ref, _}
+    assert Enum.all?(inserts, &String.contains?(&1, "UNNEST("))
+
+    assert [[1_100]] =
+             SQL.query!(
+               TestRepo,
+               "SELECT count(*)::int FROM #{Store.table(b)} WHERE tenant='tenant' AND source_ref='batched'",
+               [],
+               log: false
+             ).rows
+  end
+
+  test "Wave 2: available?/1 caches positive Repo checks while RestrictedRepo stays uncached and fails closed",
+       %{binding: b} do
+    # Warm the cache with one query on TestRepo.
+    assert {:committed, 1} = put(b, "source", "warm")
+    assert {:ok, [_]} = Store.query(b, request())
+
+    ref = make_ref()
+    parent = self()
+    handler_id = "search-data-wave2-avail-#{inspect(ref)}"
+
+    :telemetry.attach(
+      handler_id,
+      [:elzoo, :search_data_test, :query],
+      fn _event, _measurements, %{query: query}, _cfg ->
+        if is_binary(query) and String.contains?(query, "pg_extension") do
+          send(parent, {:ext_query, ref, query})
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    assert {:ok, [_]} = Store.query(b, request())
+    assert {:committed, 1} = put(b, "source", "second")
+    refute_received {:ext_query, ^ref, _}
+
+    # RestrictedRepo has no vector visibility and is never cached as available.
+    restricted = %{b | repo: RestrictedRepo}
+    assert {:error, :extension_missing} = Store.query(restricted, request())
+    assert {:refused, :extension_missing} = put(restricted, "source", "blocked")
+
+    # Binding TestRepo's dynamic repo to RestrictedRepo's PID must bypass TestRepo's
+    # cached positive availability and fail closed with :extension_missing.
+    restricted_pid = Process.whereis(RestrictedRepo)
+    assert is_pid(restricted_pid)
+    previous_dynamic = TestRepo.get_dynamic_repo()
+
+    try do
+      TestRepo.put_dynamic_repo(restricted_pid)
+      assert {:error, :extension_missing} = Store.query(b, request())
+      assert {:refused, :extension_missing} = put(b, "source", "blocked-dynamic")
+    after
+      TestRepo.put_dynamic_repo(previous_dynamic)
+    end
   end
 end

@@ -119,7 +119,7 @@ defmodule Elzoo.PaymentLifecycle do
          :ok <- outside(lc) do
       run(lc, tenant, fn ->
         with :ok <- isolation(lc) do
-          digest = approval_digest(r.amount, r.recipient, r.approval_ref)
+          digest = approval_digest(r.value_bytes, r.recipient, r.approval_ref)
 
           inserted =
             query(
@@ -136,8 +136,10 @@ defmodule Elzoo.PaymentLifecycle do
                    "SELECT amount, recipient, approval_ref FROM #{table(lc, :payments)} WHERE tenant = $1 AND payment_id = $2",
                    [tenant, r.payment_id]
                  ) do
-              [[a, rc, ref]] when a == r.amount and rc == r.recipient and ref == r.approval_ref ->
-                {:ok, :duplicate}
+              [[a, rc, ref]] when rc == r.recipient and ref == r.approval_ref ->
+                if same_amount?(a, r.value_bytes),
+                  do: {:ok, :duplicate},
+                  else: {:error, :conflict}
 
               [_] ->
                 {:error, :conflict}
@@ -151,13 +153,31 @@ defmodule Elzoo.PaymentLifecycle do
     end
   end
 
+  defp same_amount?(stored_bytes, request_value_bytes) do
+    case Codec.decode(stored_bytes) do
+      {:ok, stored_amount} ->
+        Codec.value_bytes(stored_amount) == {:ok, request_value_bytes}
+
+      _ ->
+        false
+    end
+  end
+
   defp create_shape(tenant, %{payment_id: id, approved: approved, approval_ref: ref} = r)
        when map_size(r) == 3 do
     with true <- text?(tenant, 128) and payment_id?(id) and text?(ref, 256),
          %{amount: amount, recipient: recipient} when map_size(approved) == 2 <- approved,
          true <- text?(recipient, 256),
-         {:ok, bytes} <- positive(amount) do
-      {:ok, %{payment_id: id, amount: bytes, recipient: recipient, approval_ref: ref}}
+         {:ok, bytes} <- positive(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok,
+       %{
+         payment_id: id,
+         amount: bytes,
+         value_bytes: value_bytes,
+         recipient: recipient,
+         approval_ref: ref
+       }}
     else
       _ -> {:error, :invalid}
     end
@@ -165,12 +185,12 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp create_shape(_, _), do: {:error, :invalid}
 
-  # SHA-256 of the framed Codec bytes of the approved amount, the recipient and approval_ref.
-  defp approval_digest(amount_bytes, recipient, approval_ref),
+  # SHA-256 of the version-free canonical value bytes of the approved amount, the recipient and approval_ref.
+  defp approval_digest(value_bytes, recipient, approval_ref),
     do:
       :crypto.hash(
         :sha256,
-        frame(["elzoo-payment-approval/1", amount_bytes, recipient, approval_ref])
+        frame(["elzoo-payment-approval/2", value_bytes, recipient, approval_ref])
       )
 
   # ── charge ──────────────────────────────────────────────────────────────
@@ -231,8 +251,9 @@ defmodule Elzoo.PaymentLifecycle do
   defp charge_shape(tenant, %{payment_id: id, amount: amount, recipient: recipient} = r)
        when map_size(r) == 3 do
     with true <- text?(tenant, 128) and payment_id?(id) and text?(recipient, 256),
-         {:ok, bytes} <- positive(amount) do
-      {:ok, %{payment_id: id, amount: bytes, recipient: recipient}}
+         {:ok, bytes} <- positive(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok, %{payment_id: id, amount: bytes, value_bytes: value_bytes, recipient: recipient}}
     else
       _ -> {:error, :invalid}
     end
@@ -241,7 +262,7 @@ defmodule Elzoo.PaymentLifecycle do
   defp charge_shape(_, _), do: {:error, :invalid}
 
   defp approved(p, r) do
-    if approval_digest(r.amount, r.recipient, p.approval_ref) == p.approval_digest,
+    if approval_digest(r.value_bytes, r.recipient, p.approval_ref) == p.approval_digest,
       do: :ok,
       else: {:error, :approval_mismatch}
   end
@@ -270,7 +291,7 @@ defmodule Elzoo.PaymentLifecycle do
                  [tenant, p.payment_id, r.refund_id]
                ) do
             [[requested, amount, deadline]] ->
-              if requested == r.requested,
+              if same_requested?(requested, r),
                 do: {:ok, admission(lc, tenant, :refund, ref, amount, p.recipient, deadline)},
                 else: {:error, :conflict}
 
@@ -296,8 +317,15 @@ defmodule Elzoo.PaymentLifecycle do
   defp refund_shape(tenant, %{payment_id: id, refund_id: rid, amount: amount} = r)
        when map_size(r) == 3 do
     with true <- text?(tenant, 128) and payment_id?(id) and refund_id?(rid),
-         {:ok, requested} <- requested(rid, amount) do
-      {:ok, %{payment_id: id, refund_id: rid, amount: amount, requested: requested}}
+         {:ok, requested, value_bytes} <- requested(rid, amount) do
+      {:ok,
+       %{
+         payment_id: id,
+         refund_id: rid,
+         amount: amount,
+         requested: requested,
+         value_bytes: value_bytes
+       }}
     else
       _ -> {:error, :invalid}
     end
@@ -305,9 +333,25 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp refund_shape(_, _), do: {:error, :invalid}
 
-  defp requested(_rid, :remaining), do: {:ok, "remaining"}
+  defp requested(_rid, :remaining), do: {:ok, "remaining", nil}
   defp requested(@comp, _), do: :error
-  defp requested(_rid, amount), do: positive(amount)
+
+  defp requested(_rid, amount) do
+    with {:ok, bytes} <- positive(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok, bytes, value_bytes}
+    else
+      _ -> :error
+    end
+  end
+
+  defp same_requested?("remaining", %{amount: :remaining}), do: true
+
+  defp same_requested?(stored, %{value_bytes: value_bytes})
+       when is_binary(stored) and is_binary(value_bytes),
+       do: same_amount?(stored, value_bytes)
+
+  defp same_requested?(_, _), do: false
 
   # The refund's amount, fixed now: held is every refund that is not :failed.
   defp refund_amount(lc, tenant, p, requested) do
@@ -902,16 +946,17 @@ defmodule Elzoo.PaymentLifecycle do
 
   @doc false
   # The RefundAdapter's check before a send: {:ok, charge provider_ref}, :closed when the refund
-  # is :failed or one of its observations holds a poll :no_effect, or :error.
+  # is final (:succeeded or :failed) or one of its observations holds a poll :no_effect, a
+  # decline, or a completed :succeeded or :failed answer (applied or not), or :error.
   def refund_gate(lc, tenant, payment_id, refund_id) do
     run(lc, tenant, fn ->
       with :ok <- isolation(lc) do
         case rows(
                lc,
-               "SELECT r.state, p.provider_ref, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = r.tenant AND o.payment_id = r.payment_id AND o.operation_ref = $4 AND o.source = 'poll' AND o.answer = 'no_effect') FROM #{table(lc, :refunds)} r JOIN #{table(lc, :payments)} p ON p.tenant = r.tenant AND p.payment_id = r.payment_id WHERE r.tenant = $1 AND r.payment_id = $2 AND r.refund_id = $3",
+               "SELECT r.state, p.provider_ref, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = r.tenant AND o.payment_id = r.payment_id AND o.operation_ref = $4 AND ((o.source = 'poll' AND o.answer = 'no_effect') OR o.answer = 'declined' OR (o.answer = 'ok' AND o.state IN ('succeeded', 'failed')))) FROM #{table(lc, :refunds)} r JOIN #{table(lc, :payments)} p ON p.tenant = r.tenant AND p.payment_id = r.payment_id WHERE r.tenant = $1 AND r.payment_id = $2 AND r.refund_id = $3",
                [tenant, payment_id, refund_id, refund_ref(payment_id, refund_id)]
              ) do
-          [[state, _, closed]] when state == "failed" or closed -> {:ok, :closed}
+          [[state, _, closed]] when state in ["succeeded", "failed"] or closed -> {:ok, :closed}
           [[_, ref, false]] when is_binary(ref) -> {:ok, {:open, ref}}
           _ -> {:error, :unknown_payment}
         end

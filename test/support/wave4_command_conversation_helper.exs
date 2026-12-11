@@ -33,11 +33,8 @@ defmodule Elzoo.Wave4.CommandConversationHelper do
   def port, do: @port
 
   def stream do
-    "cc1:" <>
-      Base.url_encode64(
-        :erlang.term_to_binary({:cc, 1, @tenant}, [:deterministic]),
-        padding: false
-      )
+    {:ok, stream} = CheckedCommand.stream(@tenant)
+    stream
   end
 
   def scope do

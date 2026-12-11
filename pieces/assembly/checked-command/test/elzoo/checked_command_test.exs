@@ -246,15 +246,14 @@ defmodule Elzoo.CheckedCommandTest do
     )
   end
 
-  # Schema version 1 record bytes exactly as the version 1 writer encoded them.
+  # Schema version 1 record bytes encoded with canonical EZC1 framing.
   defp encode_v1(record) do
     {:ok,
-     :erlang.term_to_binary(
+     CheckedCommand.Codec.encode_term(
        {:checked_command_record, 1, record.identity, record.descriptor, record.canonical,
         record.canonical_digest, record.resource, record.expected_revision, record.payload,
         record.portable_payload, record.facts, record.prepared, record.mutation_binding,
-        record.decision, record.outcome, record.delta, record.approval_events},
-       [:deterministic]
+        record.decision, record.outcome, record.delta, record.approval_events}
      )}
   end
 
@@ -887,7 +886,7 @@ defmodule Elzoo.CheckedCommandTest do
     stream =
       "cc1:" <>
         Base.url_encode64(
-          :erlang.term_to_binary({:cc, 1, "tenant-1"}, [:deterministic]),
+          <<"cc", 1, byte_size("tenant-1")::unsigned-big-16, "tenant-1">>,
           padding: false
         )
 
@@ -1105,7 +1104,7 @@ defmodule Elzoo.CheckedCommandTest do
       sequence: 1,
       kind: "checked_command",
       schema_version: 1,
-      payload: :erlang.term_to_binary({:checked_command_record, 2, :unknown}, [:deterministic]),
+      payload: CheckedCommand.Codec.encode_term({:checked_command_record, 2, :unknown}),
       nonce: :crypto.strong_rand_bytes(16)
     }
 
@@ -1525,7 +1524,7 @@ defmodule Elzoo.CheckedCommandTest do
       Enum.find(0..4_096, fn candidate ->
         fields = Map.put(base_fields, "field-16", {:text, String.duplicate("y", candidate)})
 
-        byte_size(:erlang.term_to_binary(%{revision: 1, fields: fields}, [:deterministic])) ==
+        byte_size(CheckedCommand.Codec.encode_term(%{revision: 1, fields: fields})) ==
           65_536
       end)
 
@@ -1581,7 +1580,7 @@ defmodule Elzoo.CheckedCommandTest do
 
     assert map_size(fields) == 16
 
-    assert byte_size(:erlang.term_to_binary(%{revision: 1, fields: fields}, [:deterministic])) ==
+    assert byte_size(CheckedCommand.Codec.encode_term(%{revision: 1, fields: fields})) ==
              65_536
   end
 
@@ -2892,7 +2891,7 @@ defmodule Elzoo.CheckedCommandTest do
              {"b", {:text, String.duplicate("y", size)}}
            ]}
 
-        byte_size(:erlang.term_to_binary(response, [:deterministic])) == 8_192
+        byte_size(CheckedCommand.Codec.encode_term(response)) == 8_192
       end)
 
     assert is_integer(response_size_b)
@@ -5545,25 +5544,21 @@ defmodule Elzoo.CheckedCommandTest do
     non_canonical_b64 = "cc1:" <> prefix_b64 <> tweaked_char
     assert non_canonical_b64 != s_mod
 
-    # Wrong tuple shape, version, tag, unknown atom, oversized, non-deterministic ETF, invalid tenant
-    encode_raw = fn term ->
-      "cc1:" <> Base.url_encode64(:erlang.term_to_binary(term, [:deterministic]), padding: false)
+    # Wrong tag, version, length mismatch, ETF bytes, oversized, non-canonical base64, invalid tenant
+    encode_raw = fn raw ->
+      "cc1:" <> Base.url_encode64(raw, padding: false)
     end
 
-    # Unknown atom ETF (131, 104, 3, 119, len, atom, ...) crafted without creating an atom
-    unknown_atom_etf =
-      <<131, 104, 3, 119, 25, "elzoo_nonexistent_atom_99", 97, 1, 109, 0, 0, 0, 1, "a">>
-
-    # Non-canonical ETF: using large tuple (105) for a 3-element tuple instead of small tuple (104)
-    large_tuple_etf =
-      <<131, 105, 0, 0, 0, 3, 119, 2, "cc", 97, 1, 109, 0, 0, 0, 1, "a">>
+    # Legacy ETF stream encoding must now be rejected.
+    legacy_etf_stream =
+      encode_raw.(:erlang.term_to_binary({:cc, 1, "tenant-1"}, [:deterministic]))
 
     # Standard Base64 (+ or /) of a valid UTF-8 tenant instead of url-safe (- or _)
-    valid_utf8_std_bytes = :erlang.term_to_binary({:cc, 1, "???>"}, [:deterministic])
+    valid_utf8_std_bytes = <<"cc", 1, 4::unsigned-big-16, "???>">>
     std_b64_stream = "cc1:" <> Base.encode64(valid_utf8_std_bytes, padding: false)
     assert String.contains?(std_b64_stream, ["+", "/"])
 
-    # Trailing bytes after a valid deterministic ETF term
+    # Trailing bytes after a valid deterministic stream frame
     trailing_bytes_stream = "cc1:" <> Base.url_encode64(raw_bytes <> <<0>>, padding: false)
 
     malformed = [
@@ -5578,22 +5573,85 @@ defmodule Elzoo.CheckedCommandTest do
       non_canonical_b64,
       std_b64_stream,
       trailing_bytes_stream,
+      legacy_etf_stream,
       "cc1:" <> String.duplicate("A", 197),
-      "cc1:" <> Base.url_encode64(unknown_atom_etf, padding: false),
-      "cc1:" <> Base.url_encode64(large_tuple_etf, padding: false),
-      encode_raw.({:cc, 2, "tenant-1"}),
-      encode_raw.({:other, 1, "tenant-1"}),
-      encode_raw.({:cc, 1, "tenant-1", :extra}),
-      encode_raw.({:cc, 1, 123}),
-      encode_raw.({:cc, 1, ""}),
-      encode_raw.({:cc, 1, String.duplicate("x", 129)}),
-      encode_raw.({:cc, 1, "bad\0tenant"}),
-      encode_raw.({:cc, 1, <<0xFF, 0xFE>>})
+      encode_raw.(<<"cc", 2, 8::16, "tenant-1">>),
+      encode_raw.(<<"xx", 1, 8::16, "tenant-1">>),
+      encode_raw.(<<"cc", 1, 9::16, "tenant-1">>),
+      encode_raw.(<<"cc", 1, 0::16>>),
+      encode_raw.(<<"cc", 1, 129::16, String.duplicate("x", 129)::binary>>),
+      encode_raw.(<<"cc", 1, 10::16, "bad\0tenant">>),
+      encode_raw.(<<"cc", 1, 2::16, 0xFF, 0xFE>>)
     ]
 
     for bad <- malformed do
       assert :error = CheckedCommand.decode_stream(bad), "expected :error for #{inspect(bad)}"
     end
+
+    # Wave 2: Codec.encode_term/1 uses OTP-invariant EZC1 framing and Codec.decode_term/2 rejects
+    # raw ETF, unknown atoms, non-canonical integers/maps, deep nesting, and trailing bytes.
+    term = %{
+      tuple: {:checked_command_maintenance, 1, 42},
+      ints: [0, -1, 1, 9_007_199_254_740_991],
+      bools: [true, false, nil],
+      float: 2.5
+    }
+
+    encoded = CheckedCommand.Codec.encode_term(term)
+    assert <<"EZC1", _::binary>> = encoded
+    assert {:ok, ^term} = CheckedCommand.Codec.decode_term(encoded, 4_096)
+
+    assert {:error, :invalid} =
+             CheckedCommand.Codec.decode_term(
+               :erlang.term_to_binary(term, [:deterministic]),
+               4_096
+             )
+
+    assert {:error, :invalid} = CheckedCommand.Codec.decode_term(encoded <> <<0>>, 4_096)
+    assert {:error, :invalid} = CheckedCommand.Codec.decode_term(<<"EZC1", 3, 0, 1, 42>>, 4_096)
+    assert {:error, :invalid} = CheckedCommand.Codec.decode_term(<<"EZC1", 3, 0, 2, 0, 1>>, 4_096)
+    assert {:error, :invalid} = CheckedCommand.Codec.decode_term(<<"EZC1", 5, 0x80, 0x00>>, 4_096)
+
+    unknown_atom = "elzoo_cc_never_interned_wave2_atom_99"
+
+    assert {:error, :invalid} =
+             CheckedCommand.Codec.decode_term(
+               <<"EZC1", 6, byte_size(unknown_atom), unknown_atom::binary>>,
+               4_096
+             )
+
+    assert {:error, :invalid} =
+             CheckedCommand.Codec.decode_term(<<"EZC1", 6, 3, "nil">>, 4_096)
+
+    k_a = <<5, 1, "a">>
+    k_b = <<5, 1, "b">>
+
+    assert {:error, :invalid} =
+             CheckedCommand.Codec.decode_term(
+               <<"EZC1", 9, 2, k_b::binary, 0, k_a::binary, 0>>,
+               4_096
+             )
+
+    assert {:error, :invalid} =
+             CheckedCommand.Codec.decode_term(
+               <<"EZC1", 9, 2, k_a::binary, 0, k_a::binary, 1>>,
+               4_096
+             )
+
+    deep = Enum.reduce(1..70, <<0>>, fn _, acc -> <<8, 1, acc::binary>> end)
+    assert {:error, :invalid} = CheckedCommand.Codec.decode_term(<<"EZC1", deep::binary>>, 4_096)
+
+    # Wave 4: non-empty byte lists encode compactly under tag 11; non-canonical tag-8 byte lists
+    # and empty tag-11 lists are rejected.
+    bytes_list = [65, 66, 67]
+    encoded_bytes = CheckedCommand.Codec.encode_term(bytes_list)
+    assert encoded_bytes == <<"EZC1", 11, 3, 65, 66, 67>>
+    assert {:ok, ^bytes_list} = CheckedCommand.Codec.decode_term(encoded_bytes, 4_096)
+
+    assert {:error, :invalid} =
+             CheckedCommand.Codec.decode_term(<<"EZC1", 8, 2, 10, 65, 10, 66>>, 4_096)
+
+    assert {:error, :invalid} = CheckedCommand.Codec.decode_term(<<"EZC1", 11, 0>>, 4_096)
   end
 
   test "fold/0..1 and limits/0..1 validate options and construct a working Memory Store" do

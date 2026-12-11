@@ -797,6 +797,58 @@ defmodule Elzoo.PaymentLifecycleTest do
       assert record(ctx.lc, {:refund, "p1", "r1"}, 2) ==
                {:ok, %{state: :failed, compensation: comp("p1")}}
     end
+
+    test "refund_gate closes when the refund is already :succeeded", ctx do
+      paid!(ctx.lc, "p1")
+      {:ok, a} = PL.refund(ctx.lc, "T1", %{payment_id: "p1", refund_id: "r1", amount: eur(100)})
+
+      {:ok, %{applied: true, state: :succeeded}} =
+        event(ctx.lc, "ev-ref-1", {:refund, "p1", "r1"}, :succeeded, {"EUR", 100}, "re_1")
+
+      assert PL.refund_gate(ctx.lc, "T1", "p1", "r1") == :closed
+
+      # RefundAdapter refuses refund_closed without calling the provider.
+      Script.script(:refund, [@ok_succeeded])
+      pid = owner(ctx, RefundBinding, a)
+      status = run(pid, :dispatch)
+      assert status.phase == {:Definite, :AdapterNoSend, 1} and status.flags.disarmed
+      assert Script.calls(:refund) == []
+    end
+
+    test "refund_gate closes on an unapplied declined observation before record/3", ctx do
+      paid!(ctx.lc, "p1")
+      Script.script(:refund, [{:declined, "insufficient_balance"}, @ok_succeeded])
+      {pid, _a} = refund_intent(ctx, "p1", "r1", eur(100))
+      run(pid, :dispatch)
+
+      # Stored observation, not yet applied via record/3.
+      assert %{state: :pending} = refund_state(ctx.lc, "p1", "r1")
+      assert PL.refund_gate(ctx.lc, "T1", "p1", "r1") == :closed
+
+      # Even if a separate intent or retry tries to send through RefundAdapter, nothing is sent.
+      {:ok, a} = PL.refund(ctx.lc, "T1", %{payment_id: "p1", refund_id: "r1", amount: eur(100)})
+      pid2 = owner(ctx, RefundBinding, a)
+      status = run(pid2, :dispatch)
+      assert status.phase == {:Definite, :AdapterNoSend, 1} and status.flags.disarmed
+      assert length(Script.calls(:refund)) == 1
+    end
+
+    test "refund_gate closes on an unapplied completed observation before record/3", ctx do
+      paid!(ctx.lc, "p1")
+      Script.script(:refund, [@ok_succeeded, @ok_succeeded])
+      {pid, _a} = refund_intent(ctx, "p1", "r1", eur(100))
+      assert %{phase: {:Confirmed, 1}} = run(pid, :dispatch)
+
+      # Observation is stored, record/3 has not yet transitioned the refund row.
+      assert %{state: :pending} = refund_state(ctx.lc, "p1", "r1")
+      assert PL.refund_gate(ctx.lc, "T1", "p1", "r1") == :closed
+
+      {:ok, a} = PL.refund(ctx.lc, "T1", %{payment_id: "p1", refund_id: "r1", amount: eur(100)})
+      pid2 = owner(ctx, RefundBinding, a)
+      status = run(pid2, :dispatch)
+      assert status.phase == {:Definite, :AdapterNoSend, 1} and status.flags.disarmed
+      assert length(Script.calls(:refund)) == 1
+    end
   end
 
   # ------------------------------------------------------------ 9

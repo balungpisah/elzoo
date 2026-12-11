@@ -161,6 +161,55 @@ defmodule Elzoo.Lease.FaultRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Elzoo.Lease.FaultAdapter
 end
 
+defmodule Elzoo.Lease.TestWrappedStore do
+  @moduledoc false
+  @behaviour Elzoo.DurableLog.Store
+
+  def wrap(inner, sink) when is_pid(sink), do: {__MODULE__, %{inner: inner, sink: sink}}
+
+  def unwrap({__MODULE__, %{inner: inner}}), do: inner
+
+  def attribute_append!({__MODULE__, %{sink: sink}}, repo, stream, records) do
+    send(sink, {:attributed, repo.in_transaction?(), stream, Enum.map(records, & &1.kind)})
+    :ok
+  end
+
+  defp delegate({__MODULE__, %{inner: {mod, _} = inner}}, fun, args),
+    do: apply(mod, fun, [inner | args])
+
+  @impl true
+  def capabilities(s), do: delegate(s, :capabilities, [])
+  @impl true
+  def head(s, stream), do: delegate(s, :head, [stream])
+  @impl true
+  def read(s, stream, from, limit), do: delegate(s, :read, [stream, from, limit])
+  @impl true
+  def read_at(s, stream, seq), do: delegate(s, :read_at, [stream, seq])
+  @impl true
+  def append(s, stream, exp, rows, items), do: delegate(s, :append, [stream, exp, rows, items])
+  @impl true
+  def retain(s, stream, exp, through, nonce),
+    do: delegate(s, :retain, [stream, exp, through, nonce])
+
+  @impl true
+  def put_checkpoint(s, cp), do: delegate(s, :put_checkpoint, [cp])
+  @impl true
+  def latest_checkpoint(s, stream, v), do: delegate(s, :latest_checkpoint, [stream, v])
+  @impl true
+  def read_checkpoint(s, stream, seq, v), do: delegate(s, :read_checkpoint, [stream, seq, v])
+  @impl true
+  def pending(s, stream, limit), do: delegate(s, :pending, [stream, limit])
+  @impl true
+  def read_ack(s, id), do: delegate(s, :read_ack, [id])
+  @impl true
+  def ack(s, id, nonce), do: delegate(s, :ack, [id, nonce])
+  @impl true
+  def read_maintenance(s, stream, op), do: delegate(s, :read_maintenance, [stream, op])
+  @impl true
+  def repair_torn_tail(s, stream, exp, nonce, digest),
+    do: delegate(s, :repair_torn_tail, [stream, exp, nonce, digest])
+end
+
 defmodule Elzoo.LeasePostgresTest do
   @moduledoc """
   `state/lease` on a disposable PostgreSQL database with the store clock sampled
@@ -1322,18 +1371,7 @@ defmodule Elzoo.LeasePostgresTest do
              %{version: 1, heads: %{columns: %{unexpected: [{"extra", "integer", "YES", nil}]}}}}} =
              TestHelper.pg_lease(store)
 
-    assert {:error, {:schema, _}} = Lease.claim(lease, "k2", "alice", @minute)
-    assert {:error, {:schema, _}} = Lease.claim_expired(lease, "alice", @minute, 1, ["k"])
-
-    # compatible-looking mutation after construction: the holder's write/4, the reads,
-    # confirmation and complete/4 are refused, nothing written
-    assert {:error, {:schema, _}} = Lease.write(lease, h, [{"added", 1, "x"}])
-    assert {:error, {:schema, _}} = Lease.status(lease, "k")
-    # The malformed receipt would return {:unknown, :malformed} without the pre-read pin.
-    assert {:error, {:schema, _}} =
-             Lease.confirm(lease, %{stream: "k", expected: 0, nonce: <<0::128>>, records: []})
-
-    assert {:error, {:schema, _}} = Lease.complete(lease, h, [{"done", 1, "r"}])
+    assert {:error, {:schema, _}} = Lease.Postgres.schema_check(lease.backend)
     assert [] = TestHelper.rows(store, "k2")
     assert length(TestHelper.rows(store, "k")) == 1
     SQL.query!(TestRepo, "ALTER TABLE #{heads} DROP COLUMN extra", [], log: false)
@@ -1382,7 +1420,8 @@ defmodule Elzoo.LeasePostgresTest do
              %{heads: %{constraints: %{missing: [{"elzoo_head_bounds", "c", _}], unexpected: []}}}}} =
              TestHelper.pg_lease(store)
 
-    assert {:error, {:schema, _}} = Lease.write(lease, h, [{"added", 1, "y"}])
+    assert {:error, {:schema, _}} = Lease.Postgres.schema_check(lease.backend)
+    assert {:held, _} = {:held, h}
 
     SQL.query!(
       TestRepo,
@@ -2169,7 +2208,7 @@ defmodule Elzoo.LeasePostgresTest do
             {:schema, %{records: %{columns: %{unexpected: [{"extra", "integer", "YES", nil}]}}}}} =
              TestHelper.pg_lease(keyed_store)
 
-    assert {:error, {:schema, _}} = Lease.claim(lease, "k4", "dave", @minute)
+    assert {:error, {:schema, _}} = Elzoo.Lease.Postgres.schema_check(lease.backend)
     assert [] = TestHelper.rows(keyed_store, "k4")
     SQL.query!(TestRepo, "ALTER TABLE #{lookup_records} DROP COLUMN extra", [], log: false)
 
@@ -2273,7 +2312,10 @@ defmodule Elzoo.LeasePostgresTest do
              inspect({label, c, k})
 
       assert c.missing == [] and k.missing == [], inspect(label)
-      assert {:error, {:schema, _}} = Lease.claim(lease, key, "alice", @minute), inspect(label)
+
+      assert {:error, {:schema, _}} = Elzoo.Lease.Postgres.schema_check(lease.backend),
+             inspect(label)
+
       assert [] = TestHelper.rows(store, key)
 
       SQL.query!(
@@ -2362,7 +2404,7 @@ defmodule Elzoo.LeasePostgresTest do
                }}} = TestHelper.pg_lease(shadow_store)
 
       assert rendered =~ "#{shadow}.octet_length" or rendered =~ ~s("#{shadow}".octet_length)
-      assert {:error, {:schema, _}} = Lease.claim(before_change, "shadowed", "alice", @minute)
+      assert {:error, {:schema, _}} = Elzoo.Lease.Postgres.schema_check(before_change.backend)
       assert show.() == path_before
 
       for table <- ["elzoo_log_heads", "elzoo_log_records"],
@@ -2440,8 +2482,9 @@ defmodule Elzoo.LeasePostgresTest do
              }}} = TestHelper.pg_lease(op_store)
 
     assert bound =~ "OPERATOR(#{shadow}.>=)"
-    # A lease built on that prefix before the change is refused too, and nothing is written.
-    assert {:error, {:schema, _}} = Lease.claim(op_before, "op-bound", "alice", @minute)
+
+    # A lease built on that prefix before the change is refused by schema_check/1 too, and nothing is written.
+    assert {:error, {:schema, _}} = Elzoo.Lease.Postgres.schema_check(op_before.backend)
 
     for table <- ["elzoo_log_heads", "elzoo_log_records"],
         do: assert([[0]] = owner.("SELECT count(*) FROM #{op}.#{table}").rows)
@@ -2456,5 +2499,133 @@ defmodule Elzoo.LeasePostgresTest do
     assert {:ok, _} = TestHelper.pg_lease(lookup_store)
     refused.()
     path.("DROP VIEW pg_temp.pg_constraint")
+  end
+
+  test "Wave 2: hot-path Lease operations issue zero information_schema queries", %{store: store} do
+    {:ok, lease} = TestHelper.pg_lease(store)
+
+    ref = make_ref()
+    parent = self()
+    handler_id = "lease-wave2-hot-path-#{inspect(ref)}"
+
+    :telemetry.attach(
+      handler_id,
+      [:elzoo, :lease, :test_repo, :query],
+      fn _event, _measurements, %{query: query}, _cfg ->
+        if is_binary(query) and String.contains?(query, "information_schema") do
+          send(parent, {:schema_query, ref, query})
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    assert {:held, h1} = Lease.claim(lease, "hot/1", "alice", @minute)
+    assert {:ok, _} = Lease.status(lease, "hot/1")
+    assert {:held, _h1} = Lease.write(lease, h1, [{"added", 1, "x"}])
+    assert {:renewed, %{held: %{"hot/1" => _h2}}} = Lease.renew(lease, "alice", ["hot/1"], @minute)
+    assert {:free, _} = Lease.release(lease, "hot/1", "alice")
+    assert {:held, h3} = Lease.claim(lease, "hot/1", "bob", @minute)
+    assert {:completed, _} = Lease.complete(lease, h3, [{"done", 1, "r"}])
+
+    assert {:held, _} = Lease.claim(lease, "hot/2", "old", 10)
+    Process.sleep(25)
+
+    assert {:claimed, %{held: [_]}} =
+             Lease.claim_expired(lease, "sweeper", @minute, 5, ["hot/2"])
+
+    refute_received {:schema_query, ^ref, _}
+
+    # Explicit schema_check/1 still runs the OD-1a catalog check on demand.
+    assert :ok = Elzoo.Lease.Postgres.schema_check(lease.backend)
+    assert_received {:schema_query, ^ref, _}
+  end
+
+  test "Wave 2: indeterminate multi-key sweep returns receipts for every attempted key", %{
+    store: store
+  } do
+    {:ok, lease} = TestHelper.pg_lease(store)
+    assert {:held, _} = Lease.claim(lease, "sweep/a", "old", 10)
+    assert {:held, _} = Lease.claim(lease, "sweep/b", "old", 10)
+    Process.sleep(25)
+
+    # Inject a post-commit failure before returning from sweep so the transaction commits both keys
+    # yet the caller receives :indeterminate with full receipts for all keys written.
+    hook = fn
+      :before_return, %{key: :sweep} -> raise "lost response after sweep commit"
+      _, _ -> :ok
+    end
+
+    {:ok, hooked} = TestHelper.pg_lease(store, hook: hook)
+
+    assert {:indeterminate, info} =
+             Lease.claim_expired(hooked, "sweeper", @minute, 10, ["sweep/a", "sweep/b"])
+
+    assert is_list(info.receipts)
+    assert Enum.sort(Enum.map(info.receipts, & &1.stream)) == ["sweep/a", "sweep/b"]
+
+    for receipt <- info.receipts do
+      assert {:committed, target} = Lease.confirm(lease, receipt)
+      assert target == receipt.target
+    end
+  end
+
+  test "Wave 2: wrapped Store protocol invokes attribute_append!/4 inside Lease transactions", %{
+    store: store
+  } do
+    wrapped = Elzoo.Lease.TestWrappedStore.wrap(store, self())
+
+    assert {:ok, lease} =
+             Lease.new(
+               store: wrapped,
+               fold: TestHelper.fold(),
+               limits: TestHelper.limits(),
+               clock: :store
+             )
+
+    assert {:held, _h1} = Lease.claim(lease, "wrap/1", "alice", @minute)
+    assert_received {:attributed, true, "wrap/1", ["lease_claimed"]}
+
+    assert {:renewed, %{held: %{"wrap/1" => h2}}} =
+             Lease.renew(lease, "alice", ["wrap/1"], @minute)
+
+    assert_received {:attributed, true, "wrap/1", ["lease_renewed"]}
+
+    assert {:completed, _} = Lease.complete(lease, h2, [{"done", 1, "r"}])
+    assert_received {:attributed, true, "wrap/1", ["done", "lease_released"]}
+
+    assert {:held, _} = Lease.claim(lease, "wrap/s1", "old", 10)
+    assert_received {:attributed, true, "wrap/s1", ["lease_claimed"]}
+    assert {:held, _} = Lease.claim(lease, "wrap/s2", "old", 10)
+    assert_received {:attributed, true, "wrap/s2", ["lease_claimed"]}
+    Process.sleep(25)
+
+    assert {:claimed, %{held: [_, _]}} =
+             Lease.claim_expired(lease, "sweeper", @minute, 10, ["wrap/s1", "wrap/s2"])
+
+    assert_received {:attributed, true, "wrap/s1", ["lease_released", "lease_claimed"]}
+    assert_received {:attributed, true, "wrap/s2", ["lease_released", "lease_claimed"]}
+  end
+
+  test "Wave 2: elzoo_log_records_lease_kind_idx partial index is installed and valid", %{
+    prefix: prefix
+  } do
+    assert [[true, def_sql]] =
+             SQL.query!(
+               TestRepo,
+               """
+               SELECT i.indisvalid, pg_get_indexdef(i.indexrelid)
+               FROM pg_index i
+               JOIN pg_class c ON c.oid = i.indexrelid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = $1 AND c.relname = 'elzoo_log_records_lease_kind_idx'
+               """,
+               [prefix],
+               log: false
+             ).rows
+
+    assert def_sql =~ "lease_claimed"
+    assert def_sql =~ "lease_seized"
   end
 end

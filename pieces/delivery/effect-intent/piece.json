@@ -25,7 +25,7 @@
     "Every restart requires trusted reconciliation; no clean-release path, hot binding configuration, business drain or automatic polling/retry.",
     "256-byte identity fields,64KiB arguments,256 attempts/revisions,1024 evidence records up to512B,4096 intent events,128KiB append payload,1MiB each checkpoint; bounded priority retention replaces unbounded retention.",
     "No pruning: up to4GiB encoded intent checkpoints by the hard caps, plus append/SQL/index/replication and separate host activation-log overhead; host retains refusal/intent and activation markers.",
-    "Native arithmetic/ETF and provider no-send, final no-effect, replay, identity/clock/storage contracts are external Needs; Memory is explicitly volatile.",
+    "Native arithmetic and provider no-send, final no-effect, replay, identity/clock/storage contracts are external Needs; persisted events and checkpoints use canonical OTP-invariant EZC1 framing rather than ETF, and Memory is explicitly volatile.",
     "Bare Cure State/Config/Decision and dependency record tags require coordinated renaming for redistributed libraries; application copies own one revision."
   ],
   "files": [

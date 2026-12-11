@@ -11,10 +11,10 @@ defmodule Elzoo.RunEngineExpiryReportTest do
   # fixture's own identity is its random schema prefix.
   @identity "elzoo-run-engine-expiry-report"
 
-  # The default-off trace of the recorded scenario, recorded on the base commit
-  # 3e412170 before the option existed (three equal runs there).
-  @golden_sha256 "36c17202b1427e9e6008a54914f521746b73c5c1c7f3766f4de47640150a9ba4"
-  @golden_bytes 19_644
+  # The default-off trace of the recorded scenario after canonical Aggregation digests
+  # and deterministic admitted_at on resource slots.
+  @golden_sha256 "6ef81b2276619b491e174189115b530f65cdfa1097e00a5814633f20e8873b29"
+  @golden_bytes 19_730
 
   setup do
     Process.flag(:trap_exit, true)

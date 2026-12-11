@@ -958,7 +958,8 @@ defmodule Elzoo.RunHost.Runner do
   # One AsyncWork local work outcome, checked against the Run's lease through the host
   # before it reaches the engine; an unreadable lease is tried again shortly, and any other
   # refusal (a terminal or lost Run) gives no input.
-  defp local(%{terminal: false, engine: engine} = s, msg) when is_pid(engine) do
+  defp local(%{terminal: false, engine: engine} = s, {:durable_unit_input, id, _} = msg)
+       when is_pid(engine) do
     case admit_lease(s) do
       :ok ->
         send(engine, msg)
@@ -968,8 +969,11 @@ defmodule Elzoo.RunHost.Runner do
         Process.send_after(self(), msg, @retry_ms)
         s
 
-      _ ->
+      {:error, reason} when reason in [:terminal, :not_running] ->
         s
+
+      other ->
+        report(s, "a local work outcome refused by lease admission (#{inspect(other)})", id)
     end
   end
 
@@ -1099,25 +1103,38 @@ defmodule Elzoo.RunHost.Runner do
   defp submit(s, id, entry) do
     s = put_in(s.inputs[id], entry)
 
-    case forwarding_ready(s, false) do
-      {:ok, s} ->
-        case submission_entry(s, entry) do
-          {:ok, entry} ->
-            s = put_in(s.inputs[id], entry)
+    case admit_lease(s) do
+      status when status in [:ok, {:error, :terminal}] ->
+        case forwarding_ready(s, false) do
+          {:ok, s} ->
+            case submission_entry(s, entry) do
+              {:ok, entry} ->
+                s = put_in(s.inputs[id], entry)
 
-            reply =
-              dispatching(s, fn ->
-                call(fn -> RunEngine.input(s.engine, id, entry.frame, entry.context) end)
-              end)
+                reply =
+                  dispatching(s, fn ->
+                    call(fn -> RunEngine.input(s.engine, id, entry.frame, entry.context) end)
+                  end)
 
-            submitted(unobserved(s), id, entry, reply)
+                submitted(unobserved(s), id, entry, reply)
 
-          :error ->
-            missing_pause_operand(s, id, entry)
+              :error ->
+                missing_pause_operand(s, id, entry)
+            end
+
+          {:error, :unavailable, s} ->
+            again(s, id)
         end
 
-      {:error, :unavailable, s} ->
+      {:error, :unavailable} ->
         again(s, id)
+
+      {:error, :not_running} ->
+        %{s | inputs: Map.delete(s.inputs, id)}
+
+      other ->
+        s = %{s | inputs: Map.delete(s.inputs, id)}
+        report(s, "a host input refused by lease admission (#{inspect(other)})", id)
     end
   end
 
@@ -1349,6 +1366,7 @@ defmodule Elzoo.RunHost.Runner do
       end
     end
   catch
+    :exit, {:timeout, _} -> {:error, :unavailable}
     :exit, _ -> {:error, :not_running}
   end
 

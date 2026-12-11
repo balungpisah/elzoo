@@ -8,7 +8,7 @@ defmodule Elzoo.AiText.Schema do
   cycle, an unknown `$schema` or over the checker's size or depth bound fails
   to build and the request is refused `:invalid_request`. Building and
   validation run in a worker bounded by work and heap (a wall clock only as a
-  backstop); a build or validation over budget is `{:error, :schema_mismatch}`
+  backstop); a build or validation over budget is `{:error, :budget_exceeded}`
   (at admission any build failure refuses the request). Validation never casts
   or creates atoms; the caller keeps the original value.
   """
@@ -19,19 +19,18 @@ defmodule Elzoo.AiText.Schema do
   def build(schema) when is_map(schema) do
     case Untrusted.build(schema) do
       {:ok, checked} -> {:ok, checked}
-      # A build over the budget: a refusal at admission (Prepare needs `{:ok, _}`),
-      # and a mismatch where a schema that built at admission is rebuilt.
-      {:error, :budget_exceeded} -> {:error, :schema_mismatch}
+      {:error, :budget_exceeded} -> {:error, :budget_exceeded}
       _ -> {:error, :invalid_request}
     end
   end
 
   def build(_), do: {:error, :invalid_request}
 
-  @doc "`:ok` when `value` validates against the compiled schema, else `{:error, :schema_mismatch}`."
+  @doc "`:ok` when `value` validates against the compiled schema, `{:error, :budget_exceeded}`, or `{:error, :schema_mismatch}`."
   def validate(value, checked) do
     case Untrusted.check(checked, value) do
       :ok -> :ok
+      {:error, :budget_exceeded} -> {:error, :budget_exceeded}
       _ -> {:error, :schema_mismatch}
     end
   end

@@ -1318,3 +1318,16 @@ Cure outcome table and the engine's results.
   which can prevent a first-send refusal or retry. An uncertain submission
   retains the exact ID, frame and context. A definite pre-append pause deadline
   refusal permits a fresh operand at the next submission.
+- **2026-12-10 (breaking):** `RunHost.terminate/2` now batches group-leader teardown
+  into single-pass `Process.list/0` scans across all live Runs rather than O(Runs *
+  Processes), `RunHost.unit_processes/2` recursively collects linked descendant
+  processes (including Unit `Writer` children) so `stop_unit/1` awaits the whole
+  Unit subtree, `Runner.submit/3` now enforces lease admission before forwarding AI
+  outcomes and wake inputs (still permitting late host inputs on `:terminal` Runs
+  while blocking `:lease_lost`), `Runner.admit_lease/1` classifies host call timeouts
+  as retryable `:unavailable` rather than silently dropping outcomes, and
+  `Runner.local/2` logs non-terminal lease-admission refusals. **What breaks:** host
+  inputs (AI outcomes and timer wakes) now take a lease-admission reading through the
+  host before calling `RunEngine.input/4`, and are refused if the lease is lost.
+  **How to move:** expect lease-admission readings on host-forwarded inputs and rely
+  on recovery (`wake/2`) after lease loss.

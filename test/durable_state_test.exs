@@ -114,7 +114,7 @@ defmodule Elzoo.DurableStateCompositionTest do
     assert Memory.inspect_state(s) == before
   end
 
-  test "writer-form checkpoint grows with seen witnesses and rejects over-limit without provider calls",
+  test "writer-form checkpoint keeps constant boundary witness size and rejects over-limit without provider calls",
        %{store: s} do
     limits = %{@limits | max_checkpoint_bytes: 400}
     {:ok, writer} = start_writer(s, limits: limits)
@@ -123,13 +123,17 @@ defmodule Elzoo.DurableStateCompositionTest do
     assert {:ok, small} = Memory.read_checkpoint(s, "joined", 1, 1)
     assert {:committed, 9} = Writer.append(writer, List.duplicate({"added", 1, "event"}, 8))
     snapshot = replay_state(writer)
+    assert map_size(snapshot.seen) == 1
     big = %{small | sequence: 9, model: "9", cursor: snapshot.cursor, seen: snapshot.seen}
-    assert byte_size(Checkpoint.canonical_bytes(big)) > byte_size(Checkpoint.canonical_bytes(small))
+
+    assert byte_size(Checkpoint.canonical_bytes(big)) ==
+             byte_size(Checkpoint.canonical_bytes(small))
+
     Memory.fault(s, :put_checkpoint, :malformed)
     before = Memory.inspect_state(s)
 
     assert {:rejected, :checkpoint_too_large} =
-             Checkpoint.take(writer, "joined", 1, &Integer.to_string/1)
+             Checkpoint.take(writer, "joined", 1, fn _ -> String.duplicate("x", 400) end)
 
     assert Memory.inspect_state(s) == before
     assert replay_state(writer) == snapshot

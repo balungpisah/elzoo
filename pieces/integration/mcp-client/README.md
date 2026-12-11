@@ -49,8 +49,12 @@ real server).
   `handshake_timeout_ms`, `max_request_bytes`, `max_response_bytes`, `max_pages`,
   `max_tools`, `max_descriptor_bytes`, and `runtime` with `RuntimeBinding` only.
   Nothing else is accepted; no hot update.
-- `connect(config, dynamic_supervisor)` / `close(session)` — the `ExMCP.Client` runs
-  under the caller's supervisor as `:temporary`.
+- `connect(config, dynamic_supervisor)` / `close(session)` — starts a `:temporary`
+  `Elzoo.McpClient.Ledger` child under the caller's `DynamicSupervisor` that owns and
+  tears down `ExMCP.Client`. `Ledger` monitors the caller while the handshake is in
+  flight (tearing down an abandoned handshake on caller exit) and demonitors the caller
+  once the handshake succeeds; established sessions remain open until `close(session)`
+  is called or the supervisor/client terminates.
 - `list_tools(session)` — `{:ok, %{server, protocol_version, tools, truncated}}`; each
   descriptor is `%{"trust" => "untrusted", "name", "description", "input_schema",
   "annotations"}`. Annotations (`readOnlyHint` and others) and descriptions are
@@ -338,3 +342,14 @@ code at 1.8.2, held by drift tests.
   for a server that sends draft-04/06 schemas, check the arguments
   yourself before `admission/3` or remove the `$schema` line only when the
   keywords mean the same under 2020-12.
+- **2026-12-10**: Supervised `Elzoo.McpClient.Ledger` as the `:temporary` child
+  of the caller's `DynamicSupervisor` and moved `ExMCP.Client` handshake out of
+  `DynamicSupervisor.start_child/2` into a linked helper owned by the ledger,
+  removing the supervisor head-of-line blocking and orphaned-ledger leak on
+  caller exit. `call_tool/3` now pins the active `attempt_id` and discards stale
+  mailbox results for earlier attempts of the same intent key. `Redact.value/2`
+  precompiles `:binary.compile_pattern/1` once per call. How to move: callers
+  inspecting the caller-owned `DynamicSupervisor` children now observe
+  `Elzoo.McpClient.Ledger` (which owns and tears down `ExMCP.Client` on exit or
+  supervisor shutdown); the public `connect/2`, `close/1`, `list_tools/1`, and
+  `call_tool/3` APIs are unchanged.

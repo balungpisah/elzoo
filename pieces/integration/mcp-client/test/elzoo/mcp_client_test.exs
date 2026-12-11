@@ -2406,4 +2406,113 @@ defmodule Elzoo.McpClientTest do
     assert Code.ensure_loaded?(ExMCP.Client)
     assert function_exported?(ExMCP.Client, :make_request, 5)
   end
+
+  test "T34 supervised ledger does not block DynamicSupervisor during a stalled handshake and cleans up on caller kill",
+       ctx do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+    parent = self()
+
+    acceptor =
+      spawn_link(fn ->
+        case :gen_tcp.accept(listen, 5_000) do
+          {:ok, sock} ->
+            send(parent, {:accepted, sock})
+            Process.sleep(:infinity)
+
+          _ ->
+            :ok
+        end
+      end)
+
+    on_exit(fn ->
+      if Process.alive?(acceptor), do: Process.exit(acceptor, :kill)
+      :gen_tcp.close(listen)
+    end)
+
+    {:ok, stalled_cfg} =
+      McpClient.configure(
+        binding: Elzoo.McpClient.RuntimeBinding,
+        runtime: %{
+          server: "stalled-handshake",
+          endpoint: "http://127.0.0.1:#{port}/mcp",
+          network: :loopback,
+          addresses: [{127, 0, 0, 1}]
+        },
+        tenant: "t-stall",
+        credentials: fn -> {:ok, @token} end,
+        handshake_timeout_ms: 5_000
+      )
+
+    caller =
+      spawn(fn ->
+        _ = McpClient.connect(stalled_cfg, ctx.sup)
+      end)
+
+    assert_receive {:accepted, sock}, 2_000
+
+    # A second connect on the same DynamicSupervisor completes immediately while
+    # the first handshake is blocked waiting on the stalled TCP peer.
+    t0 = System.monotonic_time(:millisecond)
+    assert {:ok, fast} = McpClient.connect(config(ctx, []), ctx.sup)
+    elapsed = System.monotonic_time(:millisecond) - t0
+    assert elapsed < 2_000
+    assert :ok = McpClient.close(fast)
+
+    # Killing the caller mid-handshake tears down the supervised Ledger cleanly.
+    Process.exit(caller, :kill)
+    :gen_tcp.close(sock)
+
+    eventually(fn ->
+      DynamicSupervisor.count_children(ctx.sup).active == 0
+    end)
+  end
+
+  test "T35 call_tool/3 pins the current attempt_id and ignores stale mailbox results for the same intent key",
+       ctx do
+    s = session(ctx)
+    snap = snapshot(s)
+    {:ok, a} = McpClient.admission(s.config, declaration(payload("echo", %{"x" => "fresh"})), snap)
+    pid = owner(s, a, ctx)
+
+    # Inject a stale result for an earlier attempt of the same intent key.
+    send(self(), {:elzoo_mcp_result, a.key, a.key <> "/attempt/0", {:refused, :not_connected}})
+
+    assert {:completed, %{content: [%{"text" => "echo:fresh"}]}} = McpClient.call_tool(s, a, pid)
+    refute_received {:elzoo_mcp_result, _, _, _}
+  end
+
+  test "T36 Redact.value/2 compiles patterns once and handles empty patterns safely" do
+    t1 = "secret_token_alpha_00000001"
+    t2 = "secret_token_beta_000000002"
+
+    input = %{
+      "text" => "before #{t1} middle #{t2} after",
+      t1 => [%{"nested" => t2}, "ok"],
+      "content" => [t1]
+    }
+
+    assert %{
+             "text" => "before [redacted] middle [redacted] after",
+             "[redacted]" => [%{"nested" => "[redacted]"}, "ok"],
+             "content" => ["[redacted]"]
+           } == Elzoo.McpClient.Redact.value(input, ["", t1, t2, t1])
+
+    assert input == Elzoo.McpClient.Redact.value(input, [""])
+  end
+
+  defp eventually(fun, tries \\ 100) do
+    if fun.() do
+      :ok
+    else
+      if tries > 0 do
+        Process.sleep(20)
+        eventually(fun, tries - 1)
+      else
+        flunk("condition not met within timeout")
+      end
+    end
+  end
 end

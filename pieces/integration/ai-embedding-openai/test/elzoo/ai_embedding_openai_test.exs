@@ -820,4 +820,18 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
       end
     end
   end
+
+  test "Wave 3: bounded/2 stops streaming bodies beyond 256 MiB and decode/2 rejects oversize" do
+    # Simulate reaching the exact 256 MiB boundary without allocating 256 MiB.
+    at_limit =
+      Req.Response.new(status: 200, body: "")
+      |> Req.Response.put_private(:elzoo_bytes, 268_435_456)
+      |> Req.Response.put_private(:elzoo_chunks, ["ok"])
+
+    assert {:halt, {_req, over}} = OpenAI.bounded({:data, "x"}, {Req.new(), at_limit})
+    assert over.private.elzoo_oversize == true
+    assert over.private.elzoo_chunks == nil
+    assert over.body == ""
+    assert {:failure, :malformed_response} = OpenAI.decode(%{oversize: true, status: 200}, nil)
+  end
 end

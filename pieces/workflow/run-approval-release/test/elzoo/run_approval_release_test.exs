@@ -336,9 +336,9 @@ defmodule Elzoo.RunApprovalReleaseTest do
   describe "failed_death_write_is_kept" do
     test "a death whose write failed is written with the next command", c do
       {p, child} = attached_child(c)
-      break_schema(c)
+      stop_repo(c)
       end_child(p, child)
-      repair_schema(c)
+      restart_repo(c)
       assert snapshot(p).children["child"].dead == false
 
       assert {:ok, revision, "attempt-2"} = command(p, :begin_attempt, %{attempt_id: "attempt-2"})
@@ -348,7 +348,7 @@ defmodule Elzoo.RunApprovalReleaseTest do
 
     test "a second failure keeps the death for the command after it", c do
       {p, child} = attached_child(c)
-      break_schema(c)
+      stop_repo(c)
       end_child(p, child)
       revision = snapshot(p).revision
 
@@ -356,7 +356,7 @@ defmodule Elzoo.RunApprovalReleaseTest do
                command(p, :begin_attempt, %{attempt_id: "attempt-1"})
 
       assert {:refused, :invalid_command} = Run.command(p, %{kind: :nope})
-      repair_schema(c)
+      restart_repo(c)
       assert snapshot(p).children["child"].dead == false
 
       assert {:refused, :conflict} =
@@ -368,9 +368,9 @@ defmodule Elzoo.RunApprovalReleaseTest do
 
     test "an indeterminate write of a kept death stops the owner, the command still replies", c do
       {p, child} = attached_child(c)
-      break_schema(c)
+      stop_repo(c)
       end_child(p, child)
-      repair_schema(c)
+      restart_repo(c)
       revision = snapshot(p).revision
       fault(c, :append, "runs", revision, :unavailable)
       ref = Process.monitor(p)
@@ -1150,7 +1150,10 @@ defmodule Elzoo.RunApprovalReleaseTest do
     })
 
     assert {:ok, row, _} = Store.read(c.store, :read_at, [correlation.stream, correlation.sequence])
-    assert %{request_key: ^key, descriptor: ^a} = :erlang.binary_to_term(row.payload, [:safe])
+
+    assert {:ok, %{request_key: ^key, descriptor: ^a}} =
+             Elzoo.EffectIntent.Model.decode_term(row.payload, 131_072)
+
     trace_effect_work(p)
     assert {:ok, _, %{approval: :released}} = release(p, key, ctx)
     no_effect_work(c, p)
@@ -1675,8 +1678,12 @@ defmodule Elzoo.RunApprovalReleaseTest do
       end
 
       break_schema(c)
-      assert {:error, {:schema, _}} = Run.renew(p, @ttl)
+      assert {:error, {:schema, _}} = Elzoo.Lease.Postgres.schema_check(c.lease.backend)
       repair_schema(c)
+
+      stop_repo(c)
+      assert {:error, :unavailable} = Run.renew(p, @ttl)
+      restart_repo(c)
       assert {:ok, %{revision: ^revision}} = Store.read(c.store, :head, ["runs"])
 
       assert {:ok, written, "attempt-2"} =
@@ -2028,6 +2035,22 @@ defmodule Elzoo.RunApprovalReleaseTest do
   end
 
   defp log_records(c), do: Postgres.identifier(c.prefix) <> ".elzoo_log_records"
+
+  defp stop_repo(c) do
+    on_exit(fn -> restart_repo(c) end)
+    if pid = Process.whereis(c.repo), do: Supervisor.stop(pid)
+  end
+
+  defp restart_repo(c) do
+    if is_nil(Process.whereis(c.repo)) do
+      {:ok, pid} =
+        c.repo.start_link(url: PostgresHarness.database_url!(), pool_size: 10, log: false)
+
+      Process.unlink(pid)
+    end
+
+    :ok
+  end
 
   defp attached_child(c) do
     p = owner(c)

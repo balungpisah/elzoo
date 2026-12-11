@@ -196,7 +196,7 @@ defmodule Elzoo.DurableLog.WriterTest do
              ])
 
     assert %{model: 2, cursor: {2, false, []}, seen: seen} = :sys.get_state(writer).replay
-    assert map_size(seen) == 2
+    assert map_size(seen) == 1 and Map.has_key?(seen, 2)
     assert {:ok, [item]} = Memory.pending(s, "writer", 10)
     assert {item.sequence, item.position, item.idempotency_key} == {2, 1, "writer/2/1"}
   end
@@ -771,6 +771,46 @@ defmodule Elzoo.DurableLog.WriterTest do
 
     {:ok, {_, chunks}} = :beam_lib.chunks(:code.which(Writer), [:imports])
     refute Enum.any?(chunks[:imports], &match?({Elzoo.Checkpoint, _, _}, &1))
+  end
+
+  test "Wave 2: confirm/5 returns {:unknown, :mismatch} on mixed-nonce candidate ranges and :superseded only when all rows carry rival nonces",
+       %{store: s} do
+    own = <<11::128>>
+    rival = <<22::128>>
+
+    r1_own = %Record{
+      stream: "mixed",
+      sequence: 1,
+      kind: "added",
+      schema_version: 1,
+      payload: "a",
+      nonce: own
+    }
+
+    r1_own = %{r1_own | digest: Log.digest(r1_own)}
+
+    r2_rival = %Record{
+      stream: "mixed",
+      sequence: 2,
+      kind: "added",
+      schema_version: 1,
+      payload: "b",
+      nonce: rival
+    }
+
+    r2_rival = %{r2_rival | digest: Log.digest(r2_rival)}
+
+    r2_own = %{r2_rival | nonce: own}
+    r2_own = %{r2_own | digest: Log.digest(r2_own)}
+
+    assert {:committed, 1} = Memory.append(s, "mixed", 0, [r1_own], [])
+    assert {:committed, 2} = Memory.append(s, "mixed", 1, [r2_rival], [])
+
+    # Candidate range [1, 2] mixes caller's own nonce with rival nonce: fail closed as mismatch.
+    assert {:unknown, :mismatch} = Log.confirm(s, "mixed", 0, own, [r1_own, r2_own])
+
+    # Candidate range [2] has only rival nonces: :superseded.
+    assert :superseded = Log.confirm(s, "mixed", 1, own, [r2_own])
   end
 end
 
@@ -1355,18 +1395,23 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
       for seq <- (r.expected + 1)..(r.expected + length(r.values)),
           do: if(seq <= m.low, do: :pruned, else: Enum.at(m.rows, seq - 1, :absent))
 
+    committed = Enum.reject(cells, &(&1 == :absent))
+
     cond do
-      :absent in cells ->
+      :pruned in cells ->
+        {:unknown, {:pruned, m.low}}
+
+      committed == [] ->
         {:unknown, :unfenced}
 
-      :pruned in cells ->
-        {:unknown, :malformed}
+      Enum.all?(committed, fn {id, _} -> id != r.id end) ->
+        :superseded
+
+      :absent in cells ->
+        {:unknown, :mismatch}
 
       cells == Enum.map(r.values, &{r.id, &1}) ->
         {:committed, r.expected + length(cells)}
-
-      length(Enum.uniq(Enum.map(cells, &elem(&1, 0)))) == 1 && elem(hd(cells), 0) != r.id ->
-        :superseded
 
       true ->
         {:unknown, :mismatch}
@@ -1416,7 +1461,8 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
     n = length(m.rows)
 
     if n > m.low && not m.damaged && is_nil(m.pending) do
-      seen = Map.new(expected_records(m), &{&1.sequence, &1.digest})
+      last = List.last(expected_records(m))
+      seen = %{last.sequence => last.digest}
 
       c = %{
         stream: @stream,

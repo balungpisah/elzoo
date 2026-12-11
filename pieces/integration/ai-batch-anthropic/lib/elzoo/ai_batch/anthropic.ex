@@ -257,7 +257,18 @@ defmodule Elzoo.AiBatch.Anthropic do
 
   defp read_results(id, page, cfg, call_opts) do
     path = @path <> "/" <> id <> "/results"
-    init = %{buf: "", scanned: 0, ordinal: 0, lines: [], halted: nil, error: nil, body: ""}
+
+    init = %{
+      buf_chunks: [],
+      buf_bytes: 0,
+      scanned: 0,
+      ordinal: 0,
+      lines: [],
+      halted: nil,
+      error: nil,
+      body_chunks: [],
+      body_bytes: 0
+    }
 
     into = fn {:data, data}, {req, resp} ->
       st = Req.Response.get_private(resp, :elzoo_scan, init)
@@ -278,7 +289,8 @@ defmodule Elzoo.AiBatch.Anthropic do
 
       {:ok, %Req.Response{} = r} ->
         st = Req.Response.get_private(r, :elzoo_scan, init)
-        failure({:ok, raw(r, st.body)}, %{})
+        body = st.body_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+        failure({:ok, raw(r, body)}, %{})
 
       other ->
         failure(other, %{})
@@ -286,8 +298,11 @@ defmodule Elzoo.AiBatch.Anthropic do
   end
 
   defp error_body(st, data) do
-    body = st.body <> data
-    if byte_size(body) > 65_536, do: %{st | body: "", halted: :error}, else: %{st | body: body}
+    bytes = st.body_bytes + byte_size(data)
+
+    if bytes > 65_536,
+      do: %{st | body_chunks: [], body_bytes: bytes, halted: :error},
+      else: %{st | body_chunks: [data | st.body_chunks], body_bytes: bytes}
   end
 
   defp scan(st, data, page) do
@@ -297,16 +312,32 @@ defmodule Elzoo.AiBatch.Anthropic do
       st.scanned > page.max_scan_bytes ->
         %{st | halted: :error, error: :result_scan_limit}
 
+      :binary.match(data, "\n") == :nomatch ->
+        buf_bytes = st.buf_bytes + byte_size(data)
+
+        if buf_bytes > page.max_line_bytes do
+          %{st | buf_chunks: [], buf_bytes: buf_bytes, halted: :error, error: :result_line_limit}
+        else
+          %{st | buf_chunks: [data | st.buf_chunks], buf_bytes: buf_bytes}
+        end
+
       true ->
-        {complete, rest} = split(st.buf <> data)
-        st = Enum.reduce_while(complete, %{st | buf: rest}, &line(&1, &2, page))
+        combined = [data | st.buf_chunks] |> Enum.reverse() |> IO.iodata_to_binary()
+        {complete, rest} = split(combined)
+
+        next_buf =
+          if rest == "",
+            do: %{st | buf_chunks: [], buf_bytes: 0},
+            else: %{st | buf_chunks: [rest], buf_bytes: byte_size(rest)}
+
+        st = Enum.reduce_while(complete, next_buf, &line(&1, &2, page))
 
         cond do
           st.halted ->
             st
 
-          byte_size(st.buf) > page.max_line_bytes ->
-            %{st | halted: :error, error: :result_line_limit}
+          st.buf_bytes > page.max_line_bytes ->
+            %{st | buf_chunks: [], halted: :error, error: :result_line_limit}
 
           true ->
             st
@@ -356,12 +387,14 @@ defmodule Elzoo.AiBatch.Anthropic do
     do: {:ok, %{lines: Enum.reverse(st.lines), done: false}}
 
   # The stream ended with its final newline: nothing is left over.
-  defp finish_scan(%{buf: ""} = st, _page),
+  defp finish_scan(%{buf_bytes: 0} = st, _page),
     do: {:ok, %{lines: Enum.reverse(st.lines), done: true}}
 
   defp finish_scan(st, page) do
     # The stream ended: the last line lacks a newline.
-    case line(st.buf, %{st | buf: ""}, page) do
+    tail = st.buf_chunks |> Enum.reverse() |> IO.iodata_to_binary()
+
+    case line(tail, %{st | buf_chunks: [], buf_bytes: 0}, page) do
       {:halt, %{halted: :error} = s} -> finish_scan(s, page)
       {_, s} -> {:ok, %{lines: Enum.reverse(s.lines), done: true}}
     end
@@ -443,21 +476,36 @@ defmodule Elzoo.AiBatch.Anthropic do
   ## transport
 
   defp exchange(method, path, cfg, call_opts, opts) do
-    init = %{body: "", over: false}
+    init = %{chunks: [], bytes: 0, over: false}
 
     into = fn {:data, data}, {req, resp} ->
       st = Req.Response.get_private(resp, :elzoo_body, init)
-      body = st.body <> data
+      bytes = st.bytes + byte_size(data)
 
-      if byte_size(body) > @max_body,
-        do: {:halt, {req, Req.Response.put_private(resp, :elzoo_body, %{body: "", over: true})}},
-        else: {:cont, {req, Req.Response.put_private(resp, :elzoo_body, %{st | body: body})}}
+      if bytes > @max_body do
+        {:halt,
+         {req, Req.Response.put_private(resp, :elzoo_body, %{chunks: [], bytes: bytes, over: true})}}
+      else
+        {:cont,
+         {req,
+          Req.Response.put_private(resp, :elzoo_body, %{
+            st
+            | chunks: [data | st.chunks],
+              bytes: bytes
+          })}}
+      end
     end
 
     case request(method, path, cfg, call_opts, Keyword.put(opts, :into, into)) do
       {:ok, %Req.Response{} = r} ->
         st = Req.Response.get_private(r, :elzoo_body, init)
-        {:ok, raw(r, if(st.over, do: nil, else: st.body))}
+
+        body =
+          if st.over,
+            do: nil,
+            else: st.chunks |> Enum.reverse() |> IO.iodata_to_binary()
+
+        {:ok, raw(r, body)}
 
       other ->
         other

@@ -1054,8 +1054,8 @@ defmodule Elzoo.RunEngineReadFailureTest do
 
         # Trace only this engine's flush entry and exact local outcome lookup.
         :erlang.trace(engine, true, [:call, {:tracer, self()}])
-        flush = {RunEngine, :flush_pending_local, 1}
-        lookup = {RunEngine, :find_input_fenced, 2}
+        flush = {Elzoo.RunEngine.Coordinator, :flush_pending_local, 1}
+        lookup = {Elzoo.RunEngine.Coordinator, :find_input_fenced, 2}
         caller = {RunEngine, :handle_call, 3}
         :erlang.trace_pattern(flush, true, [:local])
         :erlang.trace_pattern(lookup, [{[:_, local_id], [], [{:return_trace}]}], [:local])
@@ -1308,9 +1308,11 @@ defmodule Elzoo.RunEngineReadFailureTest do
     assert Enum.any?(Enum.chunk_every(during_call, 3, 1, :discard), fn
              [
                {:call,
-                {RunEngine, :flush_pending_local, [%{pending_local: [{^local_id, ^pending}]}]}},
-               {:call, {RunEngine, :find_input_fenced, [_, ^local_id]}},
-               {:return_from, {RunEngine, :find_input_fenced, 2}, {:error, :source_unavailable}}
+                {Elzoo.RunEngine.Coordinator, :flush_pending_local,
+                 [%{pending_local: [{^local_id, ^pending}]}]}},
+               {:call, {Elzoo.RunEngine.Coordinator, :find_input_fenced, [_, ^local_id]}},
+               {:return_from, {Elzoo.RunEngine.Coordinator, :find_input_fenced, 2},
+                {:error, :source_unavailable}}
              ] ->
                true
 

@@ -2,23 +2,19 @@
 defmodule Elzoo.AuditLog.Store do
   @moduledoc """
   Store tuple returned by `Elzoo.AuditLog.bind/2`: the ready `Elzoo.DurableLog.Postgres`
-  Store with one session attribution bound to it.
+  Store with one transaction-local attribution bound to it.
 
   Reads, capabilities and writes to unaudited tables (`put_checkpoint`, `ack`) delegate
-  unchanged. `append` and `retain` pin one connection with `repo.checkout/2`, set the session
-  setting `elzoo_audit.attribution` to the attribution plus the operation it covers (stream and
-  exact record digests for an append; stream and `through` for a retention), call the inner
-  Store and reset the setting. Replies are the inner Store's replies; nothing is added to the
-  ready Store's reply set. Inside the caller's open transaction the setting is not touched and
-  the inner Store's caller-transaction refusal applies. If the checkout itself fails (Repo not
-  running, pool queue timeout, exit), the write returns the conservative
-  `{:indeterminate, %{cause: ...}}` with the request identity the inner Store would have used,
-  never an exit.
+  unchanged. `append` and `retain` attach a transaction-local `before_write` hook on the inner
+  `Elzoo.DurableLog.Postgres` Store that sets `elzoo_audit.attribution` via
+  `set_config(..., true)` (`SET LOCAL`) inside the Store's write transaction, covering the exact
+  operation (stream and record digests for an append; stream and `through` for a retention).
+  PostgreSQL clears the setting automatically on commit or rollback, eliminating session-level
+  connection residue and extra checkout round-trips. Inside a caller's open transaction the
+  inner Store's caller-transaction refusal applies before any SQL executes.
   """
   @behaviour Elzoo.DurableLog.Store
   alias Ecto.Adapters.SQL
-  alias Elzoo.DurableLog, as: Log
-  alias Elzoo.DurableLog.Codec
 
   @setting "elzoo_audit.attribution"
   def setting, do: @setting
@@ -44,7 +40,27 @@ defmodule Elzoo.AuditLog.Store do
     do: delegate(store, :read_checkpoint, [stream, sequence, version])
 
   @impl true
+  def checkpoint_snapshot(store, stream, version),
+    do: delegate(store, :checkpoint_snapshot, [stream, version])
+
+  @impl true
+  def previous_checkpoint(store, stream, before_sequence, version, min_sequence),
+    do: delegate(store, :previous_checkpoint, [stream, before_sequence, version, min_sequence])
+
+  @impl true
   def pending(store, stream, limit), do: delegate(store, :pending, [stream, limit])
+
+  @impl true
+  def pending_snapshot(store, stream, limit),
+    do: delegate(store, :pending_snapshot, [stream, limit])
+
+  @impl true
+  def lookup(store, stream, key), do: delegate(store, :lookup, [stream, key])
+
+  @impl true
+  def read_with_prefix_identity(store, stream, from, limit),
+    do: delegate(store, :read_with_prefix_identity, [stream, from, limit])
+
   @impl true
   def read_ack(store, id), do: delegate(store, :read_ack, [id])
   @impl true
@@ -69,95 +85,44 @@ defmodule Elzoo.AuditLog.Store do
     bound(store, covered, :retain, [stream, expected, through, nonce])
   end
 
+  @doc """
+  Set transaction-local attribution inside an existing transaction on the inner Repo
+  for an audited append of `records` on `stream` (used by adapters such as `state/lease`
+  that compose directly with an audited Store).
+  """
+  def attribute_append!({__MODULE__, opts}, repo, stream, records) do
+    covered = %{op: "append", stream: stream, digests: digests(records)}
+    value = encode(Map.merge(opts.attribution, covered))
+    SQL.query!(repo, "SELECT set_config($1, $2, true)", [@setting, value], log: false)
+    :ok
+  end
+
+  @doc "Return the inner Store wrapped by this audited Store."
+  def unwrap({__MODULE__, opts}), do: opts.inner
+
   defp delegate(store, operation, args) do
     {module, _} = inner = inner(store)
     apply(module, operation, [inner | args])
   end
 
-  # A missing or failed setting is never a reason to skip the write path: the database
-  # trigger then refuses the write, which the inner Store reports conservatively.
-  defp bound({__MODULE__, opts} = store, covered, operation, args) do
-    repo = opts.repo
+  defp bound({__MODULE__, opts}, covered, operation, args) do
+    value = encode(Map.merge(opts.attribution, covered))
+    {module, inner_opts} = opts.inner
+    existing = Map.get(inner_opts, :before_write)
 
-    if in_transaction?(repo) do
-      delegate(store, operation, args)
-    else
-      value = encode(Map.merge(opts.attribution, covered))
+    before_write = fn tx_opts, request ->
+      if is_function(existing, 2), do: existing.(tx_opts, request)
 
-      try do
-        repo.checkout(fn ->
-          put(repo, value)
-
-          try do
-            delegate(store, operation, args)
-          after
-            put(repo, "")
-          end
-        end)
-      rescue
-        error in [DBConnection.ConnectionError, Postgrex.Error] ->
-          _ = error
-          unknown(operation, args, :unavailable)
-
-        _ ->
-          unknown(operation, args, :exception)
-      catch
-        :exit, {:timeout, _} -> unknown(operation, args, :timeout)
-        :exit, _ -> unknown(operation, args, :exit)
-        _, _ -> unknown(operation, args, :exception)
-      end
+      SQL.query!(
+        tx_opts.repo,
+        "SELECT pg_catalog.set_config($1, $2, true)",
+        [@setting, value],
+        log: false
+      )
     end
-  end
 
-  # The request identity the inner PostgreSQL Store reports for the same call.
-  defp unknown(:append, [stream, expected, records, _], cause) do
-    info = %{
-      operation: :append,
-      stream: stream,
-      expected: expected,
-      target: nil,
-      nonce: nil,
-      digest: nil
-    }
-
-    info =
-      try do
-        %{
-          info
-          | target: expected + length(records),
-            nonce: hd(records).nonce,
-            digest: Codec.hash(Enum.map(records, &Log.canonical_bytes/1))
-        }
-      rescue
-        _ -> info
-      end
-
-    Elzoo.DurableLog.Store.unknown(info, cause)
-  end
-
-  defp unknown(:retain, [stream, expected, through, nonce], cause) do
-    info =
-      try do
-        Codec.receipt(:retain, stream, expected, through, nonce)
-      rescue
-        _ -> %{operation: :retain, stream: stream, expected: expected, target: through}
-      end
-
-    Elzoo.DurableLog.Store.unknown(info, cause)
-  end
-
-  defp in_transaction?(repo) do
-    repo.in_transaction?() == true
-  rescue
-    _ -> false
-  end
-
-  defp put(repo, value) do
-    SQL.query(repo, "SELECT set_config($1, $2, false)", [@setting, value], log: false)
-  rescue
-    _ -> :error
-  catch
-    _, _ -> :error
+    wrapped = {module, Map.put(inner_opts, :before_write, before_write)}
+    apply(module, operation, [wrapped | args])
   end
 
   defp digests(records) do
