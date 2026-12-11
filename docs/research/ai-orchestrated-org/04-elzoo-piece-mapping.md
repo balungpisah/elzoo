@@ -1,7 +1,7 @@
 # Track 2 — Elzoo Modular Component Mapping (Contract-Audited)
 
-Status: Working research mapping (**v0.3** — Hardened against Review 03 &
-14 actual `pieces/**/README.md` Contracts, 2026-12-11). Pre-admission
+Status: Working research mapping (**v0.4** — Hardened against Reviews 03 & 04
+and 24 actual `pieces/**/README.md` Contracts, 2026-12-11). Pre-admission
 capability study against `registry/catalogue.json`, `docs/capability-model.md`,
 and `balungpisah/ratahq` (`f03127c`, `sdk/elixir`). No new Piece IDs are
 admitted or implemented here (per `AGENTS.md` §2, new Piece IDs require an
@@ -86,7 +86,7 @@ Product / Assembly layer**:
      policy (double opt-in, craft-only context filtering, event-anchored peer
      witnessing) stays in the **Product / Assembly** layer.
 
-### B. Consumer Product / Assembly Layer (Keep Out of Canonical Elzoo Catalogue Until Proven!)
+### B. Consumer Product / Assembly Layer (Keep Out of Canonical Elzoo Catalogue Until Field-Validated!)
 
 Per `docs/capability-model.md`, these six capabilities belong inside the
 consuming product / Virtual Office application (not premature canonical Elzoo
@@ -132,3 +132,38 @@ consuming platform for [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md):
    `state/artifact` stores integrity-checked bytes in object storage; Level 0
    chat users need a rendered, crisp 1-page **PNG/PDF visual card** they can
    save offline, print, or forward cleanly in chat.
+
+---
+
+## 4. Elzoo Evolution Strategy: Consumer Pilot First, Three Targeted In-Place Evolutions Post-Pilot (Review 04)
+
+Per [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md)
+(Lens 5) and `docs/capability-model.md`, **no pre-pilot hard-cut overhaul of
+Elzoo** will be attempted before [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
+passes its field kill test (`INS-055` refined). Three boundaries initially
+flagged as "legacy friction" are intentional Elzoo invariants that should be
+preserved rather than torn down:
+
+- Separate `delivery/room` / `state/conversation` lifecycles for Layer 2
+  `B-work` vs. synchronous `workflow/delegation` tool runs.
+- Append-only non-erasable streams (`room`, `conversation`, `durable-mailbox`,
+  `event-log`) paired with pre-write `state/retention-erasure` vault tokens.
+- Keeping `workflow/work-item`, `workflow/wait-for-person`, and
+  `workflow/approval` distinct (`docs/capability-model.md`: avoid merging
+  distinct semantics into one universal mega-Piece).
+
+**Exact Post-Pilot Seam Plan (only after the v1 pilot beats the pinned-chat
+baseline by $\ge 25\%$):**
+1. **2-Level `Tenant × Space` RLS & Vault Tenancy:** Wire
+   `state/tenant-isolation`'s `space_column` (`elzoo_space_ids()`) into
+   `state/memory-record` and `integration/search-data`, add a `tenant` RLS
+   column to `state/retention-erasure` (`elzoo_vault_*`), and vault/redact raw
+   chunk texts in `assembly/knowledge-ingest`'s `effect-intent` records.
+2. **Reply Correlation & Dual-Control In-Place Extensions:** Add explicit
+   `ask_id` reply correlation to `workflow/wait-for-person` (eliminating
+   `:ambiguous_ask` for $>1$ open prompt) and `M-of-N` distinct-approver
+   support to `domain/authorization` + `workflow/approval` (or companion
+   `domain/dual-control` if unbundled).
+3. **Admit the Phase 1 Adapter/Operator Trio:** `workflow/provenance-gate`,
+   split `integration/chat-channel` + provider Adapters, and split
+   `integration/ai-audio` + provider Adapters (§2A).

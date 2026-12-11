@@ -143,9 +143,11 @@ real human collectives in the field.)*
    The person who configures a control is never its sole reviewer. A short list
    of **Protected Parameters** (approval caps, materiality thresholds, audit
    rates, verifier pool rules, `B-work` retention, prompt/model routing changes
-   affecting who gets heard or paid) requires dual-steward approval, a
-   cooling-off window, and auditable change logs. Money entries require a
-   **second confirmer who did not handle the cash**.
+   affecting who gets heard or paid, Division Specialist scope ceilings,
+   `Memory Write Policy`, `Cross-Division Bridge` mode, and `Lazy Consensus`
+   eligibility) requires dual-steward approval, a cooling-off window, and
+   auditable change logs. Money entries require a **second confirmer who did
+   not handle the cash**.
 5. **Precondition & Anchor Gating (Off by Default Without Both):**
    Every high-stakes mechanism declares its real-world preconditions ($k$, $N$,
    operational queue capacity), its applicable jurisdictional legal baseline
@@ -280,32 +282,16 @@ opportunity or skew fairness).
 
 ---
 
-## 7. v1 Architecture Scope vs. Deferred Horizon (Review 02A 9-of-20 Cut)
+## 7. Frozen Scope Boundaries: v1 Pilot vs. Phase 2+ Candidate vs. Deferred Horizon
 
-To build real-world confidence without collapsing under unproven complexity,
-the conceptual corpus trims 9 of the 20 earlier conceptual mechanisms (the
-Review 02A 45% cut) and separates **Active v1 Architecture Scope** (all
-v1-defensible mechanisms across Presets A, B, and C) from **Deferred Horizon**
-(preserved in research docs and [`insights-log.md`](insights-log.md), turned
-OFF until preconditions, payers, and real anchors exist). Initial field
-validation starts narrower still: the **Pilot Phase 1 Wedge**
-([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md), to be tested first with one
-willing circle) activates only one Preset A recurring handoff and defers cash /
-*kas* tracking until Phase 2.
+To preserve the Review 02A 45% cut (9 of 20 earlier mechanisms trimmed) and
+prevent pre-pilot scope accretion (Review 04), the corpus separates **three
+strictly distinct tiers**. No new Piece proposals or Phase 2+ machinery build
+until [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) completes its 2 baseline +
+2 Quiet Steward cycles and beats a pinned chat message by $\ge 25\%$:
 
-| Active v1 Architecture Scope (Defensible Now) | Deferred Horizon (Preserved, Off in v1) |
+| Tier | What Is Included |
 | --- | --- |
-| Inverted Quiet Stewardship (briefs, reminders, Clay-not-Verdicts) | Plane 1 Sovereign Personal Agent, personal vaults & pairwise sync |
-| Split `B-ledger` / `B-work` with provenance & epistemic classes | [Schrödinger Record escrow](sidequests/01-schrodinger-note.md), blind indexing & ZKP Zone C pools |
-| Mother Thread + perimeter-safe Layer 2 Child Helper | Silent Hold *(superseded by Blind Receiving + 3-way match)* |
-| Blind Receiving + Three-Way Match *(Preset B/C fiduciary receiving)* | Autonomous Plane 3 5-contract RSI engine & personal coaching |
-| Human-originated rationale + unedited-acceptance streak monitor | Automated worker profiling / talent placement |
-| [Canonical Contestability & Remedy Loop](08-work-cadence-and-remedy.md) + attributed prompt/rule ownership | Heavy enterprise architectural compilers (Zachman / full ERP modeling) |
-| [Canonical Accountability & Decision Presets](07-accountability-frameworks.md) (9 verbs + RACI/DACI/RAPID/MOCHA/CRIB/Quiet *Amanah*) | Automated qualitative Value-Drift Mirroring |
-| [Canonical Work, Cadence & Exchange Kernels](08-work-cadence-and-remedy.md) *(Pilot uses Circle Ritual + Mutual Aid only)* | Stage 3 federated cross-collective agent protocols & `Sidequest 02` |
-| [Canonical AI Network Topology](06-ai-network-topology.md) *(Stage 1 Steward in Pilot; Stage 2 Concierge + Specialists in Phase 2)* | |
-| Invitational prompts + Visible Solidarity + hard scale-down cutoff | |
-| Zero-App Inclusion (chat/voice) + **elder read-back confirmation** | |
-| 1-page Candlelight sheet + voice reconciliation (2-person *kas* in Phase 2+) | |
-| Deterministic Friction Digest + fact-only checks (dead-check alert) | |
-| Power Map + Protected Spine Parameters + Bus Factor $\ge 2$ | |
+| **1. Active v1 Pilot Wedge** *(Build & Test First — [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md))* | Stage 1 single Quiet Steward (externalized state, zero agent-to-agent hops); one Preset A **Circle Ritual** handoff (1-of-N invitational *amanah*, `T-48h` guilt-free scale-down cutoff, `T-24h` pre-event 1-page **Candlelight** sheet, Event-Night `BACKUP` strictly for post-confirmation no-show); Pure Mutual Aid (zero cash); Level 0 chat/voice + discrete-slot elder read-back + immediate raw-audio deletion; basic `disputed` tagging & *Tabayyun* route; Power Map disclosure; Bus Factor $\ge 2$; Deterministic Friction Digest. |
+| **2. Phase 2+ Post-Pilot Candidate Scope** *(Conceptually Hardened, Frozen Until Pilot Passes)* | Preset B/C fiduciary controls (2-person *kas* confirm, Blind Receiving + 3-way match, Statutory Treasury Coexistence); perimeter-safe Layer 2 Child Helper (`B-work`); human-originated rationale + unedited-acceptance streak monitor; fact-only checks with dead-check alert; Stage 2 Member Concierge + Division Specialists + deterministic non-LLM Cross-Division Summary Endpoints ([`06-ai-network-topology.md`](06-ai-network-topology.md)); enterprise Accountability & Decision Aggregation presets—RAPID (`HARD_VETO` / `ESCALATABLE_OBJECTION`), DACI, MOCHA, RACI-VS, Consent, Quorum Votes, bounded Lazy Consensus ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)); OKR, Kanban, Case Queue & Annual Public Budget presets + full Contestability & Receipt-Bound Offboarding Dispute Tokens ([`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)); 3 targeted in-place Elzoo Piece evolutions ([`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §4). |
+| **3. Deferred Horizon** *(Preserved, Strictly OFF)* | Plane 1 Sovereign Personal Agent, personal vaults & pairwise sync; [Schrödinger Record escrow](sidequests/01-schrodinger-note.md), blind indexing & ZKP Zone C pools; Silent Hold *(superseded by Blind Receiving + 3-way match)*; Autonomous Plane 3 5-contract RSI engine & personal coaching; automated worker profiling / talent placement; heavy architectural compilers (Zachman / full ERP modeling); automated qualitative Value-Drift Mirroring; Stage 3 federated cross-collective agent protocols, `RataHQ` cross-app passports & `Sidequest 02`. |

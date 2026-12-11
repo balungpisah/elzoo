@@ -65,33 +65,34 @@ recurring handoff:
                                       v
 +-----------------------------------------------------------------------------+
 |  AI NETWORK & EXECUTION GOVERNOR    [Track 4: 06-ai-network-topology.md]    |
-|  4 Primitives (Scoped World State, Principal-Bound Nodes, Typed Seams,      |
-|  Deterministic Governor) + 4 Network Physics Laws | Stages 1 -> 2 -> 3      |
+|  4 Primitives (Scoped World State, Principal-Bound Nodes, Typed Seams +     |
+|  Zero-Tool Untrusted Intake, Deterministic Governor) + 4 Network Physics    |
+|  Laws (Deterministic Non-LLM Cross-Div Endpoints) | Stage 1 (v1) -> 2 -> 3  |
 +-----------------------------------------------------------------------------+
                                       |
               +-----------------------+-----------------------+
               v                                               v
 +-------------------------------+       +-------------------------------------+
 | MODULAR FOUNDATION (ELZOO)    |       | HORIZON SOCIETAL TRUST LAYER        |
-| [Track 2: 04] 6 audited Piece |       | [Track 1: 03] Needs -> Humans ->    |
-| caveats, 5 Piece families +   |       | Activity -> Optional RataHQ Adapter |
-| hard-cut overhaul option      |       | (Sidequest 02 & Plane 1 deferred)   |
+| [Track 2: 04] Keep Elzoo      |       | [Track 1: 03] Needs -> Humans ->    |
+| intact for v1 Pilot; 3 in-    |       | Activity -> Optional RataHQ Adapter |
+| place evolutions post-pilot   |       | (Sidequest 02 & Plane 1 deferred)   |
 +-------------------------------+       +-------------------------------------+
 ```
 
-## Documents in This Research Folder
+## Documents in This Research Folder *(Research Baseline Frozen After Review 04)*
 
 | File | Purpose | Status |
 | --- | --- | --- |
-| [`01-conceptual-model.md`](01-conceptual-model.md) | Synthesized v0.5 substrate: Quiet Stewardship, Modality + Power Map, 3 Physics Laws, 5 Working Principles, 5 Dials + 4 Presets, v1 vs. Deferred split | Hardened baseline (v0.5+) |
-| [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) | Concrete, falsifiable v1 pilot wedge ("Quiet Steward for one recurring handoff") with A/B test against a plain pinned chat message | Drafted (v0.1) |
-| [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md) | Track 1 societal expansion: 4-primitive Capability–Contribution–Trust loop, Primitive #2 custody, Event-Anchored Peer Witnessing, and `RataHQ` (`f03127c`) contract realities | Hardened (v0.2) |
-| [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) | Track 2 Elzoo mapping: 6 `ready` Piece Contract caveats, 5 canonical Piece families vs. Product/Assembly layer, and 4 critical host glue requirements | Hardened (v0.3) |
+| [`01-conceptual-model.md`](01-conceptual-model.md) | Synthesized v0.5+ substrate: Quiet Stewardship, Modality + Power Map, 3 Physics Laws, 5 Working Principles, 5 Dials + 4 Presets, Frozen 3-Tier Scope | Hardened & Frozen (v0.5+) |
+| [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) | Concrete, falsifiable v1 pilot wedge ("Quiet Steward for one recurring handoff") with A/B test against a plain pinned chat message | Active Build Target (v0.1) |
+| [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md) | Track 1 societal expansion: 4-primitive Capability–Contribution–Trust loop, Primitive #2 custody, Event-Anchored Peer Witnessing, and `RataHQ` (`f03127c`) contract realities | Hardened (v0.2 — Horizon) |
+| [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) | Track 2 Elzoo mapping: 6 `ready` Piece Contract caveats, 5 canonical Piece families vs. Product/Assembly layer, 4 host glue seams, and post-pilot 3-evolution plan (no pre-pilot overhaul) | Hardened (v0.4) |
 | [`05-end-user-delivery.md`](05-end-user-delivery.md) | Track 3 delivery: canonical Virtual Office + Zero-Proxy topology, Level 0 governance parity, two-tier `Operator/Admin`, and pluggable Jurisdiction/Field Presets (Indonesia reference preset) | Hardened (v0.2) |
-| [`06-ai-network-topology.md`](06-ai-network-topology.md) | Track 4 AI network topology: 4 canonical primitives (Scoped World State, Principal-Bound Nodes, Typed Seams, Deterministic Governor), 4 Network Physics Laws, 3-stage growth spectrum & 4 dials | Drafted (v0.1) |
-| [`07-accountability-frameworks.md`](07-accountability-frameworks.md) | Track 5 accountability & decision kernel: 9 atomic verbs + Escalation binding (RACI/RASCI/RACI-VS/DACI/RAPID/MOCHA/CRIB/Quiet *Amanah*) + 6 pluggable Decision Aggregation presets | Drafted (v0.2) |
-| [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) | Track 6 work, cadence, contestability & exchange kernels: 4 Work Primitives + 5 Work-Shape presets, 4-Step Dispute/Freeze/Remedy loop + 4 Resolver presets, and 4 Exchange Mode presets | Drafted (v0.1) |
-| [`insights-log.md`](insights-log.md) | Append-only ledger (`INS-001`–`INS-062`) reconciled across v0.5+ and Tracks 1–6 + Review 03, preserving every refined, deferred, and superseded idea | Reconciled (v0.5+) |
+| [`06-ai-network-topology.md`](06-ai-network-topology.md) | Track 4 AI network topology: 4 primitives, 4 Network Physics Laws (deterministic non-LLM cross-div endpoints, zero-tool untrusted intake), 8 audited Elzoo limits & Stage 1→2→3 spectrum | Hardened (v0.2 — Stage 1 v1) |
+| [`07-accountability-frameworks.md`](07-accountability-frameworks.md) | Track 5 accountability & decision kernel: 9 verbs, `HARD_VETO` vs. `ESCALATABLE_OBJECTION`, Quiet *Amanah* (`T-48h` cutoff + Event-Night backup), and Phase 2+ framework/voting presets | Hardened (v0.3 — Pilot/Ph2+) |
+| [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) | Track 6 work, cadence, contestability & exchange kernels: 4 Work Primitives (`revision + 1` supersession), 4-Step Dispute/Freeze/Remedy loop (receipt-bound offboarding tokens), and 4 Exchange Modes | Hardened (v0.2 — Pilot/Ph2+) |
+| [`insights-log.md`](insights-log.md) | Append-only ledger (`INS-001`–`INS-067`) reconciled across v0.5+, Tracks 1–6 & Reviews 01–04, preserving every refined, deferred, and superseded idea | Reconciled (v0.5+) |
 | [`sidequests/01-schrodinger-note.md`](sidequests/01-schrodinger-note.md) | **Schrödinger Record & Cryptographic Deterrence** — honestly marked **Deferred Horizon** with Silent Hold retirement and 5 reopening prerequisites | Deferred Horizon (v0.4) |
 | [`simulations/01-maiyah-sinau-bareng.md`](simulations/01-maiyah-sinau-bareng.md) | Preset A walkthrough (*Sinau Bareng* Simpul): scale-down cutoff, fact-only checks, elder read-back, 2-person *kas* confirm, Candlelight mode | Hardened (v0.4) |
 | [`simulations/02-midsize-operating-company.md`](simulations/02-midsize-operating-company.md) | Preset B ("Clean Enterprise") walkthrough with hybrid Ops branch (60-person Indonesian operating firm): UU PDP/PKWT/LPSK baseline, Blind Receiving, human rationale, Power Map | Hardened (v0.3) |
@@ -100,12 +101,19 @@ recurring handoff:
 | [`reviews/02-second-model-critique-a.md`](reviews/02-second-model-critique-a.md) | Independent second-model cold-read critique (Reviewer A) of v0.4 | Archived |
 | [`reviews/02-second-model-critique-b.md`](reviews/02-second-model-critique-b.md) | Independent second-model cold-read critique (Reviewer B) of v0.4 | Archived |
 | [`reviews/03-carbon-high-critique.md`](reviews/03-carbon-high-critique.md) | Independent cold-read critique (`gemini-4-carbon-high`) of Tracks 1–3, Elzoo Piece Contracts, `RataHQ` `f03127c`, and Indonesian field realities | Archived |
+| [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md) | Independent cold-read critique (`gemini-4-carbon-high`) of Tracks 4–6, 24 Elzoo Piece Contracts, game-theory exploits, and pre-pilot Elzoo overhaul fork | Archived |
 
-## Active 6-Track Status
+## Research Freeze & Build Gate (`INS-067`)
 
-1. **Track 1 — Concept Expansion (Hardened v0.2):** [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md)
-2. **Track 2 — Elzoo Modular Component Mapping (Hardened v0.3):** [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) *(hard-cut Elzoo overhaul also explicitly on the table per `INS-055`).*
-3. **Track 3 — End-User Delivery & Jurisdiction Presets (Hardened v0.2):** [`05-end-user-delivery.md`](05-end-user-delivery.md) *(cross-collective social/human commons parked as `Sidequest 02`).*
-4. **Track 4 — Canonical AI Network Topology (Drafted v0.1):** [`06-ai-network-topology.md`](06-ai-network-topology.md)
-5. **Track 5 — Canonical Accountability & Decision Aggregation (Drafted v0.2):** [`07-accountability-frameworks.md`](07-accountability-frameworks.md)
-6. **Track 6 — Canonical Work, Cadence, Contestability & Exchange (Drafted v0.1):** [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)
+All 6 research tracks are hardened and **frozen on paper** pending one final
+external sanity review. No Track 7, `Sidequest 02`, pre-pilot Elzoo overhaul,
+or new Piece proposals will be opened until the narrow Stage 1 pilot in
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) is built in consumer assembly
+and tested against a plain pinned chat baseline:
+
+1. **Track 1 — Concept Expansion (Hardened v0.2 — Horizon):** [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md)
+2. **Track 2 — Elzoo Modular Component Mapping (Hardened v0.4 — Keep Intact for v1):** [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+3. **Track 3 — End-User Delivery & Jurisdiction Presets (Hardened v0.2):** [`05-end-user-delivery.md`](05-end-user-delivery.md)
+4. **Track 4 — Canonical AI Network Topology (Hardened v0.2 — Stage 1 v1):** [`06-ai-network-topology.md`](06-ai-network-topology.md)
+5. **Track 5 — Canonical Accountability & Decision Aggregation (Hardened v0.3 — Pilot/Ph2+):** [`07-accountability-frameworks.md`](07-accountability-frameworks.md)
+6. **Track 6 — Canonical Work, Cadence, Contestability & Exchange (Hardened v0.2 — Pilot/Ph2+):** [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)

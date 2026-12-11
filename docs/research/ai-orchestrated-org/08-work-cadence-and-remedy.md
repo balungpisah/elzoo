@@ -1,45 +1,44 @@
 # Track 6 — Canonical Work, Cadence, Contestability & Exchange Kernels
 
-Status: Working conceptual architecture (**v0.1**, 2026-12-11). Pre-implementation
-research closing the remaining structural gaps exposed during holistic
-canonical audit—applying the same **Canonical Core + Pluggable Presets**
-pattern to work shapes, dispute/remedy loops, and resource/exchange modes.
+Status: Hardened conceptual architecture (**v0.2** — Hardened against Review 04
+[`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md),
+2026-12-11). Pre-implementation research applying the **Canonical Core +
+Pluggable Presets** lens to work shapes, dispute/remedy loops, and
+resource/exchange modes.
 
-**Grounding note:** Everything in this document is pre-implementation
+**Scope & grounding note:** Everything in this document is pre-implementation
 conceptual design—not an Elzoo Piece, Contract, proof, type check, test, or
-runtime benchmark. Adding these canonical kernels clarifies interface
-boundaries across Presets A–D and does **not** expand the narrow scope of
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md).
+runtime benchmark. **Only the Preset A Circle Ritual (`T-7d` nudge, `T-48h`
+hard scale-down cutoff, `T-24h` pre-event Candlelight card, Pure Mutual Aid,
+and basic `disputed` tagging)** is active in
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md). All enterprise work-shape,
+exchange, and resolver presets below are frozen in **Phase 2+ Post-Pilot
+Candidate Scope**.
 
 ---
 
 ## 1. Work, Goals & Cadence Kernel (The "What & When" Layer)
 
-Earlier drafts left recurring monthly gatherings (`Sim 01`), ad-hoc purchase
-orders (`Sim 02`), annual public budgets (`Sim 03`), and `Real Needs`
-(`03-societal-ecosystem-ratahq.md`) as separate ad-hoc patterns while deferring
-heavy enterprise compilers (such as Zachman or full ERP modeling).
-
-Rather than building a bloated taxonomy—or forcing every collective into rigid
-tickets or OKR trees—all operational shapes compile onto **four tiny Work
-Primitives**:
+Rather than building heavy enterprise compilers (Zachman / full ERP modeling)
+or forcing volunteer circles into rigid tickets or OKR trees, all operational
+shapes compile onto **four tiny Work Primitives**:
 
 | Primitive | Role in the Runtime | Key Design Discipline |
 | --- | --- | --- |
-| **1. `Intent / Horizon`** *(Optional)* | Parent mission, quarterly objective, or annual budget line that gives meaning to child commitments. | **Strictly optional (`nil` allowed):** a grassroots circle never has to manufacture corporate OKR trees just to schedule Friday sound setup. |
-| **2. `Work Unit / Commitment`** | One concrete deliverable, event, decision packet, or operational case. | **The attachment point:** every `Work Unit` binds one Track 5 Accountability + Decision Preset ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)) and one Exchange Mode (§3). |
-| **3. `Cadence / Trigger`** | When and why a `Work Unit` spawns: *one-off*, *recurring calendar/ritual* (explicit local IANA timezone), or *event/threshold-triggered* (e.g., PO above threshold, delivery arrival). | Shifting a recurring event date atomically shifts or cancels its child checkpoints (closing `state/scheduler` Caveat 6 in [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)). |
-| **4. `Checkpoints & Cutoffs`** | Ordered time gates attached to a `Work Unit`: prep nudge (`T-7d`), `BACKUP` failover trigger (`T-48h`), graceful scale-down cutoff (`T-24h`), completion deadline, and post-close verification/Candlelight snapshot. | Cutoffs always produce a **deterministic state transition** (promote `BACKUP`, scale down gracefully, or escalate to Sponsor)—never silent drift. |
+| **1. `Intent / Horizon`** *(Optional)* | Parent mission, quarterly objective, or annual budget line that gives meaning to child commitments. | **Strictly optional (`nil` allowed):** a grassroots circle never manufactures OKR trees just to coordinate Friday sound setup. |
+| **2. `Work Unit / Commitment`** | One concrete deliverable, event, decision packet, or operational case. | **The attachment point:** binds one Track 5 Accountability + Decision Preset ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)) and one Exchange Mode (§3). |
+| **3. `Cadence / Trigger`** | When and why a `Work Unit` spawns: *one-off*, *recurring calendar/ritual* (explicit local IANA timezone), or *event/threshold-triggered*. | **Atomic Rescheduling + Revision Supersession (Review 04 Fix):** Shifting an event date/time or material scope atomically recalculates child checkpoints, increments **`revision + 1`**, and deterministically marks all prior `Amanah` claims, `BACKUP` acceptances, `VETO` clearances, and `Consent`/vote tallies **`:superseded`**—requiring fresh confirmation (preventing bait-and-switch date shifts or forced artificial cutoffs). |
+| **4. `Checkpoints & Cutoffs`** | Ordered time gates attached to a `Work Unit`. | **Preset A Circle Ritual sequence (aligned with `02-v1-pilot-wedge.md`):** `T-7d` invitational nudge → **`T-48h` hard guilt-free scale-down cutoff** (*acoustic circle* if open 1-of-N *amanah* unclaimed; never auto-shaming a `Cadangan`) → **`T-24h` pre-event 1-page Candlelight offline sheet export** → Event Night (**post-confirmation `BACKUP` failover strictly if a confirmed steward drops out**) → post-event reconciliation. *(Contracted operational shift failover in CRIB is a separate Phase 2+ preset.)* |
 
 ### Ready-to-Use Pluggable Work-Shape Presets
 
-| Work-Shape Preset | Uses `Intent`? | Typical `Cadence / Trigger` | Pairs Naturally With (Track 5) | Target Context |
+| Work-Shape Preset | Scope Tier | Uses `Intent`? | Typical `Cadence / Trigger` | Pairs Naturally With (Track 5) |
 | --- | --- | --- | --- | --- |
-| **Circle Ritual** *(v1 Pilot)* | Optional theme | Recurring monthly/weekly (local TZ) | Quiet *Amanah* / CRIB + Timeboxed *Musyawarah* | Volunteer circles, *Sinau Bareng*, *Gotong Royong* |
-| **Kanban / Sprint** | Optional epic | Continuous pull or fixed 1–2w sprint | MOCHA or RASCI + Single Decider / Consent | Product, engineering, ops teams |
-| **OKR / Rocks Cascade** | Required quarterly parent | Quarterly review + weekly/biweekly check-in | DACI (goals) + MOCHA (key results) | Goal-aligned SMEs and scaling orgs |
-| **Case / Approval Queue** | Budget / policy line | Event-triggered (incoming PO, vendor, contract) | RAPID + RACI-VS + `M-of-N` Dual-Control | Procurement, legal review, finance |
-| **Annual Public Budget Cycle** | Statutory budget line (*RAB*) | Annual cycle + tranche/milestone triggers | RAPID + `VERIFY` (physical witness) + Quorum Vote | Village *APBDes* / municipal transparency |
+| **Circle Ritual** | **Active v1 Pilot** | Optional theme | Recurring monthly/weekly (local TZ) | Quiet *Amanah* (`T-48h` cutoff + `T-24h` pre-event Candlelight) |
+| **Kanban / Sprint** | Phase 2+ | Optional epic | Continuous pull or fixed 1–2w sprint | MOCHA or RASCI + Single Decider / Consent |
+| **OKR / Rocks Cascade** | Phase 2+ | Required quarterly parent | Quarterly review + weekly check-in | DACI (goals) + MOCHA (key results) |
+| **Case / Approval Queue** | Phase 2+ | Budget / policy line | Event-triggered (PO, vendor, contract) | RAPID (`HARD_VETO`) + RACI-VS + `M-of-N` Dual-Control |
+| **Annual Public Budget Cycle** | Phase 2+ | Statutory budget line (*RAB*) | Annual cycle + tranche triggers | RAPID + rotating `VERIFY` witness + Quorum Vote |
 
 *(Heavy architectural completeness compilers such as Zachman or full ERP
 modeling remain **Deferred Horizon**.)*
@@ -51,98 +50,113 @@ modeling remain **Deferred Horizon**.)*
 Working Principle 3 ([`01-conceptual-model.md`](01-conceptual-model.md) §3) and
 Track 3 Level 0 governance parity ([`05-end-user-delivery.md`](05-end-user-delivery.md)
 §2) guarantee every affected person a timely route to see, contest, and obtain
-human remedy for an automated output, flag, hold, or erroneous record. To turn
-that principle from a slogan into an enforceable mechanism across both Level 0
-(chat/voice) and Level 1 (workspace), every dispute runs through **one 4-step
-canonical kernel**:
+human remedy for an automated output, flag, hold, or erroneous record. Every
+dispute runs through **one 4-step canonical kernel**:
 
 ```text
-  [1. RAISE DISPUTE]          [2. SCOPED FREEZE & LEGAL HOLD]
-  Affected person (incl.      • Tag record epistemic_state = `disputed`
-  offboarded disputant)  ───► • Apply retention legal hold on linked B-work
-  flags record / omission     • Pause automated reliance (scoped against DoS!)
-  via Level 0 or Level 1                  │
+  [1. RAISE DISPUTE]          [2. SCOPED FREEZE & BOUNDED HOLD]
+  Affected person flags       • Tag record epistemic_state = `disputed`
+  record / omission via  ───► • Bounded legal hold on THAT item's metadata
+  Level 0/1 or Receipt-Bound    & brief snapshot (never peers' broad B-work)
+  Offboarding Dispute Token   • Role-gated payment freeze (see Safeguard #2)
+                                          │
                                           ▼
   [4. ATTRIBUTED RESOLUTION]  [3. ROUTE TO INDEPENDENT RESOLVER]
   • Append-only B-ledger  ◄───• Deterministic conflict check:
     `corrected` or `upheld`     resolver ≠ accused AND resolver ≠ primary actor
-  • Human rationale +         • If conflicted → auto-route to named alternate
-    signed receipt to both    • If no independent anchor → honest visibility-only
+  • Human rationale +         • Conflicted Manager / Tenant Admin -> alternate
+    signed receipt to both    • No independent anchor -> visibility-only notice
 ```
 
-### Key Safeguards Against Both Abuse of Power and Dispute-Spam DoS
+### Hardened Safeguards Against Both Power Abuse and Dispute-Spam DoS (Review 04 Fixes)
 
-1. **Level 0 & Post-Offboarding Access:** A worker or volunteer can trigger a
-   dispute directly from chat/voice (getting an immediate signed dispute
-   receipt) and retains a bounded, documented contestability channel for
-   disputed `B-ledger` attributions even after routine `B-work` access is
-   revoked at offboarding.
-2. **Scoped Freeze (Preventing Denial-of-Service by Malicious Disputes):**
-   - Raising a dispute **always** immediately tags the record `disputed` in
-     views/briefs, blocks automated downstream actions that rely on that
-     attribution, and places a **legal hold** pausing scheduled `B-work`
-     deletion of the supporting scratchpad/brief.
-   - However, **halting an external third-party payment or operational release**
-     cannot be triggered indefinitely by an arbitrary unverified party: payment
-     or contract freezes require either a declared `VETO`/`VERIFY` role or a
-     short, fixed escalation SLA (e.g., 24–72h) to the independent resolver so
-     bad-faith dispute spam cannot paralyze collective operations.
-3. **Recusal & No-Anchor Honesty (Working Principle 5):**
-   - If the accused party *is* the default Manager or `Tenant Steward Admin`,
-     the deterministic router automatically skips them and escalates to the
-     declared alternate or External Anchor.
-   - If a collective has **no independent external resolver** configured (e.g.,
-     a small founder-owned business), the kernel **still records the `disputed`
-     tag and issues a signed receipt**, while explicitly disclosing: *"No
-     independent resolver configured—dispute logged for visibility only."* It
-     never simulates institutional protection that does not exist.
+1. **Post-Offboarding Dispute Capability Token (Closes SIM-Recycle & `Principal` Revocation Conflict):**
+   At offboarding, revoking the departed member's `Elzoo.Principal`
+   (`revoked_ids` / `auth_epoch`) immediately revokes all operational and
+   `B-work` access—and **never leaves a departed phone handle active** (which
+   would expose internal dispute packets to strangers after 60–90 day prepaid
+   SIM recycling, *kartu hangus*). Instead, every signed `B-ledger` receipt
+   and offboarding packet issues a **separate, non-phone-assumed, receipt-bound
+   Dispute Capability Token** scoped strictly to `{tenant, subject_id,
+   ledger_entry_id}` with zero access to post-departure records.
+2. **Explicit Payment-Freeze & SLA Semantics (Closes 72h Catch-22):**
+   - **Authorized `VETO` / `VERIFY` dispute on an uncommitted internal payout:**
+     **Fails closed**—payout stays held until cleared by the independent
+     resolver. Missing the primary resolver SLA (e.g., 24–72h) **never silently
+     releases funds**; it automatically escalates to the named alternate or
+     Board Audit Committee.
+   - **Non-`VETO` / Non-`VERIFY` dispute on an external third-party payout:**
+     Does **not** unilaterally block disbursement (preventing payout DoS by a
+     bad-faith actor); instead it immediately tags the record `disputed` in all
+     views and dispatches an expedited mandatory review alert to `DECIDE` and
+     `VERIFY`.
+   - **Personal attribution / rationale / flag disputes:** Always immediately
+     tag the record `disputed` and pause automated downstream actions relying
+     on that attribution.
+3. **Bounded Legal Hold & Statutory Erasure Precedence (`UU PDP`):**
+   Unilateral dispute holds freeze deletion **only** of the disputed item's own
+   metadata and brief snapshot for a finite `max_hold_days` review window
+   (renewable only by the independent resolver or legal counsel)—never freezing
+   unrelated peers' Layer 2 `B-work` scratchpads. Where a third party's
+   statutory erasure request (e.g., UU PDP) collides with an active legal hold,
+   **human legal counsel—not automated `state/retention-erasure` `erase/2`—
+   adjudicates the statutory exception**.
+4. **Two-Tier `Operator/Admin`, `Model Vendor` & No-Anchor Honesty:**
+   - Automatic conflict recusal routes around implicated `Manager` and `Tenant
+     Steward Admin` actors to the named alternate or External Anchor.
+   - Consistent with [`05-end-user-delivery.md`](05-end-user-delivery.md) §3.1
+     and [`06-ai-network-topology.md`](06-ai-network-topology.md) §3, software
+     recusal **cannot override a compromised `Platform SaaS Operator` or
+     external `Model Vendor`**—disputes implicating platform infrastructure or
+     model providers rely on contractual/statutory channels outside the app,
+     disclosed plainly under Physics Law 2.
+   - Where a collective has **no independent resolver** configured, the kernel
+     still tags the record `disputed` and issues a signed receipt while stating
+     explicitly: *"No independent resolver configured—dispute logged for
+     visibility only."*
 
 ### Ready-to-Use Pluggable Resolver Presets
 
-| Resolver Preset | Primary Resolver | Alternate / Escalation | Fits Best |
+| Resolver Preset | Scope Tier | Primary Resolver | Alternate / Escalation |
 | --- | --- | --- | --- |
-| **Peer *Tabayyun* / Elder Pair** | Rotating neutral circle steward pair (`≠ disputant`, `≠ primary actor`) | Full circle gathering (*Musyawarah*) | **Preset A** (Quiet Circle / *Sinau Bareng*) |
-| **Skip-Level & External Audit Counsel** | Skip-level executive / HR-independent panel (with explicit conflict recusal) | Named funded External Audit Counsel / Board Audit Committee (plus statutory labor/data regulator outside software) | **Preset B** (Clean Enterprise) |
-| **Statutory Civic Oversight** | Village **BPD** / *Musdes* open forum (subject to Review 03 BPD-capture & retaliation limits) | *Inspektorat Daerah* / statutory civic channels outside the collective | **Preset C** (Hybrid Organism / Village *Desa*) |
-| **Neutral Cooperative Arbitrator** | Independent cooperative / multi-collective mediation panel (operating under neutral `application_id`) | Statutory mediation / court | **Sidequest 02** / Phase 3 Ecosystem |
+| **Peer *Tabayyun* / Elder Pair** | **Active v1 Pilot** *(light)* | Rotating neutral circle steward pair (`≠ disputant`, `≠ primary actor`) | Full circle gathering (*Musyawarah*) |
+| **Skip-Level & External Audit Counsel** | Phase 2+ | Skip-level executive / HR-independent panel (with recusal) | Named funded External Audit Counsel / Board Audit Committee (plus statutory labor/data regulator outside software) |
+| **Statutory Civic Oversight** | Phase 2+ | Village **BPD** / *Musdes* open forum (subject to Review 03 BPD-capture & retaliation limits) | *Inspektorat Daerah* / statutory civic channels outside the collective |
+| **Neutral Cooperative Arbitrator** | Deferred Horizon | Independent cooperative mediation panel (neutral `application_id`) | Statutory mediation / court |
 
 ---
 
 ## 3. Unified Resource & Exchange Mode Presets
 
-Across [`01-conceptual-model.md`](01-conceptual-model.md),
-[`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md),
-[`05-end-user-delivery.md`](05-end-user-delivery.md), and Simulations 01–03,
-collectives handle resources under four distinct control regimes. Expressing
-them as a single pluggable **Exchange Mode Preset** attached to each `Work Unit`
-keeps financial controls crisp without forcing commercial procurement rules
-onto volunteer circles:
+Every `Work Unit` attaches one pluggable **Exchange Mode Preset** setting its
+mandatory control floor:
 
-| Exchange Mode Preset | Money / Value Flow | Mandatory Control Floor | Typical Pairing |
+| Exchange Mode Preset | Scope Tier | Money / Value Flow | Mandatory Control Floor |
 | --- | --- | --- | --- |
-| **1. Pure Mutual Aid / *Swadaya*** | Zero money movement (time, gear sharing, hospitality). | Invitational claim, `BACKUP`, scale-down cutoff; optional `VERIFY` for borrowed equipment. | Preset A — **v1 Pilot default** |
-| **2. Shared Commons *Kas* / *Urunan*** | Community petty cash / voluntary contributions. | **2-person distinct-principal confirmation (`VERIFY ≠ cash handler`)** + public dated Candlelight reconciliation card. | Preset A (Phase 2+) & Preset C communal branch |
-| **3. Commercial Fiduciary Exchange** | Vendor POs, invoices, payroll, contracts. | **Blind Receiving + 3-way match**, RAPID `VETO` gates (Legal/Finance), human-originated rationale on material thresholds, dual-control Protected Parameters. | Preset B (Clean Enterprise) |
-| **4. Statutory Treasury Coexistence** | Public funds disbursed by mandatory external government systems (e.g., Siskeudes). | Pre-disbursement transparency (public itemized budget), rotating independent physical witness (`VERIFY` + geotagged receipt photos), **explicitly never claiming payout-blocking hooks over external statutory software**. | Preset C public-fund branch |
+| **1. Pure Mutual Aid / *Swadaya*** | **Active v1 Pilot** | Zero money movement (time, gear sharing, hospitality). | 1-of-N invitational claim, `T-48h` scale-down cutoff, `T-24h` pre-event Candlelight card, Event-Night `BACKUP` for confirmed no-show. |
+| **2. Shared Commons *Kas* / *Urunan*** | Phase 2+ | Community petty cash / voluntary contributions. | **2-person distinct-principal confirmation (`VERIFY ≠ cash handler`)** + public dated Candlelight reconciliation card. |
+| **3. Commercial Fiduciary Exchange** | Phase 2+ | Vendor POs, invoices, payroll, contracts. | **Blind Receiving + 3-way match**, RAPID `HARD_VETO` gates (Legal/Finance), human-originated rationale on material thresholds, dual-control Protected Parameters. |
+| **4. Statutory Treasury Coexistence** | Phase 2+ | Public funds disbursed by mandatory external government systems (e.g., Siskeudes). | Pre-disbursement transparency (public itemized budget), rotating independent physical witness (`VERIFY` + geotagged receipt photos), **explicitly never claiming payout-blocking hooks over external statutory software**. |
 
 ---
 
-## 4. Strict Sequencing Boundary (Zero v1 Pilot Bloat)
+## 4. Strict Sequencing Boundary (Frozen Research Baseline)
 
-| Scope Tier | What Turns ON | What Stays OFF |
+| Scope Tier | What Turns ON | What Stays Frozen / OFF |
 | --- | --- | --- |
-| **v1 Pilot Wedge** ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)) | **Circle Ritual** (1 recurring handoff) + **Quiet *Amanah*** (1-of-N claim + `BACKUP` + cutoff) + **Pure Mutual Aid** (no cash) + basic `disputed` tagging & *Tabayyun* route. | OKRs, Kanban, Case Queues, money/kas, Blind Receiving, external arbitration, Stage 2–3 multi-agent networks, `RataHQ`. |
-| **Phase 2 (Active v1 Architecture)** | Shared *Kas* (2-person confirm), Commercial Procurement (Case Queue + RAPID + Blind Receiving), Statutory Coexistence, Stage 2 Concierge + Division Specialists. | Federated Stage 3 external agents, `RataHQ` cross-app passports, Plane 1 personal vaults, Schrödinger escrow. |
-| **Phase 3 / Deferred Horizon** | Cross-collective federation, `Sidequest 02` commons + neutral cooperative arbitration, `RataHQ` integration, Plane 1 vaults & Plane 3 autonomous RSI. | Always precondition- and anchor-gated (Working Principle 5). |
+| **v1 Pilot Wedge** ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)) | **Circle Ritual** (`T-7d` nudge, `T-48h` scale-down, `T-24h` pre-event Candlelight) + **Quiet *Amanah*** (1-of-N claim + Event-Night backup) + **Pure Mutual Aid** (zero cash) + basic `disputed` tagging & *Tabayyun* route. | OKRs, Kanban, Case Queues, Annual Public Budgets, money/*kas*, Blind Receiving, Stage 2–3 networks, RAPID/DACI/MOCHA/CRIB/Consent/Lazy Consensus, `RataHQ`. |
+| **Phase 2+ Post-Pilot Candidate** | Shared *Kas* (2-person confirm), Commercial Procurement (Case Queue + RAPID `HARD_VETO` + Blind Receiving), Statutory Coexistence, Stage 2 Concierge + deterministic Cross-Division Summary Endpoints, Receipt-Bound Offboarding Dispute Tokens. | Federated Stage 3 external agents, `RataHQ` cross-app passports, Plane 1 personal vaults, Schrödinger escrow. |
+| **Deferred Horizon** | Cross-collective federation, `Sidequest 02` commons + neutral cooperative arbitration, `RataHQ` integration, Plane 1 vaults & Plane 3 autonomous RSI. | Always precondition- and anchor-gated (Working Principle 5). |
 
 ---
 
 ## 5. Cross-References
 
-- Core conceptual model, Physics Laws & Working Principles: [`01-conceptual-model.md`](01-conceptual-model.md)
+- Core conceptual model, Physics Laws & frozen 3-tier scope: [`01-conceptual-model.md`](01-conceptual-model.md)
 - Narrow falsifiable pilot: [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
 - Societal Capability–Contribution–Trust loop: [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md)
-- Delivery surfaces & Jurisdiction Presets: [`05-end-user-delivery.md`](05-end-user-delivery.md)
-- AI Network Topology & Physics Laws: [`06-ai-network-topology.md`](06-ai-network-topology.md)
-- Accountability Kernel & Decision Aggregation Presets: [`07-accountability-frameworks.md`](07-accountability-frameworks.md)
-- Append-only evolution ledger (`INS-059`–`INS-062`): [`insights-log.md`](insights-log.md)
+- Delivery surfaces, Two-Tier `Operator/Admin` & Indonesia Field Preset: [`05-end-user-delivery.md`](05-end-user-delivery.md)
+- AI Network Topology & Contract-audited Elzoo limits: [`06-ai-network-topology.md`](06-ai-network-topology.md)
+- Accountability Kernel, `HARD_VETO` & Decision Aggregation Presets: [`07-accountability-frameworks.md`](07-accountability-frameworks.md)
+- Review 04 cold-read critique: [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md)
+- Append-only evolution ledger (`INS-059`–`INS-067`): [`insights-log.md`](insights-log.md)

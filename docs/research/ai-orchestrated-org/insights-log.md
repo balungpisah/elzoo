@@ -612,19 +612,26 @@ Status values:
   [`06-ai-network-topology.md`](06-ai-network-topology.md).
 
 ### INS-052 — Four AI Network Physics Laws (Always On Across Every Posture)
-- **Status:** `active`
+- **Status:** `refined` *(Law #2 split into delegation attenuation vs. deterministic non-LLM summary endpoints & Law #3 strengthened with zero-tool intake isolation in Review 04; see `INS-063`)*
 - **Origin:** Session 1 — Track 4 AI Network Topology (2026-12-11)
-- **Idea:** Companion runtime invariants to the Three Organizational Physics
-  Laws: (1) **State Outlives Agents** (killing/swapping any node loses zero
-  canonical state), (2) **Authority Only Attenuates, Never Amplifies**
+- **Original idea:** Companion runtime invariants to the Three Organizational
+  Physics Laws: (1) **State Outlives Agents** (killing/swapping any node loses
+  zero canonical state), (2) **Authority Only Attenuates, Never Amplifies**
   (`scope(caller) ∩ scope(node A) ∩ scope(node B)`, blocking Confused Deputy
   leaks by construction), (3) **Untrusted Data Never Becomes Instruction**
   (external inputs and recalled memory enter prompts strictly as untrusted
   data), and (4) **Every Delegation Has a Budget, a Depth Ceiling, and a Human
   Fallback** (no infinite loops, runaway spend, or silent dropped balls).
+- **Refinement (Review 04):** Because `scope(Ops) ∩ scope(Finance) = ∅`,
+  cross-division status queries cannot be LLM-to-LLM summarization (which
+  re-opens Confused Deputy / prompt-injection exfiltration) and must instead
+  run as **deterministic non-LLM database projections returning closed
+  enums/booleans**. Also restored Two-Tier `Platform SaaS Operator` vs.
+  `Tenant Steward Admin` disclosure and added shared-memory poisoning guards
+  (`06-ai-network-topology.md` v0.2).
 
 ### INS-053 — Three-Stage Network Growth Spectrum & Four Topology Dials
-- **Status:** `active`
+- **Status:** `refined` *(Stage 1 active in v1 Pilot; Stage 2 frozen in Phase 2+ Candidate Scope; Stage 3 Deferred Horizon per Review 04)*
 - **Origin:** Session 1 — Track 4 AI Network Topology (2026-12-11)
 - **Idea:** Collectives scale smoothly across the same four primitives without
   rewriting their substrate: **Stage 1 — Single Quiet Steward** (Preset A / v1
@@ -635,10 +642,10 @@ Status values:
   Memory Write Policy, Cross-Division Bridge, and External Agent Posture.
 
 ### INS-054 — Network-Layer Grounding Caveats (Division-Scope Isolation & Horizon Federated Identity)
-- **Status:** `active`
+- **Status:** `refined` *(expanded to all 8 Contract-audited `ready` Elzoo Piece limits in `06-ai-network-topology.md` v0.2 §5 after Review 04)*
 - **Origin:** Session 1 — Track 4 Elzoo Grounding Check (2026-12-11)
-- **Idea:** Document two concrete runtime boundaries upfront: (1) Elzoo's
-  `state/memory-record` enforces PostgreSQL RLS on `tenant`
+- **Original idea:** Document two concrete runtime boundaries upfront: (1)
+  Elzoo's `state/memory-record` enforces PostgreSQL RLS on `tenant`
   (`space_column: nil`), relying on application-enforced `scope_kind`/`scope_id`
   filtering for finer boundaries—Stage 2 multi-division deployments must enforce
   strict division-level isolation (e.g., `Tenant × Space/Division` RLS plus
@@ -646,24 +653,40 @@ Status values:
   (2) Stage 3 cross-collective agent identity, mutual negotiation, and
   anti-spam economics remain Phase 3 Horizon alongside `Sidequest 02` and
   `RataHQ`, not v1.
+- **Refinement (Review 04):** Corrected 8 overstated Elzoo Piece claims in
+  `06` §5 (`memory-record` `check_write/2` ignores `scope_id`; `principal` is
+  1-level exact-grant & `authorization` gates exact-value write sets only;
+  `untrusted-content` disclaims preventing prompt injection; `budget` is
+  volatile/non-monetary & `quota` token-only/non-expiring; `stall-detect` is
+  single-Run exact-match; `kill-switch` is `tenant|recipe|tool`-only;
+  `durable-mailbox` is un-erasable `{sender, address, message}`;
+  `context-compaction` is an LLM `model_call`).
 
 ### INS-055 — Strategic Option: Hard-Cut Overhaul of Elzoo Is on the Table
-- **Status:** `active`
+- **Status:** `refined` *(pre-pilot hard-cut overhaul rejected after Review 04; consumer pilot first + 3 targeted post-pilot in-place Piece evolutions adopted in `04-elzoo-piece-mapping.md` §4)*
 - **Origin:** Session 1 — Post-Track 4 Strategic Direction (2026-12-11)
-- **Idea:** Architecture and capability design are explicitly **not** locked
-  into working permanently around legacy Elzoo Piece Contract friction (such as
-  child-Run-only `workflow/work-item`, non-erasable `delivery/room` /
+- **Original idea:** Architecture and capability design are explicitly **not**
+  locked into working permanently around legacy Elzoo Piece Contract friction
+  (such as child-Run-only `workflow/work-item`, non-erasable `delivery/room` /
   `state/conversation` text, single-ask/pre-named `workflow/wait-for-person`,
   blocking Room `workflow/delegation`, or tenant-only RLS on
   `state/memory-record` and `state/retention-erasure`). A clean **hard-cut
   overhaul of Elzoo** to natively embody these canonical collective and AI
   network primitives is on the table once conceptual closure is reached.
+- **Refinement (Review 04):** Cold-read audit against `docs/capability-model.md`
+  and 24 Piece READMEs showed that tearing down Elzoo before running Cycle 1 of
+  the v1 Pilot is a second-system trap, and three cited seams (separate Room
+  for Layer 2 `B-work`, immutable streams + pre-write `state/retention-erasure`
+  vaulting, and keeping `work-item`/`wait-for-person`/`approval` distinct) are
+  intentional sound Elzoo invariants. Settled plan: keep Elzoo intact for the
+  v1 Pilot consumer assembly, then evolve only 3 targeted seams in-place under
+  stable Piece IDs post-pilot (`04-elzoo-piece-mapping.md` §4).
 
 ### INS-056 — Canonical Accountability Kernel (9 Atomic Verbs + Escalation Binding)
-- **Status:** `active`
+- **Status:** `refined` *(hardened against Review 04: `VETO` split, `PERFORM` safety bound, `VERIFY` modality split, Preset A vs. CRIB `BACKUP` split; see `INS-064`–`INS-065`)*
 - **Origin:** Session 1 — Track 5 Accountability Frameworks (2026-12-11)
-- **Idea:** Rather than hardcoding RACI or building separate engines per
-  management framework, compile every responsibility system onto **nine
+- **Original idea:** Rather than hardcoding RACI or building separate engines
+  per management framework, compile every responsibility system onto **nine
   orthogonal runtime verbs** (`DRIVE`, `PERFORM`, `ASSIST`, `INPUT`, `VETO`,
   `DECIDE`, `VERIFY`, `BACKUP`, `OBSERVE`) plus one structural **Sponsor /
   Escalation & Timeout Binding**. Each verb carries explicit AI-eligibility
@@ -671,9 +694,15 @@ Status values:
   and advisory `INPUT`, may raise flags but never clear `VETO`, and may never
   hold `DECIDE` outside explicit Preset D `ai-cleared` opt-in or physical
   `VERIFY`). See [`07-accountability-frameworks.md`](07-accountability-frameworks.md).
+- **Refinement (Review 04):** Clarified that AI `PERFORM` under Safe Defaults
+  is strictly reversible/non-binding drafting unless gated by human
+  `DECIDE`/`VERIFY` (blocking silent mutating AI execution in `CRIB`), moved
+  deterministic data checks out of `VERIFY` AI eligibility, and separated
+  Preset A post-confirmation Event-Night `BACKUP` from CRIB contracted shift
+  failover.
 
 ### INS-057 — Ready-to-Use Pluggable Accountability Presets & Per-Work-Type Mixing
-- **Status:** `active`
+- **Status:** `refined` *(Quiet *Amanah* active in v1 Pilot; RACI/RASCI/RACI-VS/DACI/RAPID/MOCHA/CRIB frozen in Phase 2+ Candidate Scope per Review 04)*
 - **Origin:** Session 1 — Track 5 Accountability Frameworks (2026-12-11)
 - **Idea:** Package **RACI**, **RASCI / RACI-VS**, **DACI**, **RAPID**,
   **MOCHA**, **CRIB**, **Quiet *Amanah***, and **Custom Composites** (e.g.,
@@ -685,17 +714,23 @@ Status values:
   shifts/handoffs).
 
 ### INS-058 — Unifying Human Commitment Primitives for a Potential Elzoo Overhaul
-- **Status:** `active`
+- **Status:** `superseded` *(replaced by in-place Piece extensions + consumer assembly per Review 04 & `docs/capability-model.md`)*
 - **Origin:** Session 1 — Track 5 Elzoo Synthesis (2026-12-11)
-- **Idea:** Expressing responsibility frameworks via the 9-verb kernel directly
-  illuminates how a hard-cut Elzoo redesign (`INS-055`) could replace today's
-  fragmented `workflow/work-item` + `workflow/wait-for-person` + `workflow/approval`
-  + host-glue split with one pure, schema-driven human/agent commitment kernel
-  supporting 1-of-N claims, `BACKUP` failover, `VETO` gates, dual-control, and
-  segregation of duties natively.
+- **Original idea:** Expressing responsibility frameworks via the 9-verb kernel
+  directly illuminates how a hard-cut Elzoo redesign (`INS-055`) could replace
+  today's fragmented `workflow/work-item` + `workflow/wait-for-person` +
+  `workflow/approval` + host-glue split with one pure, schema-driven
+  human/agent commitment kernel supporting 1-of-N claims, `BACKUP` failover,
+  `VETO` gates, dual-control, and segregation of duties natively.
+- **Why evolved (Review 04):** Merging distinct capability semantics into one
+  universal mega-Piece violates `docs/capability-model.md` and destabilizes
+  `workflow/approval`'s Cure-verified exact-write escrow reducer. Superseded by
+  consumer assembly for v1 + targeted in-place extensions (`ask_id` on
+  `wait-for-person`, `M-of-N` on `authorization`/`approval`) post-pilot
+  (`04-elzoo-piece-mapping.md` §4, `07-accountability-frameworks.md` §6).
 
 ### INS-059 — Pluggable Decision & Consensus Aggregation Presets Inside `DECIDE`
-- **Status:** `active`
+- **Status:** `refined` *(hardened against Review 04 in `INS-064`; multi-person presets frozen in Phase 2+ Candidate Scope)*
 - **Origin:** Session 1 — Holistic Canonical Audit / Track 5 v0.2 (2026-12-11)
 - **Idea:** Complement the 9-verb accountability kernel with an orthogonal
   declarative **Decision Aggregation** slot defining how a group resolves
@@ -708,7 +743,7 @@ Status values:
   [`07-accountability-frameworks.md`](07-accountability-frameworks.md) §4.
 
 ### INS-060 — Lightweight 4-Primitive Work, Goals & Cadence Kernel
-- **Status:** `active`
+- **Status:** `refined` *(Preset A `T-48h`/`T-24h` sequence restored & `revision + 1` commitment supersession added in Review 04; enterprise Work-Shape presets frozen in Phase 2+)*
 - **Origin:** Session 1 — Holistic Canonical Audit / Track 6 (2026-12-11)
 - **Idea:** Replace ad-hoc operational shapes without building heavy Zachman or
   ERP compilers by compiling **Circle Ritual**, **Kanban / Sprint**, **OKR /
@@ -719,7 +754,7 @@ Status values:
   [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) §1.
 
 ### INS-061 — Canonical 4-Step Contestability & Remedy Kernel (Anti-Abuse + Anti-DoS)
-- **Status:** `active`
+- **Status:** `refined` *(hardened against Review 04 in `INS-066`: receipt-bound offboarding dispute tokens, explicit fail-closed/escalation SLA & bounded legal holds)*
 - **Origin:** Session 1 — Holistic Canonical Audit / Track 6 (2026-12-11)
 - **Idea:** Make Working Principle 3 and Level 0 governance parity executable
   through one 4-step loop: `Raise Dispute (epistemic_state → disputed)` →
@@ -734,13 +769,81 @@ Status values:
   Arbitrator*. See [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) §2.
 
 ### INS-062 — Unified Resource & Exchange Mode Presets
-- **Status:** `active`
+- **Status:** `active` *(Pure Mutual Aid active in v1 Pilot; Shared Kas, Commercial Exchange & Statutory Coexistence frozen in Phase 2+)*
 - **Origin:** Session 1 — Holistic Canonical Audit / Track 6 (2026-12-11)
 - **Idea:** Unify the four recurring financial/value regimes across the corpus
   into one pluggable **Exchange Mode Preset** per `Work Unit`: `Pure Mutual Aid
   / Swadaya` (v1 Pilot default, zero cash), `Shared Commons Kas / Urunan`
   (2-person distinct-principal confirm + Candlelight card), `Commercial
-  Fiduciary Exchange` (Blind Receiving + 3-way match + RAPID `VETO`), and
+  Fiduciary Exchange` (Blind Receiving + 3-way match + RAPID `HARD_VETO`), and
   `Statutory Treasury Coexistence` (pre-*SPP* transparency + physical witness
   without claiming payout-blocking hooks over external government systems). See
   [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) §3.
+
+### INS-063 — Deterministic Non-LLM Cross-Division Summary Endpoints & Zero-Tool Untrusted Intake
+- **Status:** `active`
+- **Origin:** Session 1 — Review 04 Hardening (2026-12-11)
+- **Idea:** Resolve Network Physics Law #2's empty-intersection contradiction
+  by forbidding LLM-to-LLM summarization across restricted divisions: any
+  cross-division status query (e.g., Ops checking Finance vendor clearance)
+  must run through a **deterministic, non-LLM database projection returning a
+  fixed closed enum/boolean**. Pair this with **zero-tool intake isolation** on
+  external untrusted inputs (since `workflow/untrusted-content` does not
+  prevent prompt injection) and **shared-memory poisoning guards** (human
+  confirmation before shared space/tenant recall, per-principal write rate
+  caps, and 1-tap steward tombstone rollback). See
+  [`06-ai-network-topology.md`](06-ai-network-topology.md) v0.2.
+
+### INS-064 — Two-Class `VETO`, Hardened Voting & Mid-Flight Revision Supersession
+- **Status:** `active` *(Phase 2+ guardrails locked on paper before research freeze)*
+- **Origin:** Session 1 — Review 04 Hardening (2026-12-11)
+- **Idea:** Close four game-theoretic exploits in Tracks 5–6: (1) split `VETO`
+  into non-overridable **`HARD_VETO`** (statutory/3-way-match/safety/Protected
+  Parameters) vs. **`ESCALATABLE_OBJECTION`** (overridable only by `M-of-N`
+  dual-control panel disjoint from `{DRIVE, PERFORM, DECIDE}`); (2) require
+  full-pool notice + **`min_open_window`** on Sociocratic `Consent`; (3) expand
+  `Lazy Consensus` bans to fairness-sensitive Tier 1 shift/routing/schedule
+  changes, make eligibility a Protected Parameter, and **fail closed without
+  verified outbound delivery receipts** (blocking silent auto-pass during
+  spend-cap or channel outages); (4) increment **`revision + 1`** and mark
+  prior claims/votes **`:superseded`** whenever a schedule or material scope
+  shifts, and rotate/randomize `VERIFY` peer selection when $N \ge 4$. See
+  [`07-accountability-frameworks.md`](07-accountability-frameworks.md) v0.3 &
+  [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) v0.2.
+
+### INS-065 — Preset A `T-48h` Scale-Down & Event-Night-Only `BACKUP` Restoration
+- **Status:** `active`
+- **Origin:** Session 1 — Review 04 Hardening (2026-12-11)
+- **Idea:** Restore [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)'s exact
+  guilt-free Preset A Circle Ritual sequence (`T-7d` nudge → **`T-48h` hard
+  scale-down cutoff** → **`T-24h` pre-event 1-page Candlelight offline sheet
+  export**) and strictly limit Preset A `Cadangan` (`BACKUP`) to
+  **post-confirmation Event-Night no-show** so unclaimed 1-of-N open
+  invitations never auto-route to shame a pre-named volunteer.
+
+### INS-066 — Receipt-Bound Offboarding Dispute Tokens & Bounded Legal-Hold / Payment-Freeze Semantics
+- **Status:** `active`
+- **Origin:** Session 1 — Review 04 Hardening (2026-12-11)
+- **Idea:** Close three contestability exploits in
+  [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) v0.2:
+  (1) issue separate **non-phone-assumed, receipt-bound Dispute Capability
+  Tokens** (`{tenant, subject_id, ledger_entry_id}`) at receipt/offboarding so
+  revoked principals and recycled prepaid SIMs (*kartu hangus*) never leak
+  post-departure dispute channels; (2) fail closed with alternate/Audit
+  escalation on authorized `VETO`/`VERIFY` payment disputes while routing
+  non-`VETO` external-payment disputes as visible `DISPUTED` alerts (avoiding
+  both hour-73 fail-open and payout DoS); and (3) bound unilateral legal holds
+  strictly to the disputed item's own metadata/brief snapshot for a finite
+  review window, with human legal counsel adjudicating any collision against
+  statutory erasure (UU PDP).
+
+### INS-067 — Frozen Research Baseline & Pre-Build Validation Discipline
+- **Status:** `active`
+- **Origin:** Session 1 — Review 04 Synthesis (2026-12-11)
+- **Idea:** Freeze `docs/research/ai-orchestrated-org/` (`01`–`08`, `INS-001`–
+  `INS-067`) after one final external cold-read sanity check, keeping **Active
+  v1 Pilot** strictly bounded to Stage 1 Quiet Steward + one Circle Ritual
+  handoff in consumer assembly (Elzoo intact, no pre-pilot overhaul), while
+  holding Tracks 4–6's Stage 2 and enterprise presets cleanly in **Phase 2+
+  Post-Pilot Candidate Scope** until real product execution validates the
+  core loop.
