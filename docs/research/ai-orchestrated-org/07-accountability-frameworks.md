@@ -2,8 +2,8 @@
 
 Status: Hardened conceptual architecture (**v0.4** — Hardened against Review 04
 [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md)
-and aligned with [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.9 &
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.4,
+and aligned with [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.10 &
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.5,
 2026-12-11). Pre-implementation research applying the **Canonical Core +
 Pluggable Presets** lens to human and AI role accountability inside an
 AI-Orchestrated Human Collective.
@@ -12,7 +12,7 @@ AI-Orchestrated Human Collective.
 conceptual design—not an Elzoo Piece, Contract, proof, type check, test, or
 runtime benchmark. **Only the Preset A Quiet *Amanah* 1-of-N handoff +
 post-confirmation Event-Night backup** is active in
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.6 (via policy-neutral
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.7 (via policy-neutral
 15-command `workflow/human-commitment` outside open Runs). All other framework presets
 (RACI, RASCI/RACI-VS, DACI, RAPID, MOCHA, CRIB) and multi-person Decision
 Aggregation presets (Consent, Quorum Vote, Lazy Consensus) are frozen in
@@ -169,10 +169,10 @@ reclassified mid-flight by a Manager or Sponsor):
 
 ---
 
-## 6. Architecture & Elzoo Alignment (Aligned With `04` v0.9 & `09` v0.4)
+## 6. Architecture & Elzoo Alignment (Aligned With `04` v0.10 & `09` v0.5)
 
-Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.9,
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.4 §4,
+Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.10,
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.5 §4,
 and `docs/capability-model.md`, Elzoo will **not** merge `workflow/work-item`,
 `workflow/wait-for-person`, and `workflow/approval` into one universal 9-verb
 mega-Piece (`INS-058` refined)—preserving `workflow/approval`'s Cure-checked
@@ -195,10 +195,10 @@ exact-write escrow boundary and distinct capability semantics. Instead:
 ## 7. Cross-References
 
 - Core conceptual model, Physics Laws & Protected Parameters: [`01-conceptual-model.md`](01-conceptual-model.md)
-- Pilot wedge (`v0.6`): [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
-- Contract-audited Elzoo mapping (`v0.9`): [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
-- Pre-execution master implementation plan (`v0.4`): [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
+- Pilot wedge (`v0.7`): [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
+- Contract-audited Elzoo mapping (`v0.10`): [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+- Pre-execution master implementation plan (`v0.5`): [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
 - AI Network Topology & principal attenuation: [`06-ai-network-topology.md`](06-ai-network-topology.md)
 - Work, Cadence & Contestability kernels: [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)
 - Review 04 & Plan Audits: [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md), [`reviews/06-external-plan-audit-r1a.md`](reviews/06-external-plan-audit-r1a.md), [`reviews/06-external-plan-audit-r1b.md`](reviews/06-external-plan-audit-r1b.md), [`reviews/07-external-plan-audit-r2a.md`](reviews/07-external-plan-audit-r2a.md), [`reviews/07-external-plan-audit-r2b.md`](reviews/07-external-plan-audit-r2b.md), [`reviews/08-external-plan-audit-r3a.md`](reviews/08-external-plan-audit-r3a.md), [`reviews/08-external-plan-audit-r3b.md`](reviews/08-external-plan-audit-r3b.md)
-- Append-only evolution ledger (`INS-056`–`INS-059`, `INS-063`–`INS-082`): [`insights-log.md`](insights-log.md)
+- Append-only evolution ledger (`INS-056`–`INS-059`, `INS-063`–`INS-083`): [`insights-log.md`](insights-log.md)
