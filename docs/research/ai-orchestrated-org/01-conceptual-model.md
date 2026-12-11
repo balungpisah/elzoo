@@ -200,7 +200,7 @@ starter presets** (starting defaults, never prisons):
 
 ### Four Named Starter Presets
 
-1. **Preset A — "Quiet Circle" *(Volunteer / Grassroots / Maiyah-style Collectives)***:
+1. **Preset A — "Quiet Circle" *(Volunteer / Grassroots / *Sinau Bareng*-Inspired Collectives)***:
    - *Posture:* Invitational prompts, rotating voluntary stewardship
      (*amanah*), **Visible Solidarity + hard scale-down cutoff** (e.g.,
      acoustic gathering if sound unclaimed by T-48h), Zero-App Inclusion with
@@ -208,7 +208,7 @@ starter presets** (starting defaults, never prisons):
      fact-only checks (with dead-check detector), 2-person *kas* confirmation,
      1-page **Candlelight** offline sheet + voice reconciliation, and
      Deterministic Friction Digest. Zero ZKP/crypto theater
-     (see [`simulations/01-maiyah-sinau-bareng.md`](simulations/01-maiyah-sinau-bareng.md)).
+     (see fictionalized composite [`simulations/01-maiyah-sinau-bareng.md`](simulations/01-maiyah-sinau-bareng.md)—inspired by public *Sinau Bareng* literature, with no affiliation to any real chapter).
    - *Trade-off accepted:* Prioritizes brotherhood (*seduluran*), human voice,
      and low friction over adversarial courtroom forensics.
 2. **Preset B — "Clean Enterprise" *(SMEs / Fiduciary Organizations / Agencies)***:
@@ -300,19 +300,17 @@ opportunity or skew fairness).
 ## 7. Frozen Scope Boundaries: v1 Pilot vs. Phase 2+ Candidate vs. Deferred Horizon
 
 To preserve the Review 02A 45% cut (9 of 20 earlier mechanisms trimmed) and
-prevent speculative Phase 2+ scope creep (Reviews 04–05), the corpus separates
-**three strictly distinct tiers**. While Milestone 1
-([`09-master-implementation-plan.md`](09-master-implementation-plan.md) §4)
-lands the narrow surgical Stage 1 Elzoo foundation during the ~60-day
-zero-software Baseline Cycles 1–2 runway, **100% of Tier 2 (Phase 2+) and Tier 3
-(Horizon) machinery remains strictly frozen** until
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) passes its **Full Continuation
-Rule** (§6 — lower total coordination minutes including relay & maintainer
-labor, no rise in missed handoffs or involuntary scale-downs, private steward
-request to continue via neutral collector, and zero unresolved stop signals):
+enforce strict Stage-1-caller discipline (Reviews 04–06), the corpus separates
+**three strictly distinct tiers**. During Cohort A's ~60-day zero-software
+Baseline Cycles 1–2 runway, Milestone 1
+([`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.2 §4)
+lands **only** Elzoo Pieces with a direct Stage 1 caller (`PR 1A`–`1E`), while
+**100% of Tier 2 (Phase 2+ / `M5`) and Tier 3 (Horizon) machinery remains
+strictly frozen** until [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.4
+passes its **Pre-Registered 4-Part Continuation Formula** (§6):
 
 | Tier | What Is Included |
 | --- | --- |
-| **1. Active v1 Pilot Wedge** *(Single Authoritative Spec: [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.3; Master Plan: [`09-master-implementation-plan.md`](09-master-implementation-plan.md))* | Strict subset of Preset A only: Stage 1 tool-less single Quiet Steward (`06`), one **Circle Ritual** handoff (`08` / `07` `Quiet Amanah` claim + Event-Night backup via `workflow/human-commitment`), locked single channel (`Path T`, `Path W`, or `Path O`), Scribe-witnessed elder read-back, contact-free revision-stamped `SVG + PNG` Candlelight card, 24h max audio TTL, zero free-form text in permanent Elzoo streams, Level 1 Control Desk, and the exact Level 0 governance surface listed in `02-v1-pilot-wedge.md` §5. |
-| **2. Phase 2+ Post-Pilot Candidate Scope** *(Conceptually Hardened, Frozen Until Pilot Passes `02` §6)* | Preset B/C fiduciary controls (2-person *kas* confirm, Blind Receiving + 3-way match, Statutory Treasury Coexistence, `M-of-N` distinct-approver dual-control); perimeter-safe Layer 2 Child Helper (`B-work`); human-originated rationale + unedited-acceptance streak monitor; fact-only checks with dead-check alert; Stage 2 Member Concierge + Division Specialists + rate-limited deterministic non-LLM Cross-Division Summary Endpoints ([`06-ai-network-topology.md`](06-ai-network-topology.md)); enterprise Accountability & Decision Aggregation presets—RAPID (`HARD_VETO` / `ESCALATABLE_OBJECTION`), DACI, MOCHA, RACI-VS, Consent, Quorum Votes, bounded Lazy Consensus ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)); OKR, Kanban, Case Queue & Annual Public Budget presets + full Contestability & Receipt-Bound Offboarding Dispute Tokens ([`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)). |
+| **1. Active v1 Pilot Wedge** *(Single Authoritative Spec: [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.4; Master Plan: [`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.2)* | Strict subset of Preset A only: Stage 1 tool-less, reference-only (`text_ref`) single Quiet Steward (`06`), one **Circle Ritual** handoff (`08` / `07` `Quiet Amanah` claim + Event-Night backup via policy-neutral `workflow/human-commitment` outside Runs), Cohort A locked incumbent channel (`Path T` or `Path W`; parallel `M2.5` `Path O` reserved for future Cohort B), Scribe-witnessed elder read-back, contact-free `Rev M.S` `SVG + PNG` Candlelight card, write-ahead 24h audio purge, vaulted `call_sign` & `handle`, separate-origin Level 1 Control Desk with server step-up tokens, and the exact Level 0 governance surface in `02-v1-pilot-wedge.md` §5. |
+| **2. Phase 2+ Post-Pilot Candidate Scope (`Milestone 5`)** *(Conceptually Hardened, Frozen Until Pilot Evaluates `:pass` on `02` §6)* | `workflow/wait-for-person` `route_correlated/3`; 2-level space migration on `state/memory-record` & `integration/search-data` + reference-bearing `assembly/knowledge-ingest`/`ai-embedding`; Preset B/C fiduciary controls (2-person *kas* confirm, Blind Receiving + 3-way match, Statutory Treasury Coexistence, `M-of-N` distinct-approver dual-control); perimeter-safe Layer 2 Child Helper (`B-work`); human-originated rationale + unedited-acceptance streak monitor; Preset D `ai_cleared` overrides; fact-only checks with dead-check alert; Stage 2 Member Concierge + Division Specialists + rate-limited deterministic non-LLM Cross-Division Summary Endpoints ([`06-ai-network-topology.md`](06-ai-network-topology.md)); enterprise Accountability & Decision Aggregation presets ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)); OKR, Kanban, Case Queue & Annual Public Budget presets + Receipt-Bound Offboarding Dispute Tokens ([`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)). |
 | **3. Deferred Horizon** *(Preserved, Strictly OFF)* | Plane 1 Sovereign Personal Agent, personal vaults & pairwise sync; [Schrödinger Record escrow](sidequests/01-schrodinger-note.md), blind indexing & ZKP Zone C pools; Silent Hold *(superseded by Blind Receiving + 3-way match)*; Autonomous Plane 3 5-contract RSI engine & personal coaching; automated worker profiling / talent placement; heavy architectural compilers (Zachman / full ERP modeling); automated qualitative Value-Drift Mirroring; Stage 3 federated cross-collective agent protocols, `integration/ratahq` cross-app passports & `Sidequest 02`. |

@@ -1,24 +1,28 @@
-# Simulation 01: Grassroots Volunteer Organism (Maiyah / *Sinau Bareng* Simpul)
+# Simulation 01: Grassroots Volunteer Organism (Fictionalized *Sinau Bareng* Composite)
 
 Status: Working simulation draft (**v0.4** — Aligned with v0.5 & Preset A
-"Quiet Circle", 2026-12-11). Conceptual walkthrough only (a scripted claim to
-test with one real consenting circle—not an observed field deployment). All
-participants below are roles-only.
+"Quiet Circle", 2026-12-11). **Fictionalized composite & non-affiliation
+disclaimer:** This document is a synthetic, roles-only design walkthrough
+inspired by publicly documented Indonesian *Sinau Bareng* / Maiyah cultural
+literature—**not** an affiliated project, endorsement, or observed deployment in
+any real *Simpul* or community chapter.
 
 ---
 
-## Why This Arena Tests Preset A ("Quiet Circle")
+## Why This Cultural Pattern Tests Preset A ("Quiet Circle")
 
-The Maiyah movement explicitly frames itself as **"organisme, bukan
-organisasi"** (*an organism, not an organization*): egalitarian (*Sinau Tanpa
-Panggung*), self-funded (*swadaya / urunan*), non-partisan, rooted in living
-philosophy (*seduluran*, *ikhlas*, *kebenaran*, *kesungguhan*, *otentisitas*,
-*kesetiaan*, *keikhlasan*), and decentralized across autonomous *Simpul*.
+Publicly documented *Sinau Bareng* / Maiyah volunteer literature frames its
+ethos as **"organisme, bukan organisasi"** (*an organism, not an
+organization*): egalitarian (*Sinau Tanpa Panggung*), self-funded (*swadaya /
+urunan*), non-partisan, rooted in living philosophy (*seduluran*, *ikhlas*,
+*kebenaran*, *kesungguhan*, *otentisitas*, *kesetiaan*, *keikhlasan*), and
+decentralized across autonomous volunteer circles.
 
 **Pre-condition (`Build with, never for`):** No system may be deployed into or
-publicly attributed to a real circle without explicit circle consent, a named
-account owner, and **bus factor $\ge 2$ human maintainers**—plus an honest
-right for the circle to say *"no, thank you"* and revert to plain chat.
+publicly attributed to any real local circle without explicit circle consent,
+individual per-member opt-in, a named Data Controller, and **2 distinct human
+maintainers**—plus an honest right for the circle to say *"no, thank you"* and
+revert to plain chat.
 
 ---
 

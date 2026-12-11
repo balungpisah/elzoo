@@ -1,7 +1,9 @@
 # Track 5 — Canonical Accountability Kernel & Pluggable Responsibility Frameworks
 
-Status: Hardened conceptual architecture (**v0.3** — Hardened against Review 04
-[`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md),
+Status: Hardened conceptual architecture (**v0.4** — Hardened against Review 04
+[`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md)
+and aligned with [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.7 &
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.2,
 2026-12-11). Pre-implementation research applying the **Canonical Core +
 Pluggable Presets** lens to human and AI role accountability inside an
 AI-Orchestrated Human Collective.
@@ -10,10 +12,11 @@ AI-Orchestrated Human Collective.
 conceptual design—not an Elzoo Piece, Contract, proof, type check, test, or
 runtime benchmark. **Only the Preset A Quiet *Amanah* 1-of-N handoff +
 post-confirmation Event-Night backup** is active in
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md). All other framework presets
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.4 (via policy-neutral
+`workflow/human-commitment` outside open Runs). All other framework presets
 (RACI, RASCI/RACI-VS, DACI, RAPID, MOCHA, CRIB) and multi-person Decision
 Aggregation presets (Consent, Quorum Vote, Lazy Consensus) are frozen in
-**Phase 2+ Post-Pilot Candidate Scope**.
+**Phase 2+ Post-Pilot Candidate Scope (`Milestone 5`)**.
 
 ---
 
@@ -166,19 +169,25 @@ reclassified mid-flight by a Manager or Sponsor):
 
 ---
 
-## 6. Architecture & Elzoo Alignment (Post-Review 04)
+## 6. Architecture & Elzoo Alignment (Aligned With `04` v0.7 & `09` v0.2)
 
-Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §4 and
-`docs/capability-model.md`, Elzoo will **not** merge `workflow/work-item`,
+Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.7,
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.2 §4,
+and `docs/capability-model.md`, Elzoo will **not** merge `workflow/work-item`,
 `workflow/wait-for-person`, and `workflow/approval` into one universal 9-verb
-mega-Piece (`INS-058` refined)—preserving `workflow/approval`'s Cure-verified
+mega-Piece (`INS-058` refined)—preserving `workflow/approval`'s Cure-checked
 exact-write escrow boundary and distinct capability semantics. Instead:
-- **v1 Pilot:** Implements the narrow Stage 1 Quiet *Amanah* 1-of-N handoff and
-  Event-Night backup state cleanly inside the consumer application.
-- **Post-Pilot (Phase 2+):** Extends `workflow/wait-for-person` with explicit
-  `ask_id` reply correlation and `domain/authorization` + `workflow/approval`
-  with `M-of-N` distinct-approver support in-place under stable Piece IDs,
-  leaving declarative framework presets (RAPID, DACI, MOCHA, CRIB) in the
+- **v1 Pilot (`Milestone 1` & `Milestone 2`):** Uses the narrow, policy-neutral
+  `workflow/human-commitment` pure Cure state machine (`PR 1D`) persisted in
+  consumer host tables **outside** open `delivery/room` Runs (so multi-day
+  1-of-N handoffs never stall rooms), paired with minimal Stage 1
+  `workflow/provenance-gate` (`PR 1C`).
+- **Post-Pilot (`Milestone 5` / Phase 2+, frozen behind `02` §6):** Extends
+  `workflow/wait-for-person` with explicit `route_correlated/3` `ask_id` reply
+  correlation (`{:refused, :unknown_or_closed_ask}`) for in-Run multi-ask flows
+  and `domain/authorization` + `workflow/approval` with `M-of-N`
+  distinct-approver support in-place under stable Piece IDs, leaving
+  declarative framework presets (RAPID, DACI, MOCHA, CRIB) in the
   product/assembly layer until multi-product reuse earns admission.
 
 ---
@@ -187,8 +196,9 @@ exact-write escrow boundary and distinct capability semantics. Instead:
 
 - Core conceptual model, Physics Laws & Protected Parameters: [`01-conceptual-model.md`](01-conceptual-model.md)
 - Pilot wedge (Preset A `T-48h` scale-down & `T-24h` Candlelight): [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
-- Contract-audited Elzoo mapping & post-pilot evolution plan: [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+- Contract-audited Elzoo mapping (`v0.7`): [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+- Pre-execution master implementation plan (`v0.2`): [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
 - AI Network Topology & principal attenuation: [`06-ai-network-topology.md`](06-ai-network-topology.md)
 - Work, Cadence & Contestability kernels: [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)
-- Review 04 cold-read critique: [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md)
-- Append-only evolution ledger (`INS-056`–`INS-059`, `INS-063`–`INS-067`): [`insights-log.md`](insights-log.md)
+- Review 04 & Round 1 Plan Audits: [`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md), [`reviews/06-external-plan-audit-r1a.md`](reviews/06-external-plan-audit-r1a.md), [`reviews/06-external-plan-audit-r1b.md`](reviews/06-external-plan-audit-r1b.md)
+- Append-only evolution ledger (`INS-056`–`INS-059`, `INS-063`–`INS-078`): [`insights-log.md`](insights-log.md)

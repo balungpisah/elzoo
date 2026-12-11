@@ -935,7 +935,7 @@ Status values:
   of `02` §6.
 
 ### INS-073 — Surgical Stage 1 Elzoo Foundation Upgrade During Plain-Chat Baseline Runway
-- **Status:** `active`
+- **Status:** `refined` *(trimmed strictly to direct Stage-1-caller Pieces in `09` v0.2 via `INS-076`, moving `wait-for-person` correlation, `memory-record`/`search-data`/`knowledge-ingest` space migrations, rationale streaks, and Preset D overrides to `M5`)*
 - **Origin:** Session 1 — Master Implementation Planning (2026-12-11)
 - **Idea:** Reject both extreme build strategies—(A) a burn-down rewrite of
   Elzoo's tested runtime / universal mega-Piece and (B) shipping permanent
@@ -949,9 +949,17 @@ Status values:
   `integration/chat-channel`), while keeping 100% of Phase 2–3 scope (`M5`)
   frozen behind `02-v1-pilot-wedge.md` §6. See
   [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §§1 & 4.
+- **Refinement (`Reviews 06A/06B` / `INS-076`):** Enforced strict Stage-1-caller
+  discipline and one-focused-PR-per-capability governance: Milestone 1 lands
+  only `PR 1A` (`state/retention-erasure` versioned `aad_format`/`key_format`
+  reseal), `PR 1B` (`integration/ai-text` `staged_texts` `text_ref` Need so zero
+  user text enters durable `EffectIntent` arguments), `PR 1C` (minimal Stage 1
+  `workflow/provenance-gate`), `PR 1D` (policy-neutral 12-command
+  `workflow/human-commitment`), and `PRs 1E-1..1E-4` (reference-only
+  `integration/ai-audio` + `integration/chat-channel` providers).
 
 ### INS-074 — 6-Band × Bounded-Context × Acyclic Port-and-Edge Graph Weld & Design-First Level 1 UI Overhaul
-- **Status:** `active`
+- **Status:** `refined` *(hardened in `09` v0.2 via `INS-077`–`INS-078` with `SELECT ... FOR UPDATE` + dual `Rev M.S` sequencing, pre-auth non-PII routing tables, pre-dispatch currency reservations, and server-enforced step-up challenge tokens)*
 - **Origin:** Session 1 — Master Implementation Planning (2026-12-11)
 - **Idea:** Weld three complementary architectural lenses so growing capability
   never degrades into spaghetti: (1) **Six Downward Security & Dependency
@@ -965,7 +973,7 @@ Status values:
   §§2, 5 & 7.
 
 ### INS-075 — Greenfield Owned Sovereign Collective PWA Channel (`Path O`)
-- **Status:** `active`
+- **Status:** `refined` *(excluded from Cohort A's immediate `M0` channel lock to prevent A/B app-migration confounding, kept in consumer `Doors.OwnedPwa`, and hardened with multi-device revocable key lifecycle & 13-field canonical signatures in `09` v0.2 §6 via `INS-078`)*
 - **Origin:** Session 1 — Owned Channel Planning (2026-12-11)
 - **Idea:** Build a purpose-built, zero-install **Offline-First Collective PWA
   & Signed Channel Service (`Path O`)** in a clean greenfield repository
@@ -981,3 +989,61 @@ Status values:
   automatically caches confirmed `Rev N` `SVG + PNG` Candlelight cards for
   zero-signal Event-Night offline viewing. See
   [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §6.
+
+### INS-076 — Stage-1-Caller-Only Milestone 1 Trim, Reference-Only `ai-text`/`ai-audio` Intents & Versioned Vault Reseal
+- **Status:** `active`
+- **Origin:** Session 1 — Round 1 External Plan Audit Closure (2026-12-11)
+- **Idea:** Close four Piece-layer traps before writing code: (1) cut every
+  Milestone 1 change lacking a direct Stage 1 caller (`wait-for-person`
+  `route_correlated/3`, `memory-record`/`search-data`/`knowledge-ingest` space
+  migrations, rationale streaks, Preset D overrides, and single-product
+  `chat-webhook-pwa`) out of `M1` into `M5` / Consumer Assembly, backed by an
+  explicit Rule #3 Reuse Table; (2) add `staged_texts` `text_ref` Need
+  resolution to `integration/ai-text` (`PR 1B`) and `staged_audio` reference
+  resolution to `integration/ai-audio` (`PR 1E-1`) so **zero** raw chat,
+  transcript, or 4 MiB audio bytes enter 65,536-byte durable `EffectIntent`
+  `arguments`, using `UntrustedContent.decode/1` → `render/1`; and (3) upgrade
+  `state/retention-erasure` (`PR 1A`) with versioned `aad_format` /
+  `key_format` columns (`1 -> 2` resumable reseal binding `tenant` into both
+  entry AAD and wrapped-key AAD while preserving `"v1_..."` refs and a single
+  `TenantIsolation.transact` owner).
+
+### INS-077 — Dual `Rev M.S` Sequencing, Row-Locked Outbox Serialization, Write-Ahead Audio Tombstones & Pre-Dispatch Spend Reservations
+- **Status:** `active`
+- **Origin:** Session 1 — Round 1 External Plan Audit Closure (2026-12-11)
+- **Idea:** Close distributed race and crash windows in Milestone 2: (1) split
+  `material_rev` (`M`, material event shifts) from monotonic `state_seq` (`S`,
+  every accepted transition, printed as `Rev M.S`), serializing same-revision
+  claims and cutoffs under `SELECT ... FOR UPDATE` + transactional inbound dedup
+  + outbox + conditional `WHERE material_rev = M AND state_seq = S` card
+  updates + host-clock cutoff checks; (2) specify the complete precedence-ordered
+  12-command `workflow/human-commitment` table (including post-cutoff
+  replacement with `offline_notice_committed`, `ReportEventNightNoShow`,
+  per-recipient delivery quorum, and exhaustive reachable-state BFS); (3) write
+  ahead `intake_staging` rows with per-intake ephemeral keys *before*
+  `ObjectStore.put` and wipe keys/text *before* `ObjectStore.delete` (`purging_audio`
+  tombstone); and (4) reserve conservative max currency spend (`STT + LLM +
+  templates`) in SQL *before* dispatch while keeping cutoffs, cards, `/receipt`,
+  and free out-of-band Maintainer alerts operational at zero balance and
+  making `CleanExit` restartable (`active → closing → closed`) with vaulted
+  `call_sign`.
+
+### INS-078 — Non-Confounding Incumbent Cohort Rule, Sealed Neutral-Collector Sheet, Server Step-Up Tokens & Multi-Device `Path O` Keys
+- **Status:** `active`
+- **Origin:** Session 1 — Round 1 External Plan Audit Closure (2026-12-11)
+- **Idea:** Harden experimental validity, Control Desk security, and `Path O`
+  cryptography: (1) lock Cohort A strictly onto an already-provisioned incumbent
+  channel (`Path T` or `Path W`, with matched reach/return routes across arms),
+  reserving `Path O` (`M2.5`) for future Cohort B after 1 human-only
+  announcement cycle; (2) use one unified **Neutral-Collector Cycle Sheet**
+  across all 4 cycles, keeping individual steward votes off-system until Cycle
+  4 close and pre-registering the 4-part formula (`voluntary` vs. `involuntary`
+  scale-downs, response completeness, `resolved` vs. `unresolved` stops,
+  `:indeterminate` guard); (3) enforce server-issued single-use 300s human
+  step-up challenge tokens (`principal.kind == :human`) + `Idempotency-Key`
+  reload recovery on separate-origin `/stewardship/*` endpoints (`M3.0` failure
+  prototype *before* API freeze); and (4) give `Path O` a revocable multi-device
+  key table (`1..3` devices, out-of-band lost-phone recovery, P1363→DER test
+  vectors), 13-field domain-separated signatures for both direct and mandatory
+  shared-device Scribe witnessing, and `"LAST SYNCHRONIZED: Rev M.S"` offline
+  `CacheStorage` cards.

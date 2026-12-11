@@ -1,21 +1,23 @@
 # v1 Pilot Wedge: Quiet Steward for One Recurring Handoff
 
-Status: **Build-Ready Stage 1 Pilot Specification (v0.3 — Hardened against
-Reviews 03, 04, and 05A/05B/05C, and aligned with
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md),
-2026-12-11).** This document is the **single authoritative scope specification**
-for the v1 Pilot (all other docs in this folder defer to this file for v1
-scope). During the ~60-day zero-software plain-chat Baseline Cycles 1–2 (§6),
-Milestone 1 lands the narrow surgical Stage 1 Elzoo foundation while keeping
-Elzoo's core runtime intact and keeping 100% of Phase 2+ scope strictly frozen
-behind §6 (see [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §§2–4
-and [`09-master-implementation-plan.md`](09-master-implementation-plan.md)).
+Status: **Build-Ready Stage 1 Pilot Specification (v0.4 — Hardened against
+Reviews 03–05 and Round 1 Engineering Audits
+[`reviews/06-external-plan-audit-r1a.md`](reviews/06-external-plan-audit-r1a.md) &
+[`reviews/06-external-plan-audit-r1b.md`](reviews/06-external-plan-audit-r1b.md),
+and aligned with [`09-master-implementation-plan.md`](09-master-implementation-plan.md)
+v0.2, 2026-12-11).** This document is the **single authoritative scope
+specification** for the v1 Pilot (all other docs in this folder defer to this
+file for v1 scope). During Cohort A's ~60-day zero-software plain-chat Baseline
+Cycles 1–2 (§6), Milestone 1 lands **only** Elzoo Pieces with a direct Stage 1
+caller while keeping 100% of Phase 2+ scope strictly frozen behind §6 (see
+[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.7 and
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.2).
 
 ---
 
 ## 1. Why Start With One Small Handoff (Strict Subset of Preset A)
 
-Across five rounds of independent cold-read reviews (`Reviews 01–05`), every
+Across six rounds of independent cold-read reviews (`Reviews 01–06`), every
 reviewer converged on the same discipline: **freeze speculative design on paper
 and test one real recurring handoff with consenting humans first.**
 
@@ -26,28 +28,42 @@ and test one real recurring handoff with consenting humans first.**
 - **Bounded stakes & fast feedback:** Zero employment leverage, zero cash
   liability, and a complete feedback cycle every 30 days.
 - **Honest falsifiability:** Tests whether Quiet Steward beats a plain pinned
-  chat message carrying the **exact same social protocol** (§6).
+  chat message carrying the **exact same social protocol, reach, return route,
+  and neutral measurement sheet** (§6).
 
 ---
 
 ## 2. Locked Channel Choice Gate & Tool-Less AI Boundary
 
-**Pre-Cycle-1 Gate:** Do **not** switch channels mid-experiment. Before Baseline
-Cycle 1 begins, the circle locks **exactly one** channel flow across all four
-cycles (both Baseline Cycles 1–2 and Quiet Steward Cycles 3–4 run on that same
-locked channel) and documents which claims that channel cannot test:
+**Pre-Cycle-1 Non-Confounding Gate:** Do **not** migrate Cohort A onto a new
+app or switch channels mid-experiment. Before Baseline Cycle 1 begins in `M0`,
+Cohort A locks **exactly one already-provisioned incumbent channel (`Path T` or
+`Path W`)** across all four cycles (`2 Baseline + 2 Quiet Steward`, with all
+Quiet Steward automation OFF during Baseline) and matches the eligible roster,
+reach, and return route across both arms:
 
-| Locked Channel Option | End-to-End Invitation & Return Path | Explicit Unvalidated Limits |
+| Locked Channel Option | End-to-End Invitation & Return Path (Matched Across Baseline & Treatment) | Explicit Unvalidated Limits |
 | --- | --- | --- |
-| **Path T — Telegram-Native Circle** | Privacy-mode bot in the circle's existing group. Outbound `T-7d`, `T-48h`, and `T-24h` prompts post in-group. **Return path:** Claims, corrections, and voice notes MUST be sent as **direct replies to the bot's prompt message** (or explicit `@bot` / DM), because privacy-mode bots do not see ordinary unaddressed group messages. | Does **not** validate WhatsApp template billing, 24h windows, or zero-app elder WhatsApp friction. |
-| **Path W — WhatsApp-Native Circle** | Official Meta WhatsApp Business Cloud API (**1-to-1 DMs only** to individually opted-in stewards using pre-approved fixed Utility templates outside the 24h window—never free-form LLM prose outside the window; unofficial scrapers are strictly banned) paired with an authorized **Human Relay** who forwards the 1-page card into the existing group. **Return path:** Direct 1-to-1 DM reply from an opted-in member, or Scribe-witnessed spoken confirmation (§3). | Requires verified umbrella legal entity lead time; risks Utility→Marketing recategorization (error `131049`) and platform AI-assistant terms scrutiny; Relay minutes MUST be counted in §6. |
-| **Path O — Owned Sovereign Collective PWA** | Purpose-built zero-install Offline-First PWA (`integration/chat-webhook-pwa`, [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §6) enrolled via in-person QR generating a phone-number-free WebCrypto device key (`ECDSA P-256` / `Ed25519`). Zero-PII VAPID WebPush wakeups fetch `T-7d`/`T-48h`/`T-24h` prompts over TLS and return device-signed `delivery_ack` receipts; Service Worker automatically caches confirmed `Rev N` Candlelight cards (`SVG + PNG`) offline. **Return path:** Device-signed `1. Confirm` tap, bounded voice note, or Scribe Mode spoken read-aloud (`witnessed_by` / `attested_for`), plus 1-tap Web Share of contact-free PNGs. **Non-confounding rule:** Both Baseline Cycles 1–2 (pinned human announcement card on `Path O`) and Cycles 3–4 run on `Path O`. | Requires home-screen PWA install on iOS (`display: standalone`) and handles Android OEM battery throttling via `invite_delivered = false` → `T-48h` Maintainer alert; does **not** validate third-party WhatsApp/Telegram platform constraints. |
+| **Path T — Telegram-Native Circle** *(Cohort A Eligible)* | Privacy-mode bot in the circle's existing group (Baseline: human posts pinned 1-page announcement in-group; Treatment: bot posts `T-7d`, `T-48h`, `T-24h` prompts in-group). **Return path:** Direct reply to the prompt message (or explicit `@bot` / DM), or Scribe-witnessed confirmation (§3). | Does **not** validate WhatsApp template billing, 24h windows, or zero-app elder WhatsApp friction. |
+| **Path W — WhatsApp-Native Circle** *(Cohort A Eligible)* | Official Meta WhatsApp Business Cloud API (**1-to-1 DMs only** to individually opted-in stewards using pre-approved fixed Utility templates outside the 24h window—unofficial scrapers strictly banned) paired with an authorized **Human Relay** forwarding the 1-page card into the existing group. **Baseline matching rule:** Baseline Cycles 1–2 use the same Human Relay forwarding the 1-page human announcement card to the group + direct 1-to-1 DM or Scribe-witnessed return path to the Scribe, so reach and return paths match Treatment Cycles 3–4. | Requires verified umbrella legal entity lead time; treats error `131049` / Marketing recategorization as non-delivery evidence; Relay minutes MUST be counted in §6 across both arms. |
+
+*(**Parallel Owned Sovereign PWA Track [`Path O`, Milestone 2.5]:** Built in
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) §6 via a
+consumer-owned signed Door [`Doors.OwnedPwa`] using revocable multi-device
+WebCrypto `ECDSA P-256`/`Ed25519` keys, zero-PII VAPID wakeups, and `"LAST
+SYNCHRONIZED: Rev M.S"` offline Service-Worker cards. To prevent timeline
+inversion and app-migration confounding, `Path O` is **excluded** from Cohort
+A's immediate `M0` channel lock; a separate future `Cohort B` may run a 2+2
+`Path O` trial only after `M2.5` ships and the circle completes at least one
+human-only announcement cycle on `Path O`.)*
 
 ### Tool-Less Model Boundary & Prompt Ownership
-- **Tool-less intake model:** The Stage 1 AI model holds **zero mutating
-  tools**—it only extracts structured slots from informal chat/voice into a
-  draft. Deterministic consumer code writes commitments **only** after an
-  explicit authenticated or witnessed human confirmation event (§3).
+- **Tool-less, reference-only intake model:** The Stage 1 AI model holds **zero
+  mutating tools** and reads staged chat/STT text exclusively by ephemeral
+  `text_ref` Need (`PR 1B`, so zero raw chat or transcript bytes ever enter
+  durable `EffectIntent` arguments). Deterministic consumer code writes
+  commitments **only** after an explicit authenticated or witnessed human
+  confirmation event (§3).
 - **Named outbound owner:** Every outbound prompt/template names its
   responsible human **Scribe / Circle Steward** owner (never unattributed AI
   public voice).
@@ -56,205 +72,210 @@ locked channel) and documents which claims that channel cannot test:
 
 ## 3. Identity, Shared Phones, Witnessed Read-Back & Truthful Provenance
 
-Because `auth_epoch` only blocks handles the host *already knows* are stale—and
-in-band phone re-verification only proves SIM possession, not which family
-member is holding a shared phone—Stage 1 enforces **two distinct, truthful
-confirmation paths**:
+Stage 1 enforces **two distinct, truthful confirmation paths**:
 
 1. **Direct Enrolled Reply:**
-   - Binds `{enrolled_member_id, event_id, revision, ask_id, exact_slots_shown}`.
-   - The confirming tap (`1 to confirm`) is recorded as a **`human-entered`**
-     event (allowing deterministic cutoff rules to consume it cleanly under
-     [`01-conceptual-model.md`](01-conceptual-model.md) Working Principle 2),
-     while preserving `ai-extracted` provenance separately on parsed draft
-     fields.
+   - Binds `{enrolled_member_id, auth_epoch, handoff_id, material_rev,
+     state_seq, ask_id, exact_slots_shown_sha256}`.
+   - The confirming tap (`1 to confirm`) commits a **`human-entered`** decision
+     event while preserving field-level `ai-extracted-human-confirmed`
+     provenance separately in `B-ledger`.
+   - Members flagged `needs_spoken_readback` or `shared_device_only` are
+     refused on direct self-tap and routed through Witnessed Scribe
+     Confirmation (item 2).
 2. **Shared Family Phone / Non-App Elder / Spoken Confirmation:**
-   - An enrolled, identified **Scribe** reads the exact discrete slots aloud
-     *(spoken audio or read-aloud text—never forcing non-reading elders onto
-     text-only buttons)*.
+   - An enrolled, distinct **Scribe** (`scribe_id != member_id`) reads the exact
+     discrete slots aloud *(spoken audio or live read-aloud—never forcing
+     non-reading elders onto text-only buttons)*.
    - **Correction branch (`2 to fix`):** Loops once for a fresh short voice
-     note / re-extraction, or lets the Scribe enter the corrected slots
-     manually and read them back aloud before tapping confirm.
-   - **Truthful attribution:** The ledger records **`witnessed_by: scribe_id,
-     attested_for: member_id`**—never recording the Scribe's account tap as an
-     authenticated direct send from the elder!
+     note / re-extraction, or lets the Scribe enter corrected slots manually and
+     read them back aloud before confirming.
+   - **Truthful attribution & visible receipt:** Records **`witnessed_by:
+     scribe_id, attested_for: member_id`** and posts a visible witnessed receipt
+     to the circle channel (preventing silent Scribe spoofing).
 3. **Out-of-Band Handle Re-Binding (Against Prepaid SIM Recycling):**
-   - Changed or uncertain phone handles require **out-of-band verification**
-     (monthly in-person circle roll-call or maintainer voice/in-person check—
-     never in-band same-number verification, and never inactivity
-     auto-revocation that silently drops quiet elders) before direct
-     confirmation or personal receipt access.
+   - Changed or uncertain phone handles require **guided 2-step server-verified
+     out-of-band re-binding** (monthly in-person circle roll-call or maintainer
+     voice/in-person check notifying the second maintainer—never single-click,
+     never in-band same-number checks, and never inactivity auto-revocation that
+     drops quiet elders).
 
 ---
 
-## 4. Revision-Fenced Claim State Machine & Offline Candlelight Card
+## 4. Dual-Counter (`Rev M.S`) Claim State Machine & Offline Candlelight Card
 
-Every claim, backup acceptance, scheduled job, reply, and Candlelight card
-carries **`{event_id, revision}`** (fencing `state/scheduler`'s at-least-once
-dispatch and best-effort cancellation).
+Every handoff carries two monotonic counters—**`material_rev` (`M >= 1`)** and
+**`state_seq` (`S >= 0`)**—printed together on every card as **`Rev M.S`**
+(serialized in PostgreSQL via `SELECT ... FOR UPDATE` + transactional inbound
+dedup and outbox; full transition table in
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) §4 `PR 1D`):
 
-- **Material fields (deterministic):** `{date, time, venue, gear_requirement}`.
-  Typo or note edits do **not** increment `revision` or void claims.
+- **Material fields (deterministic, increment `M + 1`):** `{event_start_ms,
+  time_window_code, venue_id, gear_spec_code}` *(distinguishing **gear
+  requirement** `gear_spec_code` from post-event **gear pickup location**
+  `gear_pickup_code`)*. Non-material roster changes (`Claim`, `Withdraw`,
+  `PromoteBackup`, `CutoffTick`) keep `M` unchanged and increment **`S + 1`**,
+  immediately superseding any earlier printed `Rev M.(S-1)` card without
+  voiding `Backup` availability for `material_rev = M`.
 - **Explicit Backup recruitment:** Both `Steward` (*Amanah*) and `Backup`
-  (*Cadangan*) must explicitly accept for the current `revision`; silence
-  never assigns anyone.
+  (*Cadangan*, distinct member) must explicitly accept for `material_rev = M`;
+  silence never assigns anyone.
 
-### Exact Lifecycle & Failure Transitions
-1. **`T-7d` Invitational Prompt:** Dispatched on the locked channel with
-   `revision = 1`.
-   - **Undelivered invite guard:** If `T-7d` dispatch fails (outage, paused
-     template, spend cap), `T-48h` **alerts the named Maintainer/Scribe rather
-     than silently scaling down** an event nobody was asked about!
-2. **Material Shift Before `T-48h`:** Increments `revision + 1`, marks prior
-   claims/backup acceptances **`:superseded`**, re-prompts explicitly for the
-   new `revision`, and skips any checkpoint timestamps already in the past
-   (`state/scheduler` refuses past `{:at, instant}` entries).
-3. **`T-48h` Hard Guilt-Free Scale-Down Cutoff** *(scheduled with `{:queue, n}`
-   catch-up so brief outages cannot silently `:skip` it)*:
-   - If the open 1-of-N *amanah* is unclaimed at `T-48h`, deterministic code
-     records status `scaled_down_acoustic` (`system-recorded` provenance)—
-     **never** auto-routing an unclaimed open invite to shame a pre-named
-     `Backup`.
-4. **Late Withdrawal (`T-48h` to Event Night, e.g., `T-30h`), Late Volunteer
-   (`T-40h`), or Material Shift Inside `T-48h`:**
-   - **Default rule:** Pivot cleanly to the agreed **acoustic scale-down**
-     UNLESS the confirmed `Backup` (or a new volunteer + named Scribe)
-     explicitly accepts the new `revision` **and** a named Steward/Scribe
-     actively notifies offline card holders!
-5. **Event-Night No-Show:** Confirmed `Backup` for the active `revision` steps
-   in; if `Backup` is also unavailable, the named Scribe triggers the offline
-   acoustic fallback.
-6. **Contact-Free, Revision-Stamped 1-Page Candlelight Card (`SVG + PNG`):**
-   - Generated **provisionally at claim confirmation** (eliminating single-point
-     dependence on `T-24h`!) and regenerated at **`T-24h`** and after any
-     post-cutoff reconfirmation using deterministic `SVG + PNG` rendering (plus
-     browser print-to-PDF on Level 1 and automatic Service-Worker offline
-     caching on `Path O`).
-   - **Contact-free by default:** Prints `{event_date, venue, revision,
-     generated_at}`, role + first name/call-sign (zero raw phone numbers baked
-     into un-erasable forwarded PNGs!), gear location, backup call-sign, and
-     the explicit validity rule: *"Valid for Rev N only — check group chat or
+### Exact Lifecycle, Quorum Delivery & Failure Transitions
+1. **`T-7d` Invitational Prompt & Per-Recipient Sufficient-Delivery Quorum:**
+   - Records per-recipient delivery state (`queued | sent | delivered |
+     failed_131049 | failed_permanent | unknown`).
+   - **Sufficient-delivery quorum:** On `Path T`, group prompt `200 OK`
+     `message_id` recorded; on `Path W`, `'delivered'` status for $\ge \lceil
+     0.5 \times |\text{opted-in stewards}| \rceil$ (min 1, treating `131049` as
+     non-delivery) **plus** confirmed Human Relay group-forward receipt.
+   - **Undelivered invite guard:** If `sufficient_delivery == false` when
+     `T-48h` arrives, `CutoffTick` **keeps phase `Invited` and alerts
+     Maintainers + Scribe via a free out-of-band route** rather than silently
+     scaling down! Late delivery receipts arriving after an already-decided
+     cutoff log idempotently without silently flipping state.
+2. **Material Shift Before `T-48h`:** Increments `M + 1` (`S + 1`), resets
+   `sufficient_delivery = false`, clears prior claims/backups, and re-prompts
+   for `Rev (M+1).S`.
+3. **`T-48h` Hard Guilt-Free Scale-Down Cutoff** *(enforced both by
+   `{:queue, 4}` `SchedulerDriver` ticks with 72h availability gap AND by
+   direct host-clock comparison `now_ms >= cutoff_at_ms` on every command)*:
+   - If unclaimed at `T-48h` with `sufficient_delivery == true`, transitions to
+     `ScaledDown(UnclaimedAtCutoff)` (`system-recorded` provenance)—**never**
+     auto-promoting `Backup`.
+4. **Late Withdrawal (`T-30h`), Late Volunteer (`T-40h`), or Material Shift Inside `T-48h`:**
+   - Transitions deterministically to `ScaledDown` (`Rev M.(S+1)` or
+     `Rev (M+1).(S+1)`), publishing a `ScaledDown` card and alerting the Scribe.
+   - Re-entering `Claimed` after cutoff (`ClaimSteward` or
+     `PromoteBackupPostWithdrawal`) is refused unless a named Steward/Scribe
+     explicitly commits `offline_notice_committed = true` to notify offline
+     card holders!
+5. **Event-Night No-Show (`ReportEventNightNoShow`):** Promotes confirmed
+   `Backup` into `BackupActive` (`Rev M.(S+1)`); if no `Backup` holds `M`,
+   transitions to `ScaledDown(EventNightUnfilled)` and alerts Scribe fallback.
+6. **Contact-Free, Edition-Stamped 1-Page Candlelight Card (`SVG + PNG`):**
+   - Rendered from one shared `CardLayout` (`renderer_version: 1`) provisionally
+     at claim confirmation, refreshed at `T-24h`, and updated conditionally
+     (`WHERE material_rev = M AND state_seq = S` so slow renders never clobber
+     newer state).
+   - Prints `{circle_label, event_local_datetime, timezone, venue_label,
+     "Rev M.S", generated_at_iso, short_lookup_code, steward_call_sign,
+     backup_call_sign, gear_spec_code, gear_pickup_code, scribe_call_sign}`
+     (sanitized against phone-digit runs, `@` handles, URLs, and markup) +
+     *"VALID FOR REV M.S ONLY — Zero phone numbers printed; check group chat or
      named Scribe before moving gear."*
-   - **Spend-cap & outage fallback:** Hitting the monthly cap pauses *new LLM
-     and paid template calls only*; reading/exporting the current confirmed
-     card stays available, and the Scribe maintains a **plain-chat / paper
-     fallback from Cycle 1** (never directing members to last month's card!).
+   - **Pre-dispatch spend-cap resilience:** Pre-dispatch SQL currency
+     reservations cover **STT + LLM + paid templates**; cap exhaustion pauses
+     billable dispatches only while keeping `T-48h` cutoffs, `/receipt`,
+     `Rev M.S` card reads, free Maintainer alerts, and Cycle-1 paper fallback
+     operational.
 7. **Post-Event Reconciliation & Aggregate Friction Digest:**
-   - Short human-confirmed note updates gear location for next month.
-   - **Friction Digest privacy guardrail:** Reports **aggregate cycle counts
-     only** (time-to-close, scale-down count, reconciliation lag)—**never**
-     per-person reliability counts (*"Pak X needed backup 3 times"*).
+   - Human-confirmed update sets `gear_pickup_code` for next cycle.
+   - Reports **aggregate cycle counts only**—zero cross-cycle per-person
+     reliability queries exist in SQL, API, or UI.
 
 ---
 
-## 5. Privacy, Audio TTL, Level 0 Governance & Pre-Launch Conditions
+## 5. Privacy, Crash-Safe Audio Purge, Level 0 Governance & Pre-Launch Gates
 
-### Exact Data & Storage Boundaries (Respecting Real Elzoo Contracts)
-- **Hard Audio & Draft TTL:** Raw voice blobs and unconfirmed STT transcripts
-  auto-delete at **24 hours max from intake**, and **immediately** on
-  confirmation, rejection, withdrawal, or failed transcription *(sole
-  exception: temporary synthetic sample during pre-launch rehearsal #4)*.
-- **Zero Free-Form Text in Permanent Elzoo Streams:** Because
-  `delivery/room`, `state/conversation`, and `delivery/durable-mailbox` retain
-  text permanently and `integration/pii-redaction` only catches up to 64 exact
-  case-sensitive `known` names, Stage 1 **never writes raw chat messages or
-  free-form STT transcripts into permanent Elzoo streams**—only confirmed
-  structured slots with personal identifiers vaulted in
-  `state/retention-erasure`. Multi-day open claims live **outside** active
-  `delivery/room` Runs so the room never stalls.
+### Exact Data & Storage Boundaries
+- **Write-Ahead 24h Max Audio & Draft Purge:** Before `ObjectStore.put`, the
+  host inserts a staging row (`expires_at_ms <= received_at_ms + 86_400_000`)
+  with a per-intake random encryption key. All reads enforce `expires_at_ms >
+  now_ms` immediately. On STT finish/error, confirm, `2 to fix`, withdrawal, or
+  expiry, the host wipes key/text columns first (`state = 'purging_audio'`),
+  deletes the `ObjectStore` blob second, and deletes the content-free cleanup
+  row only after physical deletion is `committed`/`absent` (backed by a 1-day
+  bucket lifecycle rule + minute prefix sweep).
+- **Vaulted Identifiers & Zero Free-Form Text in Permanent Streams:** Both
+  `call_sign` and `handle` are vaulted in tenant-floored
+  `state/retention-erasure` (`circle:<circle_id>:member:<member_id>`), and zero
+  chat/transcript bytes enter `delivery/room`, `state/conversation`,
+  `durable-mailbox`, or `delivery/effect-intent`.
 - **Exact Level 0 Governance Surface Included in v1:**
-  1. **Power Map Card** (disclosing **Tenant Maintainers [bus factor $\ge 2$],
-     Platform SaaS Operator, Model Vendor, Speech Vendor**, and either
-     **Channel Platform + Umbrella Legal Entity** [`Path T`/`Path W`] or
-     **Owned Channel Host + Push-Wake Relays [FCM / APNs — opaque zero-PII
-     wakeup pings only]** [`Path O`], together with their separate retention
-     policies).
-  2. **Receipt Check** (returns current `{event_id, revision}` confirmed slots
-     & attribution).
-  3. **Private Opt-Out / Stop Signal** (routes to the neutral collector / Data
-     Controller).
-  4. **Basic `disputed` Tag** (tags the entry `disputed` visibly and privately
-     alerts the neutral steward pair for *Tabayyun* **without halting** the
-     `T-48h` cutoff or `T-24h` card export).
-- **Out of Scope for Pilot Phase 1:** Cash / *kas* (Phase 2+: 2-person
-  confirm), gathering recordings, decline reasons, Plane 1 vaults, ZKP /
-  Schrödinger escrow, Stage 2–3 networks, RAPID/DACI/MOCHA/CRIB/Consent/Lazy
-  Consensus, OKRs/Kanban/Case Queues, and `RataHQ`.
+  1. **Power Map Card** (disclosing **Tenant Maintainers [2 distinct humans],
+     Platform SaaS Operator [DB table-owner], Model Vendor, Speech Vendor**,
+     and **Channel Platform + Umbrella Legal Entity** [`Path T`/`Path W`] or
+     **Owned Channel Host + Push-Wake Relays [FCM/APNs endpoint/timing
+     metadata, zero-PII payload]** [`Path O`], plus vendor retention policies).
+  2. **Receipt Check (`/receipt`)** (reconstructs and verifies canonical JCS
+     `receipt_sha256`, authorized slots, field provenance, and direct/witnessed
+     attribution for `Rev M.S`).
+  3. **Individual Private `STOP` / Opt-Out** (revokes member `auth_epoch`,
+     purges drafts/subscriptions, shreds that member's circle-scoped vault
+     subject without affecting other circles, and notifies neutral collector +
+     Data Controller).
+  4. **Non-Blocking `disputed` Tag** (sets `disputed = true` and privately
+     alerts the neutral steward pair for *Tabayyun* without halting `T-48h`
+     cutoff or `T-24h` card export).
 
-### Six Mandatory Pre-Launch Conditions (Do Not Start Without All Six)
-1. **Circle Consent + Locked Channel Choice (§2):** Explicit consent of one
-   real circle (never name a real community in public docs without consent) and
-   one locked channel path (`Path T`, `Path W`, or `Path O`) with provisioning
-   lead time completed.
-2. **Individual Per-Member Opt-In & Named Data Controller:** Separate explicit
-   individual opt-in from each participating member (covering channel prompts
-   and speech/model-vendor processing—not merely group consensus) plus one
-   named human **Data Controller** role for the unincorporated circle (flagging
-   local legal review under UU PDP for minors, cross-border vendors, and
-   electronic-system-operator registration where applicable).
-3. **Bus Factor $\ge 2$, Full Power Map & Combined Budget Cap:** Two named
-   circle maintainers, full Level 0 Power Map disclosure (§5), and a monthly
-   cap covering **both LLM inference AND paid channel templates**.
-4. **Written Clean-Exit Data Destruction Procedure:** Exact steps if the kill
-   rule fires—shred vault keys in `state/retention-erasure`, purge audio,
-   drafts, and stored card artifacts on host storage, export a plain-text
-   handoff note, and explicitly disclose what cannot be recalled (already-
-   forwarded chat images and third-party channel/speech vendor logs).
-5. **Four Mandatory Pre-Launch Rehearsals (On the Locked Channel):**
-   - **Outage + Post-Print Change:** Run off the Candlelight card *and*
-     exercise a withdrawal/shift after the card was printed.
-   - **Channel Round-Trip:** Test both `T-7d` invitation and `T-24h` card
-     delivery + claim/correction return on the locked channel (plus
-     undelivered-`T-7d` → `T-48h` Maintainer alert).
-   - **Conflicting Update:** Two stewards report different gear locations—
-     check provenance and human resolution.
-   - **Verbal Correction & Provenance Receipt:** Non-app elder corrects a
-     misheard voice note via Scribe—check spoken read-back and confirm the
-     receipt truthfully shows `witnessed_by: scribe_id, attested_for: elder_id`.
-6. **Zero-Cost Pre-Wedge Check:** Review this repository's `AGENTS.md`
-   simplification history as a reminder against rule/priesthood accretion.
+### Six Server-Enforced Pre-Launch Conditions (`/activate` Gate)
+1. **Circle Consent + Locked Incumbent Channel (§2):** Explicit consent of one
+   real circle + locked `Path T` or `Path W` (`channel_path` immutable after
+   activation). *(Never name or imply affiliation with a real local chapter in
+   public docs without explicit consent; literature-inspired simulations such as
+   [`simulations/01-maiyah-sinau-bareng.md`](simulations/01-maiyah-sinau-bareng.md)
+   must carry an explicit fictionalized-composite non-affiliation disclaimer,
+   and public PRs use synthetic fixtures only while real consent/opt-in records
+   stay off-repo with the Data Controller.)*
+2. **Individual Per-Member Opt-In & Named Data Controller:** Explicit opt-in
+   per participating member + one named human Data Controller (flagging UU PDP
+   review for minors, cross-border vendors, and PSE registration).
+3. **Two Distinct Maintainers, Independent Neutral Collector, Full Power Map & Pre-Dispatch Spend Cap:**
+   `maintainer_1 != maintainer_2`, `neutral_collector != builder` (same member
+   namespace), 6-layer Power Map, and `monthly_budget_cap_minor` covering **STT
+   + LLM + paid templates**.
+4. **Restartable `active → closing → closed` Clean-Exit Procedure:** Fences new
+   work, exports Scribe plain-text summary before shredding, drains Oban &
+   scheduler items, purges staging + `ObjectStore` + `state/artifact` cards,
+   destroys circle HMAC/device/push records, shreds all circle vault subjects,
+   purges closed operational rows via narrow `SECURITY DEFINER` routine, and
+   issues an honest Exit Receipt disclosing backup/KEK, offline-device,
+   forwarded-PNG, and external-vendor residuals.
+5. **Four Mandatory Rehearsals Recorded on the Locked Channel:** (1) Outage +
+   post-print `T-30h` withdrawal (`Rev 1.2 -> Rev 1.3`) & replacement with
+   offline notice, (2) `T-7d` → claim → `T-24h` round-trip + undelivered/`131049`
+   → free Maintainer alert, (3) conflicting gear-pickup update, and (4) elder
+   misheard voice note → `2 to fix` → Scribe spoken read-aloud (`witnessed_by`
+   / `attested_for`) + immediate audio deletion.
+6. **Recorded Pre-Wedge Complexity Check:** Acknowledged review of `AGENTS.md`
+   simplification history against rule/priesthood accretion.
 
 ---
 
-## 6. Un-Gameable A/B Field Protocol & Full Continuation Rule
+## 6. Un-Gameable A/B Field Protocol & Pre-Registered Continuation Formula
 
-Measure Quiet Steward honestly against a **plain pinned chat message + named
-backup** using the **EXACT SAME social protocol** in both arms (`T-48h` hard
-cutoff, explicit backup acceptance, and guilt-free acoustic scale-down—so the
-test isolates the Quiet Steward rather than merely introducing a cutoff rule!).
-
-- **Protocol:** Run **2 cycles** on the pinned-chat baseline (can begin
-  immediately with zero software!), followed by **2 cycles** on Quiet Steward
-  (or reversed if preferred) on the **same locked channel** (`Path T`, `Path W`,
-  or `Path O`). Explicitly treat 4 sequential cycles as a **directional local
-  keep-or-drop decision** (small sample, cannot isolate seasonal variance or
-  practice effects cleanly). Where Path W runs fixed templates with minimal LLM
-  use, log actual LLM call count so *"AI earns its place"* vs. a plain
-  deterministic reminder bot is transparent.
-- **Metrics Agreed Upfront (Logged Per Cycle for Every Scheduled Handoff):**
-  1. **Total coordination minutes:** Sum across **steward, backup, scribe,
-     Human Relay (Path W), AND maintainer/operator labor** (including
-     proofreading, forwarding, and reconciliation), plus explicit rule for
-     missing logs (missing cycle report = incomplete, never treated as `0 min`).
-  2. **Outcome breakdown (never conflated):** Count **intended handoffs**,
-     **completed handoffs**, **scale-downs (acoustic)**, and **missed handoffs**
-     separately—so scaling down more often can never masquerade as *"less work
-     and zero misses."*
-  3. **Post-event reconciliation lag.**
-  4. **Neutral Stop-Signal Check:** A **neutral circle member other than the
-     builder** privately asks each steward after every cycle whether they want
-     to keep using it (countering *pekewuh* politeness bias).
-- **Full Continuation Rule (Governs All Phase 2+ / Milestone 5 Gates in `01`, `04`, `09`, & `INS-067`):**
-  Continue and unlock Phase 2+ enterprise/multi-agent/societal work (`M5`,
-  including `M-of-N` dual-control and `integration/ratahq`) **only if ALL FOUR
-  hold across the four logged cycles**:
-  1. At least **25% lower total coordination minutes** (including relay &
-     maintainer time),
-  2. **No rise in missed handoffs** *and* **no rise in involuntary
-     abandonment/scale-downs**,
-  3. Stewards **privately tell the neutral collector** they want to keep using
-     it, **and**
-  4. **Zero unresolved `"please stop"` signals.**
+- **Same Protocol, Same Channel, Same Measurement Instrument:** Run **2
+  Baseline cycles** (all automation OFF) and **2 Quiet Steward cycles** on
+  Cohort A's single locked incumbent channel (`Path T` or `Path W`) using the
+  **exact same `T-48h` cutoff, Backup rule, paper fallback, reach/return paths,
+  and unified Neutral-Collector Cycle Sheet** across all 4 cycles.
+- **Off-System Vote Confidentiality During Cycles 1–4:** The independent
+  **neutral collector** (`!= builder`) collects private steward `"continue /
+  please stop"` responses after every cycle and **holds individual votes
+  off-system until Cycle 4 closes** (so neither builder nor co-maintainers can
+  infer individual votes in a 1–2 steward circle mid-trial). Four cycles
+  support a **directional local keep-or-drop decision** only (not general
+  product efficacy).
+- **Pre-Registered 4-Part Continuation Formula (Unlocks Milestone 5 `Phase 2+`):**
+  - For each cycle $c \in \{1..4\}$, record `total_coord_min` $= \text{steward}
+    + \text{backup} + \text{scribe} + \text{relay} + \text{maintainer}$,
+    `intended_handoffs`, `completed_handoffs`, `voluntary_scale_downs`
+    (pre-`T-7d` circle choice), `involuntary_scale_downs` (`unclaimed_at_cutoff
+    | late_withdrawal | late_material_shift | event_night_unfilled`),
+    `missed_handoffs`, `llm_call_count`, `collector_responses_complete`,
+    `resolved_stops`, and `unresolved_stops`.
+  - **Indeterminate Guard:** If any cycle has `report_complete == false`,
+    `collector_responses_complete == false`, or $\sum_{B} \text{total\_coord\_min}
+    = 0$, the verdict is **`:indeterminate` (`M5` stays FROZEN)**.
+  - **`M5` Unlocks (`:pass`) IFF All Four Hold:**
+    1. $\sum_{T} \text{total\_coord\_min} \le 0.75 \times \sum_{B} \text{total\_coord\_min}$,
+    2. $\sum_{T} \text{missed\_handoffs} \le \sum_{B} \text{missed\_handoffs}$
+       **AND** $\sum_{T} \text{involuntary\_scale\_downs} \le \sum_{B}
+       \text{involuntary\_scale\_downs}$,
+    3. Sealed post-Cycle-4 neutral-collector tally shows **steward majority
+       privately requesting continuation**, **and**
+    4. **`unresolved_stops == 0`** across Treatment cycles.
 
   **If the pinned chat message performs just as well, keep the pinned chat
-  message and execute Clean Exit (§5).**
+  message and execute `CleanExit` (§5).**

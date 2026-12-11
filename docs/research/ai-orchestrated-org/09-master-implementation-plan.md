@@ -1,104 +1,102 @@
-# Master Implementation Plan: Surgical Elzoo Foundation, Stage 1 Quiet Steward Engine, Owned Sovereign PWA Channel & Level 1 UI
+# Master Implementation Plan: Surgical Stage 1 Elzoo Foundation, Headless Quiet Steward Engine, Control Desk & Sovereign PWA Track
 
-Status: Pre-execution engineering plan (**v0.1**, 2026-12-11 — Staged for
-two-round independent cold-read review prior to writing production code).
-Implements the frozen conceptual architecture ([`01-conceptual-model.md`](01-conceptual-model.md))
-and authoritative Stage 1 build specification ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
-v0.2) without throwaway consumer duct tape and without a risky burn-down
-rewrite of Elzoo.
+Status: Pre-execution engineering plan (**v0.2**, 2026-12-11 — Hardened against
+Round 1 independent external engineering audits
+[`reviews/06-external-plan-audit-r1a.md`](reviews/06-external-plan-audit-r1a.md)
+and [`reviews/06-external-plan-audit-r1b.md`](reviews/06-external-plan-audit-r1b.md)
+at `81e048b`; staged for Round 2 cold-read verification prior to writing
+production code). Implements the frozen conceptual architecture
+([`01-conceptual-model.md`](01-conceptual-model.md)) and authoritative Stage 1
+pilot specification ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.4).
 
 **Public repository hygiene & grounding note:** This document is strictly
 roles-only (`AGENTS.md` §3)—naming exact Elzoo catalogue paths while describing
-the consuming Virtual Office host and greenfield Owned Sovereign Channel
-service (`Path O`) through clean architectural roles and portable SQL/HTTP/PWA
-contracts. Grounding kinds (**proof**, **type check**, **test**, **monitor**,
-**upstream contract**, and **assumption**) are kept strictly distinct
-(`AGENTS.md` §4).
+the consuming Virtual Office host and greenfield Owned Sovereign PWA service
+(`Path O`) through portable SQL, HTTP, cryptographic, and PWA contracts. All
+public PR tests and rehearsal artifacts use synthetic fixtures and roles-only
+identifiers; real member opt-in records, device endpoints, voice samples, and
+neutral-collector responses remain off-repo with the circle's named Data
+Controller. The five grounding kinds (**proof [`P`]**, **type/contract check
+[`T`]**, **test [`X`]**, **monitored behavior [`M`]**, and **upstream contract
+[`U`]**) are kept strictly distinct from unverified preconditions
+(**explicit assumptions [`A`]**) per
+[`docs/development/03-claims-and-evidence.md`](../../development/03-claims-and-evidence.md).
 
 ---
 
-## 1. Strategic Architecture Call: Surgical Foundation Upgrade (Zero Duct Tape, Zero Burn-Down Rewrite)
+## 1. Strategic Architecture Call: Strict Stage-1-Caller Foundation (Zero Frozen Creep, Zero Duct Tape)
 
-Two extreme build strategies were evaluated and rejected:
-
-- **Rejected Extreme A — Burn-down rewrite / universal mega-Piece:** Tearing
-  down Elzoo's tested runtime (`assembly/run-engine`, `state/event-log`,
-  `state/scheduler`, `workflow/approval`) or merging `work-item`,
-  `wait-for-person`, and `approval` into one mega-Piece violates
-  [`docs/capability-model.md`](../../capability-model.md) and discards solved
-  crash-recovery, lease-fencing, and exact-write escrow invariants.
-- **Rejected Extreme B — Throwaway consumer duct tape:** Leaving known database
-  floor gaps (un-floored vault tables, single-level memory/search RLS, raw
-  chunk text in un-floored effect intents, multi-ask `:ambiguous_ask` collisions)
-  patched only inside ad-hoc app glue creates permanent technical debt.
-
-**Adopted Path — Surgical Foundation Upgrade During Baseline Cycles 1–2:**
-Because [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §6 begins with **two
-monthly cycles of plain pinned-chat Baseline (requiring zero software)**, we
-use that ~60-day runway to build the **exact Stage 1 foundation Pieces
-properly inside Elzoo** (Milestone 1), assemble the **headless Stage 1 Quiet
-Steward engine** cleanly in the Consumer Virtual Office Host (Milestone 2) plus
-an optional **greenfield Owned Sovereign Collective PWA Channel (`Path O`)**
-(Milestone 2.5), and design the **Level 1 Virtual Office UI from scratch** over
-frozen APIs (Milestone 3)—while keeping **100% of Phase 2+ enterprise/village
-presets, Stage 2 multi-agent networks, and Phase 3 `RataHQ` / `Sidequest 02`
-strictly frozen** until Milestone 4 passes the **Full 4-Part Continuation Rule**.
+Round 1 external reviews confirmed two hard boundaries:
+1. **No burn-down rewrite and no throwaway privacy/vault duct tape:** Elzoo's
+   tested runtime (`assembly/run-engine`, `delivery/room`, `state/event-log`,
+   `state/scheduler`, `workflow/approval`, `state/artifact`,
+   `integration/object-store`) stays intact, while genuine Stage 1 foundation
+   gaps (un-floored vault ciphertext, raw user text persisted in durable
+   `EffectIntent` arguments, and policy-neutral 1-of-N human commitment state)
+   are solved cleanly at the Piece layer during Cohort A's ~60-day plain-chat
+   Baseline Cycles 1–2 runway.
+2. **Strict Stage-1-Caller Gate on Milestone 1 (`AGENTS.md` §3 & `docs/capability-model.md`):**
+   Every Piece change in Milestone 1 **must** have a direct Stage 1 caller in
+   Milestone 2. Any capability whose first caller is Phase 2+—including
+   sentence-level rationale streaks, Preset D `ai_cleared` overrides,
+   `workflow/wait-for-person` `route_correlated/3` (Stage 1 keeps multi-day
+   handoffs outside Runs), 2-level space migrations on `state/memory-record`,
+   `integration/search-data`, and `assembly/knowledge-ingest`, `M-of-N`
+   dual-control, and `integration/ratahq`—is **moved strictly to Milestone 5
+   (`Phase 2+`, frozen behind `02-v1-pilot-wedge.md` §6)**.
+3. **Non-Confounding Channel Sequencing (`Cohort A` vs. `Path O` Sovereign Track):**
+   Because Baseline Cycle 1 begins immediately in `M0` with zero new software
+   on the circle's **already-provisioned incumbent channel (`Path T` Telegram
+   or `Path W` WhatsApp Cloud)**, `Path O` (Owned Sovereign PWA, built in
+   `M2.5`) is **never** used as an immediate Cohort A lock-in channel (avoiding
+   both timeline inversion and app-migration confounding) and keeps its signed
+   webhook adapter inside the Consumer Host rather than prematurely admitting a
+   single-product protocol Piece into Elzoo. Any later `Path O` cohort (`Cohort
+   B`) may start its own 2+2 A/B test only after `M2.5` ships and the circle
+   completes at least one human-only announcement cycle on `Path O`.
 
 ---
 
-## 2. Architectural Weld: 6 Security Bands × Domain Bounded Contexts × Bounded Port-and-Edge Graph
+## 2. Architectural Weld: 6 Security Bands × Domain Bounded Contexts × Serialized Port-and-Edge Graph
 
-Growing complexity stays simple and auditable by stacking three complementary
-architectural patterns at distinct zoom levels:
-
-1. **Macro Shell — Six Downward Dependency & Security Bands:**
-   - **Band A (Around — Level 1 Console & Ops):** Maintainer/Scribe web
-     workspace, Candlelight preview/print, Roll-Call desk, A/B metrics, Ops.
-   - **Band B (Edge — Level 0 Channel Doors & Durable Timers):** Inbound
-     webhook signature verification *before* JSON decode, deduplication,
-     outbound channel adapters (`Path T` Telegram, `Path W` WhatsApp Cloud,
-     `Path O` Owned Sovereign PWA), and `state/scheduler` + Oban wakeups.
-   - **Band C (Center — Pure Commitment & Run Orchestration):** Fused pure Cure
-     decision graph (`workflow/provenance-gate` → `workflow/human-commitment`).
-   - **Band D (Callables — Strictly Tool-Less Intake & Card Renderer):**
-     `integration/ai-audio` (pre-admission byte/duration cap), tool-less
-     `integration/ai-text` slot extractor (`tools: []`), and deterministic
-     contact-free **SVG + PNG** Candlelight Card renderer.
-   - **Band E (Gate — Non-Bypassable Enforcement):** Every transition passes
-     `domain/principal` / Scribe-witness / device-key verification,
-     `workflow/provenance-gate`, 2-level `Tenant × Space` RLS, combined
-     LLM + template budget cap, and `domain/kill-switch`.
-   - **Band F (Foundation — Storage, Vault & Runtime):** `core/*`,
-     `runtime/unit`, `runtime/bounded-call`, `delivery/effect-intent`,
-     `state/tenant-isolation`, `state/retention-erasure`, and `state/artifact`.
-2. **Meso Structure — Domain Bounded Contexts:**
-   Each Piece and consumer domain owns one narrow invariant without creating
-   cyclic compile-time module dependencies.
-3. **Micro Flow — Acyclic Port-and-Edge Graph (`Fused` vs. `Hop`):**
-   - **Fused Edges:** In-process pure Cure transitions (`ProvenanceGate` →
-     `HumanCommitment`) committing atomically with the structured ledger event.
-   - **Hop Edges:** Asynchronous boundaries (webhooks, STT/LLM effects, Oban
-     timers) explicitly fenced by **`{handoff_id, expected_revision}`** and
-     idempotency keys so retries, late deliveries, or crashes never corrupt
-     state.
-
-```text
-[Band B: Edge]     Path T / Path W / Path O Door ──(Hop: pre-auth sig + dedup)──► intake_staging (24h max TTL)
-                                                                                         │
-[Band D: Callable]                                       (Hop: byte/duration cap) ◄──────┘
-                                                      integration/ai-audio ──► Tool-Less SlotExtractor (tools: [])
-                                                                                         │
-[Band B: Edge]                                           Discrete-Slot Read-Back ◄───────┘
-                                                  (Direct tap / Device sig / Scribe spoken witness)
-                                                                                         │
-[Band E: Gate]     ◄── Principal/Witness/Device Auth + ProvenanceGate + Combined Budget + 2-Level RLS ──►
-                                                                                         │
-[Band C: Center]                                           (Fused pure Cure transition)  ▼
-                                                  Elzoo.ProvenanceGate ──► Elzoo.HumanCommitment (Rev N)
-                                                                                         │
-[Band F: Base]                                             (Atomic DB tx + Artifact Hop) ▼
-                                       Structured B-ledger (zero free text) + Contact-Free SVG/PNG Candlelight Card
-```
+1. **Macro Shell — Six Downward Dependency Bands:**
+   - **Band A (Around — Level 1 Control Desk):** Separate-origin Maintainer &
+     Scribe web console (`Cache-Control: no-store`, in-memory tokens,
+     idempotent operation-status recovery across reloads).
+   - **Band B (Edge — Level 0 Channel Doors & Scheduler Driver):** Pre-auth
+     raw-body signature check *before* JSON decode, non-PII `door_id` →
+     `{tenant, space_id, circle_id}` routing lookup, transactional inbound
+     dedup, channel adapters (`Path T`, `Path W`, and `M2.5` `Path O`), and
+     `QuietSteward.SchedulerDriver` driving `Elzoo.Scheduler.tick/2` & `reap/2`.
+   - **Band C (Center — Pure Commitment Decision):** Fused pure Cure operators
+     (`workflow/provenance-gate` → `workflow/human-commitment`).
+   - **Band D (Callables — Reference-Only Tool-Less Intake & Card Layout):**
+     `integration/ai-audio` (reference-only intent over bounded pre-fetched
+     staging blob), tool-less `integration/ai-text` (`tools: []`, `text_ref`
+     staging Need so **zero** user text enters `EffectIntent` arguments), and
+     shared `CardLayout` `SVG + PNG` renderer.
+   - **Band E (Gate — Server-Enforced Authorization, Scope & Spend Locks):**
+     Server-verified human principal + expiring single-use step-up tokens for
+     sensitive Control Desk mutations, Scribe-witness / device-signature
+     verification, pre-dispatch SQL currency budget reservation, and
+     PostgreSQL 19 2-level `Tenant × Space` RLS (`state/tenant-isolation`—
+     enforcing the `{tenant, spaces}` scope selected by trusted host routing for
+     the non-`BYPASSRLS` app DB role, with Platform SaaS Operator table-owner
+     privileges disclosed in the Power Map).
+   - **Band F (Foundation — Storage, Versioned Vault, Object Store & Artifacts):**
+     `core/*`, `runtime/bounded-call`, `delivery/effect-intent`,
+     `state/tenant-isolation`, versioned tenant-scoped `state/retention-erasure`,
+     `integration/object-store`, and `state/artifact`.
+2. **Micro Flow — Fused Transitions vs. Row-Serialized Hop Boundaries:**
+   - **Fused Edges:** Pure Cure transitions executing inside a single scoped DB
+     transaction holding `SELECT ... FOR UPDATE` on `quiet_steward_handoffs`,
+     advancing monotonic `state_seq + 1`, checking `material_rev`, consuming the
+     unique inbound event / timer occurrence, appending to `B-ledger`, and
+     queuing transactional outbox work atomically.
+   - **Hop Edges:** External webhooks, media downloads, STT/LLM intents, Oban
+     workers, and `state/artifact` card renders reconciled via `{handoff_id,
+     material_rev, state_seq}` conditional updates (`WHERE material_rev = $2 AND
+     state_seq = $3`).
 
 ---
 
@@ -106,298 +104,214 @@ architectural patterns at distinct zoom levels:
 
 | Milestone | Target Layer | Deliverable | Hard Exit Gate |
 | --- | --- | --- | --- |
-| **M0** | Research & Field | Pass 2 rounds of external plan review → merge Research PR `#1616` → deliver 1-page Circle Consent, Individual Opt-In & Plain-Chat Baseline Sheet (Cycles 1–2 start immediately) | `0` open plan blockers; hosted CI green |
-| **M1** | `balungpisah/elzoo` | Upfront Design/Proposal Issue (`AGENTS.md` §2) + 5 focused PR waves (`1A`–`1E`) + `mix elzoo.ledger` | Cure proofs + negative compile controls + PG19 non-bypass RLS tests + independent review + green `symbolic-check.yml` push run on `main` |
-| **M2** | Consumer Virtual Office Host | Disjoint `mix elzoo.take` pin refresh (`2A`) + Stage 1 PG19 2-level RLS/vault/24h-TTL floor (`2B`) + headless engine, Doors, SVG+PNG Candlelight card & 4 automated rehearsals (`2C`) | Receipt check clean, `mix xref` cycle budget preserved, PG19 + object-store rehearsals pass `--repeat-until-failure 5`, independent review clean |
-| **M2.5** | Greenfield Owned Channel (`Path O`) | Purpose-built Offline-First Collective PWA & Signed Webhook Channel Service (WebCrypto P-256/Ed25519 device keys, zero-PII VAPID WebPush wakeups, automatic Service-Worker offline Candlelight cache) | Non-blocking to `Path T`/`Path W`; airplane-mode offline card & missing-push-ack → `T-48h` alert E2E tests green |
-| **M3** | Consumer Level 1 Web UI | **Design-first UI overhaul from scratch**: `M3.0` dark/light visual prototype approval → `M3.1` shared UI primitives → `M3.2` lazy-loaded Stewardship Console | Prototype approved before TSX coding; zero browser-storage secrets; non-overridable human confirm dialogs; WCAG AA; bundle budget green |
-| **M4** | Live Consenting Circle | 2 plain-chat Baseline cycles + 2 Quiet Steward cycles on **one locked channel** (`Path T`, `Path W`, or `Path O`) | **Full 4-Part Continuation Rule** ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §6) |
-| **M5** | Phase 2 & Phase 3 | Enterprise/village controls (`M-of-N` approval, 2-person *kas*, Blind Receiving, Public-RAB *ritase*, RAPID `HARD_VETO`, Stage 2 specialists, Level 2 VPC Embed, `integration/ratahq`, `Sidequest 02`) | **Strictly frozen** unless M4 passes all 4 continuation criteria |
+| **M0** | Research & Cohort A Field | Complete Round 2 external plan review → merge Research PR `#1616` → lock Cohort A's **already-provisioned incumbent channel (`Path T` or `Path W`)** → start Baseline Cycles 1–2 using the unified Neutral-Collector Cycle Sheet (all automation OFF) | `0` open plan blockers; hosted CI green; pre-registered §6 formula & matched reach/return routes signed off |
+| **M1** | `balungpisah/elzoo` | Upfront Proposal Issue (`AGENTS.md` §2, with Rule #3 reuse table) + **one focused PR per capability/provider** (`1A`, `1B`, `1C`, `1D`, `1E-1`..`1E-4`), each updating `piece.json`, `README.md`, `registry/catalogue.json` & `LEDGER.md` together | Cure totality/laws + `Cure.Audit` trust-closure + compiler-free consumer ABI test + PG19 non-bypass RLS/reseal tests + canary zero-text-in-intent test + independent review + green `symbolic-check.yml` push on `main` |
+| **M2** | Consumer Virtual Office Host | Disjoint `mix elzoo.take` pin refresh (`2A`) + 8-table PG19 2-level RLS/vault/routing/budget/outbox floor (`2B`) + `M3.0` failure-mode prototype walkthrough → frozen `/stewardship/*` API, headless engine, Doors, `SVG + PNG` card & locked-channel rehearsals (`2C`) | Receipt check clean; `mix xref` cycle budget preserved; concurrent claim race, last-unit budget race, canary text purge & 24h outage audio cleanup tests pass; independent review clean |
+| **M2.5** | Greenfield Owned Sovereign PWA (`Path O`) | Non-blocking parallel engineering track: Offline-First Collective PWA & signed consumer `Doors.OwnedPwa` bridge (multi-device revocable `ECDSA P-256`/`Ed25519` keys, 13-field canonical signatures, zero-PII VAPID wakeups, `"LAST SYNCHRONIZED Rev M.S"` offline cards) | Cross-runtime WebCrypto→OTP P-256/Ed25519 vectors + real iOS/Android permission-denied, battery-saver, storage-clear & post-cache `T-30h` withdrawal rehearsals green before any Cohort B starts |
+| **M3** | Consumer Level 1 Control Desk | Shared UI primitives (`3A`) + lazy-loaded separate-origin Stewardship Console (`< 35 KiB` gzipped route chunk) over Wave 2C's server-enforced step-up & idempotency API (`3B`) | Zero browser-storage secrets; server step-up token required on all 6 sensitive mutations; reload idempotency recovery; WCAG 2.2 AA (contrast, keyboard, focus, ARIA live) |
+| **M4** | Cohort A Live 2+2 Evaluation | 2 incumbent-channel Baseline cycles + 2 Quiet Steward cycles measured on the **identical Neutral-Collector Cycle Sheet** (individual votes held off-system by neutral collector until Cycle 4 close) | **Pre-Registered 4-Part Continuation Formula** ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.4 §6; missing data = `:indeterminate`) |
+| **M5** | Phase 2 & Phase 3 | Frozen upgrades (`wait-for-person` `route_correlated/3`, `memory-record`/`search-data` 2-level space migration with tombstone/source-namespace quarantine, `knowledge-ingest`/`ai-embedding` chunk refs, `provenance-gate` rationale streaks & Preset D overrides, `M-of-N` approval, 2-person *kas*, Blind Receiving, Stage 2 specialists, `integration/ratahq`, `Sidequest 02`) | **Strictly frozen** unless M4 evaluates to `:pass` across all 4 parts |
 
 ---
 
-## 4. Milestone 1 — `balungpisah/elzoo` Surgical Foundation Specification (Waves 1A–1E)
+## 4. Milestone 1 — `balungpisah/elzoo` Stage-1-Caller Foundation (Focused PRs `1A`–`1E`)
 
-Before opening implementation PRs, file **one upfront GitHub Proposal Issue**
-documenting the capability boundaries, Split-Test rationale
-([`docs/capability-model.md`](../../capability-model.md) Rules #1–#6), and
-`## Changes` migration entries.
+### Rule #3 Reuse & Admission Audit (Included in Upfront Proposal Issue)
 
-### Wave 1A — `workflow/provenance-gate` *(New Pure Cure + Elixir Piece)*
-- **Files:** `pieces/workflow/provenance-gate/{piece.json,README.md,cure/elzoo/provenance_gate.cure,lib/elzoo/provenance_gate.ex,test/elzoo/provenance_gate_test.exs,examples/provenance_gate.exs}`
-- **Dependencies:** None (`providers: ["cure", "elixir"]`). `operations`: `telemetry`, `config`, `control` all `not_applicable` (pure callable).
-- **Exact ABI & Domain Split (`docs/cure-notes.md`):**
-  - Per `docs/cure-notes.md`, pinned Cure (`v0.40.0`) `provenance_gate.cure` operates strictly over **finite algebraic sum types and `Bool` supplied decisions** (`@total true`, `@reducible`, zero runtime Cure `String` `==` protocol dependencies), while the narrow Elixir wrapper (`lib/elzoo/provenance_gate.ex`) validates UTF-8 principal strings (`1..128` bytes), maps atom enums to Cure constructors, and counts rationale streaks.
-  - **Provenance enum (6 closed tags):** `:human_entered | :computed_from_human_entered | :system_recorded | :ai_extracted_human_confirmed | :ai_cleared | :ai_inferred`.
-  - **Epistemic enum (5 closed tags):** `:reported | :observed | :verified | :disputed | :corrected` (rejects workflow outcomes such as `:upheld` or `:scaled_down` with `{:error, :invalid_epistemic_state}`).
-  - `check_gate(gate_kind, %{provenance: p, epistemic: e}, %{allow_ai_clear: bool, risk_ack_actor: actor_or_nil})`:
-    - `:fiduciary_clear` or `:deterministic_cutoff` under `allow_ai_clear == false` permits **only** `:human_entered`, `:computed_from_human_entered`, and `:system_recorded`; refuses `:ai_extracted_human_confirmed`, `:ai_inferred`, and `:ai_cleared` with `{:refused, :ai_clear_forbidden}`.
-    - `:ai_cleared` is refused everywhere unless `allow_ai_clear == true` and `risk_ack_actor` is valid `1..128` UTF-8 principal text (`{:refused, :missing_risk_ack}`).
-    - `:advisory_flag` permits `:ai_inferred` and above, never mutating or clearing a gate.
-  - `confirm_extracted_draft(draft_fields_provenance, confirmation_actor_kind)`:
-    - Checks that a direct human tap or Scribe-witnessed attestation over discrete shown slots yields a commitment event tagged `provenance: :human_entered` while keeping the underlying parsed slot payload tagged `:ai_extracted_human_confirmed` (resolving Working Principle 2 cutoff consumption cleanly).
-  - `validate_rationale(sentences, opts)`:
-    - Each sentence carries `:human_originated | :ai_drafted_accepted`; material commits require `>= 1` `:human_originated` sentence and return deterministic `unedited_streak_count`.
-- **Grounding (`docs/development/03-claims-and-evidence.md`):**
-  - *Proof (`P`):* Selected `@total true` Cure laws `safe_default_forbids_ai_clear` and `ai_cleared_requires_opt_in_and_actor` over the algebraic decision function; `Cure.Audit` zero-axiom check.
-  - *Test (`X`):* Elixir UTF-8/enum translation, streak counting, finite trace tests, and compile-failure negative controls (false law, incompatible type, unfinished hole).
-
-### Wave 1B — `workflow/wait-for-person` *(Additive In-Place Extension)*
-- **Files Modified:** `pieces/workflow/wait-for-person/{cure/elzoo/wait_for_person.cure,lib/elzoo/wait_for_person.ex,test/elzoo/wait_for_person_test.exs,examples/wait_for_person.exs,README.md,piece.json}`
-- **Contract Change (Non-Breaking):**
-  - Keep `step/3` and `route/2` byte-for-byte compatible.
-  - Add `route_correlated(asks, verified_person, correlation)`:
-    - `correlation = :none` → delegates to `route(asks, verified_person)`.
-    - `correlation = {:ask_id, ask_id}` (`1..1024` UTF-8 bytes):
-      - `Map.fetch(asks, ask_id) == {:ok, verified_person}` → `{:answer, ask_id}` (succeeds deterministically even when `verified_person` has `2..64` open asks).
-      - `Map.fetch(asks, ask_id) == {:ok, other}` (`other != verified_person`) → `{:refused, :wrong_person}`.
-      - `:error` (ask closed or unknown) → `:unknown_or_closed_ask` (never silently misrouting a stale button click or reply-to into an unassociated free-text `:message`).
-- **Grounding:** *Proof (`P`):* Selected Cure law `correlated_mismatch_never_answer` over supplied `listed`/`same_person` `Bool` decisions. *Test (`X`):* Elixir map lookup, multi-ask disambiguation (`2..64` asks), and negative control mutating person comparison.
-
-### Wave 1C — Database-Floor Tenancy, 2-Level Space RLS & Chunk Redaction *(In-Place Upgrades Under Stable Piece IDs)*
-Per `AGENTS.md` §3 and [`docs/consuming.md`](../../consuming.md), each modified Piece keeps its Piece ID, documents any breaking option or migration step under `## Changes`, and supplies an upgrade path:
-
-1. **`state/retention-erasure`:**
-   - Add `state/tenant-isolation` dependency and `tenant_isolation: true` vault mode:
-     - `Migration.install_scoped(prefix)` (and `Migration.upgrade_tenant_floor(prefix, backfill_tenant)` under `READ COMMITTED` `LOCK TABLE`) adds `tenant text NOT NULL` to `elzoo_vault_subjects` (`PRIMARY KEY (tenant, subject)`), `elzoo_vault_keys` (`PRIMARY KEY (tenant, subject, version)`), and `elzoo_vault_entries` (`PRIMARY KEY (tenant, ref)` with composite FK `(tenant, subject, key_version)`), protecting all three tables with `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`, `space_column: nil`) and `verify/1`.
-     - Add `aad = <<tenant_len::16, tenant::binary, ref::binary>>` binding so an encrypted envelope copied across tenants fails `Elzoo.Encryption.open/3` with `:invalid` even before RLS.
-     - Scoped `put(vault, tenant, subject, plaintext)`, `fetch(vault, tenant, ref)`, `erase(vault, tenant, subject)`, `status(vault, tenant, subject)` run inside `Elzoo.TenantIsolation.transact(repo, %{tenant: tenant}, ...)`. Unscoped legacy vaults remain supported via `Migration.install/1` + 3-arg `put/3` so existing callers migrate deliberately.
-2. **`state/memory-record` & `integration/search-data`:**
-   - Add optional 2-level `space_column: "space"` (`text NOT NULL DEFAULT '_tenant'`) floor mode using `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`, `space_column: "space"`), where `transact/3` receives `%{tenant: t, spaces: allowed_spaces}` (`"_tenant"` included only when tenant-wide recall is permitted).
-   - Extend `Elzoo.MemoryRecord.check_write/2` policy context with `allowed_spaces` so an agent node lacking `scope_id` in `allowed_spaces` is deterministically refused `{:refused, :space_forbidden}` before SQL.
-3. **`assembly/knowledge-ingest`:**
-   - Eliminate raw chunk text persistence inside un-floored `delivery/effect-intent` records: canonical intent arguments carry `{ingest_id, batch_index, chunk_digests}` only, while `send_effect/1` fetches the staged chunk texts from `elzoo_knowledge_chunks` (under `state/tenant-isolation`) inside the worker attempt—so `cancel/3` or `delete_source/4` leaves zero raw document text outside the tenant floor.
-
-### Wave 1D — `workflow/human-commitment` *(New Pure Cure State Machine + Exhaustive Oracle Suite)*
-- **Files:** `pieces/workflow/human-commitment/{piece.json,README.md,cure/elzoo/human_commitment.cure,lib/elzoo/human_commitment.ex,test/elzoo/human_commitment_test.exs,test/elzoo/human_commitment_model_test.exs,examples/human_commitment.exs}`
-- **Dependencies:** `["workflow/provenance-gate"]`, `providers: ["cure", "elixir"]`. Kept separate from `workflow/work-item` and `workflow/approval`.
-- **ABI & Grounding Split (`docs/cure-notes.md`):**
-  - `human_commitment.cure` defines the pure `@total true @reducible` finite-state transition table over algebraic phase/role/slot states and supplied `Bool` comparisons (`rev_matches`, `scribe_authorized`, `scribe_distinct`, `material_changed`, `has_replacement_and_notice`)—avoiding runtime Cure `String`/`Int` operators in consumer builds.
-  - `lib/elzoo/human_commitment.ex` validates UTF-8 identifiers, computes `expected_rev == state.revision`, `scribe_id != member_id`, and `revision + 1`, projects Cure tagged-tuple transitions through a single boundary module, and wraps provenance validation via `Elzoo.ProvenanceGate`.
-- **Elixir State Record (`Elzoo.HumanCommitment.State`):**
-  ```elixir
-  %{
-    commitment_id: String.t(),          # 1..128 UTF-8
-    revision: pos_integer(),            # starts at 1, increments on material_shift
-    phase: :draft | :invited | :claimed | :backup_active | :scaled_down | :completed | :cancelled,
-    material: %{
-      event_start_ms: non_neg_integer(),
-      time_window_code: String.t(),
-      venue_id: String.t(),
-      gear_spec_code: String.t()
-    },
-    invite_delivered: boolean(),
-    cutoff_passed: boolean(),
-    steward: nil | %{member_id: String.t(), attestation: :direct | {:witnessed, scribe_id :: String.t()}, rev: pos_integer()},
-    backup: nil | %{member_id: String.t(), attestation: :direct | {:witnessed, scribe_id :: String.t()}, rev: pos_integer()},
-    disputed: boolean(),
-    scale_down_reason: nil | :unclaimed_at_cutoff | :late_withdrawal | :late_material_shift | :event_night_unfilled
-  }
-  ```
-- **Selected Cure Laws (`Proof (P)`, `@total true`):**
-  1. `silence_never_assigns`: `open_invite`, `mark_invite_delivered`, and `cutoff_tick` never transition steward/backup occupancy from `Unoccupied()` to `Occupied(_)`.
-  2. `unclaimed_cutoff_never_promotes_backup`: From `Invited()`, `cutoff_tick` never transitions to `BackupActive()` or promotes backup occupancy into steward occupancy.
-  3. `undelivered_invite_blocks_auto_scale_down`: `cutoff_tick` with `invite_delivered == False()` leaves `phase == Invited()` and emits `AlertMaintainer(InviteUndelivered())`.
-  4. `stale_revision_refused_unchanged`: Every command with supplied `rev_matches == False()` returns `Refused(StaleRevision())` with identical algebraic state.
-  5. `witness_requires_distinct_authorized_scribe`: `WitnessedClaim()` is refused unless supplied `scribe_authorized == True()` and `scribe_distinct == True()`.
-  6. `post_cutoff_withdrawal_or_material_shift_scales_down`: Withdrawing `Claimed()` when `cutoff_passed == True()`, or applying `material_shift` when `cutoff_passed == True()` with `has_replacement_and_notice == False()`, clears active claims and transitions deterministically to `ScaledDown()`.
-  7. `dispute_is_non_blocking_in_stage1`: `raise_dispute` sets `disputed = True()` and emits `NotifyNeutralPair()` while keeping `cutoff_tick` and `card_snapshot` admissible.
-- **Exhaustive Model Oracle (`Test (X)`, `human_commitment_model_test.exs`):** Exercises integer `revision` increments, UTF-8/principal comparisons, and all bounded 4-step command sequences across valid, duplicate, stale-revision, undelivered, witnessed, and post-cutoff withdrawal inputs against an independent pure Elixir reference model (`--repeat-until-failure 5`).
-
-### Wave 1E — Provider-Split `integration/ai-audio` & `integration/chat-channel` + Catalogue Sync
-- **`integration/ai-audio` + `integration/ai-audio-openai`:**
-  - Follows [`pieces/integration/ai-text/README.md`](../../../pieces/integration/ai-text/README.md) (`configure/1`, `admission/2`, `EffectIntent` + `BoundedCall`, Cure failure classification `Elzoo.AiAudioOutcome`, provider conformance kit).
-  - `admission/2` enforces `max_audio_bytes` (`1..10_485_760`, Stage 1 default `4_194_304`) and `max_duration_ms` (`1..300_000`, Stage 1 default `120_000`) and allowed MIME/container formats (`audio/ogg`, `audio/mpeg`, `audio/mp4`, `audio/wav`, `audio/webm`) **before** creating an intent, reading credentials, or touching HTTP.
-- **`integration/chat-channel` + Three Separate Provider Pieces (Rule #4 Split Test):**
-  - `integration/chat-channel`: Normalized inbound event envelope (`:addressed_text | :voice_note | :button_callback | :delivery_receipt`) carrying `external_event_id`, `sender_handle`, `correlation` (`:none | {:ask_id, id}`), `media_ref`, and `delivery_status`, plus outbound Effect contracts (`send_prompt`, `send_template`, `send_card_media`, `fetch_media_bounded`) over `runtime/bounded-call` and `integration/egress-policy`.
-  - `integration/chat-telegram` (`Path T`): Group/DM `sendMessage` (`InlineKeyboardMarkup`), `editMessageText`, `answerCallbackQuery`, `sendPhoto`/`sendDocument`, `getFile` bounded media fetch, and `reply_to_message` correlation extraction.
-  - `integration/chat-whatsapp-cloud` (`Path W`): 1-to-1 Graph API `type: "template"` fixed Utility templates (required outside 24h service window), `type: "interactive"` reply buttons (inside 24h window), `type: "image"`/`"document"` forwardable Candlelight cards, bounded media fetch, and `statuses[]` delivery/error (`131049`) receipt decoding.
-  - `integration/chat-webhook-pwa` (`Path O`): Signed ECDSA P-256 / Ed25519 / HMAC transport adapter for owned sovereign PWA channels—supporting structured interactive cards, cryptographic per-recipient push/render delivery receipts, and client-device-signed confirmation envelopes.
-- Regenerate `LEDGER.md` via `mix elzoo.ledger`.
+| Candidate / Need | Existing `ready` Pieces Evaluated | Reuse vs. Focused Change Decision |
+| --- | --- | --- |
+| **Vaulted Member Handles & Call-Signs** | `state/retention-erasure`, `state/tenant-isolation`, `integration/encryption` | **In-place upgrade (`PR 1A`)**: `retention-erasure` lacks `tenant` RLS and tenant-bound key/entry AAD. Upgrade in-place with versioned `aad_format`/`key_format` preserving existing `"v1_..."` refs. |
+| **Zero-Free-Text Tool-Less Slot Extraction** | `integration/ai-text`, `delivery/effect-intent`, `workflow/untrusted-content` | **In-place upgrade (`PR 1B`)**: `ai-text` currently embeds user message text inside durable `EffectIntent` `arguments` (which have no delete/erasure). Add `text_ref` Need resolution mirroring existing `image` `artifacts` Need. |
+| **Provenance & Asymmetric Gate** | `workflow/citation`, `workflow/typed-decision`, `workflow/untrusted-content` | **New pure Piece (`PR 1C`: `workflow/provenance-gate`)**: None of the existing Pieces classify field vs. confirmation provenance or enforce *AI may raise, never clear*. Scope strictly to Stage 1 callers (no rationale streaks or Preset D overrides). |
+| **1-of-N Human Commitment & Backup Lifecycle** | `workflow/work-item`, `workflow/wait-for-person`, `workflow/approval` | **New pure Piece (`PR 1D`: `workflow/human-commitment`)**: `work-item` is child-Run-only with permanent text; `wait-for-person` is Run-bound pre-named 1-to-1; `approval` is exact-write escrow. Keep `human-commitment` 100% policy-neutral (no venue/gear/acoustic vocabulary). |
+| **Staged Voice blobs & Card Storage** | `integration/object-store`, `state/artifact` | **100% Direct Reuse (Zero new storage Piece)**: Reuse `integration/object-store` for 24h staged voice blobs and `state/artifact` for immutable `SVG + PNG` Candlelight cards. |
+| **Bounded STT Transcription** | `integration/ai-text`, `delivery/effect-intent`, `runtime/bounded-call` | **New interface + 1 provider (`PR 1E-1` `integration/ai-audio`, `PR 1E-2` `integration/ai-audio-openai`)**: Binary audio (`<= 4 MiB`) cannot fit 65,536-byte `EffectIntent` `arguments`; uses reference-only `staged_audio` Need. |
+| **External Chat Channels (`Path T`, `Path W`, `Path O`)** | `integration/webhook-in`, `integration/webhook-out`, `integration/notification`, `delivery/idempotency` | `webhook-in` accepts only `POST /elzoo/v1/messages` plain-text flat JSON (`<= 4096` B, fixed `x-elzoo-*` HMAC) and cannot verify Meta/Telegram headers or inbound media/callbacks; `idempotency` is volatile-only. Admit **`PR 1E-3` `integration/chat-channel`** + focused provider PRs **`PR 1E-4a` `integration/chat-telegram`** / **`PR 1E-4b` `integration/chat-whatsapp-cloud`**. Keep single-product **`Path O` (`Doors.OwnedPwa`)** in the Consumer Host! |
+| **Combined Currency Spend Cap** | `workflow/budget`, `domain/quota`, `domain/metering`, `domain/pricing`, `domain/kill-switch` | **Host SQL Ledger (Zero new Piece in M1)**: `budget` is volatile/non-monetary, `quota` is token-only, and `tenant` `kill-switch` halts non-billable reads. Implement atomic pre-dispatch currency reservation in Consumer Wave `2B`. |
 
 ---
 
-## 5. Milestone 2 — Consumer Virtual Office Host: Stage 1 Headless Engine (Waves 2A–2C)
+### PR `1A` — `state/retention-erasure`: Backward-Compatible Tenant Floor & Resumable Reseal
+- **Problem Closed:** Existing `elzoo_vault_entries` seal with `aad = ref` and `elzoo_vault_keys` wrap with `wrap_aad = <<version::64, subject::binary>>`; both `RetentionErasure` and `TenantIsolation.transact/4` reject open caller transactions.
+- **Exact Design:**
+  1. **Schema & Format Columns:** `Migration.install_scoped(prefix)` creates `elzoo_vault_subjects (tenant, subject, state, erased_at, PRIMARY KEY (tenant, subject))`, `elzoo_vault_keys (tenant, subject, version, key_format smallint NOT NULL DEFAULT 2, wrapped, PRIMARY KEY (tenant, subject, version))`, and `elzoo_vault_entries (tenant, ref, subject, key_version, aad_format smallint NOT NULL DEFAULT 2, envelope, PRIMARY KEY (tenant, ref), UNIQUE (tenant, subject, ref))` with composite FK `(tenant, subject, key_version)`, protected by `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`, `space_column: nil`).
+  2. **Versioned AAD Preserving Opaque `"v1_..."` Refs:**
+     - `aad_format = 1`: `entry_aad = ref`; `key_format = 1`: `wrap_aad = <<version::64, subject::binary>>`.
+     - `aad_format = 2`: `entry_aad = <<"elzoo.vault.entry.v2", 0, byte_size(tenant)::16, tenant::binary, ref::binary>>`; `key_format = 2`: `wrap_aad = <<"elzoo.vault.key.v2", 0, byte_size(tenant)::16, tenant::binary, version::64, subject::binary>>`.
+     - All new writes in `tenant_isolation: true` mode write `aad_format = 2` and `key_format = 2` while keeping `"v1_<22 base64url>"` ref syntax unchanged so existing consumer column validators never break.
+  3. **Fenced Upgrade & Resumable Rewrap/Reseal (`Migration.upgrade_tenant_floor/4` & `reseal_legacy_batch/3`):**
+     - Accepts an explicit trusted `subject -> tenant` ownership mapping query/table (refusing upgrade if any subject is unmapped or maps to $>1$ tenant, preserving `'erased'` tombstones that have zero keys/entries, and checking required historical KEK versions upfront).
+     - Legacy rows initially carry `aad_format = 1, key_format = 1` under the new `tenant` RLS policy so existing ciphertext remains readable immediately.
+     - `reseal_legacy_batch(vault, tenant, batch_size)` locks each active subject `FOR UPDATE` (preserving the exact `subjects -> entries -> keys` lock order of `put`/`erase`), rewraps keys to `key_format = 2` and reseals entries to `aad_format = 2` in place without changing `ref`. Once `count(aad_format = 1 OR key_format = 1) == 0`, `enforce_v2_only: true` rejects format `1`.
+  4. **Single Transaction Owner & Full Table Verification:**
+     - Scoped `put(v, tenant, subject, plaintext)`, `fetch(v, tenant, ref)`, `erase(v, tenant, subject)`, and `status(v, tenant, subject)` verify `not v.repo.in_transaction?()` once, then execute inside **one** `Elzoo.TenantIsolation.transact(v.repo, %{tenant: tenant}, fn -> ... end)` (checking `read_committed?` inside that transaction without nested `repo.transact`). Unscoped `new/1` (`tenant_isolation: false`) keeps 3-arg `put/3` untouched.
+     - `Migration.verify_scoped(repo, prefix)` calls `Elzoo.TenantIsolation.verify(repo, table, prefix: prefix, tenant_column: "tenant", space_column: nil)` across **all three** vault tables.
+  5. **Grounding (`Test [X]`):** Legacy-read pre/post reseal, same `subject` ID in two tenants, cross-tenant key swap (`:unavailable`), cross-tenant entry swap (`:invalid`), interrupted reseal resume, and concurrent `put/4` vs. `erase/3` under non-`BYPASSRLS` app role.
 
-### Wave 2A — Disjoint Elzoo Copy Refresh & Toolchain Pin Alignment
-- Refresh copied Elzoo Pieces in a **strictly disjoint PR** (zero product feature files mixed in) from a commit on `elzoo` `main` whose `symbolic-check.yml` push run is green ([`docs/consuming.md`](../../consuming.md)).
-- Align consumer Mix provider pins (`cure`, `ecto_sql`, `jsv`, `req_llm`, `plug`, `ex_mcp`), run DB owner floor-upgrade migrations, check receipt hashes, and run all copied Elzoo unit & PostgreSQL 19 integration suites before Wave 2B opens.
+### PR `1B` — `integration/ai-text`: Reference-Bearing `text_ref` Staging Need (Zero User Text in Durable Intents)
+- **Problem Closed:** `AiText.admission/2` returns canonical request JSON containing user message text as durable `EffectIntent` `arguments`, which `EffectIntent` retains without deletion or tenant RLS.
+- **Exact Design (Amendment 3, Mirroring Image `artifacts` Need):**
+  - Allow user `parts` to carry `{"type": "text_ref", "staging": {"id": ref_id, "sha256": hex_sha256, "byte_size": 1..65_536}}` when `Config` declares `staged_texts: one_arity_need`.
+  - Canonical `EffectIntent` `arguments` store **only** the `staging` reference descriptor (`id`, `sha256`, `byte_size`), model/schema options, and static system prompt—**zero dynamic member chat or transcript bytes ever enter `EffectIntent`, its SQL Store, outcomes, errors, or telemetry**.
+  - At `admission/2` and inside `Adapter.send_effect/1` (just before `translate/2` and before credential resolution), `ai-text` calls `staged_texts.(%{id: ref_id, tenant: c.tenant})`, requiring `{:ok, %{id: ^ref_id, bytes: bytes}}` with `byte_size(bytes) == byte_size`, `String.valid?(bytes)`, and `SHA-256(bytes) == sha256`. Missing, expired, consented-revoked, or hash-mismatched content returns attested no-send `input_unavailable`.
+  - **Grounding (`Test [X]`):** Conformance kit scenarios for valid `text_ref`, expired/purged `text_ref` at dispatch (`input_unavailable`, attested `not_dispatched`), SHA-256 mismatch, and a **canary scan test** confirming zero canary bytes in the `EffectIntent` Store after completion, failure, and crash recovery.
 
-### Wave 2B — Stage 1 PostgreSQL 19 Schema, 2-Level `Tenant × Space` RLS, Vaulted Identity & 24h Audio TTL
-All five Stage 1 tables are created by the **DB Table-Owner Migration Role**, protected by `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`, `space_column: "space_id"`), checked at boot by `Elzoo.TenantIsolation.verify/3` running as the **Least-Privilege App DB Role** (non-superuser, non-`BYPASSRLS`), and granted `SELECT, INSERT, UPDATE` only (with `SELECT, INSERT` append-only on `quiet_steward_ledger_events`, and `DELETE` granted **exclusively** on `quiet_steward_intake_staging` for mandatory TTL purge):
+### PR `1C` — `workflow/provenance-gate`: Minimal Stage 1 Provenance & Asymmetric Gate
+- **Scope Trimmed to Stage 1 Callers Only:** Zero rationale-streak or Preset D override functions (deferred to `M5`).
+- **ABI & Domain (`docs/cure-notes.md`):**
+  - `provenance_gate.cure` (`@total true @reducible` on all decision functions):
+    - `type Provenance = HumanEntered | ComputedFromHuman | SystemRecorded | AiExtractedHumanConfirmed | AiInferred`
+    - `type Epistemic = Reported | Observed | Verified | Disputed | Corrected`
+    - `type GateKind = DeterministicRule | AdvisoryFlag`
+    - `check_gate(DeterministicRule(), p)` permits `HumanEntered() | ComputedFromHuman() | SystemRecorded()` and refuses `AiExtractedHumanConfirmed() | AiInferred()` with `Refused(AiCannotClear())`. `check_gate(AdvisoryFlag(), _)` permits all five tags as non-clearing flags.
+    - `confirm_draft(draft_prov, actor_verified: Bool, witness_valid: Bool)` returns `Allowed(CommitmentEvent(HumanEntered()), SlotPayload(AiExtractedHumanConfirmed()))` iff `actor_verified == True()` (direct) or `witness_valid == True()` (witnessed), else `Refused(UnverifiedConfirmation())`.
+  - **Grounding:** *Proof (`P`):* Cure laws `ai_never_clears_deterministic_rule` and `unverified_confirm_never_allows`; `Cure.Audit` trust-closure + zero-axiom/zero-hole check. *Test (`X`):* Compiler-free consumer ABI probe, Elixir enum/UTF-8 boundary tests, and compile-failure negative controls.
 
-1. **`quiet_steward_circles`:**
-   - Enforces SQL `CHECK` constraints for `channel_path IN ('telegram', 'whatsapp', 'owned_pwa')`, **`cardinality(maintainer_member_ids) >= 2`** (bus factor $\ge 2$ at the database floor), `data_controller_member_id <> ''`, **`neutral_collector_member_id <> builder_principal_id`** (anti-*pekewuh* stop-signal independence), `monthly_budget_cap_minor > 0` (covering combined LLM + paid template spend), `power_map_json` (all 6 disclosed actor layers), and `clean_exit_at_ms`.
-2. **`quiet_steward_members`:**
-   - Stores `call_sign` (`1..48` bytes), `handle_vault_ref` (`v1_...` opaque ref in tenant-floored `state/retention-erasure`—**zero raw phone numbers in operational tables**), `handle_lookup_hmac` (keyed per-tenant HMAC for pre-vault webhook lookup), optional `{device_pubkey_alg, device_pubkey_bytes}` (`'es256' | 'ed25519'` for `Path O`), `auth_epoch bigint >= 1`, `individual_opt_in_at_ms` (**mandatory per-member consent gate** checked before any outbound prompt or STT call), `rebound_out_of_band_at_ms` + `rebound_by_maintainer_id` (monthly in-person roll-call re-binding; **zero inactivity auto-revocation** that would drop quiet elders), and role booleans (`is_scribe`, `is_relay`, `needs_spoken_readback`).
-3. **`quiet_steward_handoffs` & `quiet_steward_ledger_events` (`B-ledger`):**
-   - **Zero-free-text invariant:** Contains **no** free-form member chat or STT transcript columns—only `{handoff_id, revision, event_start_ms, time_window_code, venue_label, gear_location_code, phase, invite_delivered, steward_member_id, steward_attestation, backup_member_id, backup_attestation, disputed, provisional_card_artifact_id, t24_card_artifact_id, provenance_class, epistemic_state, receipt_sha256}`.
-   - Multi-day open claims live in `quiet_steward_handoffs` **outside** open `delivery/room` Runs so circle rooms never stall.
-4. **`quiet_steward_intake_staging`:**
-   - Holds `{intake_id, handoff_id, expected_revision, ask_id, sender_member_id, target_member_id, audio_object_key, draft_slots_json, received_at_ms, expires_at_ms}` with SQL `CHECK (expires_at_ms <= received_at_ms + 86400000)` (**hard 24h max lifetime**).
-   - **Immediate + Swept Purge:** Raw audio in object storage is deleted **immediately** upon STT completion or failure; the staging row (and any orphaned audio blob) is deleted **immediately** on `1. Confirm`, `2. Fix`, withdrawal, or revision supersession, and swept every minute by a durable cron worker (`* * * * *`) for unanswered intakes.
-5. **`quiet_steward_cycle_metrics`:**
-   - Stores aggregate per-cycle A/B metrics only (`arm`, `cycle_number`, `intended_handoffs`, `completed_handoffs`, `scaled_down_count`, `missed_handoffs`, `steward_min`, `backup_min`, `scribe_min`, `relay_min`, `maintainer_min`, `reconciliation_lag_hours`, `llm_call_count`, `stop_signals_count`, `private_continue_votes`, `report_complete`)—**zero per-person reliability tracking**.
+### PR `1D` — `workflow/human-commitment`: Policy-Neutral 1-of-N Commitment State Machine
+- **Policy-Neutral Design:** Contains zero venue, gear, or acoustic domain strings—parameterized strictly over generic phases, occupancy, and supplied `Bool` facts.
+- **Algebraic State (`human_commitment.cure`, `@total true @reducible`):**
+  - `Phase = Draft | Invited | Claimed | ScaledDown | BackupActive | Completed | Cancelled`
+  - `Occupancy = Unoccupied | DirectHeld | WitnessedHeld`
+  - `FallbackReason = NoFallback | UnclaimedAtCutoff | LateWithdrawal | LateMaterialShift | EventNightUnfilled`
+  - `Effect = NoEffect | PublishCard | ReopenInvitePrompt | RepromptNewRevision | AlertMaintainerUndelivered | AlertFallback | NotifyOfflineHolders | NotifyNeutralDispute`
+- **Guard Precedence (Evaluated Strictly Top-to-Bottom on Every Command):**
+  1. **Terminal Guard:** If `phase in {Completed, Cancelled}`, return `Refused(TerminalPhase)` (state unchanged, `[]` effects).
+  2. **Exact Material-Revision Guard:** If supplied `rev_matches == False()`, return `Refused(StaleRevision)` (state unchanged, `[]` effects).
+  3. **Attestation Guard (for `ClaimSteward` / `ClaimBackup`):** Direct requires `actor_verified == True()`; Witnessed requires `scribe_authorized == True() and scribe_distinct == True()`, else `Refused(InvalidAttestation)`.
+  4. **Role-Disjointness Guard:** Steward and Backup may never resolve to the same member (`distinct_from_other_role == True()`, else `Refused(DuplicateRoleHolder)`).
+  5. **Effective Cutoff Synchronization:** Before transition dispatch, `cutoff_now = or(state.cutoff_passed, supplied_clock_past_cutoff)` so a late clock past cutoff takes effect immediately even if `CutoffTick` has not fired yet.
+- **Complete Command × Phase Transition Table (After Guards 1–5 Pass):**
 
-### Wave 2C — Headless Stage 1 Engine, Tool-Less Slot Extractor, SVG+PNG Candlelight Card & Level 0 Commands
-- **Strictly Tool-Less Slot Extractor:** Wraps STT/chat text in `Elzoo.UntrustedContent.encode/1` and calls `Elzoo.AiText` with **`tools: []`** and a closed JSON Schema (`intent`, `gear_location_code`, `needs_clarification`). Prompt injection inside voice or chat cannot invoke tools, mutate state, or message peers.
-- **Scribe-Owned Outbound Voice & Witnessed Elder Confirmation:**
-  - Outbound prompts/templates always display the responsible human **Scribe `call_sign`**.
-  - Direct member taps check `{member_id, auth_epoch, handoff_id, expected_revision, ask_id, slots_digest}` and commit via `ProvenanceGate.confirm_extracted_draft/2` → `HumanCommitment.step/2`.
-  - Shared-phone / non-app elder confirmations run through an authenticated Scribe (`is_scribe == true`, `scribe_id != elder_id`), prompting spoken read-aloud (`2. Fix` loops once for re-recording or manual Scribe slot correction + read-aloud) and recording `witnessed_by: scribe_id, attested_for: elder_id`.
-- **Revision-Fenced Scheduler Bridge (`{:queue, 4}`):**
-  - Registers `T-7d`, `T-48h`, and `T-24h` one-shot schedules in `Elzoo.Scheduler` with `overlap_policy: {:queue, 4}` and the circle's local IANA `timezone` (`tz`).
-  - Reschedules skip past instants (`instant_ms <= now_ms`) and increment `revision + 1`; stale Oban jobs with `job_rev < current_rev` exit cleanly as no-ops.
-  - **Combined Spend-Cap Guard:** Meters both LLM tokens and paid channel templates against `monthly_budget_cap_minor`. Exhaustion pauses new LLM/template calls and alerts Maintainers + Scribe, **never** blocking deterministic `T-48h` cutoff evaluation, `/receipt` queries, or download of the current `Rev N` Candlelight card.
-- **Deterministic Contact-Free `SVG + PNG` Candlelight Card Renderer:**
-  - Rendered **provisionally on steward/backup confirmation**, refreshed at **`T-24h`**, and regenerated on valid post-cutoff reconfirmations using pure-Elixir deterministic `SVG` template rendering plus pure-BEAM `:zlib` PNG encoding over an embedded bitmap font (zero headless Chromium or external shell binaries in production containers).
-  - Prints `{circle_name, local_event_datetime, venue_label, "REVISION N", short_receipt_code, steward_call_sign, backup_call_sign, gear_location_label, scribe_call_sign}` and the validity rule (*"VALID FOR REV N ONLY — Zero phone numbers printed; check group chat or named Scribe before moving gear"*).
-- **Level 0 Governance Commands (`Path T`, `Path W`, `Path O`):**
-  - `POWERMAP` (6-layer disclosure + vendor retention notices), `RECEIPT` (current `Rev N` status & SHA-256 digest), `DISPUTE` (non-blocking `disputed = true` + private neutral-pair *Tabayyun* alert), and `STOP` (private stop/opt-out routed to `neutral_collector_member_id` & `data_controller_member_id`).
-- **Clean-Exit Destruction Procedure (`CleanExit.execute/2`):**
-  - Cancels active schedules, purges `quiet_steward_intake_staging` + all staged audio & card artifacts in object storage, calls `Elzoo.RetentionErasure.erase/3` across the circle's vaulted member subjects, exports one plain-text handoff summary for the Scribe, and outputs an explicit disclosure of non-recallable copies (already-forwarded chat PNGs and third-party channel/speech vendor logs).
+| Command | Admitted Phase(s) & Extra Preconditions | Next Phase & State Mutation | `material_rev` / `state_seq` | Emitted Effects |
+| --- | --- | --- | --- | --- |
+| `OpenInvite` | `Draft` (`cutoff_now == False`) | `Invited`, `sufficient_delivery = False` | `rev` unchanged / `seq + 1` | `[PublishCard]` |
+| `RecordDeliveryQuorum` | `Invited \| Claimed` | Same phase, `sufficient_delivery = True` | `rev` unchanged / `seq + 1` | `[]` |
+| `ClaimSteward` (pre-cutoff) | `Invited` & `cutoff_now == False` | `Claimed`, `steward = Occupied`, `fallback = NoFallback` | `rev` unchanged / `seq + 1` | `[PublishCard]` |
+| `ClaimSteward` (post-cutoff volunteer / replacement) | `Invited \| ScaledDown` & `cutoff_now == True` & `offline_notice_committed == True` *(else `Refused(MissingOfflineNotice)`)* | `Claimed`, `steward = Occupied`, `cutoff_passed = True`, `fallback = NoFallback` | `rev` unchanged / `seq + 1` | `[PublishCard, NotifyOfflineHolders]` |
+| `ClaimBackup` | `Invited \| Claimed \| ScaledDown` | Same phase, `backup = Occupied` | `rev` unchanged / `seq + 1` | `[PublishCard]` if `Claimed`, else `[]` |
+| `WithdrawSteward` (pre-cutoff) | `Claimed` & `cutoff_now == False` | `Invited`, `steward = Unoccupied` (`backup` kept) | `rev` unchanged / `seq + 1` | `[PublishCard, ReopenInvitePrompt]` |
+| `WithdrawSteward` (post-cutoff) | `Claimed` & `cutoff_now == True` | `ScaledDown`, `steward = Unoccupied`, `cutoff_passed = True`, `fallback = LateWithdrawal` (`backup` kept for optional promotion) | `rev` unchanged / `seq + 1` | `[PublishCard, AlertFallback]` |
+| `PromoteBackupPostWithdrawal` | `ScaledDown` & `backup != Unoccupied` & `offline_notice_committed == True` *(else `Refused`)* | `Claimed`, `steward = state.backup`, `backup = Unoccupied`, `fallback = NoFallback` | `rev` unchanged / `seq + 1` | `[PublishCard, NotifyOfflineHolders]` |
+| `WithdrawBackup` | `Invited \| Claimed \| ScaledDown \| BackupActive` & `backup != Unoccupied` | Same phase (or `ScaledDown(EventNightUnfilled)` if `BackupActive`), `backup = Unoccupied` | `rev` unchanged / `seq + 1` | `[PublishCard]` |
+| `CutoffTick` (undelivered) | `Invited` & `sufficient_delivery == False` | `Invited`, `cutoff_passed = True` | `rev` unchanged / `seq + 1` | `[AlertMaintainerUndelivered]` |
+| `CutoffTick` (delivered, unclaimed) | `Invited` & `sufficient_delivery == True` | `ScaledDown`, `cutoff_passed = True`, `fallback = UnclaimedAtCutoff` | `rev` unchanged / `seq + 1` | `[PublishCard, AlertFallback]` |
+| `CutoffTick` (already claimed) | `Claimed` | `Claimed`, `cutoff_passed = True` | `rev` unchanged / `seq + 1` | `[]` |
+| `MaterialShift` (new cutoff in future) | `Invited \| Claimed \| ScaledDown` & `new_cutoff_passed == False` | `Invited`, `sufficient_delivery = False`, `cutoff_passed = False`, `steward = Unoccupied`, `backup = Unoccupied`, `fallback = NoFallback` | **`rev + 1`** / `seq + 1` | `[PublishCard, RepromptNewRevision]` |
+| `MaterialShift` (inside new cutoff) | `Invited \| Claimed \| ScaledDown` & `new_cutoff_passed == True` | `ScaledDown`, `sufficient_delivery = False`, `cutoff_passed = True`, `steward = Unoccupied`, `backup = Unoccupied`, `fallback = LateMaterialShift` | **`rev + 1`** / `seq + 1` | `[PublishCard, AlertFallback]` |
+| `ReportEventNightNoShow` | `Claimed` | If `backup != Unoccupied`: `BackupActive`, `steward = state.backup`, `backup = Unoccupied`, `[PublishCard]`; else: `ScaledDown`, `steward = Unoccupied`, `fallback = EventNightUnfilled`, `[PublishCard, AlertFallback]` | `rev` unchanged / `seq + 1` | See left |
+| `RaiseDispute` | `Invited \| Claimed \| ScaledDown \| BackupActive` | Same phase & occupancy, `disputed = True` | `rev` unchanged / `seq + 1` | `[NotifyNeutralDispute]` |
+| `CompleteHandoff` | `Claimed \| BackupActive \| ScaledDown` | `Completed` | `rev` unchanged / `seq + 1` | `[]` |
+| `CancelHandoff` | Any non-terminal phase | `Cancelled` | `rev` unchanged / `seq + 1` | `[PublishCard]` |
 
----
+- **Selected Cure Laws (`Proof [P]`, `@total true`, Compile-Probed Against Normalizer Limits):**
+  1. `stale_revision_always_refuses_first`: For every non-terminal `state` and command with `rev_matches == False()`, `step` returns `Refused(StaleRevision)` with identical state and `[]` effects (explicitly taking precedence over `CutoffTick`).
+  2. `silence_and_cutoff_never_occupy`: `OpenInvite`, `RecordDeliveryQuorum`, and `CutoffTick` never change `steward` or `backup` from `Unoccupied()` to occupied, and `CutoffTick` from `Invited()` never enters `BackupActive()`.
+  3. `undelivered_cutoff_stays_invited`: When `phase == Invited()`, `rev_matches == True()`, and `sufficient_delivery == False()`, `CutoffTick` preserves `phase == Invited()` and emits `AlertMaintainerUndelivered()`.
+  4. `witness_requires_authorized_distinct_scribe`: Witnessed `ClaimSteward` or `ClaimBackup` with `and(scribe_authorized, scribe_distinct) == False()` returns `Refused(InvalidAttestation)`.
+  5. `post_cutoff_reclaim_requires_offline_notice`: `ClaimSteward` or `PromoteBackupPostWithdrawal` with `cutoff_now == True()` and `offline_notice_committed == False()` never enters `Claimed()`.
+  6. `material_shift_resets_delivery_and_claims`: `MaterialShift` always sets `sufficient_delivery == False()`, `steward == Unoccupied()`, and `backup == Unoccupied()`.
+  7. `dispute_non_interference`: For any state `s` and `cmd in {CutoffTick, CompleteHandoff}`, `phase_of(step(set_disputed(s), cmd)) == phase_of(step(s, cmd))` (`Equivalent(Phase, ...)`).
+- **Complete Reachable-State Graph Check (`Test [X]`):** Exhaustive BFS over all reachable `(phase, sufficient_delivery, cutoff_passed, steward, backup, disputed, fallback)` states (<= 2,520 states) + full 8-step trace (`Draft -> OpenInvite -> RecordDeliveryQuorum -> ClaimSteward -> ClaimBackup -> CutoffTick -> WithdrawSteward -> PromoteBackupPostWithdrawal -> CompleteHandoff`) + separate compiler-free consumer ABI test + `Cure.Audit.TrustClosure.expand/3` audit (zero axioms, zero holes, zero opaque/unresolved definitions).
 
-## 6. Milestone 2.5 — Greenfield Owned Sovereign Collective PWA Channel (`Path O`)
-
-To eliminate strategic lock-in to third-party chat platforms (WhatsApp's 24h
-windows, paid Utility templates, Marketing recategorization drops `131049`,
-group-bot bans, and 60–90 day prepaid SIM-recycle hijacking) without delaying
-`Path T`/`Path W` or building a bloated Signal clone, Milestone 2.5 builds a
-**purpose-built, zero-install Offline-First Collective PWA & Signed Channel
-Service (`Path O`)** from a clean greenfield repository:
-
-1. **Strict Scope Boundary (Transport & Offline Ergonomics Only):**
-   - `Path O` owns **zero** collective workflow or ledger truth; it speaks to
-     the Virtual Office Host exclusively through `integration/chat-webhook-pwa`
-     (Band B Door with constant-time signature check before JSON decode,
-     idempotent event dedup, and 2-level `Tenant × Space` RLS).
-   - **Non-confounding A/B rule:** A circle choosing `Path O` runs **both**
-     Baseline Cycles 1–2 (pinned human announcement card + named backup on
-     `Path O`) and Quiet Steward Cycles 3–4 on `Path O`—never mixing channels
-     across arms.
-2. **Phone-Number-Free Device-Key Identity (Kills SIM-Recycle Hijacking):**
-   - At an in-person gathering, scanning a circle invite QR generates a
-     **non-extractable WebCrypto `ECDSA P-256` (`ES256`) keypair** (universal
-     across iOS Safari and Android Chrome IndexedDB, with `Ed25519` accepted
-     where supported) alongside the member's `call_sign` and explicit individual
-     consent.
-   - Every direct `1. Confirm Rev N` tap signs `{circle_id, handoff_id,
-     revision, ask_id, canonical_slots_sha256}` with the device key (verified
-     server-side via Erlang `:crypto.verify/5`).
-   - **First-class Scribe Mode:** Shared family devices switch explicitly into
-     `"Witnessed Read-Aloud for Elder"` mode (playing local audio / read-aloud
-     slots and signing `{witnessed_by: scribe_key, attested_for: elder_id}`).
-3. **Zero-PII VAPID WebPush Wakeups + Deterministic Delivery Receipts:**
-   - Uses W3C Web Push (RFC 8030 / 8291 / 8292 VAPID). Push payloads carry
-     **only** an opaque `{circle_id, handoff_id, revision, wake_kind}` ping—
-     **zero PII and zero message prose** traverse Google FCM / Apple APNs push
-     relays (which are explicitly disclosed in the Power Map as push-wake
-     relays).
-   - Upon wake, the Service Worker fetches the prompt over TLS and posts a
-     **device-signed per-recipient `delivery_ack`**.
-   - **Honest mobile OS realities handled:** Because iOS requires Home-Screen
-     PWA installation (`display: standalone`) for Web Push and Android OEM
-     battery savers (Xiaomi/Oppo/Vivo) can throttle background wakeups, any
-     recipient without a signed `delivery_ack` remains `invite_delivered =
-     false`—automatically triggering the **`T-48h` Maintainer/Scribe alert**
-     instead of a false silent scale-down!
-4. **Automatic Service-Worker Offline Event-Night Candlelight Cache:**
-   - Every confirmed `Rev N` Candlelight Card (SVG + PNG + JSON) is cached
-     automatically in Service-Worker `CacheStorage`—so on Event Night with
-     **zero signal and zero power**, tapping the home-screen icon renders the
-     current `Rev N` card immediately offline, with a 1-tap Web Share button to
-     forward the contact-free PNG to passive neighborhood observers.
-
----
-
-## 7. Milestone 3 — From-Scratch Level 1 Virtual Office UI Redesign
-
-Level 0 members never need a web dashboard, but Circle Maintainers, Scribes,
-and future Enterprise/Village stewards need a calm, high-trust **Level 1
-Control Desk**. Rather than bolting forms onto existing screens, Milestone 3
-redesigns the Level 1 Stewardship experience **from scratch** over Milestone 2's
-frozen `/stewardship/*` endpoints:
-
-1. **Mandatory Design-First Gate (`M3.0` Before Production TSX):**
-   - Produce dark-first (**Obsidian Command Desk**) and calibrated light
-     (**Obsidian Daylight**) visual mockups and interactive HTML prototypes
-     first, iterating with the human owner on hierarchy, typography, and copy
-     before writing production components.
-2. **Hard Security, Accessibility & Performance Invariants:**
-   - **Zero browser-storage secrets:** Session tokens and theme state live
-     strictly in in-memory state (`MemoryStorage`—zero `localStorage`,
-     `sessionStorage`, URL query tokens, or DOM attribute leaks).
-   - **Non-overridable human checkpoints:** Out-of-band roll-call re-binding,
-     outbound Scribe Clay approval, witnessed elder attestation, material date
-     shifts, and Clean-Exit destruction require explicit non-spoofable
-     confirmation dialogs (`data-agent-hidden="true"`).
-   - **Zero-React core SDKs & lazy route splitting:** Shared UI primitives keep
-     core SDK/widget/runner packages 100% React-free, and the Stewardship route
-     loads as a lazy code-split chunk within the gzip bundle budget, meeting
-     WCAG AA ($\ge 4.5:1$) contrast across dark and light surfaces.
-3. **Five Purpose-Built Panes (Decisions First → Active Handoff Second → Rhythm & Audit Below):**
-   - **Pre-Launch 6-Gate Readiness Bar:** Blocks live activation until Circle
-     Consent + Locked Channel, Individual Member Opt-Ins + Named Controller,
-     Bus Factor $\ge 2$ + Neutral Collector, Combined Spend Cap, Clean-Exit
-     Procedure, and all 4 Rehearsal checks pass.
-   - **Mother Thread & Revision Timeline (`Rev N`):** Live countdown to `T-48h`
-     cutoff and `T-24h` card refresh, Scribe-editable Clay prompt approval,
-     Steward/Backup cards with provenance pills (`Direct` vs. `Witnessed by
-     Scribe`), and non-blocking *Tabayyun* dispute banner.
-   - **Contact-Free Candlelight Preview & Print/Share Drawer:** Live `Rev N`
-     SVG/PNG card preview, A4 print stylesheet, and 1-click plain-text Scribe
-     fallback copy.
-   - **Monthly In-Person Roll-Call & Elder Witness Desk:** 1-click out-of-band
-     `auth_epoch` re-binding and guided spoken read-aloud attestation flow.
-   - **Aggregate Friction Digest, Un-Gameable 2+2 A/B Evaluator & Clean Exit:**
-     Side-by-side Baseline Cycles 1–2 vs. Quiet Steward Cycles 3–4 (completed,
-     scaled-down, and missed handoffs tracked separately; Steward + Backup +
-     Scribe + Relay + Maintainer minutes; LLM call count; neutral stop-signal
-     tally; live 4-part Continuation Rule verdict; 6-layer Power Map; combined
-     budget meter; and `CleanExit` trigger).
+### PRs `1E-1`..`1E-4` — Two-Step Audio & Channel Provider Pieces (One Focused PR Each)
+- **PR `1E-1` (`integration/ai-audio`) & PR `1E-2` (`integration/ai-audio-openai`):**
+  - Canonical `EffectIntent` `arguments` (`<= 512` B, well inside the 65,536-byte `EffectIntent` cap) carry `{audio_staging_id, sha256, byte_size, mime_type, language_hint}` only—resolved just before HTTP dispatch via an injected `staged_audio` Need.
+  - Local pre-intent checks validate `byte_size in 1..4_194_304` and **magic-byte container signatures** (`OggS`, `ID3`/MPEG frame sync, ISO-BMFF `ftyp`, `RIFF....WAVE`, WebM EBML); duration (`<= 120_000 ms`) is enforced via provider timeout/response bounds and recorded honestly as an `Upstream contract (U)` / `Assumption (A)` prior to decode rather than claiming pre-intent codec parsing.
+- **PR `1E-3` (`integration/chat-channel`) + PR `1E-4a` (`integration/chat-telegram`) / PR `1E-4b` (`integration/chat-whatsapp-cloud`):**
+  - Each provider declares `capabilities/0` (`%{group_posts: bool, outside_window_templates: bool, per_recipient_delivery_receipts: bool, inline_callbacks: bool}`) and returns `{:error, :unsupported_operation}` for undeclared calls.
+  - Channel `fetch_media_bounded/3` runs under channel credentials, `integration/egress-policy`, and a streaming byte accumulator that aborts immediately if chunked body bytes exceed `max_audio_bytes`.
+  - `chat-telegram` requires constant-time `X-Telegram-Bot-Api-Secret-Token` verification, addressed/reply-to message extraction, and compact `<= 64`-byte opaque server-resolved `callback_data` tokens.
+  - `chat-whatsapp-cloud` verifies `X-Hub-Signature-256` over the **unread raw body** before JSON decode, distinguishes `sent | delivered | read | failed` + `131049` nondelivery in `statuses[]`, and uses approved Utility templates (or Human Relay forwarding) outside the 24h customer-service window.
 
 ---
 
-## 8. Adversarial Verification, Negative Controls & Pre-Launch Rehearsals
+## 5. Milestone 2 — Consumer Virtual Office Host: Storage Floor, Crash-Safe Purge & Headless Engine
 
-1. **Formal & Exhaustive Model Verification (`Milestone 1`):**
-   - Pinned Cure proof & totality checks + `Cure.Audit` zero-axiom verification
-     on `workflow/provenance-gate`, `workflow/wait-for-person`, and
-     `workflow/human-commitment`.
-   - Compile-failure negative controls (false theorem, type mismatch, hole) and
-     temporary production-mutation negative controls (reverting each critical
-     guard to confirm tests fail for the exact expected reason before
-     committing).
-   - Exhaustive 4-step `human_commitment_model_test.exs` oracle comparison +
-     `--repeat-until-failure 5`.
-   - Real PostgreSQL 19 non-bypass application-role RLS & vault swap/race tests
-     on `retention-erasure`, `memory-record`, `search-data`, and
-     `knowledge-ingest`.
-2. **Four Automated End-to-End Pre-Launch Rehearsals (`Milestone 2 & 2.5`):**
-   Executed against real PostgreSQL 19 + local S3 object storage + webhook
-   doors (`--repeat-until-failure 5`) and repeated live with humans before
-   Cycle 3:
-   - **Rehearsal 1 (Outage + Post-Print `T-30h` Withdrawal):** Print `Rev 1`
-     card → simulate steward withdrawal at `T-30h` + spend-cap hit → verify
-     `Rev 1` is superseded, current card / Scribe fallback pivots cleanly to
-     acoustic unless `Rev 2` is explicitly reconfirmed with offline-holder
-     notice, and stale `Rev 1` timers no-op.
-   - **Rehearsal 2 (Channel Round-Trip & Undelivered Invite Guard):** Exercise
-     `T-7d` → claim → provisional card → `T-24h` refresh on `Path T`, `Path W`,
-     and `Path O`; separately simulate failed/unacked `T-7d` delivery and
-     verify `T-48h` alerts Maintainer/Scribe instead of silently scaling down.
-   - **Rehearsal 3 (Conflicting Updates):** Two stewards submit different gear
-     locations → verify provenance preservation, conflict detection, and human
-     Scribe resolution.
-   - **Rehearsal 4 (Elder Misheard Voice Note, `2 to Fix`, Witnessed Receipt &
-     Audio Purge):** Submit dialect/noisy voice note → verify `2 to Fix` loop +
-     Scribe spoken read-aloud confirmation → assert receipt records
-     `witnessed_by: scribe_id, attested_for: elder_id`, assert raw audio blob
-     is deleted immediately, and assert unanswered staged drafts + audio blobs
-     purge at the 24h `IntakeSweeper` deadline.
-3. **Independent Code Review Gate (Every PR Across M1–M3):**
-   - Every non-doc PR receives a fresh-session independent read-only review
-     given only the requirements and raw `git diff`, blocking merge until
-     `Verdict: no blocker open` and CI checks are green.
+### Wave 2A — Disjoint Elzoo Copy Refresh
+- Strictly disjoint PR copying the green `symbolic-check.yml` push commit from `elzoo` `main` (`docs/consuming.md`), aligning Mix provider pins, running `Migration.upgrade_tenant_floor` + `reseal_legacy_batch` on any existing vault tables, verifying receipt hashes, and running all copied unit & PG19 suites.
+
+### Wave 2B — Eight-Table PostgreSQL 19 Schema, Non-PII Routing Directory, Pre-Dispatch Budget & Write-Ahead Audio Cleanup
+1. **Two Pre-Auth Non-PII Routing Tables (`public` schema, read-only to App Role, zero personal data):**
+   - `public.quiet_steward_route_directory (door_id PRIMARY KEY, tenant, space_id, circle_id, channel_path, status)` — allows pre-auth Doors to resolve `{tenant, space_id}` before entering `Elzoo.TenantIsolation.transact/4`.
+   - `public.quiet_steward_active_scopes (circle_id PRIMARY KEY, tenant, space_id, status)` — allows `SchedulerDriver` and `IntakeSweeper` to enumerate active scopes cleanly without `BYPASSRLS`.
+2. **Eight Scoped Operational Tables (`Elzoo.TenantIsolation.Migration.protect/2` with `tenant_column: "tenant"`, `space_column: "space_id"`, boot-checked via `Elzoo.TenantIsolation.verify/3` as non-`BYPASSRLS` App Role):**
+   - **Table 1 — `quiet_steward_circles`:**
+     - `status IN ('setup', 'active', 'closing', 'closed')`, `channel_path IN ('telegram', 'whatsapp', 'owned_pwa')` (with a `BEFORE UPDATE` trigger forbidding `channel_path` changes once `status <> 'setup'`), **`maintainer_1_member_id <> maintainer_2_member_id`** (two distinct active FK members—never array duplicates!), `data_controller_member_id`, **`neutral_collector_member_id <> builder_member_id`** (same `member_id` namespace, plus `neutral_collector_principal_id <> builder_principal_id`), `power_map_json` (all 6 required layers), `clean_exit_procedure_version`, `rehearsal_1..4_passed_at_ms`, `pre_wedge_review_ack_at_ms`.
+   - **Table 2 — `quiet_steward_members`:**
+     - **Vaulted PII:** Both `call_sign_vault_ref` and `handle_vault_ref` are stored in tenant-floored `state/retention-erasure` under circle-scoped subject `circle:<circle_id>:member:<member_id>` (**zero plaintext names or phone numbers in operational SQL!**). Stores circle-keyed `handle_lookup_hmac`, `auth_epoch bigint >= 1`, `individual_opt_in_at_ms`, `rebound_out_of_band_at_ms`, `rebound_by_maintainer_id`, `is_scribe`, `is_relay`, `needs_spoken_readback`, `shared_device_only`.
+   - **Table 3 — `quiet_steward_handoffs` (Current Projection, Locked `FOR UPDATE` on Transitions):**
+     - `{handoff_id, material_rev, state_seq, event_start_ms, cutoff_at_ms, time_window_code, venue_id, venue_label_vault_ref, gear_spec_code, gear_pickup_code, phase, sufficient_delivery, cutoff_passed, steward_member_id, steward_attestation, backup_member_id, backup_attestation, disputed, fallback_reason, current_card_artifact_id, current_card_version, last_receipt_sha256}`.
+   - **Table 4 — `quiet_steward_ledger_events` (`B-ledger`, Append-Only `SELECT, INSERT`):**
+     - `schema_version = 1`, `UNIQUE (tenant, space_id, handoff_id, event_seq)`: `{event_seq, command_kind, material_rev, state_seq, actor_kind, actor_member_id, attested_for_member_id, ask_id, shown_slots_json, field_provenance_map_json, decision_provenance, epistemic_state, fallback_reason, prev_receipt_sha256, receipt_sha256}` (canonical RFC 8785 JCS SHA-256). No cross-handoff per-member reliability view or endpoint exists.
+   - **Table 5 — `quiet_steward_delivery_receipts`:**
+     - `{handoff_id, material_rev, recipient_member_id, channel_kind, delivery_state ('queued'|'sent'|'delivered'|'failed_131049'|'failed_permanent'|'unknown'), relay_forwarded_at_ms, updated_at_ms}` — drives the deterministic per-channel `sufficient_delivery` quorum rule.
+   - **Table 6 — `quiet_steward_inbound_dedup` & `quiet_steward_outbox`:**
+     - Atomic `UNIQUE (tenant, space_id, source, external_event_id)` deduplication + transactional outbox rows committed inside the exact same `FOR UPDATE` handoff transaction.
+   - **Table 7 — `quiet_steward_intake_staging` (Write-Ahead Audio & Ephemeral Text Cleanup):**
+     - Inserted in `state = 'uploading'` with unique `audio_object_key`, random per-intake 32-byte `ephemeral_key`, and `expires_at_ms <= received_at_ms + 86_400_000` **before** `Elzoo.ObjectStore.put/4`.
+     - All reads enforce `WHERE state = 'ready' AND expires_at_ms > $now_ms`.
+     - On STT finish/error, confirm, `2. Fix`, withdrawal, supersession, or expiry: **Step A** zeroes `ephemeral_key`, `transcript_ciphertext`, and `draft_slots_json` and sets `state = 'purging_audio'`; **Step B** deletes the object via `Elzoo.ObjectStore.delete/3` (reconciling uncertain uploads via `head/3`); **Step C** `DELETE`s the content-free `purging_audio` row **only after** physical deletion is `committed`/`absent`. Paired with a 1-day bucket lifecycle rule on `intake/`, minute `IntakeSweeper` prefix reconciliation, and a `Monitor (M)` alert if any `purging_audio` row exceeds `expires_at_ms + 300_000`.
+   - **Table 8 — `quiet_steward_budget_ledger` & `quiet_steward_cycle_metrics`:**
+     - **Pre-dispatch currency reservation:** Locks `(circle_id, billing_month_local)` `FOR UPDATE` and reserves conservative max cost (`stt` + `llm_slot_extract` + `whatsapp_template` under explicit `currency_code` and `tariff_version`) *before* dispatch; holds reservations on `:unknown` timeouts; fails closed on unpriced operations; keeps cutoffs, `/receipt`, current card reads, and **free out-of-band Maintainer alerts** live at zero balance.
+     - **Sealed post-Cycle-4 metrics:** Stores `{arm, cycle_number, intended_handoffs, completed_handoffs, voluntary_scale_downs, involuntary_scale_downs, missed_handoffs, steward_min, backup_min, scribe_min, relay_min, maintainer_min, reconciliation_lag_hours, llm_call_count, collector_responses_complete, resolved_stops, unresolved_stops, continue_majority_at_close, report_complete}`—populated from the unified Neutral-Collector Cycle Sheet after Cycle 4 so individual steward votes remain off-system during Cycles 1–4.
+
+### Wave 2C — `M3.0` Prototype Walkthrough First → Frozen `/stewardship/*` API, Headless Engine, Card Layout & Rehearsals
+1. **Design & Failure-Mode Walkthrough Before API Freeze (`M3.0` → Wave 2C):**
+   - Walk through interactive dark/light prototypes covering both happy paths and 7 failure states (`stale_revision`, `session_expired` reload recovery, `unknown_commit` status polling, `readiness_denied`, private `STOP`, witnessed `2. Fix` loop, and spend-cap/channel outage) *before* freezing `/v1/office/spaces/:space_id/stewardship/*`.
+2. **Server-Enforced `/v1/office/spaces/:space_id/stewardship/*` Contract:**
+   - Every endpoint rejects `:agent`/Door tokens (`principal.kind == :human` required), sets `Cache-Control: no-store`, and accepts `Idempotency-Key` + `GET .../operations/:op_id` so an in-memory session reload after an ambiguous network drop reconciles the exact committed/pending result.
+   - Six sensitive mutations (`POST .../activate`, `POST .../members/:id/rebind`, `POST .../prompts/:id/approve`, `POST .../handoffs/:id/witness-confirm`, `POST .../handoffs/:id/material-shift`, `POST .../clean-exit`) require a server-issued, single-use, 300s **Step-Up Challenge Token** (`POST .../challenges`) bound to `{tenant, space_id, actor_id, role, auth_epoch, operation, payload_sha256, material_rev, state_seq}`, plus server-side verification of all 6 Pre-Launch Conditions on `/activate` and out-of-band notification to the second maintainer.
+3. **Tool-Less `SlotExtractor` (`UntrustedContent.decode/1` → `render/1` + `text_ref`):**
+   - Wraps staged transcript/chat text via `Elzoo.UntrustedContent.decode/1` and `render/1` inside the `staged_texts` Need and calls `Elzoo.AiText` with `tools: []` and closed JSON Schema.
+4. **Shared `CardLayout` & Conditional `SVG + PNG` Publication:**
+   - Single `CardLayout` (`renderer_version: 1`) generates escaped `SVG`, print view, and rasterized `PNG` containing `{circle_label, local_event_datetime, timezone, venue_label, "Rev M.S", generated_at_iso, short_lookup_code, steward_call_sign, backup_call_sign, gear_spec_code, gear_pickup_code, scribe_call_sign, validity_notice}`.
+   - Sanitizes display labels against accidental contact leaks (refusing digit runs $\ge 7$, `@`, URLs, and markup), tests multilingual Latin/Indonesian/Javanese transliteration glyph rendering and decoded PNG pixels, and updates `quiet_steward_handoffs` card pointers **only** `WHERE material_rev = $rev AND state_seq = $seq`.
+5. **Restartable `CleanExit` (`active → closing → closed`) vs. Individual `STOP`:**
+   - **Individual `STOP`:** Increments member `auth_epoch`, purges active drafts/subscriptions, shreds `circle:<circle_id>:member:<member_id>` in `state/retention-erasure` (leaving other circles intact), and alerts `neutral_collector` + `data_controller`.
+   - **Circle `CleanExit`:** Transitions `active → closing` (fencing all intake, timers, intents, and card writes), exports one minimal plain-text handoff summary for the Scribe while vault keys exist, drains Oban/scheduler items, purges staging + `ObjectStore` `intake/`, runs `Elzoo.Artifact.delete_all/4` + `sweep_unrecorded/4` (retrying across `staging_ttl_ms` if `complete: false`), destroys circle HMAC keys & `Path O` device/push records, shreds all circle vault subjects, runs a narrow audited `SECURITY DEFINER` row purge for closed circle operational tables, transitions `closing → closed`, and emits an honest **Exit Receipt** listing per-store status and non-recallable residuals (backup KEK rotation window, unreachable offline devices, forwarded chat PNGs, external vendor logs).
+
+---
+
+## 6. Milestone 2.5 — Parallel Sovereign PWA Track (`Path O`, Non-Blocking & Non-Confounding)
+
+Built in the greenfield repository and bridged via consumer `Doors.OwnedPwa` (eligible for future Cohort B trials only after 1 human-only announcement cycle on `Path O`):
+
+1. **Multi-Device Revocable Key Lifecycle (`quiet_steward_member_devices`):**
+   - `1..3` active devices per member (`status IN ('active', 'revoked')`), enrolled via single-use 15-minute QR token + challenge-response proof-of-possession (`ECDSA P-256` [`ES256`] universal primary; `Ed25519` supported).
+   - Out-of-band maintainer recovery issues a replacement device enrollment immediately on lost phone / cleared IndexedDB while revoking the lost `device_id`; member-wide `auth_epoch + 1` revokes all devices simultaneously.
+   - Cross-runtime browser WebCrypto (`raw r||s` 64-byte P1363) → OTP ASN.1 DER `:crypto.verify(:ecdsa, :sha256, ...)` and `:eddsa` test vectors checked in CI.
+2. **13-Field Domain-Separated Canonical Signatures & Mandatory Shared-Account Witnessing:**
+   - Every signed action binds `("elzoo.quiet-steward.device-attest.v1", purpose, audience, tenant, circle_id, handoff_id, material_rev, state_seq, ask_id, actor_member_id, actor_device_id, actor_auth_epoch, target_member_id, role, slots_sha256, challenge_nonce)`—kept strictly separate from service webhook HMACs.
+   - Members with `needs_spoken_readback` or `shared_device_only` **cannot** submit `direct_confirm`; the server requires `scribe_witness_confirm` from a distinct active Scribe and posts a visible witnessed-attribution receipt to the circle feed.
+3. **Honest Offline Freshness & Mobile Push Realities:**
+   - Requires browser PWA Add-to-Home-Screen (`display: standalone`) + notification permission on iOS for Web Push (`userVisibleOnly: true`, `pushsubscriptionchange` renewal, `410 Gone` cleanup, foreground catch-up on app open).
+   - VAPID payloads carry only an expiring opaque wake handle (`delivery_fetch_ack` recorded distinctly from visible card render and human confirmation, with push relay endpoint/timing metadata disclosed in the Power Map).
+   - Atomic app-shell + verified card caching in `CacheStorage`, labeled **`"LAST SYNCHRONIZED: Rev M.S at <generated_at> — Offline device cannot observe newer withdrawals; check with Scribe if >24h old"`**, paired with paper/Scribe fallback from Cycle 1.
+
+---
+
+## 7. Milestone 3 — Separate-Origin Level 1 Control Desk Over Frozen APIs
+
+1. **Security, Reload Resilience & Numeric Performance Budgets:**
+   - Served on a dedicated Level 1 console origin/path separated from any `Path O` offline Service Worker, with `Cache-Control: no-store` and `MemoryStorage`-only session tokens.
+   - Pending mutations persist only a non-secret `{op_id, idempotency_key}` handle in memory/URL state; after token expiry or page reload, re-authenticating queries `GET .../operations/:op_id` before allowing re-submission.
+   - Lazy-loaded `/office/stewardship` route chunk budgeted at **`< 35 KiB` gzipped** (keeping eager host shell JS well below `< 248,951 B` gzipped), tested for WCAG 2.2 AA contrast, full keyboard navigation, modal focus management, and ARIA live announcements.
+2. **Five Panes Backed by Server Gates:**
+   - **6-Condition Pre-Launch Readiness Bar** (server-enforced `/activate`, including pre-wedge complexity ack & locked-channel rehearsal receipts).
+   - **Mother Thread & `Rev M.S` Timeline** (step-up-gated Scribe Clay approval, Steward/Backup provenance pills, non-blocking *Tabayyun* dispute banner).
+   - **Contact-Free Candlelight `SVG + PNG` Preview & A4 Print Drawer** (plus 1-click Scribe plain-text fallback).
+   - **Guided 2-Step Verified Roll-Call & Elder Witness Desk** (never single-click; requires step-up challenge confirmation and notifies second maintainer).
+   - **Post-Cycle-4 Sealed A/B Evaluator, Budget Meter & Restartable Clean-Exit Drawer** (displays live spend reservations; keeps Cycle 1–4 private votes off-system until neutral-collector closeout).
+
+---
+
+## 8. Adversarial Verification, Race Harnesses & Pre-Launch Rehearsals
+
+1. **Milestone 1 Piece Proofs & Adversarial Tests:**
+   - Cure totality + selected algebraic laws (`Proof [P]`), `Cure.Audit.TrustClosure` checks (zero axioms/holes/opaques), compiler-free consumer ABI tests, compile-failure negative controls, and exhaustive reachable-state BFS (`<= 2,520` states) + 8-step lifecycle trace on `workflow/human-commitment`.
+   - PG19 non-`BYPASSRLS` vault upgrade/reseal/swap/erase-race suite (`PR 1A`) and `EffectIntent` canary zero-text scan (`PR 1B`).
+2. **Milestone 2 Concurrency, Crash & Rehearsal Suite (Synthetic Roles-Only Fixtures):**
+   - **Race 1 — Two Simultaneous Claimants & Simultaneous `CutoffTick` on `Rev 1.0`:** Verify `SELECT ... FOR UPDATE` + `state_seq` admits exactly one winner and one ordered ledger sequence (`--repeat-until-failure 5`).
+   - **Race 2 — Two Concurrent Billable Workers on Last Budget Unit + Month-End Billed Timeout:** Verify pre-dispatch reservation blocks overspend, holds `:unknown` timeout reservations across month-end, and still serves `/receipt`, `Rev M.S` cards, and free Maintainer alerts.
+   - **Crash 3 — 24h Audio Outage & Late-Upload Reconciliation:** Simulate worker timeout during `ObjectStore.put` (upload lands late) and sweeper outage spanning the 24h deadline → verify SQL `expires_at_ms` blocks reads immediately at 24h00m00s and `purging_audio` tombstone + prefix sweep physically deletes the late blob on recovery with zero canary bytes anywhere in PG19.
+   - **Rehearsals 1–4 on Cohort A's Locked Channel (`Path T` or `Path W`):** (1) Outage + post-print `T-30h` withdrawal (`Rev 1.2 -> Rev 1.3` scale-down & replacement-with-offline-notice), (2) `T-7d` → claim → provisional card → `T-24h` refresh + undelivered-quorum/`131049` → free Maintainer alert, (3) conflicting gear pickup updates, and (4) elder misheard voice note → `2. Fix` → Scribe spoken read-aloud (`witnessed_by` / `attested_for`) + immediate audio deletion. *(For `M2.5` `Path O`, additionally run real iOS/Android device rehearsals covering denied push permissions, OEM battery throttling, cleared IndexedDB recovery, and stale offline `Rev 1.2` card warning.)*

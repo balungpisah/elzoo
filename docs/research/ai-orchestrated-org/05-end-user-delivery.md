@@ -1,11 +1,11 @@
 # Track 3 — End-User Delivery: Canonical Platform Topology & Field Presets
 
-Status: Working conceptual draft (**v0.4** — Hardened against Reviews 03–05
+Status: Working conceptual draft (**v0.5** — Hardened against Reviews 03–06
 with Canonical Core + Pluggable Jurisdiction/Field Presets, and aligned with
 [`01-conceptual-model.md`](01-conceptual-model.md) v0.5+,
-[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.3,
-[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.6, and
-[`09-master-implementation-plan.md`](09-master-implementation-plan.md),
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.4,
+[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.7, and
+[`09-master-implementation-plan.md`](09-master-implementation-plan.md) v0.2,
 2026-12-11). Conceptual delivery architecture only; strictly roles-only for
 public repository hygiene.
 
@@ -34,79 +34,71 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
 
 | Surface Level | Primary Users | Interaction Mode | Non-Negotiable Guarantees |
 | --- | --- | --- | --- |
-| **Level 0 — Zero-App / Zero-Install Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Existing chat channels (`Path T`/`Path W`) or zero-install Offline-First Collective PWA (`Path O`), short voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and revision-stamped, contact-free 1-page visual **Candlelight** cards (`SVG + PNG` / print / offline Service-Worker cache). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, receipt checks, private stop/opt-out, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §5 is the authoritative v1 Pilot list; full self-service multi-store erasure activates in Phase 2+). |
-| **Level 1 — Hosted Virtual Office Console** | Circle maintainers (bus factor $\ge 2$), Scribes, small teams, public-fund oversight stewards. | Calm, purpose-built web workspace ([`09-master-implementation-plan.md`](09-master-implementation-plan.md) §7) managing pre-launch readiness gates, revision timelines, Candlelight print/share cards, roll-call re-binding, Protected Parameters, and aggregate Friction Digests. | Pooled `$0/seat` usage credits under hard monthly spend caps; zero browser-storage secrets; clean data export/exit. |
+| **Level 0 — Incumbent Chat / Browser PWA Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Incumbent chat channels (`Path T`/`Path W` for Cohort A) or No-App-Store Offline-First Collective PWA (`Path O` for future Cohort B; requires iOS Add-to-Home-Screen `display: standalone` for Web Push), bounded voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and contact-free `Rev M.S` **Candlelight** cards (`SVG + PNG` / print / `"LAST SYNCHRONIZED"` offline cache). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, reproducible JCS receipt checks, individual circle-scoped `STOP`/opt-out, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.4 §5). |
+| **Level 1 — Separate-Origin Hosted Control Desk** | Circle maintainers (2 distinct humans), Scribes, small teams, public-fund oversight stewards. | Dedicated separate-origin web workspace (`Cache-Control: no-store`, `< 35 KiB` lazy route chunk, [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §7) with server-enforced step-up challenges, `Rev M.S` timeline, Candlelight print drawer, guided 2-step roll-call re-binding, and post-Cycle-4 sealed A/B evaluation. | Pooled `$0/seat` usage credits under pre-dispatch currency spend caps (`STT + LLM + templates`); zero browser-storage secrets; restartable `CleanExit`. |
 | **Level 2 — Zero-Proxy Enterprise Embed** *(Phase 2)* | Regulated firms, mid-size companies, institutions with existing internal apps. | Embedded widget/SDK inside internal apps + outbound VPC runner accessing local DBs/vaults. | **Honest Model-Vendor Egress Qualification (Review 03 fix):** Keeping databases inside a company VPC does **not** keep text or figures inside the VPC during external cloud LLM calls! True VPC containment requires either **VPC-local/self-hosted inference** or **pre-egress vault tokenization** enforced by `domain/provider-data-policy`. |
 
 ---
 
 ## 3. Canonical Delivery Rules (Universal Across Every Country & Channel)
 
-1. **Full Hosted & Level 0 Power Map Disclosure (Reviews 03 & 05):**
+1. **Full Hosted & Level 0 Power Map Disclosure (Reviews 03, 05 & 06):**
    In any hosted Level 0/1 deployment, Physics Law 2 must disclose **every**
    actor touching member messages or state:
    - **Platform SaaS Operator:** Holds database table-owner roles (capable of
      bypassing PostgreSQL RLS), master KEKs, and global model routing.
    - **Tenant Steward Admin:** Configures collective schedules, roles, and
-     rules (e.g., circle maintainer, corporate IT admin, or municipal officer).
+     rules (2 distinct circle maintainers, corporate IT admin, or municipal
+     officer).
    - **External Infrastructure & Vendors:** **`Model Vendor`**, **`Speech
      Vendor`**, and either **`Channel Platform` + `Umbrella Legal Entity`**
      (`Path T`/`Path W`) or **`Owned Channel Host` + `Push-Wake Relays (FCM /
-     APNs — opaque zero-PII wakeup pings only)`** (`Path O`), together with
-     their separate third-party retention policies.
-2. **Three-Way Channel Delivery Split (Group Bots vs. Windowed 1-to-1 APIs vs. Owned Offline-First PWA):**
+     APNs — endpoint & timing metadata with opaque zero-PII wake handles)`**
+     (`Path O`), together with their separate third-party retention policies.
+2. **Three-Way Channel Delivery Split (Group Bots vs. Windowed 1-to-1 APIs vs. Consumer-Bridged Owned PWA):**
    Because Quiet Steward **inverts initiation** (sending proactive scheduled
    prompts at `T-7d` / `T-48h`), delivery distinguishes three structurally
-   different channel models (split into separate Elzoo provider Pieces in
-   [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §2A):
-   - *Group-capable bot channels* (`Path T`, `integration/chat-telegram`):
-     support free proactive group prompts, noting that privacy-mode bots see
-     only direct replies or addressed commands (not ordinary unaddressed chat).
+   different channel models:
+   - *Group-capable bot channels* (`Path T`, `integration/chat-telegram` —
+     Cohort A eligible): free proactive group prompts (`X-Telegram-Bot-Api-Secret-Token`
+     verified), noting privacy-mode bots see only direct replies or addressed
+     commands.
    - *1-to-1 windowed business APIs* (`Path W`,
-     `integration/chat-whatsapp-cloud`): enforce 1-to-1 business messaging
-     (platform-created Groups API is invite-only / 8-participant capped and
-     cannot adopt existing community groups), require pre-approved fixed
-     templates outside 24h (carrying Utility→Marketing recategorization, error
-     `131049`, and AI-assistant policy risk), and require a verified
-     legal-entity sender + an authorized **Human Relay** forwarding contact-free
-     revision-stamped cards into the human group with explicit DM or
-     Scribe-witnessed return paths. **Unofficial reverse-engineered chat
+     `integration/chat-whatsapp-cloud` — Cohort A eligible): raw-body
+     `X-Hub-Signature-256` verified before JSON decode; 1-to-1 DMs using
+     pre-approved fixed Utility templates outside 24h (treating error `131049`
+     as non-delivery evidence) + authorized **Human Relay** group card
+     forwarding matched across Baseline and Treatment. **Unofficial chat
      scrapers are forbidden.**
-   - *Owned Sovereign Collective PWA* (`Path O`,
-     `integration/chat-webhook-pwa`,
-     [`09-master-implementation-plan.md`](09-master-implementation-plan.md) §6):
-     eliminates third-party platform fees, 24h windows, and prepaid SIM-recycle
-     hijacking via phone-number-free WebCrypto device keys (`ECDSA P-256` /
-     `Ed25519`), zero-PII VAPID WebPush wakeups paired with device-signed
-     `delivery_ack` receipts (falling back safely to `invite_delivered = false`
-     → `T-48h` Maintainer alert if iOS home-screen install is skipped or OEM
-     battery saver throttles wakeups), automatic Service-Worker offline `Rev N`
-     Candlelight cache, and explicit Scribe read-aloud mode.
-3. **Voice STT / Biometric Privacy Hygiene & Hard Intake TTL:**
-   - Enforce hard audio duration/byte caps *before* STT inference.
-   - Use **discrete structured confirmation slots** (*Role / Date / Location —
-     tap 1 to confirm, 2 to fix*) paired with **Scribe spoken read-aloud**
-     (`witnessed_by` / `attested_for`) for non-reading elders or shared family
-     phones—never attributing a Scribe's click as the elder's direct send!
-   - **Hard 24h Max Intake TTL (Reviews 05A–05C fix):** Raw voice audio blobs
-     and unconfirmed transcripts auto-expire at **24 hours max from intake**,
-     and delete **immediately** upon confirmation, rejection, withdrawal, or
-     failed transcription. Disclose speech-vendor retention separately.
-4. **Zero-Free-Text Permanent Logs & Out-of-Band Identity Re-Binding:**
-   Because Elzoo rooms/conversations retain text permanently and
-   `integration/pii-redaction` caps exact name matching at 64 entries, Stage 1
-   writes **only confirmed structured slots** (with personal refs vaulted in
-   `state/retention-erasure`)—never raw chat or STT transcripts. Phone-bound
-   identities use **`auth_epoch` revocation + out-of-band verification**
-   (monthly in-person roll-call or maintainer check—never in-band same-number
-   checks or elder-dropping inactivity timeouts).
-5. **Graceful Spend-Cap Degradation (No Stale Last-Month Cards!):**
-   Monthly budget caps cover **both LLM tokens AND paid channel templates**.
-   Hitting the cap (`domain/kill-switch`) pauses *new LLM/template spend only*—
-   reading/exporting the **current confirmed revision-stamped Candlelight card**
-   (provisionally generated at confirmation, plus the Scribe's plain-chat/paper
-   fallback from Cycle 1) remains available so members are never pointed to
-   last month's stale card.
+   - *Owned Sovereign Collective PWA* (`Path O`, consumer `Doors.OwnedPwa`,
+     `Milestone 2.5` — future Cohort B only after 1 human-only announcement
+     cycle): multi-device revocable WebCrypto `ECDSA P-256`/`Ed25519` keys with
+     13-field canonical signatures, `userVisibleOnly` VAPID wakeups (`delivery_fetch_ack`
+     tracked distinctly from visible render and confirmation, falling back to
+     free out-of-band Maintainer alerts when iOS standalone install/permission
+     is absent or OEM battery savers throttle wakeups), and atomic app-shell +
+     `"LAST SYNCHRONIZED: Rev M.S"` offline `CacheStorage` cards.
+3. **Write-Ahead 24h Audio Tombstone & Reference-Only Intents:**
+   - Channel Doors stream-bound remote media downloads (`<= 4 MiB`); local code
+     checks byte size and container magic headers before reference-only
+     `integration/ai-audio` admission.
+   - Write-ahead `intake_staging` rows encrypt staged audio/text with a
+     per-intake ephemeral key, enforce `expires_at_ms > now_ms` on every read,
+     wipe keys/text *before* `ObjectStore.delete`, and delete the content-free
+     cleanup row only after physical deletion reconciles—while `PR 1B`
+     (`staged_texts` Need) keeps **zero** user text out of durable
+     `EffectIntent` arguments.
+4. **Vaulted Identifiers & Guided 2-Step Out-of-Band Re-Binding:**
+   Both `call_sign` and `handle` are vaulted under circle-scoped subjects in
+   versioned tenant-floored `state/retention-erasure`. Phone-bound handle
+   changes require server-verified 2-step out-of-band roll-call re-binding
+   notifying the second maintainer.
+5. **Pre-Dispatch Currency Spend-Cap Reservation (No Tenant-Wide Lockout):**
+   Pre-dispatch SQL currency reservations cover **STT + LLM + paid channel
+   templates** (holding `:unknown` timeout reservations safely). Cap exhaustion
+   halts billable dispatches only—never using a tenant-wide kill-switch that
+   would block `T-48h` cutoffs, `/receipt`, `Rev M.S` card reads, or free
+   out-of-band Maintainer alerts.
 
 ---
 
