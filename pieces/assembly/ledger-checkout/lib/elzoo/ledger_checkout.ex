@@ -425,7 +425,7 @@ defmodule Elzoo.LedgerCheckout do
                         {:cont, acc}
 
                       {:error, :unavailable} = error ->
-                        reconcile_stale_effect(b, tenant, c.declaration, name, compensation)
+                        reconcile_stale_effect(b, tenant, c.declaration, name, result, compensation)
                         {:halt, error}
 
                       error ->
@@ -433,7 +433,10 @@ defmodule Elzoo.LedgerCheckout do
                     end
 
                   {:fail, reason} ->
-                    recorded(record(b, tenant, c, name, {:failed, reason}, token), acc)
+                    case record(b, tenant, c, name, {:failed, reason}, token) do
+                      :ok -> {:cont, acc}
+                      error -> {:halt, error}
+                    end
 
                   wait_or_error ->
                     {:cont, first(acc, wait_or_error)}
@@ -446,9 +449,6 @@ defmodule Elzoo.LedgerCheckout do
         end
     end
   end
-
-  defp recorded(:ok, acc), do: {:cont, acc}
-  defp recorded(error, _acc), do: {:halt, error}
 
   # Errors before waits, the first of each in step order.
   defp first({:error, _} = acc, _), do: acc
@@ -656,19 +656,134 @@ defmodule Elzoo.LedgerCheckout do
     end)
   end
 
-  # If a forward step succeeded after this worker lost its lease and a replacement
-  # already marked that exact step :failed (so backward/4 will never compensate it),
-  # run the step's idempotent compensation best-effort so a late effect cannot
-  # outlive a failed step. Steps already :succeeded, :compensated, or
-  # :compensation_failed belong to the active owner or operator.
-  defp reconcile_stale_effect(b, tenant, d, name, compensation) do
-    case load(b, tenant, d.checkout_id) do
-      {:ok, latest} ->
-        if state_of(latest, name) == :failed do
-          _ = compensate(b, tenant, d, %{step: name, compensation: compensation})
-          :ok
-        else
-          :ok
+  # Reconciles a forward step that succeeded after this worker lost its lease under a
+  # FOR UPDATE lock on the checkout header:
+  # - :running with step :started/:failed -> durably record the step :succeeded (and advance
+  #   checkout state via next_state/3) so a replacement recording a stale refusal sees the
+  #   committed effect and either completes or compensates it.
+  # - :compensating with step :failed -> durably record the step :succeeded while keeping the
+  #   checkout :compensating so backward/4 compensates it before :compensated can finalize.
+  # - :compensated with step :failed -> run idempotent compensation immediately, escalating
+  #   to :needs_operator/:compensation_failed if compensation does not complete.
+  # Steps already :succeeded, :compensated, or :compensation_failed, or checkouts already
+  # :completed or :needs_operator, belong to the active owner or operator.
+  defp reconcile_stale_effect(b, tenant, d, name, result, compensation) do
+    encoded = encode_compensation(compensation)
+
+    action =
+      run(b, tenant, fn ->
+        with :ok <- isolation(b) do
+          case rows(
+                 b,
+                 "SELECT state FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2 FOR UPDATE",
+                 [tenant, d.checkout_id]
+               ) do
+            [[raw_state]] ->
+              checkout_state = @text[raw_state]
+              current_steps = steps(b, tenant, d.checkout_id)
+              step = Enum.find(current_steps, &(&1.step == name))
+
+              cond do
+                checkout_state == :running and
+                    match?(%{state: s} when s in [:started, :failed], step) ->
+                  query(
+                    b,
+                    "UPDATE #{table(b, :steps)} SET state = 'succeeded', result = $4, compensation = $5, failure = NULL, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3",
+                    [tenant, d.checkout_id, Atom.to_string(name), text(result), encoded]
+                  )
+
+                  updated_steps =
+                    Enum.map(current_steps, fn
+                      %{step: ^name} = s -> %{s | state: :succeeded, failure: nil}
+                      s -> s
+                    end)
+
+                  next = next_state(d, :running, updated_steps)
+                  failure = failure_of(d, :running, next, updated_steps)
+
+                  query(
+                    b,
+                    "UPDATE #{table(b, :checkouts)} SET state = $3, failure = CASE WHEN $5 THEN failure ELSE $4 END, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2",
+                    [
+                      tenant,
+                      d.checkout_id,
+                      text(next),
+                      if(failure == :keep, do: nil, else: failure),
+                      failure == :keep
+                    ]
+                  )
+
+                  {:ok, :recorded}
+
+                checkout_state == :compensating and match?(%{state: :failed}, step) ->
+                  query(
+                    b,
+                    "UPDATE #{table(b, :steps)} SET state = 'succeeded', result = $4, compensation = $5, failure = NULL, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3",
+                    [tenant, d.checkout_id, Atom.to_string(name), text(result), encoded]
+                  )
+
+                  query(
+                    b,
+                    "UPDATE #{table(b, :checkouts)} SET revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2",
+                    [tenant, d.checkout_id]
+                  )
+
+                  {:ok, :recorded}
+
+                checkout_state == :compensated and match?(%{state: :failed}, step) ->
+                  {:ok, :compensate_now}
+
+                true ->
+                  {:ok, :noop}
+              end
+
+            _ ->
+              {:ok, :noop}
+          end
+        end
+      end)
+
+    case action do
+      {:ok, :compensate_now} ->
+        case compensate(b, tenant, d, %{step: name, compensation: compensation}) do
+          :compensated ->
+            :ok
+
+          other ->
+            reason =
+              case other do
+                {:fail, r} -> reason_text(r)
+                _ -> "stale_compensation_incomplete"
+              end
+
+            _ =
+              transact(b, tenant, fn ->
+                case rows(
+                       b,
+                       "SELECT state FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2 FOR UPDATE",
+                       [tenant, d.checkout_id]
+                     ) do
+                  [["compensated"]] ->
+                    query(
+                      b,
+                      "UPDATE #{table(b, :steps)} SET state = 'compensation_failed', result = $4, compensation = $5, failure = $6, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3 AND state = 'failed'",
+                      [tenant, d.checkout_id, Atom.to_string(name), text(result), encoded, reason]
+                    )
+
+                    query(
+                      b,
+                      "UPDATE #{table(b, :checkouts)} SET state = 'needs_operator', revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND state = 'compensated'",
+                      [tenant, d.checkout_id]
+                    )
+
+                    {:ok, :escalated}
+
+                  _ ->
+                    {:ok, :noop}
+                end
+              end)
+
+            :ok
         end
 
       _ ->
@@ -793,6 +908,9 @@ defmodule Elzoo.LedgerCheckout do
             bump(b, tenant, id, next, failure_of(c.declaration, checkout_state, next, steps), token)
             {:ok, :recorded}
 
+          row.state == :succeeded and state == :failed ->
+            {:ok, :already_succeeded}
+
           true ->
             {:error, :conflict}
         end
@@ -866,9 +984,14 @@ defmodule Elzoo.LedgerCheckout do
   # when no step row changes.
   defp move(b, tenant, id, from, to, token) do
     transact(b, tenant, fn ->
-      with {:ok, ^from, _steps} <- locked(b, tenant, id, token) do
-        bump(b, tenant, id, to, :keep, token)
-        {:ok, :settled}
+      with {:ok, ^from, steps} <- locked(b, tenant, id, token) do
+        if from == :compensating and to == :compensated and
+             Enum.any?(steps, &(&1.state == :succeeded)) do
+          {:ok, :still_compensating}
+        else
+          bump(b, tenant, id, to, :keep, token)
+          {:ok, :settled}
+        end
       else
         {:ok, _, _} -> {:error, :conflict}
         error -> error

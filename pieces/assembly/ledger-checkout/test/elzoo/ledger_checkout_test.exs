@@ -979,9 +979,9 @@ defmodule Elzoo.LedgerCheckoutTest do
       open!(short, invoice_payment("c-stale-post"))
       charged!(%{ctx | b: short}, "c-stale-post")
 
-      # Pause stale holder right after verify_step_lease commits, immediately before
-      # Invoice.apply_payment enters PostgreSQL.
-      stale = held(short, "c-stale-post", [@steps_insert, "commit", "commit"])
+      # Pause stale holder right after verify_step_lease commits for :invoice (2nd @steps_insert),
+      # immediately before Invoice.apply_payment enters PostgreSQL.
+      stale = held(short, "c-stale-post", [@steps_insert, @steps_insert, "commit", "commit"])
       await_lease_free!(ctx.p, "c-stale-post")
 
       # Replacement acquires expired lease, sees {:state, :paid}, and refunds charge.
@@ -1005,6 +1005,7 @@ defmodule Elzoo.LedgerCheckoutTest do
       # Stale holder wakes up, calls apply_payment, gets {:error, :unavailable} on record,
       # observes the :failed step on the :compensated checkout, and reverses its late orphaned payment.
       assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-post", "checkout/c-stale-post"] in applications(ctx)
       assert get!(ctx.b, "c-stale-post").state == :compensated
       assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-post")
       assert_rows!(ctx)
@@ -1052,6 +1053,87 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert %{step: :wallet, state: :compensation_failed} = wallet
       assert %{step: :allowance, state: :failed} = allowance
       assert refunds(ctx, "c-stale-op") == []
+      assert_rows!(ctx)
+    end
+
+    test "a stale holder whose late invoice application succeeds while replacement holds a refusal before recording :failed is recorded durably and never escapes compensation",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-race")
+      {:ok, :applied} = pay_other(ctx, "inv-c-stale-race")
+      open!(short, invoice_payment("c-stale-race"))
+      charged!(%{ctx | b: short}, "c-stale-race")
+
+      # Pause stale holder right after verify_step_lease commits for :invoice (2nd @steps_insert).
+      stale = held(short, "c-stale-race", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-race")
+
+      # Pause replacement immediately after Invoice.apply_payment sees {:state, :paid} refusal
+      # and rolls back its read transaction, before record/6 runs to write :failed.
+      replacement = held(ctx.b, "c-stale-race", ["elzoo_invoices", "rollback"])
+
+      assert %{
+               state: :running,
+               steps: [%{step: :charge, state: :succeeded}, %{step: :invoice, state: :started}]
+             } = get!(ctx.b, "c-stale-race")
+
+      # Host reverses the other payment, reopening the invoice.
+      {:ok, :applied} =
+        Invoice.reverse_payment(ctx.inv, "T1", %{
+          invoice_id: "inv-c-stale-race",
+          reversal_id: "host-rev-race",
+          payment_ref: "other",
+          amount: :remaining
+        })
+
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-race")
+
+      # Stale holder applies the checkout payment while :invoice is still :started,
+      # gets {:error, :unavailable}, and durably records :invoice :succeeded under FOR UPDATE.
+      assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-race", "checkout/c-stale-race"] in applications(ctx)
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-race")
+
+      # Replacement resumes into record/6, sees :already_succeeded, reloads, and completes :settle.
+      assert release(replacement) == {:ok, %{state: :completed, wait: nil}}
+      assert %{state: :completed} = get!(ctx.b, "c-stale-race")
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-race")
+      assert refunds(ctx, "c-stale-race") == []
+      assert_rows!(ctx)
+    end
+
+    test "a stale holder whose late invoice application succeeds during :compensating is reversed by backward/4 before :compensated",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      invoice!(ctx, "inv-c-stale-comp")
+      {:ok, :applied} = pay_other(ctx, "inv-c-stale-comp")
+      open!(short, invoice_payment("c-stale-comp"))
+      charged!(%{ctx | b: short}, "c-stale-comp")
+
+      stale = held(short, "c-stale-comp", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-comp")
+
+      # Replacement records :invoice :failed, moves to :compensating, and starts charge refund.
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(ctx.b, "c-stale-comp")
+
+      {:ok, :applied} =
+        Invoice.reverse_payment(ctx.inv, "T1", %{
+          invoice_id: "inv-c-stale-comp",
+          reversal_id: "host-rev-comp",
+          payment_ref: "other",
+          amount: :remaining
+        })
+
+      # Stale holder applies the checkout payment while checkout is :compensating and :invoice is :failed.
+      assert release(stale) == {:error, :unavailable}
+      assert ["inv-c-stale-comp", "checkout/c-stale-comp"] in applications(ctx)
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-comp")
+
+      # Completing the refund and resuming must reverse the stale invoice payment before :compensated.
+      refund!(ctx, "c-stale-comp", a)
+      assert resume(ctx.b, "c-stale-comp") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-comp")
       assert_rows!(ctx)
     end
 
