@@ -1003,10 +1003,55 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-post")
 
       # Stale holder wakes up, calls apply_payment, gets {:error, :unavailable} on record,
-      # observes the :compensated checkout, and reverses its late orphaned payment.
+      # observes the :failed step on the :compensated checkout, and reverses its late orphaned payment.
       assert release(stale) == {:error, :unavailable}
       assert get!(ctx.b, "c-stale-post").state == :compensated
       assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-post")
+      assert_rows!(ctx)
+    end
+
+    test "a stale :charge holder waking after a failed wallet reversal (:needs_operator) does not open an unrecorded refund",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      Allowance.script(:grant, [:unavailable, {:error, :refused}])
+      open!(short, top_up("c-stale-op", grant: "g-stale-op"))
+      charged!(%{ctx | b: short}, "c-stale-op")
+
+      # Pause stale holder right after verify_step_lease commits for :charge,
+      # before perform(:charge) reads the succeeded payment and attempts to record it.
+      stale = held(short, "c-stale-op", [@steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-op")
+
+      # Replacement records :charge :succeeded and :wallet :succeeded, then pauses at :allowance.
+      assert {:ok, %{state: :running, wait: %{step: :allowance, for: :retry, admission: nil}}} =
+               resume(ctx.b, "c-stale-op")
+
+      # Spend the credited wallet funds so wallet reversal fails and stops checkout for an operator.
+      {:ok, :applied} =
+        Journal.post(ctx.journal, "T1", %{
+          operation_id: "spend-stale-op",
+          actor_ref: "svc:shop",
+          reason: "spend",
+          postings: [
+            %{account_id: "wallet:alice", amount: eur(-60)},
+            %{account_id: "shop", amount: eur(60)}
+          ]
+        })
+
+      assert resume(ctx.b, "c-stale-op") == {:ok, %{state: :needs_operator, wait: nil}}
+      assert refunds(ctx, "c-stale-op") == []
+
+      # Stale :charge holder wakes up and is fenced on record; because :charge is :succeeded
+      # (not :failed), reconcile_stale_effect must NOT open a refund behind the operator's back.
+      assert release(stale) == {:error, :unavailable}
+
+      assert %{state: :needs_operator, steps: [charge, wallet, allowance]} =
+               get!(ctx.b, "c-stale-op")
+
+      assert %{step: :charge, state: :succeeded} = charge
+      assert %{step: :wallet, state: :compensation_failed} = wallet
+      assert %{step: :allowance, state: :failed} = allowance
+      assert refunds(ctx, "c-stale-op") == []
       assert_rows!(ctx)
     end
 

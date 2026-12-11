@@ -655,13 +655,14 @@ defmodule Elzoo.LedgerCheckout do
   end
 
   # If a forward step succeeded after this worker lost its lease and a replacement
-  # already failed or compensated the checkout/step, run the step's idempotent
-  # compensation best-effort so a late effect cannot outlive a compensated checkout.
+  # already marked that exact step :failed (so backward/4 will never compensate it),
+  # run the step's idempotent compensation best-effort so a late effect cannot
+  # outlive a failed step. Steps already :succeeded, :compensated, or
+  # :compensation_failed belong to the active owner or operator.
   defp reconcile_stale_effect(b, tenant, d, name, compensation) do
     case load(b, tenant, d.checkout_id) do
       {:ok, latest} ->
-        if latest.state in [:compensating, :compensated, :needs_operator] or
-             state_of(latest, name) in [:failed, :compensated, :compensation_failed] do
+        if state_of(latest, name) == :failed do
           _ = compensate(b, tenant, d, %{step: name, compensation: compensation})
           :ok
         else
