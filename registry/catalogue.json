@@ -779,12 +779,12 @@
     },
     {
       "id": "state/retention-erasure",
-      "summary": "Per-subject PII vault with crypto-shredding erasure",
+      "summary": "Per-subject PII vault with crypto-shredding erasure and Format-2 tenant-scoped RLS mode",
       "disposition": "own",
       "phase": "P4",
       "status": "ready",
       "manifest": "pieces/state/retention-erasure/piece.json",
-      "reason": "ELZ-279: reuses integration/encryption, integration/secrets and locked ecto_sql/postgrex; no artifact tombstones, schedules or key rotation."
+      "reason": "ELZ-279 + #1617: reuses integration/encryption, integration/secrets, state/tenant-isolation and locked ecto_sql/postgrex; legacy unscoped vault/1 unchanged alongside additive Format-2 tenant-scoped scoped_vault/1; no legacy reseal path, artifact tombstones, schedules or key rotation."
     },
     {
       "id": "delivery/rate-limit",
