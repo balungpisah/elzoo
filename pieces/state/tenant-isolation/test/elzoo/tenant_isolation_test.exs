@@ -1508,13 +1508,17 @@ defmodule Elzoo.TenantIsolationTest do
 
   test "Wave 1: transact/4 and verify/3 honor Ecto dynamic repos via get_dynamic_repo/0", %{p: p} do
     seed_flat(p)
-    {:ok, dyn_pid} = TestRepo.start_link(name: nil, url: Harness.url!(), pool_size: 1, log: false)
-    on_exit(fn -> Supervisor.stop(dyn_pid) end)
+
+    dyn_pid =
+      start_supervised!(
+        {TestRepo, [name: nil, url: Harness.url!(), pool_size: 1, log: false]},
+        id: :dyn_ti_repo
+      )
 
     prev = TestRepo.put_dynamic_repo(dyn_pid)
 
     try do
-      assert :ok == TI.verify(TestRepo, {p, "flat"}, tenant: "tenant", prefix: p)
+      assert :ok == TI.verify(TestRepo, {p, "flat"}, flat(p))
 
       assert {:ok, ["a", "b", "dyn"]} =
                TI.transact(TestRepo, %{tenant: "T1"}, fn ->
@@ -1528,7 +1532,7 @@ defmodule Elzoo.TenantIsolationTest do
                end)
 
       # Settings were cleared on the dynamic repo connection before commit.
-      assert %{rows: [[nil, nil]]} =
+      assert %{rows: [[nil, []]]} =
                TestRepo.query!(
                  "SELECT #{p}.elzoo_tenant_id(), #{p}.elzoo_space_ids()",
                  [],
