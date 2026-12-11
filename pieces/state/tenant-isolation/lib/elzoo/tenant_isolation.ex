@@ -45,7 +45,7 @@ defmodule Elzoo.TenantIsolation do
 
           true ->
             transaction(repo, opts, fn phase ->
-              SQL.query!(repo, @set, [tenant, spaces], log: false)
+              SQL.query!(repo_target(repo), @set, [tenant, spaces], log: false)
               phase.(:callback)
 
               case fun.() do
@@ -124,7 +124,7 @@ defmodule Elzoo.TenantIsolation do
   # aborted and refuses every statement with this error; transact/2 would return
   # {:error, :rollback} for that transaction, so the call returns the same.
   defp clear!(repo) do
-    SQL.query!(repo, @clear, [], log: false)
+    SQL.query!(repo_target(repo), @clear, [], log: false)
   rescue
     e in DBConnection.ConnectionError ->
       if e.message == "transaction rolling back",
@@ -500,7 +500,14 @@ defmodule Elzoo.TenantIsolation do
 
   defp column_expr(_), do: :error
 
-  defp query(repo, sql, params \\ []), do: SQL.query(repo, sql, params, log: false)
+  defp query(repo, sql, params \\ []), do: SQL.query(repo_target(repo), sql, params, log: false)
+
+  defp repo_target(repo) do
+    if is_atom(repo) and Code.ensure_loaded?(repo) and
+         function_exported?(repo, :get_dynamic_repo, 0),
+       do: repo.get_dynamic_repo(),
+       else: repo
+  end
 
   defp scope(%{tenant: tenant} = scope) when map_size(scope) == 1,
     do: if(text?(tenant), do: {:ok, tenant, []}, else: :error)
