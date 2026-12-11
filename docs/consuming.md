@@ -96,7 +96,8 @@ mix elzoo.take assembly/ingest-dedup-accumulate --to ../my_app
 The command resolves transitive piece dependencies and copies their source,
 tests, examples, contracts and Apache-2.0 license/notice. It writes a receipt
 under `.elzoo/receipts/` containing the origin commit, dirty-source indicator,
-original file hashes, selected claims and provider versions. Read the printed
+original file hashes, selected claims, install configuration, and provider
+versions. Read the printed
 `.elzoo/install/*.md` path and merge its dependency/configuration snippets into
 your existing Mix project. The copier deliberately does not rewrite mix.exs,
 mix.lock, your Application, your test helper, or existing configuration.

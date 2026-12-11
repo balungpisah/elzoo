@@ -981,6 +981,56 @@ defmodule Elzoo.EffectIntentTest do
       refute_receive {:physical_send, _, _}, 20
     end
   end
+
+  test "Wave 2: Model.evidence/4 and EffectIntent owner fingerprint opaque adapter details and correlated refusals without crashing",
+       c do
+    ref = make_ref()
+
+    opaque = %{
+      ref: ref,
+      pid: self(),
+      fun: fn x -> x end,
+      bits: <<1::1, 0::2>>,
+      improper: [:head | :tail]
+    }
+
+    ev = Model.evidence(:PermanentNoSend, 1, 100, opaque)
+    assert is_binary(ev)
+    assert byte_size(ev) <= 512
+    assert ev == Model.evidence(:PermanentNoSend, 1, 100, opaque)
+
+    # 1. Mapped permanent no-send error carrying an opaque reference/PID detail.
+    ctx1 = %{c.context | send: fn _ -> {:error, :permanent, {:corr, ref, self()}} end}
+
+    opts1 =
+      c.opts
+      |> Keyword.put(:adapter_context, ctx1)
+      |> Keyword.put(:identity, List.replace_at(c.opts[:identity], 4, "opaque-no-send"))
+
+    pid1 = owner(opts1)
+    assert {:ok, :dispatched} = Intent.advance(pid1, :dispatch)
+    assert_receive {:physical_send, _, _}
+    eventually(fn -> Intent.status(pid1).phase == {:Definite, :AdapterNoSend, 1} end)
+    assert Intent.status(pid1).evidence == 1
+
+    # 2. Correlated but invalid envelope carrying an opaque reference in value (retain_refusal path).
+    ctx2 = %{
+      c.context
+      | send: fn req -> Map.put(completed(req), "value", %{"corr" => ref}) end
+    }
+
+    opts2 =
+      c.opts
+      |> Keyword.put(:adapter_context, ctx2)
+      |> Keyword.put(:identity, List.replace_at(c.opts[:identity], 4, "opaque-refused"))
+
+    pid2 = owner(opts2)
+    assert {:ok, :dispatched} = Intent.advance(pid2, :dispatch)
+    assert_receive {:physical_send, _, _}
+    wait_intent_tasks(pid2)
+    assert Intent.status(pid2).phase == {:Dispatched, :Fresh, 1}
+    assert Intent.status(pid2).evidence == 1
+  end
 end
 
 defmodule Elzoo.EffectIntent.HistoryTest do

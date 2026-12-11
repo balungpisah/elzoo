@@ -86,16 +86,87 @@ defmodule Elzoo.Outbox do
 
   @doc """
   Acknowledge a batch of `{idempotency_key, nonce}` pairs. Returns a map of
-  `idempotency_key => result` matching `ack/3`. Uses a store's native
-  `ack_batch/2` when exported, otherwise falls back to sequential `ack/3`.
+  `idempotency_key => result` matching `ack/3`. Invalid pairs and duplicate
+  `idempotency_key` entries in the same batch are rejected with
+  `{:rejected, :invalid_outbox_item}` without mutating storage. Uses a store's
+  native `ack_batch/2` when exported (wrapped with `Store.classify_write/2` and
+  never-raise exception/exit normalization), otherwise falls back to sequential
+  `ack/3`.
   """
   def ack_batch(_store, []), do: %{}
 
   def ack_batch({module, _} = store, pairs) when is_list(pairs) do
-    if Code.ensure_loaded?(module) and function_exported?(module, :ack_batch, 2) do
-      module.ack_batch(store, pairs)
+    {valid_pairs, rejected} = partition_ack_pairs(pairs)
+
+    if valid_pairs == [] do
+      rejected
     else
-      Map.new(pairs, fn {id, nonce} -> {id, ack(store, id, nonce)} end)
+      if Code.ensure_loaded?(module) and function_exported?(module, :ack_batch, 2) do
+        requests =
+          Map.new(valid_pairs, fn {id, nonce} -> {id, Codec.ack_receipt(id, nonce)} end)
+
+        batch_results =
+          try do
+            case module.ack_batch(store, valid_pairs) do
+              results when is_map(results) ->
+                Map.new(requests, fn {id, req} ->
+                  reply =
+                    case Map.fetch(results, id) do
+                      {:ok, value} -> {:reply, value}
+                      :error -> {:failure, :malformed_reply}
+                    end
+
+                  {id, Store.classify_write(reply, req)}
+                end)
+
+              _ ->
+                unknown_batch(requests, :malformed_reply)
+            end
+          rescue
+            _ -> unknown_batch(requests, :exception)
+          catch
+            :exit, {:timeout, _} -> unknown_batch(requests, :timeout)
+            :exit, _ -> unknown_batch(requests, :exit)
+            :throw, _ -> unknown_batch(requests, :exception)
+          end
+
+        Map.merge(rejected, batch_results)
+      else
+        seq_results = Map.new(valid_pairs, fn {id, nonce} -> {id, ack(store, id, nonce)} end)
+        Map.merge(rejected, seq_results)
+      end
     end
+  end
+
+  defp partition_ack_pairs(pairs) do
+    counts =
+      Enum.reduce(pairs, %{}, fn
+        {id, _nonce}, acc -> Map.update(acc, id, 1, &(&1 + 1))
+        other, acc -> Map.update(acc, other, 1, &(&1 + 1))
+      end)
+
+    {valid_rev, rejected} =
+      Enum.reduce(pairs, {[], %{}}, fn
+        {id, nonce}, {v_acc, r_acc} ->
+          cond do
+            Map.fetch!(counts, id) > 1 ->
+              {v_acc, Map.put(r_acc, id, {:rejected, :invalid_outbox_item})}
+
+            match?({:ok, _}, Codec.parse_key(id)) and Codec.nonce?(nonce) ->
+              {[{id, nonce} | v_acc], r_acc}
+
+            true ->
+              {v_acc, Map.put(r_acc, id, {:rejected, :invalid_outbox_item})}
+          end
+
+        other, {v_acc, r_acc} ->
+          {v_acc, Map.put(r_acc, other, {:rejected, :invalid_outbox_item})}
+      end)
+
+    {Enum.reverse(valid_rev), rejected}
+  end
+
+  defp unknown_batch(requests, cause) do
+    Map.new(requests, fn {id, req} -> {id, Store.unknown(req, cause)} end)
   end
 end

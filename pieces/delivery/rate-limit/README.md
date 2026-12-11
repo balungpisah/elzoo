@@ -104,8 +104,11 @@ Backpressure README documents.
   tenant can refuse new principals of other tenants once `max_keys` is
   reached unless `tenant_max_principals:` is configured to bound per-tenant
   principal buckets.
-- State validation checks state headers and touched keys in O(1) and evicts
-  expired buckets in O(log N) via ordered expiry sets.
+- State validation checks state headers and touched keys in O(1) (forged internal
+  index structures fail closed with `{:error, :malformed}`) and maintains
+  `:gb_sets` expiry indexes ordered by `{last_ms, key}` (`O(log N)` updates;
+  idle-bucket eviction scans ascending from oldest `last_ms`, stopping at the
+  first idle bucket, and can scan past busy/non-full entries in the worst case).
 - Config is construction-time; there is no hot update.
 
 ## Grounding
@@ -120,9 +123,10 @@ is finite evidence, not a proof. See `examples/elzoo/rate_limit.exs`.
 
 ## Changes
 
-- **2026-12-10**: Replaced O(N) full-map validation and eviction scans with
-  `:gb_sets` expiry indexes (`O(log N)` amortized eviction, `O(1)` header and
-  touched-key validation) and added optional `tenant_max_principals:` config
-  for per-tenant principal bucket fairness. What breaks: internal opaque state
-  keys changed to include ordered expiry indexes. How to move: construct state
-  via `Elzoo.RateLimit.new/1`; no public API call signature breaks.
+- **2026-12-10**: Replaced O(N) full-map validation and unordered eviction scans
+  with `:gb_sets` expiry indexes (`O(1)` header and touched-key validation,
+  `O(log N)` index updates, oldest-first idle scan) and added optional
+  `tenant_max_principals:` config for per-tenant principal bucket fairness. What
+  breaks: internal opaque state keys changed to include ordered expiry indexes.
+  How to move: construct state via `Elzoo.RateLimit.new/1`; no public API call
+  signature breaks.

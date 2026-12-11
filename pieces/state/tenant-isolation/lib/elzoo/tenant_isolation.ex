@@ -17,8 +17,8 @@ defmodule Elzoo.TenantIsolation do
   alias Elzoo.TenantIsolation.Migration
 
   @max_spaces 1024
-  @set "SELECT set_config('elzoo.tenant_id', $1::text, true), set_config('elzoo.space_ids', $2::text[]::text, true)"
-  @clear "SELECT set_config('elzoo.tenant_id', '', true), set_config('elzoo.space_ids', '', true)"
+  @set "SELECT pg_catalog.set_config('elzoo.tenant_id', $1::text, true), pg_catalog.set_config('elzoo.space_ids', $2::text[]::text, true)"
+  @clear "SELECT pg_catalog.set_config('elzoo.tenant_id', '', true), pg_catalog.set_config('elzoo.space_ids', '', true)"
 
   @doc """
   Run `fun` (arity 0) in `repo.transact/2` under `scope`, `%{tenant: t}` or
@@ -45,7 +45,7 @@ defmodule Elzoo.TenantIsolation do
 
           true ->
             transaction(repo, opts, fn phase ->
-              SQL.query!(repo, @set, [tenant, spaces], log: false)
+              SQL.query!(repo_target(repo), @set, [tenant, spaces], log: false)
               phase.(:callback)
 
               case fun.() do
@@ -124,7 +124,7 @@ defmodule Elzoo.TenantIsolation do
   # aborted and refuses every statement with this error; transact/2 would return
   # {:error, :rollback} for that transaction, so the call returns the same.
   defp clear!(repo) do
-    SQL.query!(repo, @clear, [], log: false)
+    SQL.query!(repo_target(repo), @clear, [], log: false)
   rescue
     e in DBConnection.ConnectionError ->
       if e.message == "transaction rolling back",
@@ -244,7 +244,14 @@ defmodule Elzoo.TenantIsolation do
   defp run_read_only(repo, fun) do
     if repo.in_transaction?() do
       with {:ok, _} <- query(repo, "SAVEPOINT elzoo_tenant_verify") do
-        result = fun.()
+        result =
+          try do
+            fun.()
+          rescue
+            _ -> :unavailable
+          catch
+            _, _ -> :unavailable
+          end
 
         case query(repo, "ROLLBACK TO SAVEPOINT elzoo_tenant_verify") do
           {:ok, _} ->
@@ -275,43 +282,63 @@ defmodule Elzoo.TenantIsolation do
   end
 
   # Verify both SQL setting readers (`elzoo_tenant_id()` and `elzoo_space_ids()`) in `prefix`:
-  # language, return type, STABLE volatility, SECURITY INVOKER, exact body, empty proconfig,
-  # shared non-superuser owner, schema USAGE, and function EXECUTE privilege.
+  # language, function kind (`'f'`, non-set-returning), return type, STABLE volatility,
+  # SECURITY INVOKER, exact body, empty proconfig, shared owner, schema USAGE, and function
+  # EXECUTE privilege. Missing schema USAGE reports `:unavailable` (matching the README).
   defp reader_facts(repo, prefix) do
-    with {:ok, %{rows: rows}} <-
+    with {:ok, %{rows: ns_rows}} <-
            query(
              repo,
              """
-             SELECT p.proname,
-                    l.lanname::text,
-                    p.prorettype::regtype::text,
-                    p.provolatile::text,
-                    p.prosecdef,
-                    p.prosrc,
-                    coalesce(p.proconfig, '{}'),
-                    r.rolsuper,
-                    p.proowner,
-                    has_function_privilege(current_user, p.oid, 'EXECUTE'),
-                    has_schema_privilege(current_user, n.oid, 'USAGE'),
-                    quote_ident(n.nspname)
-             FROM pg_catalog.pg_proc p
-             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-             JOIN pg_catalog.pg_language l ON l.oid = p.prolang
-             JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+             SELECT has_schema_privilege(current_user, n.oid, 'USAGE'),
+                    pg_catalog.quote_ident(n.nspname)
+             FROM pg_catalog.pg_namespace n
              WHERE n.nspname = $1
-               AND p.proname IN ('elzoo_tenant_id', 'elzoo_space_ids')
-               AND cardinality(p.proargtypes::oid[]) = 0
              """,
              [prefix]
            ) do
-      by_name = Map.new(rows, fn [name | rest] -> {name, rest} end)
-      tid_body = Migration.tenant_id_body()
-      sid_body = Migration.space_ids_body()
+      case ns_rows do
+        [[false, _]] ->
+          :unavailable
 
-      case {by_name["elzoo_tenant_id"], by_name["elzoo_space_ids"]} do
-        {["sql", "text", "s", false, ^tid_body, [], false, owner, true, true, prefix_ident],
-         ["sql", "text[]", "s", false, ^sid_body, [], false, owner, true, true, prefix_ident]} ->
-          {:ok, true, prefix_ident}
+        [[true, prefix_ident]] ->
+          with {:ok, %{rows: rows}} <-
+                 query(
+                   repo,
+                   """
+                   SELECT p.proname,
+                          l.lanname::text,
+                          p.prokind::text,
+                          p.proretset,
+                          p.prorettype::regtype::text,
+                          p.provolatile::text,
+                          p.prosecdef,
+                          p.prosrc,
+                          coalesce(p.proconfig, '{}'),
+                          p.proowner,
+                          has_function_privilege(current_user, p.oid, 'EXECUTE')
+                   FROM pg_catalog.pg_proc p
+                   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                   JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+                   WHERE n.nspname = $1
+                     AND p.proname IN ('elzoo_tenant_id', 'elzoo_space_ids')
+                     AND cardinality(p.proargtypes::oid[]) = 0
+                   """,
+                   [prefix]
+                 ) do
+            by_name = Map.new(rows, fn [name | rest] -> {name, rest} end)
+            tid_body = Migration.tenant_id_body()
+            sid_body = Migration.space_ids_body()
+
+            case {by_name["elzoo_tenant_id"], by_name["elzoo_space_ids"]} do
+              {["sql", "f", false, "text", "s", false, ^tid_body, [], owner, true],
+               ["sql", "f", false, "text[]", "s", false, ^sid_body, [], owner, true]} ->
+                {:ok, true, prefix_ident}
+
+              _ ->
+                {:ok, false, nil}
+            end
+          end
 
         _ ->
           {:ok, false, nil}
@@ -332,61 +359,103 @@ defmodule Elzoo.TenantIsolation do
                SELECT c.oid, c.relkind::text AS relkind, c.relrowsecurity, c.relforcerowsecurity, 0 AS depth
                FROM pg_catalog.pg_class c
                WHERE c.oid = $1
-               UNION ALL
+               UNION
                SELECT child.oid, child.relkind::text AS relkind, child.relrowsecurity, child.relforcerowsecurity, t.depth + 1
                FROM tree t
                JOIN pg_catalog.pg_inherits i ON i.inhparent = t.oid
                JOIN pg_catalog.pg_class child ON child.oid = i.inhrelid
+             ),
+             dedup AS (
+               SELECT oid, relkind, relrowsecurity, relforcerowsecurity, min(depth) AS depth
+               FROM tree
+               GROUP BY oid, relkind, relrowsecurity, relforcerowsecurity
              )
              SELECT t.oid, t.relkind, t.relrowsecurity, t.relforcerowsecurity, t.depth,
                     p.polpermissive, p.polcmd::text, p.polroles = '{0}'::oid[],
                     pg_catalog.pg_get_expr(p.polqual, p.polrelid),
                     pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)
-             FROM tree t
+             FROM dedup t
              LEFT JOIN pg_catalog.pg_policy p ON p.polrelid = t.oid AND p.polname = 'elzoo_tenant_floor'
              ORDER BY t.depth, t.oid
              """,
              [root_oid]
-           ),
-         oids = Enum.map(tree_rows, &hd/1),
-         {:ok, %{rows: col_rows}} <-
-           query(
-             repo,
-             """
-             SELECT a.attrelid, a.attname, pg_catalog.quote_ident(a.attname),
-                    a.atttypid::regtype::text
-             FROM pg_catalog.pg_attribute a
-             WHERE a.attrelid = ANY($1::oid[]) AND a.attname = ANY($2::text[])
-               AND a.attnum > 0 AND NOT a.attisdropped
-             """,
-             [oids, policy.columns]
            ) do
-      cols_by_oid =
-        Enum.reduce(col_rows, %{}, fn [oid, attname, quoted, typ], acc ->
-          Map.update(acc, oid, %{attname => {quoted, typ}}, &Map.put(&1, attname, {quoted, typ}))
-        end)
+      case tree_rows do
+        [] ->
+          {:ok, %{table: nil, floor: nil, expected: nil}, []}
 
-      [primary | partitions] =
-        Enum.map(tree_rows, fn [oid, kind, enabled, forced, _depth, perm, cmd, pub, using, check] ->
-          table =
-            if kind in ["r", "p"],
-              do: %{enabled: enabled, forced: forced},
-              else: nil
+        _ ->
+          oids = Enum.map(tree_rows, &hd/1)
 
-          floor =
-            if is_nil(perm) do
-              nil
-            else
-              %{permissive: perm, command: cmd, public: pub, using: using, check: check}
-            end
+          with {:ok, %{rows: col_rows}} <-
+                 query(
+                   repo,
+                   """
+                   WITH RECURSIVE base_types AS (
+                     SELECT t.oid AS orig_oid, t.oid AS cur_oid, t.typtype, t.typbasetype
+                     FROM pg_catalog.pg_type t
+                     WHERE t.oid IN (
+                       SELECT a.atttypid
+                       FROM pg_catalog.pg_attribute a
+                       WHERE a.attrelid = ANY($1::oid[]) AND a.attname = ANY($2::text[])
+                         AND a.attnum > 0 AND NOT a.attisdropped
+                     )
+                     UNION ALL
+                     SELECT bt.orig_oid, t.oid, t.typtype, t.typbasetype
+                     FROM base_types bt
+                     JOIN pg_catalog.pg_type t ON t.oid = bt.typbasetype
+                     WHERE bt.typtype = 'd' AND bt.typbasetype <> 0
+                   )
+                   SELECT a.attrelid, a.attname, pg_catalog.quote_ident(a.attname),
+                          bt.cur_oid::regtype::text,
+                          (a.atttypid <> bt.cur_oid) AS is_domain
+                   FROM pg_catalog.pg_attribute a
+                   JOIN base_types bt ON bt.orig_oid = a.atttypid AND bt.typtype <> 'd'
+                   WHERE a.attrelid = ANY($1::oid[]) AND a.attname = ANY($2::text[])
+                     AND a.attnum > 0 AND NOT a.attisdropped
+                   """,
+                   [oids, policy.columns]
+                 ) do
+            cols_by_oid =
+              Enum.reduce(col_rows, %{}, fn [oid, attname, quoted, base_typ, is_domain], acc ->
+                info = {quoted, base_typ, is_domain}
+                Map.update(acc, oid, %{attname => info}, &Map.put(&1, attname, info))
+              end)
 
-          expected =
-            expected_floor(prefix_ident, policy, Map.get(cols_by_oid, oid, %{}))
+            [primary | partitions] =
+              Enum.map(tree_rows, fn [
+                                       oid,
+                                       kind,
+                                       enabled,
+                                       forced,
+                                       _depth,
+                                       perm,
+                                       cmd,
+                                       pub,
+                                       using,
+                                       check
+                                     ] ->
+                table =
+                  if kind in ["r", "p"],
+                    do: %{enabled: enabled, forced: forced},
+                    else: nil
 
-          %{table: table, floor: floor, expected: expected}
-        end)
+                floor =
+                  if is_nil(perm) do
+                    nil
+                  else
+                    %{permissive: perm, command: cmd, public: pub, using: using, check: check}
+                  end
 
-      {:ok, primary, partitions}
+                expected =
+                  expected_floor(prefix_ident, policy, Map.get(cols_by_oid, oid, %{}))
+
+                %{table: table, floor: floor, expected: expected}
+              end)
+
+            {:ok, primary, partitions}
+          end
+      end
     end
   end
 
@@ -395,7 +464,8 @@ defmodule Elzoo.TenantIsolation do
 
   # Canonical PostgreSQL 19 `pg_get_expr` representation under `search_path = pg_catalog` and
   # `quote_all_identifiers = 'off'`, eliminating `CREATE TEMPORARY TABLE` so verification runs on
-  # read-only standbys.
+  # read-only standbys. Supports `text`, `character varying`, `character` (`bpchar`), and
+  # arbitrary-depth domains over those base types.
   defp expected_floor(nil, _policy, _cols), do: nil
 
   defp expected_floor(prefix_ident, policy, cols) do
@@ -423,11 +493,21 @@ defmodule Elzoo.TenantIsolation do
     end
   end
 
-  defp column_expr({quoted, "text"}), do: {:ok, quoted}
-  defp column_expr({quoted, "character varying"}), do: {:ok, "(#{quoted})::text"}
+  defp column_expr({quoted, "text", false}), do: {:ok, quoted}
+
+  defp column_expr({quoted, base, _}) when base in ["text", "character varying", "character"],
+    do: {:ok, "(#{quoted})::text"}
+
   defp column_expr(_), do: :error
 
-  defp query(repo, sql, params \\ []), do: SQL.query(repo, sql, params, log: false)
+  defp query(repo, sql, params \\ []), do: SQL.query(repo_target(repo), sql, params, log: false)
+
+  defp repo_target(repo) do
+    if is_atom(repo) and Code.ensure_loaded?(repo) and
+         function_exported?(repo, :get_dynamic_repo, 0),
+       do: repo.get_dynamic_repo(),
+       else: repo
+  end
 
   defp scope(%{tenant: tenant} = scope) when map_size(scope) == 1,
     do: if(text?(tenant), do: {:ok, tenant, []}, else: :error)

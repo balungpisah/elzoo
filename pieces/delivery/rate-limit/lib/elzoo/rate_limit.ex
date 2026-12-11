@@ -149,6 +149,8 @@ defmodule Elzoo.RateLimit do
       {:refused, reason, retry} -> {:refused, reason, retry, s}
       {:error, :malformed} -> {:error, :malformed}
     end
+  rescue
+    _ -> {:error, :malformed}
   end
 
   defp room_tenant(s, t, now) do
@@ -165,8 +167,20 @@ defmodule Elzoo.RateLimit do
         {:ok, nil}
 
       tenant_principal_full?(s, t) ->
-        t_order = Map.fetch!(s.tenant_principal_orders, t)
-        find_idle(:gb_sets.iterator(t_order), s.principals, &elem(&1, 0), s.principal_rate, s, now)
+        case Map.get(s.tenant_principal_orders, t) do
+          t_order when is_tuple(t_order) and tuple_size(t_order) == 2 ->
+            find_idle(
+              :gb_sets.iterator(t_order),
+              s.principals,
+              &elem(&1, 0),
+              s.principal_rate,
+              s,
+              now
+            )
+
+          _ ->
+            {:error, :malformed}
+        end
 
       map_size(s.principals) < s.max_keys ->
         {:ok, nil}
@@ -190,14 +204,14 @@ defmodule Elzoo.RateLimit do
     end
   end
 
-  # Walks the :gb_sets ordered index ascending by {last_ms, key}, yielding the exact
-  # oldest idle bucket (full at now, tenant has no live ticket) in O(log N) / O(1) amortized.
+  # Walks the :gb_sets ordered index ascending by {last_ms, key}, yielding the
+  # oldest idle bucket (full at now, tenant has no live ticket).
   defp find_idle(iter, buckets, tenant_of, rate, s, now) do
     case :gb_sets.next(iter) do
       :none ->
         {:refused, :keys}
 
-      {{_last, k}, next_iter} ->
+      {{last, k}, next_iter} when is_integer(last) ->
         case Map.fetch(buckets, k) do
           {:ok, b} ->
             if bucket?(b, rate) do
@@ -214,6 +228,9 @@ defmodule Elzoo.RateLimit do
           :error ->
             {:error, :malformed}
         end
+
+      _ ->
+        {:error, :malformed}
     end
   end
 
@@ -221,7 +238,7 @@ defmodule Elzoo.RateLimit do
     {buckets, order} =
       if drop_key != nil do
         {_, drop_last} = Map.fetch!(buckets, drop_key)
-        {Map.delete(buckets, drop_key), :gb_sets.delete_any({drop_last, drop_key}, order)}
+        {Map.delete(buckets, drop_key), :gb_sets.delete({drop_last, drop_key}, order)}
       else
         {buckets, order}
       end
@@ -235,7 +252,7 @@ defmodule Elzoo.RateLimit do
           order
 
         {_, old_last} ->
-          order = :gb_sets.delete_any({old_last, key}, order)
+          order = :gb_sets.delete({old_last, key}, order)
           :gb_sets.add({new_last, key}, order)
       end
 
@@ -247,7 +264,7 @@ defmodule Elzoo.RateLimit do
       if drop_pk != nil do
         {drop_t, _} = drop_pk
         {_, drop_last} = Map.fetch!(principals, drop_pk)
-        order = :gb_sets.delete_any({drop_last, drop_pk}, order)
+        order = :gb_sets.delete({drop_last, drop_pk}, order)
         tpo = delete_tenant_principal_order(tpo, drop_t, {drop_last, drop_pk})
         {Map.delete(principals, drop_pk), order, tpo}
       else
@@ -267,7 +284,7 @@ defmodule Elzoo.RateLimit do
           old_entry = {old_last, pk}
           new_entry = {new_last, pk}
 
-          order = :gb_sets.delete_any(old_entry, order)
+          order = :gb_sets.delete(old_entry, order)
           order = :gb_sets.add(new_entry, order)
 
           tpo =
@@ -286,14 +303,9 @@ defmodule Elzoo.RateLimit do
   end
 
   defp delete_tenant_principal_order(tpo, t, entry) do
-    case Map.get(tpo, t) do
-      nil ->
-        tpo
-
-      set ->
-        updated = :gb_sets.delete_any(entry, set)
-        if :gb_sets.is_empty(updated), do: Map.delete(tpo, t), else: Map.put(tpo, t, updated)
-    end
+    set = Map.fetch!(tpo, t)
+    updated = :gb_sets.delete(entry, set)
+    if :gb_sets.is_empty(updated), do: Map.delete(tpo, t), else: Map.put(tpo, t, updated)
   end
 
   defp slot(bp, reason) do
@@ -372,17 +384,24 @@ defmodule Elzoo.RateLimit do
   defp header_valid?(_), do: false
 
   defp tenant_entry_valid?(s, t) do
-    case {Map.fetch(s.tenants, t), Map.fetch(s.slots, t)} do
-      {{:ok, tb}, {:ok, bp}} ->
-        bucket?(tb, s.tenant_rate) and
-          capacity?(bp, s.tenant_in_flight, held(s.live, t, s.next, s.live_total))
+    tpo_ok? =
+      case Map.fetch(s.tenant_principal_orders, t) do
+        :error -> true
+        {:ok, t_order} -> gb_set_bounded?(t_order, 1, map_size(s.principals))
+      end
 
-      {:error, :error} ->
-        not Map.has_key?(s.live, t)
+    tpo_ok? and
+      case {Map.fetch(s.tenants, t), Map.fetch(s.slots, t)} do
+        {{:ok, tb}, {:ok, bp}} ->
+          bucket?(tb, s.tenant_rate) and
+            capacity?(bp, s.tenant_in_flight, held(s.live, t, s.next, s.live_total))
 
-      _ ->
-        false
-    end
+        {:error, :error} ->
+          not Map.has_key?(s.live, t)
+
+        _ ->
+          false
+      end
   end
 
   defp principal_entry_valid?(s, pk) do
@@ -392,9 +411,23 @@ defmodule Elzoo.RateLimit do
     end
   end
 
-  defp gb_set_size?(set, expected) do
-    is_tuple(set) and tuple_size(set) == 2 and elem(set, 0) === expected
-  end
+  defp gb_set_size?({0, nil}, 0), do: true
+
+  defp gb_set_size?({n, {{last, _key}, left, right}}, expected)
+       when n === expected and n > 0 and is_integer(last) and
+              (left == nil or (is_tuple(left) and tuple_size(left) == 3)) and
+              (right == nil or (is_tuple(right) and tuple_size(right) == 3)),
+       do: true
+
+  defp gb_set_size?(_, _), do: false
+
+  defp gb_set_bounded?({n, {{last, _key}, left, right}}, min_size, max_size)
+       when is_integer(n) and n >= min_size and n <= max_size and is_integer(last) and
+              (left == nil or (is_tuple(left) and tuple_size(left) == 3)) and
+              (right == nil or (is_tuple(right) and tuple_size(right) == 3)),
+       do: true
+
+  defp gb_set_bounded?(_, _, _), do: false
 
   defp held(live, t, next, live_total) do
     case Map.fetch(live, t) do

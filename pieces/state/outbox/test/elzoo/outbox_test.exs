@@ -161,6 +161,54 @@ defmodule Elzoo.OutboxTest do
     end
   end
 
+  defmodule FaultyBatchStore do
+    @moduledoc false
+    def ack_batch({_, %{mode: :raise}}, _pairs), do: raise("boom")
+
+    def ack_batch({_, %{mode: :bad_reply}}, pairs),
+      do: Map.new(pairs, fn {id, _} -> {id, :junk} end)
+
+    def ack_batch({_, %{mode: :non_map}}, _pairs), do: :not_a_map
+  end
+
+  test "Wave 4: Outbox.ack_batch/2 rejects duplicate keys deterministically and classifies native exceptions/malformed replies",
+       %{store: s} do
+    i1 = item(1)
+    i2 = item(2)
+    assert {:committed, 1} = Memory.append(s, i1.stream, 0, [row(1)], [i1])
+    assert {:committed, 2} = Memory.append(s, i2.stream, 1, [row(2)], [i2])
+
+    n1 = <<1::128>>
+    n2 = <<2::128>>
+    n3 = <<3::128>>
+
+    # Duplicate idempotency_key in one batch is rejected without mutating that item,
+    # while distinct valid items commit normally.
+    results =
+      Outbox.ack_batch(s, [
+        {i1.idempotency_key, n1},
+        {i1.idempotency_key, n2},
+        {i2.idempotency_key, n3}
+      ])
+
+    assert results[i1.idempotency_key] == {:rejected, :invalid_outbox_item}
+    assert results[i2.idempotency_key] == {:committed, 2}
+    assert {:ok, [remaining]} = Outbox.pending(s, i1.stream, 10)
+    assert remaining.idempotency_key == i1.idempotency_key
+
+    # Native ack_batch raising or returning malformed shapes normalizes via Store.classify_write/2.
+    for {mode, expected_cause} <- [
+          raise: :exception,
+          bad_reply: :malformed_reply,
+          non_map: :malformed_reply
+        ] do
+      fake = {FaultyBatchStore, %{mode: mode}}
+      res = Outbox.ack_batch(fake, [{i1.idempotency_key, n1}])
+
+      assert {:indeterminate, %{cause: ^expected_cause}} = res[i1.idempotency_key]
+    end
+  end
+
   defmodule OfferReader do
     @moduledoc false
     def head({_, o}, stream), do: Memory.head(o.inner, stream)

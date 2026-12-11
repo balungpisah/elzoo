@@ -133,11 +133,13 @@ defmodule Elzoo.AiText.Google do
 
   # Gemini has one system instruction ahead of the contents: system messages are
   # accepted only before the first other message. req_llm refuses a final model
-  # turn (prefill) for Gemini 3 and later, so it is refused here first. The final
-  # Gemini turn is the trailing run of user and tool-result messages, which
-  # req_llm merges into one user content: it must hold non-empty text
-  # (gemini-3.8-flash turn validation), unless it holds tool results only (a
-  # function-response continuation).
+  # turn (prefill) for Gemini 3 and later, so it is refused here first. req_llm
+  # 1.32.0 merges consecutive user messages into one user content and consecutive
+  # tool-result messages into a separate user content (it does not merge user and
+  # tool-result turns together). Thus the final Gemini turn is either a trailing
+  # run of tool results (a function-response continuation, accepted) or the
+  # trailing run of user messages, which must hold non-empty text
+  # (gemini-3.8-flash turn validation).
   defp split(messages) do
     {systems, others} = Enum.split_while(messages, &(&1.role == :system))
 
@@ -155,11 +157,10 @@ defmodule Elzoo.AiText.Google do
       [%{role: :tool_result} | _] ->
         true
 
-      [%{role: :user} | _] = rev ->
-        rev |> Enum.take_while(&(&1.role == :user)) |> Enum.any?(&text?/1)
-
-      _ ->
-        false
+      reversed ->
+        reversed
+        |> Enum.take_while(&(&1.role == :user))
+        |> Enum.any?(&text?/1)
     end
   end
 

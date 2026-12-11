@@ -2732,4 +2732,50 @@ defmodule Elzoo.DynamicUnitsTest do
 
     eventually(fn -> DynamicSupervisor.count_children(p.supervisor).specs == 0 end)
   end
+
+  test "helper_retry_exhaustion_with_dead_registry_marks_unavailable_without_crashing", ctx do
+    p = pool(Map.put(ctx, :observer, self()))
+    d = p.directory
+    hold(p, "reg-dead", {:block, 1})
+    timed_call(:start, fn -> DynamicUnits.start(d, "reg-dead") end)
+
+    eventually(fn ->
+      match?(
+        %{phase: :starting, stage: :barrier, helper: h} when is_pid(h),
+        :sys.get_state(d).entries["reg-dead"]
+      )
+    end)
+
+    # Exhaust 3 helper retries first so the next helper kill triggers the retry-cap branch.
+    last_helper =
+      Enum.reduce(1..3, nil, fn _, prev_helper ->
+        helper =
+          eventually(fn ->
+            case :sys.get_state(d).entries["reg-dead"] do
+              %{helper: h} when is_pid(h) and h != prev_helper -> h
+              _ -> false
+            end
+          end)
+
+        Process.exit(helper, :kill)
+        helper
+      end)
+
+    final_helper =
+      eventually(fn ->
+        case :sys.get_state(d).entries["reg-dead"] do
+          %{helper: h, helper_retries: 3} when is_pid(h) and h != last_helper -> h
+          _ -> false
+        end
+      end)
+
+    # Stop the Registry right before killing the final helper so helper_down/4 encounters a dead Registry.
+    stop_supervised!(p.registry)
+    assert Process.whereis(p.registry) == nil
+    Process.exit(final_helper, :kill)
+
+    assert {{:error, :unavailable}, _} = answer(:start)
+    assert Process.alive?(d)
+    assert :sys.get_state(d).available == false
+  end
 end

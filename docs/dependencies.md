@@ -14,9 +14,10 @@ time; they are observations, not lockfile choices.
 
 1. `mix.lock` is the source of truth for Hex dependencies. `mix setup` must
    resolve from a clean checkout without a local Zoo or Cure checkout.
-2. Cure is pinned by commit, not a moving branch or an ambiguous tag. The
-   repository has both a branch and a tag named `v0.35.0`; the exact SHA avoids
-   selecting the wrong tree.
+2. Cure is pinned by commit, not a moving branch or an ambiguous tag (upstream
+   has previously carried both a branch and a tag with the same version name,
+   such as `v0.35.0`); pinning the exact `v0.40.0` SHA avoids selecting the
+   wrong tree.
 3. A dependency's public API and documented guarantees are upstream
    grounding (`U`). Elzoo still owns validation, error translation,
    correlation, redaction and the behavior of its unit when the dependency
@@ -294,8 +295,8 @@ evidence described above; other rows retain their stated candidate status.
 | --- | --- | --- | --- |
 | [Req](https://hexdocs.pm/req/Req.html) · [source](https://github.com/wojtekmach/req) | docs page showed `Req.request/2` and `Req.request!/2` (v0.7.5 page) | High-level HTTP client with request/response conveniences for the P3 edge assembly | Adopted narrow client recipe at 0.7.5; local 200/503 and injected transport failure are checked. Effect/job policy remains ELZ-011 |
 | [Finch](https://hexdocs.pm/finch/Finch.html) · [source](https://github.com/sneako/finch) | docs page showed `Finch.start_link/1`, `request/2-3`, `async_request/2-3` (v0.24.0 page) | Supervised, pool-oriented HTTP client when explicit connection ownership/backpressure matters | Transitive Req dependency at 0.25.0; its direct API is not adopted as a second abstraction. Application-specific pool policy remains future work |
-| [Ecto SQL](https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html) · [source](https://github.com/elixir-ecto/ecto_sql) | `Ecto.Adapters.SQL`, `Repo.transaction/2`, `Ecto.Migrator` (3.14.0, Ecto 3.14.3 transitive) | Transaction boundary for the `integration/sql` Store translation over a consumer-owned Repo | Adopted at 3.14.0 by ELZ-009: K1–K11 and D11/D15/D17/D19 pass on a disposable local PostgreSQL, including backend termination and unreachable server. Ecto does not make an Elzoo hop durable; consumer owns Repo, schema and server configuration |
-| [Postgrex](https://hexdocs.pm/postgrex/0.22.4/Postgrex.html) · [source](https://github.com/elixir-ecto/postgrex) | PostgreSQL driver under Ecto SQL (0.22.4) | Wire protocol and error translation for the Store adapter | Adopted at 0.22.4 with Ecto SQL, not as a second direct abstraction. PostgreSQL atomicity, locking and durability remain upstream server contracts |
+| [Ecto SQL](https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html) · [source](https://github.com/elixir-ecto/ecto_sql) | `Ecto.Adapters.SQL`, `Repo.transaction/2`, `Ecto.Migrator` (3.15.0, Ecto 3.15.0 transitive) | Transaction boundary for the `integration/sql` Store translation over a consumer-owned Repo | Adopted by ELZ-009 and upgraded to 3.15.0: K1–K11 and D11/D15/D17/D19 pass on a disposable local PostgreSQL, including backend termination and unreachable server. Ecto does not make an Elzoo hop durable; consumer owns Repo, schema and server configuration |
+| [Postgrex](https://hexdocs.pm/postgrex/0.23.0/Postgrex.html) · [source](https://github.com/elixir-ecto/postgrex) | PostgreSQL driver under Ecto SQL (0.23.0) | Wire protocol and error translation for the Store adapter | Adopted at 0.23.0 with Ecto SQL, not as a second direct abstraction. PostgreSQL atomicity, locking and durability remain upstream server contracts |
 | [Oban](https://hexdocs.pm/oban/Oban.html) · [source](https://github.com/oban-bg/oban) | docs page showed `Oban.start_link/1`, `insert/1-3`, `insert_all/1-3` (v2.24.2 page) | PostgreSQL-backed jobs and retry/scheduling for `assembly/durable-job` | Adopted at 2.24.2 by ELZ-010 (`integration/jobs`, `adapt`): uniqueness (incl. the held-lock `id: nil` case), retry staging, snooze, cancellation, disjoint claim, Lifeline rescue after a real SIGKILL and stale-ack fencing exercised on a disposable PostgreSQL. Oban's retry is not the Elzoo outbox and its ownership contract is not a lease; pruning, queue backpressure and Pro features are not exercised |
 | [Telemetry](https://hexdocs.pm/telemetry) · [source](https://github.com/beam-telemetry/telemetry) | official HexDocs package page | Lightweight event interface for adapter/unit metrics | Elzoo owns field names, redaction and sampling; telemetry delivery is not business delivery; no adoption yet |
 | [OpenTelemetry API](https://hexdocs.pm/opentelemetry_api/OpenTelemetry.html) · [source](https://github.com/open-telemetry/opentelemetry-erlang) | official API docs | Standard traces/metrics at the P3 edge | Verify context propagation, exporter failure and sensitive-field filtering; no adoption yet |

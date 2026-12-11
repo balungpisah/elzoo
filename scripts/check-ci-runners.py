@@ -16,9 +16,14 @@ workflow steps verbatim:
 - Every step `uses:` action is pinned to a full 40-char commit SHA with a valid
   GitHub owner/repo path (no relative `.` or `..` segments).
 - Every job reachable on a fork `pull_request` (any entry job without `needs` or
-  any job using `always()`/`failure()`/`cancelled()`) enforces a fork-PR guard
-  either in its job `if:` (exact safe disjunction) or in an unconditional
-  refusal step before any `uses:` action.
+  any job using `always()`/`failure()`/`cancelled()`/`success()`) enforces a
+  fork-PR guard either in its job `if:` (exact safe disjunction) or in an
+  unconditional first-step refusal before any `uses:` or other `run:` step.
+- Every job `services:` entry pins its image to a `@sha256:` digest, uses only
+  permitted service keys (`image`, `env`, `ports`, `options`), validates `ports`
+  as numeric port mappings (`[host:]container[/tcp|udp]` in `1..65535`), forbids
+  `${{ ... }}` expressions, single quotes, backslashes, and control/non-ASCII
+  characters in `options`, and permits only Docker `--health-*` options.
 """
 import os
 import sys
@@ -33,7 +38,6 @@ if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_byteco
 import importlib.util
 import pathlib
 import re
-import shlex
 
 MAX_WORKFLOW_BYTES = 128 * 1024
 MAX_DEPTH = 32
@@ -52,22 +56,17 @@ SHA_PIN = re.compile(
 SERVICE_IMAGE_DIGEST = re.compile(
     r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
 )
-FORBIDDEN_SERVICE_OPTIONS = {
-    "--privileged",
-    "--cap-add",
-    "--security-opt",
-    "--device",
-    "--pid",
-    "--ipc",
-    "--network",
-    "--net",
-    "-v",
-    "--volume",
-    "--mount",
-    "--userns",
-    "--uts",
-    "--cgroupns",
+ALLOWED_SERVICE_KEYS = {"image", "env", "ports", "options"}
+ALLOWED_SERVICE_OPTION_FLAGS = {
+    "--health-cmd",
+    "--health-interval",
+    "--health-timeout",
+    "--health-retries",
+    "--health-start-period",
+    "--health-start-interval",
 }
+SERVICE_OPTION_UNQUOTED = re.compile(r"^[A-Za-z0-9/][A-Za-z0-9._:/-]*$")
+SERVICE_PORT_MAPPING = re.compile(r"^(?:([0-9]{1,5}):)?([0-9]{1,5})(?:/(?:tcp|udp))?$")
 SAFE_NON_PR_CLAUSE = r"github\.event_name\s*==\s*'(?:push|workflow_dispatch|schedule)'"
 SAFE_PR_CLAUSE = (
     r"\(\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*"
@@ -245,6 +244,92 @@ def has_first_step_fork_refusal(steps):
     return bool(steps) and is_fork_refusal_step(steps[0])
 
 
+def valid_port_number(raw):
+    return raw.isdigit() and str(int(raw)) == raw and 1 <= int(raw) <= 65535
+
+
+def validate_service_ports(path, ports, job_name, svc_name):
+    if not isinstance(ports, list):
+        fail(path, f"job {job_name} service {svc_name}: ports must be a list")
+    for entry in ports:
+        if isinstance(entry, int) and not isinstance(entry, bool):
+            if not (1 <= entry <= 65535):
+                fail(path, f"job {job_name} service {svc_name}: invalid port number {entry!r}")
+        elif isinstance(entry, str):
+            match = SERVICE_PORT_MAPPING.fullmatch(entry)
+            if not match:
+                fail(path, f"job {job_name} service {svc_name}: invalid port mapping {entry!r}")
+            host_port, container_port = match.groups()
+            if (host_port is not None and not valid_port_number(host_port)) or not valid_port_number(container_port):
+                fail(path, f"job {job_name} service {svc_name}: invalid port mapping {entry!r}")
+        else:
+            fail(path, f"job {job_name} service {svc_name}: invalid port mapping {entry!r}")
+
+
+def parse_service_option_value(path, options, start, job_name, svc_name):
+    length = len(options)
+    if start >= length:
+        fail(path, f"job {job_name} service {svc_name}: missing value in container options")
+    if options[start] == '"':
+        end = options.find('"', start + 1)
+        if end == -1:
+            fail(path, f"job {job_name} service {svc_name}: unterminated double quote in container options")
+        value = options[start + 1 : end]
+        if not value:
+            fail(path, f"job {job_name} service {svc_name}: empty quoted container option value")
+        after = end + 1
+        if after < length and options[after] != " ":
+            fail(path, f"job {job_name} service {svc_name}: trailing characters after closing quote in container options")
+        return value, after
+    end = start
+    while end < length and options[end] != " ":
+        end += 1
+    value = options[start:end]
+    if not SERVICE_OPTION_UNQUOTED.fullmatch(value):
+        fail(path, f"job {job_name} service {svc_name}: unsafe container option value {value!r}")
+    return value, end
+
+
+def validate_service_options(path, options, job_name, svc_name):
+    if not isinstance(options, str):
+        fail(path, f"job {job_name} service {svc_name}: options must be a string")
+    if "${{" in options:
+        fail(
+            path,
+            f"job {job_name} service {svc_name}: forbidden container option expression in options",
+        )
+    if any(ord(ch) < 0x20 or ord(ch) >= 0x7F or ch in ("'", "\\") for ch in options):
+        fail(path, f"job {job_name} service {svc_name}: forbidden character in container options")
+    idx = 0
+    length = len(options)
+    while idx < length:
+        while idx < length and options[idx] == " ":
+            idx += 1
+        if idx >= length:
+            break
+        end = idx
+        while end < length and options[end] not in (" ", "="):
+            end += 1
+        flag = options[idx:end]
+        if flag not in ALLOWED_SERVICE_OPTION_FLAGS:
+            fail(
+                path,
+                f"job {job_name} service {svc_name}: forbidden container option {flag!r}",
+            )
+        if end < length and options[end] == "=":
+            _, idx = parse_service_option_value(path, options, end + 1, job_name, svc_name)
+        else:
+            idx = end
+            while idx < length and options[idx] == " ":
+                idx += 1
+            if idx >= length:
+                fail(
+                    path,
+                    f"job {job_name} service {svc_name}: container option {flag!r} requires a value",
+                )
+            _, idx = parse_service_option_value(path, options, idx, job_name, svc_name)
+
+
 def validate_services(path, services, job_name):
     if not isinstance(services, dict):
         fail(path, f"job {job_name}: services must be a mapping")
@@ -253,27 +338,22 @@ def validate_services(path, services, job_name):
         if not isinstance(svc, dict):
             fail(path, f"job {job_name} service {svc_name}: service definition must be a mapping")
         require_lowercase_keys(path, svc, f"job {job_name} service {svc_name}")
+        extra_keys = sorted(set(svc.keys()) - ALLOWED_SERVICE_KEYS)
+        if extra_keys:
+            fail(
+                path,
+                f"job {job_name} service {svc_name}: forbidden service key(s): {', '.join(extra_keys)}",
+            )
         image = svc.get("image")
         if not isinstance(image, str) or not SERVICE_IMAGE_DIGEST.fullmatch(image):
             fail(
                 path,
                 f"job {job_name} service {svc_name}: image {image!r} must be pinned to a @sha256 digest",
             )
+        if "ports" in svc:
+            validate_service_ports(path, svc["ports"], job_name, svc_name)
         if "options" in svc:
-            options = svc["options"]
-            if not isinstance(options, str):
-                fail(path, f"job {job_name} service {svc_name}: options must be a string")
-            try:
-                tokens = shlex.split(options)
-            except ValueError as error:
-                fail(path, f"job {job_name} service {svc_name}: invalid options: {error}")
-            for token in tokens:
-                flag = token.split("=", 1)[0]
-                if flag in FORBIDDEN_SERVICE_OPTIONS or (token.startswith("-v") and len(token) > 2):
-                    fail(
-                        path,
-                        f"job {job_name} service {svc_name}: forbidden container option {flag!r}",
-                    )
+            validate_service_options(path, svc["options"], job_name, svc_name)
 
 
 def validate_workflow(parser, path, required_jobs):

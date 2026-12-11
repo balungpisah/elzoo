@@ -107,7 +107,15 @@ defmodule Elzoo.DurableJob do
          limit: Keyword.get(opts, :relay_limit, 100),
          interval_ms: Keyword.get(opts, :relay_interval_ms, 1_000),
          dead_letter: Keyword.get(opts, :relay_dead_letter),
-         dead_letter_reasons: Keyword.get(opts, :relay_dead_letter_reasons, [:malformed]),
+         dead_letter_reasons:
+           Keyword.get(
+             opts,
+             :relay_dead_letter_reasons,
+             if(is_function(Keyword.get(opts, :relay_dead_letter), 2),
+               do: [:malformed],
+               else: []
+             )
+           ),
          handle: fn item -> relay(config, item) end
        ] ++
          if(Keyword.has_key?(opts, :relay_max_backoff_ms),
@@ -505,15 +513,23 @@ defmodule Elzoo.DurableJob do
   defp relay_outcome(_), do: :skip_other
 
   defp relay_item(cfg, item) do
-    request = Run.decode!(item.payload)
-    key = request["job_key"]
-    if not Run.job_key?(key), do: raise(ArgumentError, "bad key")
+    case decode_relay_request(item.payload) do
+      {:ok, key, request} ->
+        with_writer(cfg, key, &relay_loop(cfg, request, item, &1, @rounds))
+        |> writer_exit(fn _ -> {:skip, :indeterminate} end)
+        |> relay_result()
 
-    with_writer(cfg, key, &relay_loop(cfg, request, item, &1, @rounds))
-    |> writer_exit(fn _ -> {:skip, :indeterminate} end)
-    |> relay_result()
+      :malformed ->
+        {:skip, :malformed}
+    end
+  end
+
+  defp decode_relay_request(payload) do
+    request = Run.decode!(payload)
+    key = request["job_key"]
+    if Run.job_key?(key), do: {:ok, key, request}, else: :malformed
   rescue
-    _ -> {:skip, :malformed}
+    _ -> :malformed
   end
 
   defp relay_result({:writer_init, reason}), do: {:skip, reason}

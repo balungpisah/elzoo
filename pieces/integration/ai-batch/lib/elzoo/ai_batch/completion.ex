@@ -15,17 +15,18 @@ defmodule Elzoo.AiBatch.Completion do
 
   - A missing or invalid response id, an unrecognized finish, an invalid usage
     value, non-text content or an invalid provenance is `malformed_response`.
-  - A tool proposal is data: invalid JSON, a non-object, an undeclared tool or a
-    schema mismatch is returned marked `malformed` with `arguments: nil` and the
-    raw text kept, never dropped or repaired.
+  - A tool proposal is data: invalid JSON, a non-object, an undeclared tool, a
+    schema mismatch or checker budget exhaustion is returned marked `malformed`
+    with `arguments: nil` and the raw text kept, never dropped or repaired.
   - Structured output is `{:valid, value}` only after validation against the
     requested schema, otherwise `{:invalid, :missing | :invalid_json |
-    :schema_mismatch}`.
+    :schema_mismatch | :budget_exceeded}`.
   """
   alias Elzoo.AiModel.{Provenance, Usage}
   alias Elzoo.AiText.Schema
 
   @finishes [:stop, :length, :tool_calls, :content_filter, :refusal]
+  @max_tool_proposals 256
 
   def complete(caps, request, raw) do
     with %{} <- raw,
@@ -35,6 +36,7 @@ defmodule Elzoo.AiBatch.Completion do
          content when is_binary(content) <- raw[:content],
          true <- String.valid?(content),
          calls when is_list(calls) <- raw[:tool_calls],
+         true <- length(calls) <= @max_tool_proposals,
          {:ok, provenance} <-
            Provenance.validate(%{
              model_ref: %{
@@ -47,10 +49,17 @@ defmodule Elzoo.AiBatch.Completion do
              request_id: Map.get(raw, :request_id, :absent),
              provider_piece: caps.piece
            }) do
+      compiled_tools =
+        if calls == [] do
+          %{}
+        else
+          Map.new(request.tools, fn tool -> {tool.name, Schema.build(tool.input_schema)} end)
+        end
+
       {:completed,
        %{
          content: content,
-         tool_proposals: Enum.map(calls, &proposal(&1, request)),
+         tool_proposals: Enum.map(calls, &proposal(&1, compiled_tools)),
          structured: structured(request, raw[:structured_json]),
          finish: raw.finish,
          usage: usage,
@@ -67,7 +76,7 @@ defmodule Elzoo.AiBatch.Completion do
   defp valid_finish?({:other, raw}), do: Elzoo.AiModel.text?(raw, 64)
   defp valid_finish?(_), do: false
 
-  defp proposal(call, request) do
+  defp proposal(call, compiled_tools) do
     base = %{
       id: text_or_nil(call[:id]),
       name: text_or_nil(call[:name]),
@@ -76,17 +85,17 @@ defmodule Elzoo.AiBatch.Completion do
       malformed: nil
     }
 
-    tool = Enum.find(request.tools, &(&1.name == call[:name]))
-
     with json when is_binary(json) <- call[:arguments_json],
          {:ok, args} when is_map(args) <- decode_json(json),
-         {:declared, %{input_schema: s}} <- {:declared, tool},
-         {:ok, root} <- Schema.build(s),
+         {:declared, {:ok, compiled}} <- {:declared, Map.fetch(compiled_tools, call[:name])},
+         {:ok, root} <- compiled,
          :ok <- Schema.validate(args, root) do
       %{base | arguments: args}
     else
-      {:declared, nil} -> %{base | malformed: :undeclared_tool}
+      {:declared, :error} -> %{base | malformed: :undeclared_tool}
+      {:error, :budget_exceeded} -> %{base | malformed: :budget_exceeded}
       {:error, :schema_mismatch} -> %{base | malformed: :schema_mismatch}
+      {:error, :invalid_request} -> %{base | malformed: :schema_mismatch}
       {:ok, _not_object} -> %{base | malformed: :not_an_object}
       _ -> %{base | malformed: :invalid_json}
     end
@@ -104,7 +113,9 @@ defmodule Elzoo.AiBatch.Completion do
       {:valid, value}
     else
       {:error, :missing} -> {:invalid, :missing}
+      {:error, :budget_exceeded} -> {:invalid, :budget_exceeded}
       {:error, :schema_mismatch} -> {:invalid, :schema_mismatch}
+      {:error, :invalid_request} -> {:invalid, :schema_mismatch}
       _ -> {:invalid, :invalid_json}
     end
   end

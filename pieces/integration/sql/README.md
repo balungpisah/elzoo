@@ -94,9 +94,18 @@ the capability. The read relies on PostgreSQL's snapshot and lock semantics.
 ## Changes
 
 - **2026-12-10 (breaking):** Per-stream prefix identity, hot-path SQL indexes, uncontended outbox acks, and paginated retention validation:
-  - `PrefixIdentityMigration` replaces the single global row lock with per-stream generations in `elzoo_log_stream_prefix_identity` plus a `TRUNCATE`-only singleton in `elzoo_log_prefix_identity`, maintained by three statement-level `SECURITY DEFINER` triggers (`AFTER TRUNCATE`, `AFTER DELETE`, `AFTER UPDATE` with transition tables ordered by `stream`). Prefix identity tokens are now 32 bytes (`<<installation::128, global::64, stream::64>>`). `read_with_prefix_identity/4` reads via one `LEFT JOIN` query without per-read `pg_trigger` catalog polling; call `verify_prefix_identity/2` at startup. **To move:** re-run `PrefixIdentityMigration.down/0` and `up/1` and update consumers to 32-byte prefix identity tokens.
+  - `PrefixIdentityMigration` replaces the single global row lock with per-stream generations in `elzoo_log_stream_prefix_identity` plus a `TRUNCATE`-only singleton in `elzoo_log_prefix_identity`, maintained by three statement-level `SECURITY DEFINER` triggers (`AFTER TRUNCATE`, `AFTER DELETE`, `AFTER UPDATE` with transition tables ordered by `stream`). Prefix identity tokens are now 32 bytes (`<<installation::128, global::64, stream::64>>`). `read_with_prefix_identity/4` reads via one `LEFT JOIN` query without per-read `pg_trigger` catalog polling; call `verify_prefix_identity/2` at startup. **To move:** run `PrefixIdentityMigration.down/0` (which now uses `IF EXISTS` and also cleans up legacy v1 `elzoo_log_prefix_identity_bump`) then `up/1`, and update consumers to 32-byte prefix identity tokens.
   - `Migration.up/0` adds three indexes: `elzoo_outbox_pending_idx`, `elzoo_checkpoints_stream_version_seq_idx`, and `elzoo_log_records_lease_kind_idx`.
   - `ack/3` locks only the target outbox row instead of taking `FOR UPDATE` on `elzoo_log_heads`; `retain/5` validates checkpoint anchors in keyset-paginated batches of 100 rows; `checkpoint_snapshot/3`, `previous_checkpoint/5`, and `pending_snapshot/3` provide single-snapshot reads; `read_acks/2` fetches batched outbox states in one `UNNEST` query.
+- **2026-12-10 (breaking):** `DurableLog.Postgres.retain/5` now enforces a per-transaction cap of
+  `10,000` records (`max_retain_records/0`), returning `{:rejected, :invalid_retention_range}` when
+  `through - expected > 10_000` so single retention transactions stay bounded for PostgreSQL lock
+  duration and `state/audit-log` change capture. Maintenance callers (`state/scheduler`,
+  `state/artifact`, `assembly/checked-command`) now advance retention in bounded chunks of at most
+  `10,000` records per transaction. Also adds the internal `:before_write` option invoked inside
+  `write/3` transactions (used by `state/audit-log` for `SET LOCAL` attribution). **To move:**
+  custom `retain/5` callers with spans over `10,000` records must loop in chunks of at most
+  `Elzoo.DurableLog.Postgres.max_retain_records/0`.
 
 - ELZ-568 (#1440) adds an optional migration for same-snapshot pages with a
   committed prefix identity. Existing consumers can keep using ordinary reads.

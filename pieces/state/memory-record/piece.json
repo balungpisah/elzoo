@@ -84,8 +84,8 @@
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.14.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.14.0 Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false migration execute/1 commands, strings and zero-arity callbacks alike, queued during up/0 and run in order on the migration's connection after it returns, and a migration's repo/0 whose in_transaction?/0 is false under @disable_ddl_transaction are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL 3.15.0 Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false migration execute/1 commands, strings and zero-arity callbacks alike, queued during up/0 and run in order on the migration's connection after it returns, and a migration's repo/0 whose in_transaction?/0 is false under @disable_ddl_transaction are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",

@@ -115,9 +115,10 @@ stamp (clock regression) refuses every operation except `seize`.
   `NULL`, so the group cannot change one; the lookup index is not read. A half
   group, a look-alike (another type, nullability or default, generated,
   identity, a domain, another or `NOT VALID` check) and any other extra column
-  or constraint still fail closed. The check runs at `new/1`, before every
-  lease transaction, before the holder's `write/4` and before every unlocked
-  read, including `confirm/2`. It reads columns and constraints only: it never
+  or constraint still fail closed. The check runs at `new/1` and on explicit
+  `Elzoo.Lease.Postgres.schema_check/1` calls (per-operation hot-path catalog
+  polling was removed; re-run `schema_check/1` or rebuild the adapter after DDL
+  changes). It reads columns and constraints only: it never
   read triggers, rules, row-level security policies or collations, and it
   still does not (a trigger can rewrite any column a lease row writes, the
   lookup column included; that is the owner's to keep away). The check turns

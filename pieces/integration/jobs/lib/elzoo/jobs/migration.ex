@@ -17,17 +17,17 @@ defmodule Elzoo.Jobs.Migration do
 
   def up(opts \\ []) do
     pref = resolve_prefix(opts)
-    Oban.Migration.up(Keyword.put_new(opts, :prefix, pref))
+    Oban.Migration.up(Keyword.put(opts, :prefix, pref))
     install_completions(pref)
   end
 
   def down(opts \\ []) do
     pref = resolve_prefix(opts)
     uninstall_completions(pref)
-    Oban.Migration.down(Keyword.put_new(opts, :prefix, pref))
+    Oban.Migration.down(Keyword.put(opts, :prefix, pref))
   end
 
-  @doc "Install only the durable completions table and trigger onto an existing Oban schema."
+  @doc "Install only the durable completions table, indexes, trigger, and terminal backfill onto an existing Oban schema."
   def install_completions(pref \\ nil) do
     pref = pref || prefix() || "public"
     validate_prefix!(pref)
@@ -49,12 +49,19 @@ defmodule Elzoo.Jobs.Migration do
     """)
 
     execute("""
+    CREATE INDEX IF NOT EXISTS elzoo_job_completions_recorded_at_idx
+    ON #{q}."elzoo_job_completions" (recorded_at)
+    """)
+
+    execute("""
     CREATE OR REPLACE FUNCTION #{q}.elzoo_record_job_completion()
     RETURNS trigger
     LANGUAGE plpgsql
     AS $$
     BEGIN
-      IF NEW.worker = '#{@worker}' AND NEW.args ? 'job_key' THEN
+      IF NEW.worker = '#{@worker}'
+         AND pg_catalog.jsonb_typeof(NEW.args->'job_key') = 'string'
+         AND NEW.args->>'queue' = NEW.queue THEN
         IF NEW.state::text IN ('completed', 'discarded', 'cancelled') THEN
           INSERT INTO #{q}."elzoo_job_completions" (job_id, queue, job_key, state, recorded_at)
           VALUES (NEW.id, NEW.queue, NEW.args->>'job_key', NEW.state::text, now())
@@ -78,6 +85,20 @@ defmodule Elzoo.Jobs.Migration do
     AFTER INSERT OR UPDATE OF state ON #{q}."oban_jobs"
     FOR EACH ROW
     EXECUTE FUNCTION #{q}.elzoo_record_job_completion()
+    """)
+
+    # Backfill existing terminal rows in the same DDL transaction while CREATE TRIGGER
+    # holds SHARE ROW EXCLUSIVE on oban_jobs, so no transition can slip between backfill
+    # and trigger activation.
+    execute("""
+    INSERT INTO #{q}."elzoo_job_completions" (job_id, queue, job_key, state, recorded_at)
+    SELECT id, queue, args->>'job_key', state::text, COALESCE(completed_at, discarded_at, cancelled_at, now())
+    FROM #{q}."oban_jobs"
+    WHERE worker = '#{@worker}'
+      AND pg_catalog.jsonb_typeof(args->'job_key') = 'string'
+      AND args->>'queue' = queue
+      AND state::text IN ('completed', 'discarded', 'cancelled')
+    ON CONFLICT (job_id) DO NOTHING
     """)
   end
 

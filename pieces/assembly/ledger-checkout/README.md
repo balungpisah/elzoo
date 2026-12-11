@@ -25,7 +25,7 @@ tables with their own `install/1` (the tests put all four in one schema):
 
 | Table | Key | Rows |
 | --- | --- | --- |
-| `elzoo_checkout_checkouts` | `PRIMARY KEY (tenant, checkout_id)` | kind, the canonical declaration bytes, state, failure reason, revision |
+| `elzoo_checkout_checkouts` | `PRIMARY KEY (tenant, checkout_id)` | kind, the canonical declaration bytes, state, failure reason, revision, `lease_token`, `lease_until_ms` |
 | `elzoo_checkout_steps` | `PRIMARY KEY (tenant, checkout_id, step)` | position, group, state, recorded result, compensation bytes, failure reason, revision |
 
 A `CHECK` ties a step row's columns to its state: a `started` or `failed` row has no result and
@@ -34,9 +34,10 @@ no compensation, and every row with a result has its compensation. No row is del
 DDL.
 
 The step keys (`checkout.<id>`, `checkout/<id>`, `checkout/<id>/settle`, ...) are not
-namespaced by the checkout's prefix, while the lock key is. So use one checkout prefix per set
-of reused Piece tables: two checkout prefixes over the same payment, invoice or journal tables
-would share one payment, application and journal operation for an equal `checkout_id`.
+namespaced by the checkout's prefix, while the checkout table (and its row lease) is. So use one
+checkout prefix per set of reused Piece tables: two checkout prefixes over the same payment,
+invoice or journal tables would share one payment, application and journal operation for an equal
+`checkout_id`.
 
 ### Grants
 
@@ -72,10 +73,11 @@ Connect as a non-owner, non-`BYPASSRLS` role at READ COMMITTED.
   Elzoo.LedgerCheckout.resume(checkout, "t1", %{checkout_id: "order-42"})
 ```
 
-- `new(opts)` takes exactly `repo`, `prefix`, `payments` (an `%Elzoo.PaymentLifecycle{}`),
-  `invoices` (an `%Elzoo.Invoice{}`), `journal` (an `%Elzoo.Journal{}`) and optionally
-  `allowance`, `%{grant, revoke}` of one-arity functions. `{:ok, binding}` or
-  `{:error, :invalid}`. The reused Pieces may be bound to the same Repo or to others.
+- `new(opts)` takes `repo`, `prefix`, `payments` (an `%Elzoo.PaymentLifecycle{}`),
+  `invoices` (an `%Elzoo.Invoice{}`), `journal` (an `%Elzoo.Journal{}`), optionally
+  `allowance` (`%{grant, revoke}` of one-arity functions), and optionally `lease_ms`
+  (integer `100..600_000`, default `30_000`). `{:ok, binding}` or `{:error, :invalid}`.
+  The reused Pieces may be bound to the same Repo or to others.
 - `open(b, tenant, request)` stores the checkout `:running`, idempotent by `checkout_id`: an
   equal request is `{:ok, :duplicate}`, another `{:error, :conflict}`. `checkout_id` is 1..64
   bytes of `[A-Za-z0-9._-]`. Every field is checked against the bound of the Piece that takes
