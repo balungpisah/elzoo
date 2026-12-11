@@ -1,8 +1,9 @@
 # Insight & Evolution Log
 
-Append-only ledger of conceptual insights from design discussions. Earlier ideas
-are **never silently deleted** when refined, deferred, or superseded; their
-progression and rationale are preserved here so reasoning remains traceable.
+Status: Reconciled (**v0.5**, 2026-12-11). Append-only ledger of conceptual
+insights from design discussions. Earlier ideas are **never silently deleted**
+when refined, deferred, or superseded; their progression and rationale are
+preserved here so reasoning remains traceable.
 
 Status values:
 - `active` — Currently active in the v0.5 working model and v1 scope.
@@ -14,13 +15,17 @@ Status values:
 ---
 
 ### INS-001 — Inversion of Prompting ("AI Prompts Humans")
-- **Status:** `active`
+- **Status:** `refined` *(scoped to backstage coordination & editable Clay in v0.5 by `INS-027` and `INS-036`)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Today AI acts as an edge assistant while humans manually manage
-  central workflow coordination. Invert the loop: apply multi-agent swarm
-  patterns to the central flow and disposition layer so AI handles most
+- **Original idea:** Today AI acts as an edge assistant while humans manually
+  manage central workflow coordination. Invert the loop: apply multi-agent
+  swarm patterns to the central flow and disposition layer so AI handles most
   execution, preparation, tracking, and routing, and **prompts humans** with
   prepared context when human judgment, authority, or action is required.
+- **Refinement (v0.5):** Preserved the inverted backstage-coordination loop,
+  but strictly scoped AI to backstage synthesis, tracking, and editable **Clay**
+  (`INS-025`, `INS-027`, `INS-036`)—never silent clearing/execution or
+  unattributed algorithmic bossing.
 
 ### INS-002 — Human-Owned Spine & Active Cross-Cutting Concerns
 - **Status:** `refined` *(auto-clear clause removed in v0.5 by `INS-036`)*
@@ -114,7 +119,7 @@ Status values:
   Surface, Bounded Experimentation, and Ratification Gate.
 
 ### INS-010 — Micro-Incremental Adaptation ("Boiling Frog" → Consent-Bounded Micro-Adaptation)
-- **Status:** `refined`
+- **Status:** `refined` *(psychologically paced automation deferred in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
 - **Original intuition:** Use AI's psychological understanding of workers to
   introduce changes in very small increments—like the "boiling frog" metaphor—so
@@ -124,6 +129,11 @@ Status values:
   manipulation. All micro-adaptations must be **consent-bounded, transparent
   (changelog visible), and reversible (1-click undo/freeze)** to preserve human
   sovereignty and long-term trust.
+- **Refinement (v0.5):** Psychologically paced automated adaptation is deferred
+  alongside automated worker profiling (`INS-004`) and autonomous RSI
+  (`INS-008`, `INS-009`). Active v1 retains only opt-in Tier 0 personal
+  ergonomics (1-click undo, never treated as free consent in employment
+  hierarchies) and transparent, human-run 2-cycle trials (`INS-023`).
 
 ### INS-011 — Living Philosophy: Core Values as Operational Fitness Function
 - **Status:** `deferred` *(qualitative compilation deferred in v0.5)*
@@ -163,8 +173,8 @@ Status values:
 - **Refinement (v0.5):** Reviews 01 & 02A noted that messy SMEs and grassroots
   circles run on verbal habits (scraping captures aspirational shelfware;
   interviews receive polite deflection). Start directly with **one consented
-  observable handoff wedge** (`02-v1-pilot-wedge.md`) measured honestly against
-  a plain pinned chat baseline.
+  observable handoff wedge** ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md))
+  measured honestly against a plain pinned chat baseline.
 
 ### INS-014 — "Schrödinger Note" → "Schrödinger Record" (Reality Grounding, Deterrence & Accountability)
 - **Status:** `deferred` *(demoted to Deferred Horizon in v0.5 after Reviews 01, 02A & 02B)*
@@ -191,9 +201,12 @@ Status values:
   source provenance.
 - **Why deferred (v0.5):** Reviews 01, 02A & 02B exposed that under Perimeter
   Sovereignty, an off-perimeter Personal Agent cannot access corporate sources
-  to cross-check briefs (and receipts without preimages/independent source
-  registers yield `coverage unknown` on omitted clauses). Preserved for Preset
-  D / future funded Plane 1 architectures.
+  to cross-check briefs. Furthermore, without preserved preimages or an
+  external witnessed log, receipt hashes become unverifiable if Plane 2 deletes
+  the artifact—and even valid receipts establish acknowledgment of *what was
+  shown*, not completeness (`coverage unknown` on omitted clauses absent an
+  independent versioned source register). Preserved for Preset D / future
+  funded Plane 1 architectures.
 
 ### INS-016 — Honest ZKP & Cryptographic Split
 - **Status:** `deferred` *(chaffing & incident ZKP deferred in v0.5)*
@@ -236,7 +249,7 @@ Status values:
   employment; deferred alongside Plane 1 and Plane 3.
 
 ### INS-020 — Crystal-Clear Three-Zone Data Ownership & Publication Gate Boundary
-- **Status:** `refined` *(Zone B split into `B-ledger` and `B-work` in v0.5)*
+- **Status:** `refined` *(Zone B split into `B-ledger` and `B-work` in v0.5; Zones A & C deferred)*
 - **Origin:** Session 1 (2026-12-10)
 - **Original idea:** Split Zone A (Personal Vault, 100% individual-owned),
   Zone B (Published Collective Ledger, 100% collective-owned with dual-sided
@@ -246,7 +259,8 @@ Status values:
   and that "100% owned" leaves disputed/multi-party disclosures unassigned.
   Zone B is split cleanly into **`B-ledger`** (append-only, minimal PII,
   provenance-tagged) and **`B-work`** (mutable drafts/Layer 2, retention- and
-  legal-hold-governed, with explicit exceptional-access disclosure).
+  legal-hold-governed, with explicit exceptional-access disclosure). Zones A
+  (Plane 1 personal vaults) and C (ZKP anonymous pools) are deferred out of v1.
 
 ### INS-021 — Cultural Superpower of Schrödinger Record: Solving *Pekewuh / Sungkan*
 - **Status:** `refined` *(anonymous bot flagging retired for small circles; replaced by observable fact checks + rotating pair + warm *tabayyun*)*
@@ -271,7 +285,7 @@ Status values:
   leaving events unstaffed or implicitly shaming one known gear owner.
 
 ### INS-023 — "Experiment While Laughing" (Playful, Immediate-Feedback Tier 2 RSI)
-- **Status:** `active` *(powered in v1 by plain Deterministic Friction Digests)*
+- **Status:** `active` *(powered in v1 by plain Deterministic Friction Digests; automated RSI deferred)*
 - **Origin:** Session 1 — Simulation 01 (2026-12-10)
 - **Idea:** Process evolution works best in living collectives when framed as
   lightweight, transparent, reversible human trials whose real outcome everyone
@@ -321,7 +335,7 @@ Status values:
 - **Origin:** Session 1 — Simulation 02 v0.1 (2026-12-10)
 - **Original idea:** Allow a coerced worker to sign a false Zone B receiving
   log while sealing a timestamped Class B coercion note.
-- **Why superseded:** Red-Team Review 01 proved this causes immediate bad
+- **Why superseded:** Red-Team Review 01 showed this causes immediate bad
   payout, active legal complicity, and a pre-baked alibi loophole for colluding
   insiders.
 
@@ -360,11 +374,11 @@ Status values:
 - **Origin:** Session 1 — Post-Red-Team Synthesis (2026-12-10)
 - **Original idea:** Disguise a pressured clerk's hold inside a 10% random
   automated audit queue.
-- **Why superseded:** Reviews 02A & 02B proved Bayes' theorem breaks the 10%
-  mask (~82% odds against the clerk; masking requires an unsustainable 33%+
-  physical recount rate), count/reason fields contradict truthful ledgers or
-  leak to admins, and queues can be overloaded. Replaced by **Blind Receiving +
-  Three-Way Match** (`INS-038`).
+- **Why superseded:** Reviews 02A & 02B demonstrated analytically that Bayes'
+  theorem breaks the 10% mask (~82% odds against the clerk; masking requires an
+  unsustainable 33%+ physical recount rate), count/reason fields contradict
+  truthful ledgers or leak to admins, and queues can be overloaded. Replaced by
+  **Blind Receiving + Three-Way Match** (`INS-038`).
 
 ### INS-034 — Regime-Matched Safeguards ($k \ge 25$ ZKP Floor, Universal Routine Checks & Visible Solidarity)
 - **Status:** `refined` *(refined into fact-only checks, scale-down cutoff & independent per-mechanism gates in v0.5)*
@@ -390,9 +404,13 @@ Status values:
   `B-ledger` field with explicit provenance (`human-entered`,
   `computed-from-human-entered`, `ai-extracted-human-confirmed`, `ai-cleared`,
   `ai-inferred`) and epistemic state (`reported`, `observed`, `verified`,
-  `disputed`, `corrected`). Deterministic clearing rules consume only the first
-  two classes unless a collective explicitly opts into bounded AI clearing
-  under Preset D.
+  `disputed`, `corrected`), kept distinct from workflow statuses such as
+  `verification pending`. Under safe defaults, deterministic blocking/clearing
+  rules consume only the first two provenance classes;
+  `ai-extracted-human-confirmed` may inform operational coordination (requiring
+  a second non-cash-handling confirmer for money) but may not unilaterally
+  clear fiduciary/legal gates; `ai-inferred` stays advisory only; and
+  `ai-cleared` requires an explicit Preset D opt-in.
 
 ### INS-037 — Power & Authority Map (`Operator/Admin`, `Model Vendor`), Protected Parameters & Contestability
 - **Status:** `active`

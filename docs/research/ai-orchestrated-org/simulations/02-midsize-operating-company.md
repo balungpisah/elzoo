@@ -1,10 +1,10 @@
-# Simulation 02: Formal Operating Company (Preset B / Preset C Hybrid)
+# Simulation 02: Formal Operating Company (Preset B "Clean Enterprise" / Hybrid Ops)
 
 Status: Working simulation draft (**v0.3** — Aligned with v0.5 & Indonesian
 Jurisdictional Reality, 2026-12-11). Conceptual walkthrough only (a scripted
-claim to test—**not** recommended as the v1 pilot wedge; see
-[`02-v1-pilot-wedge.md`](../02-v1-pilot-wedge.md)). All participants below are
-roles-only.
+claim to test—not an observed field deployment and **not** recommended as the
+v1 pilot wedge; see [`02-v1-pilot-wedge.md`](../02-v1-pilot-wedge.md)). All
+participants below are roles-only.
 
 ---
 
@@ -38,8 +38,8 @@ legal baseline is **Indonesian law**:
   thresholds, receiving variance tolerances, `B-work` retention periods, and
   routing/prompt changes affecting who gets paid or reviewed require **dual-
   steward approval + cooling-off window + external audit log**.
-- **Hybrid Dials:** Finance/Procurement/Legal locked to **Preset B (Tight
-  Fiduciary)**; Operations/Dispatch open to **lightweight deterministic
+- **Hybrid Dials:** Finance/Procurement/Legal locked to **Preset B ("Clean
+  Enterprise")**; Operations/Dispatch open to **lightweight deterministic
   Friction Digests** and human-run Tier 2 pilots. *(No company-side "capacity
   shielding"—in an employment contract, unexplained automated declines create
   performance friction rather than safety.)*
@@ -59,7 +59,7 @@ legal baseline is **Indonesian law**:
   - Plane 2 AI workers assemble three vendor quotes, market benchmarks (tagged
     `ai-inferred`—advisory only, never used to auto-clear!), and budget impact
     inside **`B-work`**.
-  - *Honest limitation noted:* Hashing attached PDFs proves post-upload
+  - *Honest limitation noted:* Hashing attached PDFs establishes post-upload
     integrity, not that Procurement did not solicit rigged quotes beforehand
     (addressed by independent vendor onboarding & benchmark audits), and
     without an independent versioned source register, completeness of omitted
@@ -84,42 +84,57 @@ legal baseline is **Indonesian law**:
   related-party nominee CVs (splitting invoices or inflating unit price 15%)
   and pressures a junior Warehouse Clerk to attest *"50 units arrived"* when
   only 38 arrived.
-- **Why v0.4's "Silent Hold" Was Retired:** Review 02A & 02B proved that a 10%
-  random-audit mask fails Bayes' theorem (~82% odds against the clerk), risks
-  queue overload, and forces either a false ledger reason or an admin-readable
-  leak.
+- **Why v0.4's "Silent Hold" Was Retired:** Reviews 02A & 02B demonstrated
+  analytically that a 10% random-audit mask fails Bayes' theorem (~82% odds
+  against the clerk), risks queue overload, and forces either a false ledger
+  reason or an admin-readable leak.
 - **Standard Control That Removes the Coercion Point — Blind Receiving:**
   1. **Blind Receiving:** The clerk's receiving screen **does not display the
      PO quantity (50)**. The clerk enters the observed physical count (`38`,
-     tagged `human-entered / observed`)—or selects the truthful status
-     **`count unverified` / `verification pending`** if interrupted or unable
-     to finish counting safely.
+     tagged `human-entered` / `observed`)—or selects the truthful workflow
+     status **`count unverified` / `verification pending`** if interrupted or
+     unable to finish counting safely.
   2. **Deterministic Three-Way Match:** Payment release authority checks
      `PO (50) == Blind Receipt (38) == Invoice (50)`. The mismatch halts
      disbursement deterministically **before money leaves**, routing to an
-     independent Finance/Audit verifier outside Procurement's chain of command.
-  3. **Objective Fraud Controls (Beyond Box Counting):** Deterministic vendor
-     onboarding checks beneficial ownership / bank-account overlap across
-     nominee CVs, rolling-30-day spend per vendor group, and independent
-     periodic price-benchmark audits (catching 15% price padding on exact
-     50-unit deliveries).
+     independent Finance/Audit verifier outside Procurement's chain of
+     command—with a named backup verifier and aged-case escalation, never
+     silent payment release on timeout.
+  3. **Objective Fraud Controls (Beyond Box Counting):** Blind receiving
+     defeats one-sided *coercion*, while active clerk-manager *collusion* still
+     requires independent physical inventory counts and objective controls:
+     deterministic vendor onboarding checking beneficial ownership /
+     bank-account overlap across nominee CVs, rolling-30-day spend per vendor
+     group, and independent periodic price-benchmark audits (catching 15% price
+     padding on exact 50-unit deliveries).
 
 ### Scene 3 — Honest Boundaries: Economic Power & Contestability
 - **What software CAN guarantee:**
-  - `B-ledger` stays truthful (`observed` / `verification pending` / `disputed`
-    — never knowingly falsified), and retains 100% of company contracts and
-    audit history after staff departure.
+  - `B-ledger` stays truthful (canonical epistemic states `observed` /
+    `disputed` paired with workflow statuses such as `verification pending`—
+    never knowingly falsified), and retains 100% of company contracts and audit
+    history after staff departure.
   - Workers hold signed receipts of what they submitted and what briefs showed
-    (narrowly acknowledging: receipts prove acknowledgment, not undisclosed
-    company omissions unless backed by an independent source register).
+    (narrowly acknowledging two limits: receipts survive post-departure
+    disputes only with preserved preimages or an external witnessed log, and
+    even valid receipts establish acknowledgment of what was shown—not
+    undisclosed company omissions absent an independent versioned source
+    register).
+  - Every prompt, hold, variance flag, or routing action names its accountable
+    human owner or deterministic rule source so software never acts as an
+    unattributed algorithmic boss or a two-way accountability sink (*"the
+    system routed it / flagged you"*).
   - Any person affected by a hold, variance flag, or routing decision has a
     visible **Contestability & Remedy** path (Working Principle 3) to appeal to
-    a named human authority outside their immediate supervisor.
+    a named human authority outside their immediate supervisor—including a
+    documented, bounded post-departure dispute route for `B-ledger` records.
 - **What software CANNOT guarantee:**
   - If a corrupt supervisor suspects dock staff after a variance hold, no
     software prevents silent **PKWT contract non-renewal** or collective shift
-    reassignment. Real protection requires labor law, Board/Owner audit
-    ownership, and funded external counsel—not hidden cryptographic theater.
+    reassignment. In employment hierarchies, worker opt-in is never treated as
+    free consent or a legal shield waiving UU PDP or labor law; real protection
+    requires labor law, Board/Owner audit ownership, and funded external
+    counsel—not hidden cryptographic theater.
 
 ### Scene 4 — Quarterly Review: Deterministic Friction Digest & Hypothesis Labeling
 - Operations reviews plain deterministic counts (handoff queues, delivery

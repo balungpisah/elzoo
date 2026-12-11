@@ -1,15 +1,17 @@
 # Simulation 03: Village Hybrid (*Dana Desa* + *Gotong Royong* — Preset C)
 
-Status: Working conceptual sketch (**v0.1**, 2026-12-11). Illustrates **Preset
-C ("Hybrid Organism")** applied to an Indonesian village (*Desa*)—showing how
-the **Three Physics Laws + Spectrum of Dials** modernize centuries-old communal
-wisdom (*gotong royong*) while enforcing strict fiduciary discipline on public
-village funds (*Dana Desa / APBDes*), without forcing one uniform posture onto
-both domains. All participants below are roles-only.
+Status: Working conceptual sketch (**v0.1**, 2026-12-11). Conceptual
+walkthrough only (a scripted claim to test—not an observed field deployment).
+Illustrates **Preset C ("Hybrid Organism")** applied to an Indonesian village
+(*Desa*)—showing how the **Three Physics Laws + Spectrum of Dials** modernize
+centuries-old communal wisdom (*gotong royong*) while enforcing strict
+fiduciary discipline on public village funds (*Dana Desa / APBDes*), without
+forcing one uniform posture onto both domains. All participants below are
+roles-only.
 
 ---
 
-## Why a Village (*Desa*) Is the Purest Real-World Test of Preset C
+## Why a Village (*Desa*) Is the Purest Real-World Arena to Test Preset C
 
 Every Indonesian village already lives across two sharply different worlds
 simultaneously:
@@ -74,15 +76,15 @@ lose visibility into how they can pitch in.
 
 ---
 
-## What This Demonstrates About the Spectrum Architecture
+## What This Sketch Illustrates About the Spectrum Architecture
 
 1. **No forced binary:** The village does not have to choose between turning
    *gotong royong* into cold bureaucracy *or* running *Dana Desa* on informal
    trust.
 2. **Real anchors beat imaginary ones:** Because BPD and *Musdes* already exist
-   in Indonesian village governance, Principle 5 (*Precondition & Anchor
-   Gating*) activates strong fiduciary controls honestly on Branch 1 while
-   keeping Branch 2 warm, lightweight, and human.
+   in Indonesian village governance, Working Principle 5 (*Precondition &
+   Anchor Gating*) activates strong fiduciary controls honestly on Branch 1
+   while keeping Branch 2 warm, lightweight, and human.
 3. **Modernizing old wisdom:** Quiet backstage stewardship absorbs tracking
    drudgery and protects public-fund trust so villagers spend their energy on
    actual *gotong royong* and *musyawarah*.

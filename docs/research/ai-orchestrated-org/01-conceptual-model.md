@@ -28,6 +28,14 @@ while humans still push central workflow coordination manually. This model
   **Spectrum of Configurable Dials** with safe starter presets so each
   collective chooses its own posture with eyes open.
 
+**Key Architecture Terms:**
+- **Spine:** The collective's human-owned governance backbone—purpose, living
+  values, cross-cutting rules, budgets, and Protected Parameters.
+- **Three Planes:** **Plane 1** (Individual Sovereign Vault — *Deferred
+  Horizon*), **Plane 2** (Collective Governed Perimeter holding `B-ledger` and
+  `B-work` — *Active v1*), and **Plane 3** (Autonomous Metacognitive / RSI
+  Engine — *Deferred Horizon*).
+
 ### Public Modality Split: Human vs. Deterministic Algorithm vs. AI
 For communicating plainly to the public why AI assists rather than replaces or
 silently rules over humans:
@@ -50,9 +58,10 @@ against:
    may exert formal or informal social pressure on peers/subordinates.
 3. **Worker / Member / Volunteer** — Executes field work, originates reality
    inputs, and bears downstream operational or social risk.
-4. **Operator / Admin *(Highest Technical Power)*** — Runs Plane 2
-   infrastructure, deploys prompts/models, configures parameters, controls
-   logs/retention, and assigns routing pools. **Never an unwatched watcher.**
+4. **Operator / Admin *(Highest Technical Power — human systems operator, not
+   an Elzoo pure Operator)*** — Runs Plane 2 infrastructure, deploys
+   prompts/models, configures parameters, controls logs/retention, and assigns
+   routing pools. **Never an unwatched watcher.**
 5. **Model Vendor** — Sees non-local inference inputs/outputs and may change
    model behavior upstream unless pinned or self-hosted.
 6. **External Institutional Anchor** — Independent human or statutory body
@@ -65,7 +74,8 @@ against:
 ## 2. Three "Physics" Laws (Truthfulness, Not Ideology)
 
 To empower collectives freely—even experimental ones that intentionally loosen
-controls—without enabling silent deception, **only three invariants** act as
+controls—without enabling silent deception, **only three conceptual
+invariants** *(design invariants, not formal Elzoo Cure Laws)* act as
 non-negotiable "physics" across every preset:
 
 1. **Truthful Provenance (No Silent Lies):** Regardless of how tight or loose a
@@ -79,6 +89,11 @@ non-negotiable "physics" across every preset:
    precondition surfaces a plain-English risk warning and records an attributed
    human opt-in rather than paternalistically banning choice—and every
    collective or participant retains clean exit with clear data boundaries.
+   *(Employment boundary: in hierarchical employment such as fixed-term PKWT
+   contracts, worker opt-in is not free consent and individual exit carries
+   livelihood cost; the system therefore never treats employee opt-in as a
+   legal shield, and no dial override may waive statutory labor or
+   data-protection obligations.)*
 
 ---
 
@@ -89,30 +104,41 @@ real human collectives in the field.)*
 
 1. **Data Custody, Minimisation & Exit:**
    Data stays with its legal/moral owner under explicit purpose, retention, and
-   access-disclosure rules; collect only what is needed; exit without penalty.
-   Split collective storage cleanly into **`B-ledger`** (append-only published
-   outcomes, minimal personal data, crypto-shredding/redaction plan for
-   erasure) and **`B-work`** (mutable drafts, Layer 2 Child Helper sandboxes,
-   retention- and legal-hold-governed).
+   access-disclosure rules; collect only what is needed; exit without software
+   lock-in or data-export penalty *(noting that in employment hierarchies,
+   software cannot remove livelihood or contract-renewal costs—see Physics Law
+   3)*. Split collective storage cleanly into **`B-ledger`** (append-only
+   published outcomes, minimal personal data, crypto-shredding/redaction plan
+   for erasure) and **`B-work`** (mutable drafts, Layer 2 Child Helper
+   sandboxes, retention- and legal-hold-governed).
 2. **Every Record Tells the Truth About Its Origin:**
    Every field in `B-ledger` carries:
    - **Provenance class:** `human-entered`, `computed-from-human-entered`,
      `ai-extracted-human-confirmed`, `ai-cleared` (only when explicitly enabled
      on the AI Authority dial), or `ai-inferred`.
    - **Epistemic state:** `reported`, `observed`, `verified`, `disputed`, or
-     `corrected`.
+     `corrected` *(kept strictly separate from operational workflow statuses
+     such as `count unverified`, `verification pending`, or `unresolved`)*.
    Under safe defaults, deterministic blocking/clearing rules consume **only**
-   `human-entered` and `computed-from-human-entered` fields; `ai-inferred`
-   values may only attach advisory flags.
+   `human-entered` and `computed-from-human-entered` fields;
+   `ai-extracted-human-confirmed` may inform operational coordination and
+   reminders (and requires confirmation by a second steward who did not handle
+   cash for money entries), never unilaterally clear fiduciary or legal gates;
+   `ai-inferred` values may only attach advisory flags; and `ai-cleared`
+   requires an explicit Preset D opt-in under Physics Law 3.
 3. **Asymmetric Default & Contestability *(AI May Raise, Never Clear)*:**
    By default, **AI may raise flags or prepare Clay, never silently clear
    exceptions**—unknown, incomplete, or modified legal/safety/financial terms
    route to a qualified human owner. Material decisions record a
    **human-originated rationale** (1–2 spoken/typed lines; explicitly allowing
    *"did not evaluate C"* or *"insufficient evidence"*, with sentence-level
-   provenance and an unedited-acceptance streak monitor). Any person affected
-   by an automated output, hold, flag, or omission has a timely route to see
-   it, contest it, and obtain human remedy.
+   provenance tags `human-originated` vs. `ai-drafted-accepted` and an
+   unedited-acceptance streak monitor that alerts board/oversight). Every
+   prompt, routing action, or flag names its accountable human owner or
+   deterministic rule source so software never acts as an unattributed
+   algorithmic boss or a two-way accountability sink (*"the system routed it /
+   flagged you"*). Any person affected by an automated output, hold, flag, or
+   omission has a timely route to see it, contest it, and obtain human remedy.
 4. **No Unwatched Watchers (Separation of Powers):**
    The person who configures a control is never its sole reviewer. A short list
    of **Protected Parameters** (approval caps, materiality thresholds, audit
@@ -122,11 +148,20 @@ real human collectives in the field.)*
    **second confirmer who did not handle the cash**.
 5. **Precondition & Anchor Gating (Off by Default Without Both):**
    Every high-stakes mechanism declares its real-world preconditions ($k$, $N$,
-   operational queue capacity) and its named, funded jurisdictional human
-   anchor (e.g., Indonesian UU PDP, PKWT, LPSK, village BPD—never generic
-   foreign labels or phantom "Ethics Quorums"). **Default state is OFF when
-   either precondition or anchor is absent**; turning it on anyway requires an
-   explicit, logged risk-acceptance override under Physics Law 3.
+   operational queue capacity), its applicable jurisdictional legal baseline
+   (e.g., Indonesian UU PDP, PKWT labor rules—never generic foreign labels),
+   and its named, funded external human anchor (e.g., statutory village BPD /
+   *Musdes* / Inspektorat Daerah, funded external audit counsel, or LPSK
+   strictly for criminal proceedings—never phantom internal "Ethics Quorums").
+   **Default state is OFF when either precondition or human anchor is absent**;
+   turning it on anyway requires an explicit, logged risk-acceptance override
+   under Physics Law 3 (and never waives statutory law).
+
+**Precedence when principles collide:** The Three Physics Laws outrank all
+Working Principles; applicable statutory law and physical/reporter safety
+outrank routine transparency; and offboarding revokes routine `B-work` access
+while preserving a documented, bounded contestability route for disputed
+`B-ledger` records.
 
 ---
 
@@ -155,7 +190,8 @@ starter presets** (starting defaults, never prisons):
      **read-back confirmation** for elders/non-app members, observable
      fact-only checks (with dead-check detector), 2-person *kas* confirmation,
      1-page **Candlelight** offline sheet + voice reconciliation, and
-     Deterministic Friction Digest. Zero ZKP/crypto theater.
+     Deterministic Friction Digest. Zero ZKP/crypto theater
+     (see [`simulations/01-maiyah-sinau-bareng.md`](simulations/01-maiyah-sinau-bareng.md)).
    - *Trade-off accepted:* Prioritizes brotherhood (*seduluran*), human voice,
      and low friction over adversarial courtroom forensics.
 2. **Preset B — "Clean Enterprise" *(SMEs / Fiduciary Organizations / Agencies)***:
@@ -164,7 +200,8 @@ starter presets** (starting defaults, never prisons):
      **blind receiving + three-way match** (replacing fragile Silent Hold),
      human-originated rationale on material spends, protected Spine parameters
      with dual-steward approval, explicit jurisdictional rules (e.g.,
-     Indonesian UU PDP / PKWT / LPSK), and named external audit anchor.
+     Indonesian UU PDP / PKWT / LPSK), and named external audit anchor
+     (see [`simulations/02-midsize-operating-company.md`](simulations/02-midsize-operating-company.md)).
    - *Trade-off accepted:* Higher upfront discipline and review latency in
      exchange for IP protection, auditability, and fraud resistance.
 3. **Preset C — "Hybrid Organism" *(Mixed Branches — e.g., Village Desa: Clean Dana Desa + Quiet Gotong Royong)***:
@@ -187,7 +224,7 @@ Reconciles **"AI as Orchestrator"** with **"AI as Human Helper"** while
 strictly keeping collective work inside the collective's governed perimeter:
 
 ```text
-[ COLLECTIVE PERIMETER — Governed, Access-Controlled, Offboard-Revocable ]
+[ COLLECTIVE PERIMETER — Plane 2, Governed, Access-Controlled, Offboard-Revocable ]
   ┌─────────────────────────────────────────────────────────────────────────┐
   │ LAYER 1: MOTHER THREAD (`B-ledger` — Append-Only, Minimal PII)          │
   │   • Crisp Disposition Briefs + provenance-tagged source links           │
@@ -209,8 +246,11 @@ strictly keeping collective work inside the collective's governed perimeter:
   ┌─────────────────────────────────────────────────────────────────────────┐
   │ LAYER 3: PERSONAL VAULT (Plane 1 — Deferred)                            │
   │   Private life journal, portable ergonomic preferences, and signed      │
-  │   receipt hashes (explicitly noting: hashes without preimages or an     │
-  │   independent source register prove acknowledgment, not omissions).     │
+  │   receipt hashes (explicitly noting two limits: without preserved       │
+  │   preimages or an external witnessed log, hashes become unverifiable    │
+  │   if Plane 2 deletes the artifact; even valid receipts establish        │
+  │   acknowledgment of what was shown, not completeness/omissions without  │
+  │   an independent versioned source register).                            │
   └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -218,8 +258,13 @@ strictly keeping collective work inside the collective's governed perimeter:
 
 ## 6. Governance Tiers (v1 Active vs. Deferred Horizon)
 
-- **Tier 0 — Personal Ergonomics** *(Active v1, opt-in)*: Summary depth, timing,
-  chat/voice channel preference, instant 1-click undo.
+Changes are classified by **real-world consequence**, not merely technical
+reversibility (for example, a Tier 1 queue shift can expire a time-sensitive
+opportunity or skew fairness).
+
+- **Tier 0 — Personal Ergonomics** *(Active v1, opt-in; never treated as free
+  consent in employment hierarchies)*: Summary depth, timing, chat/voice
+  channel preference, instant 1-click undo.
 - **Tier 1 — Tactical Coordination** *(Active v1, transparent)*: Draft Clay
   preparation, agreed reminders, open-role visibility, Candlelight export.
   *(In fiduciary settings, any load-balancing or routing affecting fairness
@@ -227,28 +272,37 @@ strictly keeping collective work inside the collective's governed perimeter:
 - **Tier 2 — Routine / Process Changes** *(Human-run in v1 via Deterministic
   Friction Digest)*: Humans inspect plain deterministic counts over coffee or
   retrospectives and decide directly whether to pilot a tweak for 2 cycles.
+  **Tier 2 human trials may never bypass Protected Parameters or Tier 3–4 Spine
+  approval thresholds.**
 - **Tier 3–4 — Structure, Protected Parameters & Spine DNA** *(Strictly
   Human-Owned)*: Protected Spine parameters require dual-steward ratification
   and cooling-off; Tier 4 values/mandate stay strictly human-governed.
 
 ---
 
-## 7. v1 Active Scope vs. Deferred Horizon (The 45% Cut)
+## 7. v1 Architecture Scope vs. Deferred Horizon (Review 02A 9-of-20 Cut)
 
 To build real-world confidence without collapsing under unproven complexity,
-the conceptual corpus splits explicitly into **Active v1 Scope** (tested first
-via [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)) and **Deferred Horizon**
+the conceptual corpus trims 9 of the 20 earlier conceptual mechanisms (the
+Review 02A 45% cut) and separates **Active v1 Architecture Scope** (all
+v1-defensible mechanisms across Presets A, B, and C) from **Deferred Horizon**
 (preserved in research docs and [`insights-log.md`](insights-log.md), turned
-OFF until its preconditions, payers, and real anchors exist):
+OFF until preconditions, payers, and real anchors exist). Initial field
+validation starts narrower still: the **Pilot Phase 1 Wedge**
+([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md), to be tested first with one
+willing circle) activates only one Preset A recurring handoff and defers cash /
+*kas* tracking until Phase 2.
 
-| Active v1 Scope (Defensible Now) | Deferred Horizon (Preserved, Off in v1) |
+| Active v1 Architecture Scope (Defensible Now) | Deferred Horizon (Preserved, Off in v1) |
 | --- | --- |
 | Inverted Quiet Stewardship (briefs, reminders, Clay-not-Verdicts) | Plane 1 Sovereign Personal Agent, personal vaults & pairwise sync |
-| Split `B-ledger` / `B-work` with provenance & epistemic classes | Schrödinger Record escrow, blind indexing & ZKP Zone C pools |
+| Split `B-ledger` / `B-work` with provenance & epistemic classes | [Schrödinger Record escrow](sidequests/01-schrodinger-note.md), blind indexing & ZKP Zone C pools |
 | Mother Thread + perimeter-safe Layer 2 Child Helper | Silent Hold *(superseded by Blind Receiving + 3-way match)* |
-| Human-originated rationale + unedited-acceptance streak monitor | Autonomous Plane 3 5-contract RSI engine & personal coaching |
-| Invitational prompts + Visible Solidarity + hard scale-down cutoff | Automated worker profiling / talent placement |
-| Zero-App Inclusion (chat/voice) + **elder read-back confirmation** | Universal ORGANIZE kernel & framework compilers (Zachman/OKR/etc.) |
-| 1-page Candlelight sheet + voice reconciliation (2-person *kas*) | Automated qualitative Value-Drift Mirroring |
-| Deterministic Friction Digest + fact-only checks (dead-check alert) | Cross-collective federation protocols |
+| Blind Receiving + Three-Way Match *(Preset B/C fiduciary receiving)* | Autonomous Plane 3 5-contract RSI engine & personal coaching |
+| Human-originated rationale + unedited-acceptance streak monitor | Automated worker profiling / talent placement |
+| Contestability & Human Remedy + attributed prompt/rule ownership | Universal ORGANIZE kernel & framework compilers (Zachman/OKR/etc.) |
+| Invitational prompts + Visible Solidarity + hard scale-down cutoff | Automated qualitative Value-Drift Mirroring |
+| Zero-App Inclusion (chat/voice) + **elder read-back confirmation** | Cross-collective federation protocols |
+| 1-page Candlelight sheet + voice reconciliation (2-person *kas* in Phase 2+) | |
+| Deterministic Friction Digest + fact-only checks (dead-check alert) | |
 | Power Map + Protected Spine Parameters + Bus Factor $\ge 2$ | |

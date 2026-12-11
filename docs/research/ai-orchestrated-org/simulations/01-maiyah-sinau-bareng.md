@@ -73,12 +73,14 @@ right for the circle to say *"no, thank you"* and revert to plain chat.
     turned into dead theater.
   - If a host offers a venue cleanly and later asks to hang a partisan banner,
     either steward in the rotating pair has a quiet path to mark the venue
-    status `disputed / unresolved` and hold a warm 1-on-1 *tabayyun*—honoring
-    human relationship etiquette without automated public accusation.
+    epistemic state `disputed` (workflow status `unresolved`) and hold a warm
+    1-on-1 *tabayyun*—honoring human relationship etiquette without automated
+    public accusation.
 
 ### Scene 4 — Quarterly Circle Review: Plain Deterministic Friction Digest
 - No autonomous RSI over tiny $N = 3$ samples. Deterministic counting produces
-  a 1-page **Friction Digest** of plain `human-entered` timestamps:
+  a 1-page **Friction Digest** of plain deterministic ledger commit timestamps
+  from human-confirmed milestones:
   - *Fact:* *Mukadimah* finalized <24h before event 3 cycles straight.
   - *Fact:* Backup steward was needed on 2 of 3 pack-downs.
 - Humans laugh over coffee, invent a 2-month playful trial (*"Draft theme at
@@ -88,7 +90,7 @@ right for the circle to say *"no, thank you"* and revert to plain chat.
 
 ---
 
-## Walkthrough 2: Three "Bad Day" Stress Tests
+## Walkthrough 2: Three "Bad Day" Walkthrough Scenarios
 
 ### Bad Day 1 — "Half the Circle Refuses to Install a New App"
 - **Zero-App Inclusion + Equal Voice Read-Back:** Elders and casual attendees
@@ -102,10 +104,12 @@ right for the circle to say *"no, thank you"* and revert to plain chat.
 - **AI May Raise, Never Clear:** AI never publishes community prose directly
   (always editable Clay) and never auto-commits money figures.
 - **Segregation of Duties on Money (*Kas*):** When a steward sends a Sunday
-  voice recap (*"Kas in 1.2M, sound paid 600k"*), the entry stays
-  `ai-extracted-unconfirmed` until a **second steward who did not handle the
-  cash** confirms it. If two stewards report conflicting figures, `B-ledger`
-  truthfully marks the entry `disputed` until humans reconcile it.
+  voice recap (*"Kas in 1.2M, sound paid 600k"*), the draft entry stays
+  `ai-inferred` / `reported` (workflow status `unconfirmed`) until a **second
+  steward who did not handle the cash** confirms it as
+  `ai-extracted-human-confirmed` / `verified`. If two stewards report
+  conflicting figures, `B-ledger` truthfully marks the entry `disputed` until
+  humans reconcile it.
 
 ### Bad Day 3 — "The Sound Steward Disappears + Internet Dies on Event Night"
 - **Warm Handoff + Dated 1-Page Candlelight Copy:**

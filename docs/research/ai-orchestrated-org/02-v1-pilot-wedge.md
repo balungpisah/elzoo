@@ -1,8 +1,12 @@
 # v1 Pilot Wedge: Quiet Steward for One Recurring Handoff
 
 Status: Working pilot specification (**v0.1**, 2026-12-11). Conceptual pilot
-plan only—not yet mapped to Elzoo Pieces or runtime services. Synthesized from
-the unanimous convergence of independent Reviews 02A and 02B.
+plan only—not yet mapped to Elzoo Pieces or runtime services. Scopes the narrow
+Preset A wedge from [`01-conceptual-model.md`](01-conceptual-model.md),
+synthesized from the unanimous convergence of independent
+[`reviews/02-second-model-critique-a.md`](reviews/02-second-model-critique-a.md)
+and
+[`reviews/02-second-model-critique-b.md`](reviews/02-second-model-critique-b.md).
 
 ---
 
@@ -46,8 +50,9 @@ volunteer circle or village *gotong royong* group**).
    **read back / summarized cleanly** so non-app elders can confirm or correct
    it *before* it becomes a confirmed handoff fact.
 5. **Dated 1-Page Candlelight Copy:** Exported 24 hours before the gathering
-   (essential contacts, gear location, backup steward, pack-down plan) so the
-   event runs effortlessly with zero internet or AI.
+   (minimal PII—only consented steward contacts, gear location, backup steward,
+   and pack-down plan; never private addresses or decline reasons) so the event
+   runs effortlessly with zero internet or AI.
 6. **Lightweight Voice Reconciliation:** Short post-event voice note from the
    steward or backup updates gear location and notes for next month's cycle
    (human-confirmed before committing).
@@ -69,8 +74,11 @@ volunteer circle or village *gotong royong* group**).
 
 1. **Build *with*, never *for*:** Explicit consent of one real circle before
    starting (never name a real community in public docs without its consent).
-2. **Bus Factor $\ge 2$:** Name the account owner and a second human maintainer
-   before Day 1, plus a documented clean exit/export path back to plain chat.
+2. **Bus Factor $\ge 2$, Visible Power Map & Budget Cap:** Name the account
+   owner and a second human maintainer before Day 1, disclose who holds
+   `Operator/Admin` and `Model Vendor` access (Physics Law 2), agree on a small
+   monthly inference/hosting budget cap (*urunan*), and document a clean
+   exit/export path back to plain chat.
 3. **Three Mandatory Rehearsals Before Live Use:**
    - One simulated **outage** (running off the 1-page Candlelight sheet).
    - One **conflicting update** (two stewards reporting different gear

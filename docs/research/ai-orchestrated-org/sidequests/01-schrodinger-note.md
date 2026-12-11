@@ -1,12 +1,13 @@
 # Sidequest 01: Schrödinger Record & Cryptographic Deterrence (Deferred Horizon)
 
-Status: **Deferred Horizon (v0.4**, 2026-12-11). Preserved for future
-exploration; **OFF by default in v1** under Working Principle 5 (*Precondition
-& Anchor Gating*). Incorporates structural audits from
-[`reviews/01-red-team-critique.md`](reviews/01-red-team-critique.md),
-[`reviews/02-second-model-critique-a.md`](reviews/02-second-model-critique-a.md),
+Status: **Deferred Horizon** (**v0.4** — Aligned with v0.5, 2026-12-11).
+Preserved for future exploration; **OFF by default in v1** under Working
+Principle 5 (*Precondition & Anchor Gating*). Incorporates structural audits
+from
+[`reviews/01-red-team-critique.md`](../reviews/01-red-team-critique.md),
+[`reviews/02-second-model-critique-a.md`](../reviews/02-second-model-critique-a.md),
 and
-[`reviews/02-second-model-critique-b.md`](reviews/02-second-model-critique-b.md).
+[`reviews/02-second-model-critique-b.md`](../reviews/02-second-model-critique-b.md).
 
 ---
 
@@ -33,12 +34,15 @@ workplace:
    perimeter to protect trade secrets and Indonesian UU PDP compliance, an
    off-perimeter Plane 1 Personal Agent can no longer read corporate documents
    to cross-check whether the Company AI omitted an unfavorable clause.
-   Lightweight receipt hashes prove acknowledgment of *what was shown*, **not**
-   completeness (`coverage unknown` absent an independent versioned source
-   register).
+   Lightweight receipt hashes have two hard limits: without preserved preimages
+   or an external witnessed log, a hash becomes unverifiable if Plane 2 deletes
+   the artifact under retention rules; and even a valid receipt establishes
+   acknowledgment of *what was shown*, **not** completeness (`coverage unknown`
+   absent an independent versioned source register).
 2. **Silent Hold Failed Both Logic and Bayes' Math *(Superseded)*:**
-   Earlier v0.3/v0.4 attempts to replace coerced falsification with a "Silent
-   Hold" disguised as a 10% random audit broke down under Review 02A & 02B:
+   Earlier draft attempts (v0.3–v0.4) to replace coerced falsification with a
+   "Silent Hold" disguised as a 10% random audit broke down under Review 02A &
+   02B:
    - *Bayes collapse:* At random rate $r = 0.10$ and clerk trigger rate
      $p = 0.5$, the supervisor's posterior probability that the clerk triggered
      the hold is **$82\%$** (4-to-1 odds against the clerk). Masking below 50%
@@ -47,9 +51,10 @@ workplace:
      breaks Working Principle 2, while storing the true reason leaks to Plane 2
      `Operator/Admin`.
    - *Cleaner standard fix:* **Blind receiving + three-way match** (clerk
-     counts without seeing PO quantity, or records truthful `count unverified` /
-     `verification pending` before payment authority releases funds) removes
-     the coercion point cleanly without ledger deception.
+     counts without seeing PO quantity, or records workflow status
+     `count unverified` / `verification pending` before payment authority
+     releases funds) removes the coercion point cleanly without ledger
+     deception.
 3. **Effective Incident Pool Size ($k$) Almost Never Reaches 25:**
    Even in a large company, the set of people who witnessed a *specific* shady
    meeting or delivery is usually 2–6 people. Separating risk nullifiers from
@@ -79,7 +84,8 @@ deployment that satisfies all five gates explicitly:
    conflict-of-interest alternate, and enforcement authority (not a phantom
    internal committee).
 2. **Explicit Custodian Metadata Policy** solving selective blind-indexing
-   without mass decryption or on-device plaintext tags.
+   without mass decryption, on-device plaintext tags, or linkable Zone A
+   commitments.
 3. **Independent Witnessed Transparency Log** (so collective retention/deletion
    cannot silently invalidate worker receipt hashes, and briefs + source
    registers are versioned independently of the briefing agent).
@@ -87,5 +93,5 @@ deployment that satisfies all five gates explicitly:
    funded cooperative/union/public-interest infrastructure with audited local
    passkey recovery).
 5. **Honest Scope Claims:** Never claim cryptographic immunity against economic
-   retaliation (such as PKWT contract non-renewal) or small-witness ($k < 25$)
-   anonymity.
+   retaliation (such as PKWT contract non-renewal), small-witness ($k < 25$)
+   anonymity, or cumulative release-differencing / correlated-rumor inference.
