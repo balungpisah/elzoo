@@ -40,8 +40,8 @@
     {
       "kind": "upstream",
       "provider": "ex_mcp",
-      "reference": "https://hexdocs.pm/ex_mcp/1.8.1/ExMCP.Client.html",
-      "claim": "ex_mcp 1.8.1 at its exact pin, reached only through the ready integration/mcp-client runtime mode, used unchanged with integration/egress-policy and integration/secrets; pinned-address transport, redirect refusal and the response cap are the ready client's, held by its drift tests."
+      "reference": "https://hexdocs.pm/ex_mcp/1.8.2/ExMCP.Client.html",
+      "claim": "ex_mcp 1.8.2 at its exact pin, reached only through the ready integration/mcp-client runtime mode, used unchanged with integration/egress-policy and integration/secrets; pinned-address transport, redirect refusal and the response cap are the ready client's, held by its drift tests."
     },
     {
       "kind": "assumption",

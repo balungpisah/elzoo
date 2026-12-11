@@ -72,7 +72,7 @@ defmodule Elzoo.MixProject do
       # ELZ-029 runtime/os-isolation provider: OS-process spawn, group, deadline and reaping
       # through its port program (BSD-2-Clause). runtime: false because its port program refuses
       # to start as root without an effective user; Elzoo.OsProcess.Provider starts it with one.
-      {:erlexec, "== 2.6.8", runtime: false},
+      {:erlexec, "== 2.6.8", runtime: false, system_env: [{"REBUILD_ERLEXEC", "1"}]},
       # ELZ-054 integration/notification provider (MIT). runtime: false: only Swoosh.Email and
       # Swoosh.Adapters.SMTP.deliver/2 are called; Swoosh's application (API client, local
       # storage) is never started, so no global :swoosh configuration is needed.

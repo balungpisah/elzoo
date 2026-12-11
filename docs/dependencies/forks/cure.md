@@ -51,14 +51,13 @@ Kept per [docs/development/08-upstream-and-forks.md](../../development/08-upstre
 
 ## Consumers and records
 
-- `mix.exs` `@cure_revision`, `mix.lock` `cure` entry, `registry/providers.json` `cure`
-  (url, revision, reference) and every Piece manifest `upstream` reference now name the fork URL
-  and revision. `mix elzoo.ledger --check` rejects drift between the lock's url/revision and the provider's
-  url/revision; Piece references and the provider `reference` are only checked to be `https://`
-  links, so they were updated by hand and reviewed.
-- Every ready Piece with Cure sources consumes it (see `registry/catalogue.json`). Copied consumers
-  receive the same `{:cure, git: <fork>, ref: <revision>, runtime: false}` line in their install
-  instructions.
+- While the fork was active, `mix.exs` `@cure_revision`, `mix.lock` `cure` entry, `registry/providers.json` `cure`
+  (url, revision, reference) and Piece manifest `upstream` references named the fork URL
+  and revision. All references now point back to upstream `am-kantox/cure-lang` `v0.40.0` (see
+  `Status` below). `mix elzoo.ledger --check` rejects drift between the lock's url/revision and the provider's
+  url/revision.
+- Every ready Piece with Cure sources previously consumed the fork and now receives the upstream
+  `{:cure, git: <upstream>, ref: <revision>, runtime: false}` line in its install instructions.
 
 ## Tests and responsibility
 

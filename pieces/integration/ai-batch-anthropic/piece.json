@@ -31,7 +31,7 @@
   "limits": [
     "Stub evidence only (R5): conformance to the pinned documented format, never current live behaviour, turnaround, the batch discount, billing of result types, retention or rate limits.",
     "Create requests are validated against a schema hand-derived from named sections of Anthropic's documentation fetched 2026-11-09; no official machine-readable specification was found; conformance beyond the documented examples is not claimed.",
-    "Upstream risk: the encoded item body is read from the request's :json option after req_llm's documented encode_body/1 callback, an undocumented location; the root mix.exs declares req_llm ~> 1.30 locked at 1.31.0, so a lock update could move it, and the drift test over a fixed corpus is the guard.",
+    "Upstream risk: the encoded item body is read from the request's :json option after req_llm's documented encode_body/1 callback, an undocumented location; the root mix.exs declares req_llm == 1.32.0, so a lock update could move it, and the drift test over a fixed corpus is the guard.",
     "Body equivalence with the synchronous call is shown over a finite corpus only; a beta value enabled by one item is sent for the whole batch (allowed values only).",
     "The results endpoint has no paging: each page re-reads the stream from the start under the scan bound.",
     "Every consumer must merge config :req_llm, load_dotenv: false by hand (README, Install configuration); the Piece test asserts only that the README carries the exact line.",
@@ -53,7 +53,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/ai_batch_anthropic_test.exs",
-      "claim": "Listed scenarios against in-process function-plug stubs in Anthropic's documented formats, run through the interface conformance kit: submit accepted, lost (unknown, second dispatch refused) and 400, 401, 413, 429 with retry-after, 529, 500 and malformed 2xx mapped with one request each and orphans empty; outbound create body byte-identical to the admission digest; outer beta union, refusal of other betas and recheck of staged metadata before sending; drift of item params and headers against the pinned req_llm 1.30.0 snapshot; item params equal to the synchronous body minus stream false over the fixed corpus; create-body bound at and one under its size; status sequence in_progress, canceling, ended and 401, 404, 429, 529 and malformed batches; cancel acknowledged, lost and 404; streamed results in chunks with mixed result types out of order, absent usage fields, errored types, malformed messages, unknown and duplicate custom_id, missing item, contiguous pages, deep cursor scan limit, line limit, malformed and blank lines, a final line without newline; an invalid provider term refused on every operation before any request; redaction with ambient keys set; README Install configuration line; source audit; the kit's four deadline scenarios with deadline_options/0 (a plug that records the request and sleeps in steps of drip_interval_ms/0 for 20 s): submit unknown{timeout} with no orphans, cancel unknown{timeout}, status and results {:error, :timeout}, each with one request, within 3,000 ms and the plug's process dead (check_deadline/4 :ok). Finite scenarios, no live call, not proofs."
+      "claim": "Listed scenarios against in-process function-plug stubs in Anthropic's documented formats, run through the interface conformance kit: submit accepted, lost (unknown, second dispatch refused) and 400, 401, 413, 429 with retry-after, 529, 500 and malformed 2xx mapped with one request each and orphans empty; outbound create body byte-identical to the admission digest; outer beta union, refusal of other betas and recheck of staged metadata before sending; drift of item params and headers against the pinned req_llm 1.32.0 snapshot; item params equal to the synchronous body minus stream false over the fixed corpus; create-body bound at and one under its size; status sequence in_progress, canceling, ended and 401, 404, 429, 529 and malformed batches; cancel acknowledged, lost and 404; streamed results in chunks with mixed result types out of order, absent usage fields, errored types, malformed messages, unknown and duplicate custom_id, missing item, contiguous pages, deep cursor scan limit, line limit, malformed and blank lines, a final line without newline; an invalid provider term refused on every operation before any request; redaction with ambient keys set; README Install configuration line; source audit; the kit's four deadline scenarios with deadline_options/0 (a plug that records the request and sleeps in steps of drip_interval_ms/0 for 20 s): submit unknown{timeout} with no orphans, cancel unknown{timeout}, status and results {:error, :timeout}, each with one request, within 3,000 ms and the plug's process dead (check_deadline/4 :ok). Finite scenarios, no live call, not proofs."
     },
     {
       "kind": "upstream",
@@ -64,8 +64,8 @@
     {
       "kind": "upstream",
       "provider": "req_llm",
-      "reference": "https://hexdocs.pm/req_llm/1.30.0/readme.html",
-      "claim": "req_llm 1.30.0 (Hex checksum 1c4b19608aa982de5ea396cc6de3d3738e72480182ba11c184e028a4af305edb) documented provider callbacks prepare_request/4 and encode_body/1 for Anthropic body encoding; the :json location of the encoded body is an observation of the pinned version guarded by the drift test."
+      "reference": "https://hexdocs.pm/req_llm/1.32.0/readme.html",
+      "claim": "req_llm 1.32.0 documented provider callbacks prepare_request/4 and encode_body/1 for Anthropic body encoding; the :json location of the encoded body is an observation of the pinned version guarded by the drift test."
     },
     {
       "kind": "assumption",
