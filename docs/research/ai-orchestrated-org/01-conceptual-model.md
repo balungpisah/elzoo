@@ -300,9 +300,12 @@ willing circle) activates only one Preset A recurring handoff and defers cash /
 | Mother Thread + perimeter-safe Layer 2 Child Helper | Silent Hold *(superseded by Blind Receiving + 3-way match)* |
 | Blind Receiving + Three-Way Match *(Preset B/C fiduciary receiving)* | Autonomous Plane 3 5-contract RSI engine & personal coaching |
 | Human-originated rationale + unedited-acceptance streak monitor | Automated worker profiling / talent placement |
-| Contestability & Human Remedy + attributed prompt/rule ownership | Universal ORGANIZE kernel & framework compilers (Zachman/OKR/etc.) |
-| Invitational prompts + Visible Solidarity + hard scale-down cutoff | Automated qualitative Value-Drift Mirroring |
-| Zero-App Inclusion (chat/voice) + **elder read-back confirmation** | Cross-collective federation protocols |
+| [Canonical Contestability & Remedy Loop](08-work-cadence-and-remedy.md) + attributed prompt/rule ownership | Heavy enterprise architectural compilers (Zachman / full ERP modeling) |
+| [Canonical Accountability & Decision Presets](07-accountability-frameworks.md) (9 verbs + RACI/DACI/RAPID/MOCHA/CRIB/Quiet *Amanah*) | Automated qualitative Value-Drift Mirroring |
+| [Canonical Work, Cadence & Exchange Kernels](08-work-cadence-and-remedy.md) *(Pilot uses Circle Ritual + Mutual Aid only)* | Stage 3 federated cross-collective agent protocols & `Sidequest 02` |
+| [Canonical AI Network Topology](06-ai-network-topology.md) *(Stage 1 Steward in Pilot; Stage 2 Concierge + Specialists in Phase 2)* | |
+| Invitational prompts + Visible Solidarity + hard scale-down cutoff | |
+| Zero-App Inclusion (chat/voice) + **elder read-back confirmation** | |
 | 1-page Candlelight sheet + voice reconciliation (2-person *kas* in Phase 2+) | |
 | Deterministic Friction Digest + fact-only checks (dead-check alert) | |
 | Power Map + Protected Spine Parameters + Bus Factor $\ge 2$ | |

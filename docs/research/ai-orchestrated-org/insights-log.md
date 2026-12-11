@@ -1,12 +1,13 @@
 # Insight & Evolution Log
 
-Status: Reconciled (**v0.5**, 2026-12-11). Append-only ledger of conceptual
-insights from design discussions. Earlier ideas are **never silently deleted**
-when refined, deferred, or superseded; their progression and rationale are
-preserved here so reasoning remains traceable.
+Status: Reconciled (**v0.5+**, 2026-12-11 — across Core Model & Tracks 1–6).
+Append-only ledger of conceptual insights from design discussions. Earlier
+ideas are **never silently deleted** when refined, deferred, or superseded;
+their progression and rationale are preserved here so reasoning remains
+traceable.
 
 Status values:
-- `active` — Currently active in the v0.5 working model and v1 scope.
+- `active` — Currently active in the v0.5+ working model and v1 scope.
 - `refined` — Preserved in spirit, sharpened or constrained by later insight.
 - `deferred` — Valid long-term horizon concept, explicitly **OFF by default in
   v1** until preconditions, payers, and real institutional anchors exist.
@@ -45,13 +46,17 @@ Status values:
   provenance.
 
 ### INS-003 — Branch Workers, Context/Stake Delivery & RACI Retention
-- **Status:** `active`
+- **Status:** `refined` *(generalized into the 9-verb Canonical Accountability Kernel & pluggable framework presets in `INS-056`–`INS-059`)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Organizations may be hierarchical or simply divided by labor.
-  Branch workers receive targeted prompts carrying their relevant context and
-  stake so they can act effectively. Accountability structures like RACI remain
-  necessary—especially keeping ultimate **A (Accountable)** human-owned even
-  when AI handles much of **R** and orchestrates **C/I**.
+- **Original idea:** Organizations may be hierarchical or simply divided by
+  labor. Branch workers receive targeted prompts carrying their relevant
+  context and stake so they can act effectively. Accountability structures like
+  RACI remain necessary—especially keeping ultimate **A (Accountable)**
+  human-owned even when AI handles much of **R** and orchestrates **C/I**.
+- **Refinement (Track 5):** Generalized RACI into one canonical 9-verb kernel
+  compiling RACI, RASCI/RACI-VS, DACI, RAPID, MOCHA, CRIB, Quiet *Amanah*, and
+  pluggable Decision Aggregation rules ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)),
+  with strict AI-eligibility limits per verb.
 
 ### INS-004 — AI Worker Profiling for Adaptive Prompting & Talent Placement
 - **Status:** `deferred` *(refined in v0.1; deferred out of v1 in v0.5)*
@@ -65,7 +70,7 @@ Status values:
   value and are explicitly deferred out of v1.
 
 ### INS-005 — Structured Goal Hierarchy, Recurring Work & Spine Framework Placeholder (e.g., Zachman)
-- **Status:** `superseded` *(lifted into `INS-006`, `INS-007`, and `INS-039`)*
+- **Status:** `superseded` *(lifted into `INS-006`, `INS-007`, `INS-039`, and `INS-060`)*
 - **Origin:** Session 1 (2026-12-10)
 - **Original idea:** Organizations need structured alignment across vision,
   long-term goals, short-term goals, recurring tasks, and ad-hoc work. Maybe
@@ -73,20 +78,26 @@ Status values:
   letting organizations choose their framework.
 - **Why evolved:** Hardcoding or centering on existing frameworks risked
   inheriting their rigidity and cornering the system (`INS-007`). Re-framed
-  into a Kernel + Lenses model (`INS-006`), then lifted into a configurable
-  Spectrum of Dials + Starter Presets (`INS-039`).
+  into a Kernel + Lenses model (`INS-006`), lifted into a configurable Spectrum
+  of Dials + Starter Presets (`INS-039`), and distilled into a lightweight
+  4-primitive Work & Cadence Kernel (`INS-060`).
 
 ### INS-006 — Universal "ORGANIZE" Kernel + Pluggable Framework Lenses
-- **Status:** `deferred` *(taxonomy deferred out of v1 in v0.5)*
+- **Status:** `refined` *(heavy Zachman/ERP compilers remain deferred; lightweight operational kernels matured in `INS-056`–`INS-062`)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Separate six universal organizational invariants (Intent Tree, 4
-  Work Modes, Topology & Actors, Authority/Accountability, Spine/Policies,
-  Flow/Disposition Engine) from selectable methodology lenses (Zachman as Spine
-  completeness lens, OKR/EOS for intent, RACI/DACI/Holacracy for authority,
-  Disposisi/SOP/Kanban for flows).
-- **Why deferred:** Reviews 02A & 02B noted that building a universal taxonomy
-  before validating one concrete recurring workflow is premature; deferred
-  until multiple real workflows earn abstraction.
+- **Original idea:** Separate six universal organizational invariants (Intent
+  Tree, 4 Work Modes, Topology & Actors, Authority/Accountability,
+  Spine/Policies, Flow/Disposition Engine) from selectable methodology lenses
+  (Zachman as Spine completeness lens, OKR/EOS for intent, RACI/DACI/Holacracy
+  for authority, Disposisi/SOP/Kanban for flows).
+- **Refinement & Deferral (v0.5 → Tracks 5–6):** Reviews 02A & 02B showed that
+  heavy architectural completeness compilers (Zachman / full ERP modeling) are
+  premature and remain deferred. However, the lean runtime interfaces did
+  crystallize cleanly into two tiny canonical kernels—Track 5 Accountability &
+  Decision Aggregation ([`07-accountability-frameworks.md`](07-accountability-frameworks.md))
+  and Track 6 Work/Cadence, Contestability & Exchange
+  ([`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md))—while
+  keeping the v1 Pilot Wedge strictly bounded to one recurring Circle Ritual.
 
 ### INS-007 — The Organization (Machine) ↔ Organism Spectrum
 - **Status:** `active` *(integrated into Dial 2 & Starter Presets in `INS-039`)*
@@ -682,3 +693,54 @@ Status values:
   + host-glue split with one pure, schema-driven human/agent commitment kernel
   supporting 1-of-N claims, `BACKUP` failover, `VETO` gates, dual-control, and
   segregation of duties natively.
+
+### INS-059 — Pluggable Decision & Consensus Aggregation Presets Inside `DECIDE`
+- **Status:** `active`
+- **Origin:** Session 1 — Holistic Canonical Audit / Track 5 v0.2 (2026-12-11)
+- **Idea:** Complement the 9-verb accountability kernel with an orthogonal
+  declarative **Decision Aggregation** slot defining how a group resolves
+  `DECIDE`: `Single Decider (1-of-1)`, `M-of-N Dual-Control`,
+  `Consent (No-Objection)` with `min_quorum`, `Timeboxed Musyawarah` with
+  explicit non-silent fallback, `Quorum Majority/Supermajority Vote`, and
+  bounded `Lazy Consensus` (deterministically forbidden on money, `VETO`,
+  Protected Parameters, legal/safety clauses, or personal-data policy changes).
+  `VETO` always evaluates upstream of `DECIDE` aggregation. See
+  [`07-accountability-frameworks.md`](07-accountability-frameworks.md) §4.
+
+### INS-060 — Lightweight 4-Primitive Work, Goals & Cadence Kernel
+- **Status:** `active`
+- **Origin:** Session 1 — Holistic Canonical Audit / Track 6 (2026-12-11)
+- **Idea:** Replace ad-hoc operational shapes without building heavy Zachman or
+  ERP compilers by compiling **Circle Ritual**, **Kanban / Sprint**, **OKR /
+  Rocks Cascade**, **Case / Approval Queue**, and **Annual Public Budget
+  Cycle** onto four tiny primitives: optional `Intent / Horizon` (`nil` allowed
+  for small circles), `Work Unit / Commitment`, `Cadence / Trigger` (with local
+  IANA timezone and atomic checkpoint shift), and `Checkpoints & Cutoffs`. See
+  [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) §1.
+
+### INS-061 — Canonical 4-Step Contestability & Remedy Kernel (Anti-Abuse + Anti-DoS)
+- **Status:** `active`
+- **Origin:** Session 1 — Holistic Canonical Audit / Track 6 (2026-12-11)
+- **Idea:** Make Working Principle 3 and Level 0 governance parity executable
+  through one 4-step loop: `Raise Dispute (epistemic_state → disputed)` →
+  `Scoped Freeze & Legal Hold` (pausing automated reliance and `B-work`
+  deletion while requiring `VETO`/`VERIFY` role or bounded escalation SLA
+  before freezing external payments so bad-faith disputes cannot DoS
+  operations) → `Route to Independent Resolver (resolver ≠ accused & ≠ primary
+  actor)` with recusal and honest visibility-only degradation when no external
+  anchor exists → `Attributed Resolution (corrected or upheld)` in `B-ledger`.
+  Pluggable Resolver Presets cover *Peer Tabayyun*, *Skip-Level / External
+  Audit Counsel*, *Statutory BPD/Musdes/Inspektorat*, and *Neutral Cooperative
+  Arbitrator*. See [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) §2.
+
+### INS-062 — Unified Resource & Exchange Mode Presets
+- **Status:** `active`
+- **Origin:** Session 1 — Holistic Canonical Audit / Track 6 (2026-12-11)
+- **Idea:** Unify the four recurring financial/value regimes across the corpus
+  into one pluggable **Exchange Mode Preset** per `Work Unit`: `Pure Mutual Aid
+  / Swadaya` (v1 Pilot default, zero cash), `Shared Commons Kas / Urunan`
+  (2-person distinct-principal confirm + Candlelight card), `Commercial
+  Fiduciary Exchange` (Blind Receiving + 3-way match + RAPID `VETO`), and
+  `Statutory Treasury Coexistence` (pre-*SPP* transparency + physical witness
+  without claiming payout-blocking hooks over external government systems). See
+  [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md) §3.

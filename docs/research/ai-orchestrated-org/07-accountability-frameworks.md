@@ -1,6 +1,7 @@
 # Track 5 — Canonical Accountability Kernel & Pluggable Responsibility Frameworks
 
-Status: Working conceptual architecture (**v0.1**, 2026-12-11). Pre-implementation
+Status: Working conceptual architecture (**v0.2** — Added Pluggable Decision &
+Consensus Aggregation Rules inside `DECIDE`, 2026-12-11). Pre-implementation
 research applying the **Canonical Core + Pluggable Presets** lens to human and
 AI role accountability inside an AI-Orchestrated Human Collective.
 
@@ -48,7 +49,7 @@ runtime verbs** plus one structural **Escalation / Sponsor** binding:
 | **`ASSIST`** | Supplies resources or supports `PERFORM` without owning primary completion. | **Eligible** — maps directly to Layer 2 Child Helper (`B-work`). |
 | **`INPUT`** | Non-blocking expertise, facts, or perspective solicited *before* commitment or completion. | **Eligible (advisory only)** — strictly tagged `ai-inferred` (*Clay, never Verdicts*). |
 | **`VETO`** | **Blocking pre-decision gate / mandatory co-sign.** `DECIDE` cannot fire until every active `VETO` clears or formally escalates. | **May raise a flag; NEVER clear a gate** (Working Principle 3). |
-| **`DECIDE`** | Binding authorization or final sign-off (carries human-originated rationale when material). | **Not eligible** in Presets A–C; allowed **only** in Preset D explicit opt-in tagged `ai-cleared`. |
+| **`DECIDE`** | Binding authorization or final sign-off (carries human-originated rationale when material; resolves via a pluggable **Decision Aggregation Preset**, §4). | **Not eligible** in Presets A–C; allowed **only** in Preset D explicit opt-in tagged `ai-cleared`. |
 | **`VERIFY`** | Independent check that claimed reality matches ground truth (supports `verifier ≠ performer` segregation of duties). | **Not eligible** for physical/money attestations (deterministic data checks yes; physical witness must be human). |
 | **`BACKUP`** | Pre-bound standby alternate automatically offered the handoff on polite decline, timeout, or conflict recusal. | **Not eligible** for human commitments. |
 | **`OBSERVE`** | Receives outcome summary, receipt, or Candlelight card; zero blocking power. | **Eligible** (scoped memory/digest indexing). |
@@ -58,7 +59,9 @@ Every commitment or decision instance also declares its **Sponsor / Escalation
 Target** (e.g., MOCHA's `Manager`, circle steward pair, or statutory oversight
 body) and its **Silence / Timeout Rule**:
 - **Silence never auto-assigns a human** and **never silently clears a `VETO`
-  or `DECIDE`** (absent explicit Preset D opt-in tagged `ai-cleared`).
+  or `DECIDE`** (except where an explicit low-stakes **Lazy Consensus** preset
+  is permitted under §4, which is forbidden on money, `VETO`, or Protected
+  Parameters).
 - On polite decline, timeout, or conflict-of-interest recusal, the deterministic
   runtime executes the preset's declared fallback: *(a)* **promote `BACKUP`**
   (CRIB / Quiet *Amanah*), *(b)* **escalate to Sponsor / Manager** (MOCHA /
@@ -94,14 +97,36 @@ example, a single Preset B company or Preset C village can run:
 
 ---
 
-## 4. Choreography Patterns (How the Quiet Steward Runs Them)
+## 4. Pluggable Decision & Consensus Aggregation Presets (How `DECIDE` Resolves)
+
+Responsibility presets (§3) declare **who** holds `DECIDE` and `VETO`. When
+`DECIDE` is held by more than one person—or by a circle or board—a second,
+orthogonal declarative slot specifies **how the group resolves `DECIDE`**:
+
+| Decision Aggregation Preset | Resolution Rule | Quorum / Deadline Fallback | Safety Guardrails |
+| --- | --- | --- | --- |
+| **1. Single Decider (`1-of-1`)** | One named accountable human signs with human-originated rationale when material. | Escalates to Sponsor or pauses; never auto-approves on silence. | Default for CEO / Manager approvals in DACI, RAPID, RACI. |
+| **2. `M-of-N` Dual-Control** | Requires `M` distinct authorized principals (with optional segregation constraint, e.g., `confirmer ≠ cash handler`). | Stalls visibly and alerts Sponsor/Audit if threshold unmet before deadline. | Mandatory for Protected Spine Parameters and 2-person *kas* / treasury releases. |
+| **3. Consent (*No-Objection*)** | Passes if all participating deciders confirm **"no paramount reasoned objection"** within the decision round (Sociocracy / Holacracy). | Any stated objection pauses resolution and routes back to `DRIVE` for revision or Sponsor escalation; silence does **not** count as participation toward quorum. | Requires explicit minimum participation quorum (`min_quorum`) so two people cannot pass a collective rule while everyone sleeps. |
+| **4. Timeboxed *Musyawarah*** | Deliberative consensus-seeking over a declared window (Preset A / Village *Musdes*), capturing dissenting concerns cleanly in the brief. | If consensus is not reached at timebox expiry, executes the declared fallback: *defer to next gathering*, *scale down*, or *trigger Quorum Vote* (never silent pass). | Protects minorities from attrition fatigue while preventing indefinite deadlock. |
+| **5. Quorum Majority / Supermajority Vote** | Formal recorded tally (`>50%`, `2/3`, etc.) once minimum quorum is met; records vote counts and abstentions truthfully in `B-ledger`. | Fails closed (`no_quorum`) if turnout falls below threshold; optionally reschedules once. | Suitable for Boards, Cooperatives, and statutory village BPD / *Musdes* votes. |
+| **6. Lazy Consensus (Cooling Window)** | Low-stakes operational change passes at deadline unless any eligible member taps **Object** during the cooling window. | Single objection immediately cancels auto-pass and converts to explicit review (`Single Decider` or `Consent`). | **Hard ban on high-stakes use:** deterministically refused on money commitments, `VETO` clearances, Protected Parameters, legal/safety clauses, or personal-data policy changes. |
+
+**Interaction with `VETO`:** A `VETO` gate always evaluates **upstream** of
+`DECIDE` aggregation (a 90% vote or a Single Decider cannot silently override
+an open Legal/Safety `VETO`—overriding a `VETO` requires an explicit,
+attributed Sponsor escalation recorded in `B-ledger` with human rationale).
+
+---
+
+## 5. Choreography Patterns (How the Quiet Steward Runs Them)
 
 1. **Decision-First Choreography (DACI / RAPID):**
    `DRIVE` (assisted by AI Clay) prepares decision packet → bounded `INPUT`
    window → blocking `VETO` clearances (any refusal or missing clause routes to
-   human owner / Sponsor; AI never clears) → `DECIDE` signs with
-   human-originated rationale → `PERFORM` executes → `VERIFY` (if configured) →
-   `OBSERVE` notified.
+   human owner / Sponsor; AI never clears) → `DECIDE` resolves via its declared
+   Aggregation Preset (§4) with human-originated rationale → `PERFORM` executes
+   → `VERIFY` (if configured) → `OBSERVE` notified.
 2. **Task-First Choreography (RACI / RASCI / RACI-VS / MOCHA):**
    Sponsor sets bounds → `DRIVE` / `PERFORM` accepts (with `ASSIST`) → optional
    `INPUT` → `VERIFY` checks deliverable/reality (`verifier ≠ performer`) →
@@ -115,7 +140,7 @@ example, a single Preset B company or Preset C village can run:
 
 ---
 
-## 5. Architecture & Hard-Cut Elzoo Implications (`INS-055`)
+## 6. Architecture & Hard-Cut Elzoo Implications (`INS-055`)
 
 In [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md), current `ready`
 Elzoo Pieces fragment human commitment across child-Run-only `workflow/work-item`,
@@ -124,17 +149,19 @@ host-level glue for 1-of-N open claims and segregation of duties.
 
 Under either a targeted new canonical Piece family or a clean **hard-cut Elzoo
 overhaul** (`INS-055`), implementing this **9-Verb Canonical Accountability
-Kernel** as one pure Cure/Elixir state machine + declarative preset schema
-natively covers RACI, RASCI/RACI-VS, DACI, RAPID, MOCHA, CRIB, Quiet *Amanah*,
-segregation of duties (`VERIFY ≠ PERFORM`), `VETO` gates, dual-control
-(`M-of-N DECIDE`), and `BACKUP` failover without per-framework code forks.
+Kernel + Pluggable Decision Aggregation** as one pure Cure/Elixir state machine
+plus declarative preset schemas natively covers RACI, RASCI/RACI-VS, DACI,
+RAPID, MOCHA, CRIB, Quiet *Amanah*, segregation of duties (`VERIFY ≠ PERFORM`),
+`VETO` gates, `M-of-N` dual-control, Consent / *Musyawarah* / Quorum Votes, and
+`BACKUP` failover without per-framework code forks.
 
 ---
 
-## 6. Cross-References
+## 7. Cross-References
 
 - Core conceptual model, Physics Laws & Power Map: [`01-conceptual-model.md`](01-conceptual-model.md)
 - Pilot wedge (Preset A / CRIB-like handoff): [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)
 - Contract-audited Elzoo mapping: [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
 - AI Network Topology & principal attenuation: [`06-ai-network-topology.md`](06-ai-network-topology.md)
-- Append-only evolution ledger (`INS-056`–`INS-058`): [`insights-log.md`](insights-log.md)
+- Work, Cadence & Contestability kernels: [`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)
+- Append-only evolution ledger (`INS-056`–`INS-062`): [`insights-log.md`](insights-log.md)
