@@ -602,6 +602,8 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
 
 ## Changes
 
+- **2026-12-10:** When `seed_index/6` hits `:pruned_child` on an incremental membership read and position-tree recovery exceeds the `2,048`-child `recover_index/1` cap, it now bubbles `:pruned_child` to `load_stream/6`'s anchor fallback at `head.low_water` instead of returning `{:error, :index_repair_limit}` (which remains reserved for `:invalid` membership damage).
+
 - ELZ-534 (#1262), **breaking**. Cleanup maps contain only pending versions,
   not all deleted versions. Read the new `confirmed` lists in `reap` and
   `delete_all`, and handle `confirm_interrupted` in `reap` (existing

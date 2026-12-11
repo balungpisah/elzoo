@@ -114,10 +114,16 @@ defmodule Elzoo.JournalTest do
 
   # Only in their places: begin and transact/3's set first, then its clear and commit last, or a
   # rollback alone after a refusal. Every statement between them is the function's own.
-  defp own(["begin", "SELECT set_config('elzoo.tenant_id', $1::text, true)" <> _ | rest]) do
+  defp own([
+         "begin",
+         "SELECT pg_catalog.set_config('elzoo.tenant_id', $1::text, true)" <> _ | rest
+       ]) do
     case Enum.reverse(rest) do
-      ["commit", "SELECT set_config('elzoo.tenant_id', '', true)" <> _ | own] -> Enum.reverse(own)
-      ["rollback" | own] -> Enum.reverse(own)
+      ["commit", "SELECT pg_catalog.set_config('elzoo.tenant_id', '', true)" <> _ | own] ->
+        Enum.reverse(own)
+
+      ["rollback" | own] ->
+        Enum.reverse(own)
     end
   end
 

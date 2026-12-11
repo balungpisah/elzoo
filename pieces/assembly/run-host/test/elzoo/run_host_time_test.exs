@@ -124,14 +124,15 @@ defmodule Elzoo.RunHostTimeTest do
 
       assert Enum.all?(tasks, &(&1 == {due, due}))
 
-      # Business admission's reading, 25 ms after the renewal.
-      assert [{at, at}] =
+      # Business admission and Runner.submit lease-admission readings, 25 ms after the renewal.
+      assert [_ | _] =
+               readings =
                for(
                  {:"$gen_call", _, {:reading, :seam_read, _, t0, {:ok, r}}} <- received,
                  do: {t0, r.sampled_by}
                )
 
-      assert at == due + 25
+      assert Enum.all?(readings, &(&1 == {due + 25, due + 25}))
 
       # Every reading that the worker's authorizer took is on the manual time too, and at
       # least one of them succeeded.

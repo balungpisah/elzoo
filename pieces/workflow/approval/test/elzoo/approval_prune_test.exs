@@ -273,13 +273,13 @@ defmodule Elzoo.ApprovalPruneTest do
 
   # The requests that request/3 builds for n calls on one line whose payload
   # alternates v1, v2, ...: revisions 1..n-1 superseded, revision n open. Built
-  # directly: the public API is quadratic in the length of the list.
+  # directly in prepend order (newest first).
   defp chain(n) do
-    {:ApprState, [{:ApprRequest, key, v1, _}, {:ApprRequest, _, v2, _}], [], [], [], []} =
+    {:ApprState, [{:ApprRequest, key, v2, _}, {:ApprRequest, _, v1, _}], [], [], [], []} =
       public_chain(2).cure
 
     requests =
-      for k <- 1..n do
+      for k <- n..1//-1 do
         {:ApprRequest, put_elem(key, 5, k), if(rem(k, 2) == 1, do: v1, else: v2),
          if(k < n, do: :ApprSuperseded, else: :ApprOpen)}
       end
@@ -305,15 +305,15 @@ defmodule Elzoo.ApprovalPruneTest do
     |> revoke!(revoked)
   end
 
-  # The same state built directly from one public-API line per scope.
+  # The same state built directly from one public-API line per scope (prepend order).
   defp lines_state(n, kind, revoked) do
-    parts = line_parts(n, kind)
+    parts = Enum.reverse(line_parts(n, kind))
 
     %State{
       cure:
         {:ApprState, Enum.map(parts, &elem(&1, 0)), Enum.flat_map(parts, &elem(&1, 1)),
          Enum.map(parts, &elem(&1, 2)), Enum.flat_map(parts, &elem(&1, 3)),
-         Enum.map(revoked, &ekey/1)}
+         revoked |> Enum.reverse() |> Enum.map(&ekey/1)}
     }
   end
 
@@ -998,7 +998,7 @@ defmodule Elzoo.ApprovalPruneTest do
     # Line by line: a retired line keeps only its root consent and the
     # revocation that this consent names; every kept line keeps everything.
     kept? = fn i -> rem(i, 2) == 0 end
-    parts = Enum.with_index(line_parts(n, kind))
+    parts = Enum.reverse(Enum.with_index(line_parts(n, kind)))
 
     expected = {
       :ApprState,
@@ -1006,12 +1006,15 @@ defmodule Elzoo.ApprovalPruneTest do
       for({{_, cs, _, _}, i} <- parts, kept?.(i) or kind.(i) == :root, c <- cs, do: c),
       for({{_, _, rel, _}, i} <- parts, kept?.(i), do: rel),
       for({{_, _, _, ks}, i} <- parts, kept?.(i), k <- ks, do: k),
-      for(
-        "ev-" <> digits <- revoked.(n),
-        i <- [String.to_integer(digits)],
-        kept?.(i) or kind.(i) == :root,
-        do: ekey("ev-#{i}")
-      ) ++ [ekey("ghost-1")]
+      [
+        ekey("ghost-1")
+        | for(
+            "ev-" <> digits <- Enum.reverse(revoked.(n)),
+            i <- [String.to_integer(digits)],
+            kept?.(i) or kind.(i) == :root,
+            do: ekey("ev-#{i}")
+          )
+      ]
     }
 
     assert once.cure == expected

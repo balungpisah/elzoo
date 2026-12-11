@@ -5,7 +5,7 @@ defmodule Elzoo.DurableUnit do
   # The bound of every Writer call that no caller limits: GenServer's default.
   @writer_timeout 5_000
   alias Elzoo.{Checkpoint, Outbox}
-  alias Elzoo.DurableLog.{Codec, Writer}
+  alias Elzoo.DurableLog.{Codec, Store, Writer}
 
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
@@ -40,13 +40,20 @@ defmodule Elzoo.DurableUnit do
     }
   end
 
+  @doc "Lookup key written for the first occurrence of an input ID on stores that support lookup/3."
+  def input_lookup_key(id) when is_binary(id), do: "in:" <> id
+
   def fold(opts) do
     {_, _, initial} = Keyword.fetch!(opts, :operator)
     retention = Keyword.fetch!(opts, :retention_count)
 
     %{
       initial: %{state: initial, pending: nil, completed: []},
-      kinds: %{"input" => :state_bearing, "result" => :state_bearing},
+      kinds: %{
+        "input" => :state_bearing,
+        "result" => :state_bearing,
+        "rejected" => :state_bearing
+      },
       versions: [1],
       destinations: ["outputs"],
       reduce: fn model, kind, 1, bytes ->
@@ -58,6 +65,10 @@ defmodule Elzoo.DurableUnit do
           {"result", {id, next}, {id, input}} ->
             completed = Enum.take(model.completed ++ [{id, digest(input)}], -retention)
             %{model | state: next, pending: nil, completed: completed}
+
+          {"rejected", {id, _reason}, {id, input}} ->
+            completed = Enum.take(model.completed ++ [{id, digest(input)}], -retention)
+            %{model | pending: nil, completed: completed}
         end
       end
     }
@@ -95,18 +106,25 @@ defmodule Elzoo.DurableUnit do
                take: &Checkpoint.take/4
              }
            ) do
+      store = Keyword.fetch!(opts, :store)
+      stream = Keyword.fetch!(opts, :stream)
+
       state = %{
         writer: writer,
-        store: Keyword.fetch!(opts, :store),
-        stream: Keyword.fetch!(opts, :stream),
+        store: store,
+        stream: stream,
         operator: Keyword.fetch!(opts, :operator),
         max_record_bytes: Keyword.fetch!(opts, :max_record_bytes),
         offer: Keyword.fetch!(opts, :offer),
+        on_transition_failure: Keyword.get(opts, :on_transition_failure, :stop),
+        checkpoint_every: Keyword.get(opts, :checkpoint_every),
+        applied_since_checkpoint: 0,
+        lookup_supported?: lookup_supported?(store, stream),
         model: model(writer)
       }
 
       case finish_pending(state) do
-        {:ok, state} ->
+        {:ok, _outcome, state} ->
           offer_pass(state)
           {:noreply, state}
 
@@ -181,12 +199,15 @@ defmodule Elzoo.DurableUnit do
             {:ok, reply, state}
 
           nil ->
-            case append(state, "input", bytes, [], timeout) do
+            case append_input(state, id, bytes, timeout) do
               {:ok, state} ->
                 case finish_pending(state, timeout) do
-                  {:ok, state} ->
+                  {:ok, :applied, state} ->
                     offer_pass(state)
-                    {:ok, {:ok, :applied}, state}
+                    maybe_checkpoint(state, {:ok, :applied}, timeout)
+
+                  {:ok, :quarantined, state} ->
+                    maybe_checkpoint(state, {:error, :durable_unit_transition_failed}, timeout)
 
                   stopped ->
                     stopped
@@ -202,13 +223,72 @@ defmodule Elzoo.DurableUnit do
     end
   end
 
+  defp append_input(state, id, bytes, timeout) do
+    if state.lookup_supported? do
+      case append_record(state, {"input", 1, bytes, input_lookup_key(id)}, [], timeout) do
+        {:stop, :durable_unit_storage_rejected, {:error, {:rejected, :duplicate_lookup_key}}, state} ->
+          # Evicted input ID re-applied: the first occurrence keeps the lookup key.
+          append_record(state, {"input", 1, bytes}, [], timeout)
+
+        {:stop, :durable_unit_storage_rejected, {:error, {:rejected, :lookup_unsupported}}, state} ->
+          append_record(%{state | lookup_supported?: false}, {"input", 1, bytes}, [], timeout)
+
+        other ->
+          other
+      end
+    else
+      append_record(state, {"input", 1, bytes}, [], timeout)
+    end
+  end
+
   defp finish_pending(state, timeout \\ @writer_timeout)
-  defp finish_pending(%{model: %{pending: nil}} = state, _timeout), do: {:ok, state}
+  defp finish_pending(%{model: %{pending: nil}} = state, _timeout), do: {:ok, :idle, state}
 
   defp finish_pending(state, timeout) do
     case transition(state) do
-      {:ok, result, items} -> append(state, "result", result, items, timeout)
-      :error -> failure(state, :durable_unit_transition_failed)
+      {:ok, result, items} ->
+        case append(state, "result", result, items, timeout) do
+          {:ok, state} -> {:ok, :applied, state}
+          stopped -> stopped
+        end
+
+      :error ->
+        if state.on_transition_failure == :quarantine do
+          {id, _input} = state.model.pending
+          rejected = encode({id, :transition_failed})
+
+          if byte_size(rejected) <= state.max_record_bytes do
+            case append(state, "rejected", rejected, [], timeout) do
+              {:ok, state} -> {:ok, :quarantined, state}
+              stopped -> stopped
+            end
+          else
+            failure(state, :durable_unit_transition_failed)
+          end
+        else
+          failure(state, :durable_unit_transition_failed)
+        end
+    end
+  end
+
+  defp maybe_checkpoint(%{checkpoint_every: nil} = state, reply, _timeout), do: {:ok, reply, state}
+
+  defp maybe_checkpoint(state, reply, timeout) do
+    count = state.applied_since_checkpoint + 1
+
+    if count >= state.checkpoint_every do
+      case writer_call(fn ->
+             Checkpoint.take(state.writer, state.stream, 1, &encode/1, timeout)
+           end) do
+        {:indeterminate, info} ->
+          {:stop, :durable_unit_indeterminate, {:indeterminate, info},
+           %{state | applied_since_checkpoint: 0}}
+
+        _ ->
+          {:ok, reply, %{state | applied_since_checkpoint: 0}}
+      end
+    else
+      {:ok, reply, %{state | applied_since_checkpoint: count}}
     end
   end
 
@@ -232,10 +312,13 @@ defmodule Elzoo.DurableUnit do
     _, _ -> :error
   end
 
-  defp append(state, kind, bytes, items, timeout) do
+  defp append(state, kind, bytes, items, timeout),
+    do: append_record(state, {kind, 1, bytes}, items, timeout)
+
+  defp append_record(state, record, items, timeout) do
     case writer_call(fn ->
            with {:committed, _} <-
-                  Writer.append(state.writer, [{kind, 1, bytes}], items, timeout) do
+                  Writer.append(state.writer, [record], items, timeout) do
              {:ok, model(state.writer, timeout)}
            end
          end) do
@@ -252,6 +335,20 @@ defmodule Elzoo.DurableUnit do
         {:stop, :durable_unit_indeterminate, {:indeterminate, info}, state}
     end
   end
+
+  defp lookup_supported?(store, stream) do
+    if keeps_keys?(store) do
+      case Store.read(store, :lookup, [stream, "__elzoo_du_probe__"]) do
+        {:error, :lookup_unsupported} -> false
+        _ -> true
+      end
+    else
+      false
+    end
+  end
+
+  defp keeps_keys?({module, _}),
+    do: Code.ensure_loaded?(module) and function_exported?(module, :lookup, 3)
 
   # The model only, not the Writer's cursor or seen index. A query that fails
   # inside the Writer is a failed read like an exit of the call: init maps it
@@ -296,10 +393,14 @@ defmodule Elzoo.DurableUnit do
   defp validate_options(opts) do
     {module, function, _} = Keyword.fetch!(opts, :operator)
     {store, _} = Keyword.fetch!(opts, :store)
+    on_failure = Keyword.get(opts, :on_transition_failure, :stop)
+    checkpoint_every = Keyword.get(opts, :checkpoint_every)
 
     if is_atom(module) and is_atom(function) and is_atom(store) and
          Codec.stream?(Keyword.fetch!(opts, :stream)) and
          is_function(Keyword.fetch!(opts, :offer), 1) and
+         on_failure in [:stop, :quarantine] and
+         (checkpoint_every == nil or (is_integer(checkpoint_every) and checkpoint_every > 0)) and
          Enum.all?([:retention_count, :max_record_bytes, :max_checkpoint_bytes], fn key ->
            value = Keyword.fetch!(opts, key)
            is_integer(value) and value > 0

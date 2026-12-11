@@ -6144,6 +6144,87 @@ defmodule Elzoo.Artifact.SelectiveIndexScenarios do
     assert_received {:index_checkpoint_read, ^stream, 48, ^key}
   end
 
+  def repair_pruned_membership_over_budget(%{art: base}) do
+    art = %{base | checkpoint_rows: 16, checkpoint_chunk_records: 1, checkpoint_fanout: 2}
+    caller = H.caller("index-pruned-budget-#{Record.stage_segment()}")
+    stream = Record.index_stream(caller.tenant)
+    store = art.store
+    scope = %{tenant: caller.tenant, artifact_id: nil}
+    size = 1_026
+    append_ids(store, stream, Enum.map(1..size, &"id-#{&1}"))
+    assert {:ok, %{cursor: 1}} = Artifact.list(art, caller, 1, nil)
+    {:ok, head} = Store.read(store, :head, [stream])
+    position = load_full(art, caller, stream, head, :position)
+    membership = load_full(art, caller, stream, head, :membership)
+    assert child_reads(position) > 2_048
+
+    additions =
+      for %{first: first, last: last} <- membership.node.entries do
+        Enum.find_value(1..20_000, fn number ->
+          id = "post-floor-budget-#{number}"
+          if member_key(id) in first..last, do: id
+        end)
+      end
+
+    assert Enum.all?(additions, &is_binary/1)
+    append_ids(store, stream, additions)
+    floor = size + length(additions)
+    assert {:ok, %{retained_through: ^floor}} = Artifact.compact_index(art, caller)
+    append_ids(store, stream, ["id-1"])
+    inc_seq = floor + 1
+    assert {:ok, %{digest: witness}, _head} = Store.read(store, :read_at, [stream, inc_seq])
+
+    positions = CheckpointTree.position_items(position.values ++ additions)
+    members = CheckpointTree.membership_items(position.values ++ additions)
+    added_members = CheckpointTree.membership_items(additions)
+    count = length(positions)
+
+    assert {:ok, :written, position, _stats} =
+             CheckpointTree.write(
+               art,
+               stream,
+               scope,
+               :position,
+               inc_seq,
+               witness,
+               positions,
+               position,
+               positions,
+               count
+             )
+
+    assert {:ok, :written, membership, _stats} =
+             CheckpointTree.write(
+               art,
+               stream,
+               scope,
+               :membership,
+               inc_seq,
+               witness,
+               members,
+               membership,
+               added_members,
+               count
+             )
+
+    assert Enum.map(membership.node.entries, & &1.sequence) == [inc_seq, inc_seq]
+
+    id =
+      Enum.find(position.values, fn candidate ->
+        membership.children
+        |> member_path(member_key(candidate))
+        |> Enum.any?(&(&1.entry.sequence < floor))
+      end)
+
+    assert is_binary(id)
+    append_ids(store, stream, [id])
+    counted = observe_index_checkpoints(art, stream)
+
+    assert {:ok, %{entries: [], cursor: nil}} = Artifact.list(counted, caller, 1, count)
+    anchor_key = CheckpointTree.root_version(:position, :anchor)
+    assert_received {:index_checkpoint_read, ^stream, ^floor, ^anchor_key}
+  end
+
   def carry_membership_damage(%{art: base}) do
     {art, caller, stream, head, membership} = damage_fixture(base, :unpruned)
     path = member_path(membership.children, member_key("id-1"))

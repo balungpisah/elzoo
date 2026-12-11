@@ -111,3 +111,12 @@ applicable.
 Modules are application-owned under `Elzoo.Principal` and
 `Cure.Elzoo.Principal`. Apache-2.0; no dependency beyond pinned Cure and
 Elixir.
+
+## Changes
+
+- **2026-12-10**: `valid?/1` and `check/2` now reject forged self-delegated
+  `:agent` principals where `delegated_by == id` (matching `delegate/2`
+  construction). What breaks: manually constructed `%Elzoo.Principal{kind: :agent, id: x, delegated_by: x}`
+  structs that previously passed `valid?/1` are now rejected. How to move:
+  construct agent principals with a distinct delegating principal ID via
+  `Elzoo.Principal.delegate/2`.

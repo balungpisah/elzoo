@@ -248,7 +248,7 @@ defmodule Elzoo.RunHostRecoveryTest do
       assert [{:attempt, "run-retry", "attempt-retry"}] =
                for(
                  %{kind: "run", payload: p} <- rows(env, "run/" <> spec.unit),
-                 event = :erlang.binary_to_term(p),
+                 {:ok, event} <- [Elzoo.EffectIntent.Model.decode_term(p, 131_072)],
                  elem(event, 0) == :attempt,
                  do: event
                )
@@ -256,27 +256,51 @@ defmodule Elzoo.RunHostRecoveryTest do
 
     test "a fresh start interrupted after its create: the retry opens its journal and needs a fresh proof" do
       env = postgres()
+      {store_mod, store_opts} = env.stores[:run_store]
+      test_pid = self()
+      ref = make_ref()
+      gate = :atomics.new(1, [])
+
+      run_store =
+        {store_mod,
+         Map.put(store_opts, :test_dispatch, fn
+           :append, _req, run ->
+             result = run.()
+
+             if :atomics.exchange(gate, 1, 1) == 0 do
+               send(test_pid, {ref, :create_committed})
+
+               receive do
+                 {^ref, :continue} -> result
+               end
+             else
+               result
+             end
+
+           _op, _req, run ->
+             run.()
+         end)}
+
+      {:ok, lease} = Lease.new(store: run_store, clock: :store)
+      env = %{env | lease: lease, stores: Keyword.put(env.stores, :run_store, run_store)}
       {cell, proof} = proof_cell()
       {host, _} = host(env, fencing_proof: proof)
       spec = spec("first", stub([]))
-      trace([{Owner, :command, 2}, {DynamicUnits, :start, 2}])
+      trace([{DynamicUnits, :start, 2}])
 
       start =
         attribute(host, fn ->
           task = Task.async(fn -> RunHost.start_run(host, :first, spec) end)
-          eventually(fn -> run(host, :first) != nil end)
-          task
+
+          receive do
+            {^ref, :create_committed} -> task
+          after
+            5_000 -> flunk("no create")
+          end
         end)
 
-      worker =
-        receive do
-          {:trace, worker, :return_from, {Owner, :command, 2}, {:ok, _, _}} ->
-            :erlang.suspend_process(run(host, :first).pids.owner)
-            Process.exit(worker, :kill)
-            worker
-        after
-          5_000 -> flunk("no create")
-        end
+      %{worker: worker} = run(host, :first)
+      Process.exit(worker, :kill)
 
       assert {:error, _} = Task.await(start)
       eventually(fn -> run(host, :first) == nil end)

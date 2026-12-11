@@ -39,9 +39,10 @@ The first check that holds is the result, in this order.
 | 7 | `frontmatter_too_large` | the frontmatter is over 16,384 bytes |
 | 8 | `invalid_yaml`, `not_a_map`, `tab_indentation`, `yaml_alias`, `duplicate_key` | the frontmatter scan below |
 | 9 | `not_a_map` | the frontmatter holds only spaces, tabs and LF |
-| 10 | `invalid_yaml` | the YAML reader gives an error |
-| 11 | `not_a_map` | the YAML reader gives a term that is not a map |
-| 12 | `empty_body` | the body is empty |
+| 10 | `frontmatter_too_complex` | the isolated YAML parser worker exceeds its heap (`1,048,576` words) or wall-clock (`5,000` ms) limit |
+| 11 | `invalid_yaml` | the YAML reader gives an error |
+| 12 | `not_a_map` | the YAML reader gives a term that is not a map |
+| 13 | `empty_body` | the body is empty |
 
 A line is `---` when it is exactly those three bytes followed by LF, CR LF or the
 end of the file. A byte-order mark is not skipped, so a file that starts with one
@@ -320,3 +321,19 @@ every skill fails `two_skills_keep_their_tools`; a `sources/3` that skips check 
 fails `start_check_of_descriptors`; and a bound that checks only the 32 bytes of
 `id` fails `source_id_bound`. They are finite scenarios and a finite sample, not a
 universal proof; no Cure law is selected.
+
+## Changes
+
+- **2026-12-10 (breaking):** Hardened the YAML frontmatter pre-scanner and isolated
+  the YAML parser call inside a short-lived monitored worker bounded by
+  `max_heap_size` (`1,048,576` words) and a `5,000` ms wall-clock cap.
+  - Frontmatter that previously slipped aliases, anchors, or merge keys past a tag
+    glued directly onto a flow collection or anchor (`!!seq[&x 1, *x]`,
+    `!<tag:yaml.org,2002:seq>[&x 1, *x]`, `!!map{<<:{x:1}}`,
+    `!<tag:yaml.org,2002:str>&x`) or behind tab-separated `-` / `:` indicators
+    is now refused with `{:error, :yaml_alias}`; unclosed verbatim `!<...` tags
+    are refused with `{:error, :invalid_yaml}`.
+  - Pathological frontmatter that exhausts the isolated parser worker's heap or
+    wall-clock bound now returns `{:error, :frontmatter_too_complex}` instead of
+    growing the caller's heap. Consumers matching on `Elzoo.Skill.reason()` should
+    handle `:frontmatter_too_complex`.

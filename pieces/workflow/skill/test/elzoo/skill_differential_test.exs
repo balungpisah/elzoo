@@ -19,7 +19,7 @@ defmodule Elzoo.SkillDifferentialTest do
   # Indicator bytes, quotes, blanks, line breaks and a few letters. No CR, no `.`.
   @alphabet String.to_charlist("-?:,[]{}#&*!|>'\"%@`<=~\\ \t\nabk")
   # A smaller alphabet that reaches deeper structures within 24 bytes.
-  @dense String.to_charlist("?:[]{}&*'\" ,\na<")
+  @dense String.to_charlist("-?:[]{}&*!'\" ,\t\na<")
   # The alphabet of the exhaustive part.
   @exhaustive "?:[{&*' \na" |> String.to_charlist() |> List.to_tuple()
 
@@ -45,13 +45,30 @@ defmodule Elzoo.SkillDifferentialTest do
     "k: {a: b,\n  \"S\": x}"
   ]
   @templates @keyed_templates ++ ["k: [\"S\"]", "k: \"S\""]
+  @tag_and_tab_directed [
+    "a: !!seq[&x 1, *x]",
+    "a: !<tag:yaml.org,2002:seq>[&x 1, *x]",
+    "a: ![&x 1, *x]",
+    "a: !!map{<<:{x:1}}",
+    "a: !{<<:{x:1}}",
+    "a: !<tag:yaml.org,2002:map>{<<:{x:1}}",
+    "a: !!map{\"k\":&x 1,\"m\":*x}",
+    "a: !<tag:yaml.org,2002:str>&x\nb: *x",
+    "a:\n-\t&x 1\n-\t*x",
+    "a:\n-\t[&x 1, *x]",
+    "a:\n- \t[&x 1, *x]",
+    "a:\n  -\t!!seq[&x 1, *x]"
+  ]
 
   defp directed_texts do
     scalars = @spellings ++ for(a <- @spellings, b <- @spellings, do: a <> b) ++ @ordinary
 
-    for scalar <- scalars, template <- @templates do
-      template |> String.split("S") |> Enum.join(scalar)
-    end
+    escapes =
+      for scalar <- scalars, template <- @templates do
+        template |> String.split("S") |> Enum.join(scalar)
+      end
+
+    escapes ++ @tag_and_tab_directed
   end
 
   # The default run is a seeded sample. The full run, the sample of the Contract,

@@ -569,7 +569,7 @@ defmodule Elzoo.AiTextTest do
     refute_received {:call, _, _}
   end
 
-  test "a tool proposal whose declared schema has exponential in-place fan-out is schema_mismatch within the checker budget; the adapter survives (Schema; Adapter)",
+  test "a tool proposal whose declared schema has exponential in-place fan-out is budget_exceeded within the checker budget; the adapter survives (Schema; Adapter)",
        ctx do
     levels = 30
 
@@ -584,7 +584,7 @@ defmodule Elzoo.AiTextTest do
 
     task = Task.async(fn -> Elzoo.AiText.Schema.validate(%{}, checked) end)
 
-    assert {:ok, {:error, :schema_mismatch}} =
+    assert {:ok, {:error, :budget_exceeded}} =
              Task.yield(task, 25_000) || Task.shutdown(task, :brutal_kill)
 
     # What bounds the validation is the checker's work bound, not the clock:
@@ -611,10 +611,10 @@ defmodule Elzoo.AiTextTest do
     {_, _, _, {:outcome, _, {:completed, body}}} =
       dispatch(c, request(%{"tools" => tools}), ctx, "fan-1")
 
-    assert [%{id: "f1", arguments: nil, malformed: :schema_mismatch}] = body.tool_proposals
+    assert [%{id: "f1", arguments: nil, malformed: :budget_exceeded}] = body.tool_proposals
   end
 
-  test "a schema whose bounded build exceeds the checker's budget is schema_mismatch from Schema.build/1 (Schema)" do
+  test "a schema whose bounded build exceeds the checker's budget is budget_exceeded from Schema.build/1 (Schema)" do
     # About 1.6 MB of schema: the bounded build passes the heap budget.
     heavy =
       Map.new(1..20_000, fn i ->
@@ -623,8 +623,30 @@ defmodule Elzoo.AiTextTest do
 
     schema = %{"type" => "object", "properties" => heavy}
     assert {:error, :budget_exceeded} = Elzoo.PayloadSchema.Untrusted.build(schema)
-    # A rebuild over budget at dispatch is reported as the mismatch it is.
-    assert Elzoo.AiText.Schema.build(schema) == {:error, :schema_mismatch}
+    assert Elzoo.AiText.Schema.build(schema) == {:error, :budget_exceeded}
+  end
+
+  test "Wave 3: more than 256 tool proposals in one completion is malformed_response (Adapter)",
+       ctx do
+    tools = [
+      %{
+        "name" => "ping",
+        "description" => "Ping.",
+        "input_schema" => %{"type" => "object", "properties" => %{"n" => %{"type" => "integer"}}}
+      }
+    ]
+
+    calls = for i <- 1..257, do: %{id: "c#{i}", name: "ping", arguments_json: ~s({"n":#{i}})}
+
+    c =
+      config(
+        respond: fn _ ->
+          {:ok, {:raw, TestHelper.raw("", %{tool_calls: calls, finish: :tool_calls})}}
+        end
+      )
+
+    {_, _, _, {:outcome, _, {:unknown, :malformed_response}}} =
+      dispatch(c, request(%{"tools" => tools}), ctx, "too-many-tools")
   end
 
   ## Request codec

@@ -111,6 +111,15 @@ See [ELZ-010](../../../docs/work/ELZ-010.md) for the Contract, result tables, sc
 
 ## Changes
 
+- **2026-12-10**: Added optional Relay configuration options
+  `relay_dead_letter` (arity-2 callback), `relay_dead_letter_reasons` (defaults
+  to `[:malformed]` only when `relay_dead_letter` is configured, else `[]` so
+  malformed submissions stay pending rather than being silently acknowledged and
+  dropped), and `relay_max_backoff_ms`. Narrowed `:malformed` classification in
+  `relay_item/2` strictly to submission payload decoding and `job_key`
+  validation so Store/Oban runtime exceptions are never misclassified as
+  `:malformed`.
+
 - ELZ-455 (#1125): job-key uniqueness moves from a map of every key in the
   Submitter's Writer to the Store's lookup key index. Before, each `submit`,
   `known?` and `status` of an unstarted Run copied the Writer's whole replay

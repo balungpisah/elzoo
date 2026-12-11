@@ -8,7 +8,7 @@ defmodule Elzoo.Scheduler.TestMigration do
 
   def up do
     Elzoo.DurableLog.Postgres.Migration.up()
-    Oban.Migration.up(prefix: prefix())
+    Elzoo.Jobs.Migration.up(prefix: prefix())
   end
 
   def down, do: Elzoo.DurableLog.Postgres.Migration.down()

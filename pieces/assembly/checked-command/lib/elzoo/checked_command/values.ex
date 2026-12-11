@@ -82,14 +82,35 @@ defmodule Elzoo.CheckedCommand.Values do
 
   def approval_key(_), do: {:error, :evidence}
 
-  @doc "The opaque, versioned Approval owner (request line run) of one identity."
-  def approval_owner({tenant, actor, operation_id}) do
+  @doc """
+  The opaque, versioned Approval owner (request line run) of one identity.
+
+  Tenant-scoped (`nil` or `"cc1:"`) streams use version 1 `{tenant, actor, operation_id}`.
+  Resource-scoped (`"cc2:"`) streams use version 2 `{stream, tenant, actor, operation_id}`
+  so one-time approval evidence for one resource shard cannot authorize another resource
+  sharing the same operation identity.
+  """
+  def approval_owner(identity, stream \\ nil)
+
+  def approval_owner({tenant, actor, operation_id}, "cc2:" <> _ = stream) do
     digest =
       :crypto.hash(
         :sha256,
-        :erlang.term_to_binary({:checked_command_owner, 1, tenant, actor, operation_id}, [
-          :deterministic
-        ])
+        Elzoo.CheckedCommand.Codec.encode_term(
+          {:checked_command_owner, 2, stream, tenant, actor, operation_id}
+        )
+      )
+
+    "command:" <> Base.encode16(digest, case: :lower)
+  end
+
+  def approval_owner({tenant, actor, operation_id}, _stream) do
+    digest =
+      :crypto.hash(
+        :sha256,
+        Elzoo.CheckedCommand.Codec.encode_term(
+          {:checked_command_owner, 1, tenant, actor, operation_id}
+        )
       )
 
     "command:" <> Base.encode16(digest, case: :lower)
@@ -292,7 +313,7 @@ defmodule Elzoo.CheckedCommand.Values do
 
   @doc "Encoded resource bound: exactly `%{revision: revision, fields: fields}`."
   def resource_size(revision, fields) do
-    bytes = :erlang.term_to_binary(%{revision: revision, fields: fields}, [:deterministic])
+    bytes = Elzoo.CheckedCommand.Codec.encode_term(%{revision: revision, fields: fields})
 
     if map_size(fields) <= @max_fields and byte_size(bytes) <= @max_resource_bytes,
       do: :ok,
@@ -301,5 +322,5 @@ defmodule Elzoo.CheckedCommand.Values do
     _ -> {:error, :capacity}
   end
 
-  def digest(term), do: :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
+  def digest(term), do: :crypto.hash(:sha256, Elzoo.CheckedCommand.Codec.encode_term(term))
 end

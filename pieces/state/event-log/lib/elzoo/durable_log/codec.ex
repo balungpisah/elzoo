@@ -95,18 +95,20 @@ defmodule Elzoo.DurableLog.Codec do
   def checkpoint_bytes(c) do
     {applied, damaged, diagnostics} = c.cursor
 
-    witnesses =
-      c.seen |> Enum.sort() |> Enum.map(fn {s, digest} -> <<s::64, digest::binary-size(32)>> end)
+    witness =
+      case Map.to_list(c.seen) do
+        [] -> <<0>>
+        [{s, digest}] -> <<1, s::64, digest::binary-size(32)>>
+      end
 
     IO.iodata_to_binary([
-      <<1, 1>>,
+      <<2, 1>>,
       field(c.stream),
       <<c.sequence::64, c.fold_version::32>>,
       field(c.model),
       <<applied::64, bool(damaged), length(diagnostics)::32>>,
       Enum.map(diagnostics, &diagnostic/1),
-      <<map_size(c.seen)::32>>,
-      witnesses,
+      witness,
       field(c.nonce)
     ])
   end
@@ -118,12 +120,13 @@ defmodule Elzoo.DurableLog.Codec do
         Enum.map(diagnostics, &diagnostic/1)
       ])
 
-  def seen_bytes(seen),
-    do:
-      IO.iodata_to_binary([
-        <<1, map_size(seen)::32>>,
-        seen |> Enum.sort() |> Enum.map(fn {s, d} -> <<s::64, d::binary-size(32)>> end)
-      ])
+  def seen_bytes(seen) when is_map(seen) do
+    case Map.to_list(seen) do
+      [] -> <<2, 0>>
+      [{s, <<d::binary-size(32)>>}] when is_integer(s) and s > 0 -> <<2, 1, s::64, d::binary>>
+      _ -> raise ArgumentError, "invalid boundary seen witness"
+    end
+  end
 
   def decode_cursor(<<1, applied::64, damaged, count::32, rest::binary>>) when damaged in [0, 1] do
     with true <- uint?(applied), {:ok, diagnostics, <<>>} <- decode_diagnostics(rest, count, []) do
@@ -135,17 +138,13 @@ defmodule Elzoo.DurableLog.Codec do
 
   def decode_cursor(_), do: {:error, :malformed}
 
-  def decode_seen(<<1, count::32, rest::binary>>) when byte_size(rest) == count * 40,
-    do: decode_witnesses(rest, %{})
+  def decode_seen(<<2, 0>>), do: {:ok, %{}}
+
+  def decode_seen(<<2, 1, s::64, d::binary-size(32)>>) do
+    if uint?(s) and s > 0, do: {:ok, %{s => d}}, else: {:error, :malformed}
+  end
 
   def decode_seen(_), do: {:error, :malformed}
-  defp decode_witnesses(<<>>, seen), do: {:ok, seen}
-
-  defp decode_witnesses(<<s::64, d::binary-size(32), rest::binary>>, seen) do
-    if uint?(s) and s > 0 and not Map.has_key?(seen, s),
-      do: decode_witnesses(rest, Map.put(seen, s, d)),
-      else: {:error, :malformed}
-  end
 
   defp decode_diagnostics(rest, 0, acc), do: {:ok, Enum.reverse(acc), rest}
 
@@ -177,11 +176,7 @@ defmodule Elzoo.DurableLog.Codec do
         is_binary(c.model) and is_boolean(damaged) and is_list(diagnostics) and
         Enum.all?(diagnostics, &diagnostic_valid?/1) and
         (diagnostics == [] or damaged or Enum.all?(diagnostics, &match?({_, :out_of_order}, &1))) and
-        is_map(c.seen) and
-        Enum.all?(c.seen, fn {seq, digest} ->
-          uint?(seq) and seq > 0 and seq <= applied and is_binary(digest) and
-            byte_size(digest) == 32
-        end) and (applied == 0 or Map.has_key?(c.seen, applied)) and nonce?(c.nonce) and
+        seen_valid?(c.seen, applied) and nonce?(c.nonce) and
         c.digest == hash(checkpoint_bytes(c))
     rescue
       _ -> false
@@ -191,6 +186,17 @@ defmodule Elzoo.DurableLog.Codec do
   end
 
   def checkpoint_valid?(_), do: false
+
+  defp seen_valid?(seen, 0), do: seen == %{}
+
+  defp seen_valid?(seen, applied) when is_map(seen) and map_size(seen) == 1 do
+    case Map.fetch(seen, applied) do
+      {:ok, digest} -> is_binary(digest) and byte_size(digest) == 32
+      :error -> false
+    end
+  end
+
+  defp seen_valid?(_, _), do: false
 
   def receipt(operation, stream, expected, target, nonce, extra \\ <<>>) do
     bytes =

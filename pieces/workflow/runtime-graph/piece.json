@@ -6,13 +6,13 @@
   "license": "Apache-2.0",
   "kind": "owned",
   "providers": ["elixir", "jason"],
-  "dependencies": ["workflow/recipe-check", "domain/recipe-graph", "workflow/tool-registry"],
+  "dependencies": ["workflow/recipe-check", "domain/recipe-graph", "workflow/tool-registry", "core/payload-schema"],
   "contract": "Pure decision whether a graph that a model gave as plain data at run time may run: the graph is checked as data, held to the callables, tools, asks, node count and nesting that the agent may use, added to the recipe of the Run as one more graph callable, and checked as at load time with its upper cost against the budget share; the accepted recipe, callable and upper cost, or all refusal reasons in a fixed order, and a bounded text of the reasons for the model; no execution, grant, budget or storage.",
   "limits": [
     "Finite named scenarios only; no new Cure law selected, and reused Piece Contracts stay scoped to those Pieces.",
     "The verdict is about data: runs no graph, reserves no budget, grants no permission and approves no action; the engine still checks authority, approval and budget for every action of the new graph. The graph can call the callables that the host lists, also the agent that gave it; depth and the budget share bound that, not this check alone.",
-    "Schemas of the proposal are checked as domain/recipe-graph checks them; no claim that the graph does what the model intends. Agent and decision bindings are opaque.",
-    "No I/O, clock, process or storage."
+    "Schemas of the proposal are checked first with Elzoo.PayloadSchema.Untrusted.build/1 before RecipeCheck.check_graph/3; no claim that the graph does what the model intends. Agent and decision bindings are opaque.",
+    "No I/O, clock, or storage; untrusted proposal schema checking runs inside PayloadSchema.Untrusted's bounded worker."
   ],
   "files": ["lib/elzoo/runtime_graph.ex", "test/elzoo/runtime_graph_test.exs", "examples/runtime_graph.exs"],
   "grounding": [

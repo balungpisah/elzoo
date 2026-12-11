@@ -843,6 +843,164 @@ defmodule Elzoo.SchedulerTest do
                Scheduler.new(store: ctx.store, clock: :system, oban: oban)
     end
   end
+
+  test "S31: create samples clock once so an advancing clock never loses a one-shot at-spec" do
+    # Clock advances by 5_000 ms on each read: if create read the clock twice,
+    # instant = epoch + 1_000 would validate > epoch on read 1 and be buried
+    # beneath watermark = epoch + 5_000 on read 2.
+    counter = :counters.new(1, [])
+
+    advancing_clock = fn ->
+      n = :counters.get(counter, 1)
+      :counters.add(counter, 1, 1)
+      TestHelper.epoch() + n * 5_000
+    end
+
+    {:ok, mem} = Memory.start_link(fold: TestHelper.fold(), limits: TestHelper.limits())
+    store = Memory.store(mem)
+
+    {:ok, s} =
+      Scheduler.new(
+        store: store,
+        clock: advancing_clock,
+        oban: :no_oban,
+        timezone_database: Calendar.UTCOnlyTimeZoneDatabase
+      )
+
+    instant = TestHelper.epoch() + 1_000
+
+    assert {:ok, _} =
+             Scheduler.put_schedule(s, TestHelper.schedule("tight-at", spec: {:at, instant}))
+
+    assert %{"tight-at" => %{admitted: 1}} = Scheduler.tick(s, now: instant)
+  end
+
+  test "S32: redefine and delete commit definition/deletion and occurrence updates in one atomic batch",
+       ctx do
+    alias Elzoo.Scheduler.HookedStore
+    parent = self()
+    s = %{ctx.scheduler | store: HookedStore.wrap(ctx.store)}
+    TestHelper.create!(s, "atomic-ops", overlap_policy: {:queue, 4})
+    assert %{"atomic-ops" => %{admitted: 3}} = Scheduler.tick(s, now: minute(3))
+
+    HookedStore.before_append(fn stream, rows ->
+      if stream == "scheduler/atomic-ops" do
+        send(parent, {:batch, Enum.map(rows, & &1.kind)})
+      end
+    end)
+
+    assert {:ok, %{redefined: "atomic-ops", superseded: [_, _, _]}} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("atomic-ops", generation: 2, overlap_policy: {:queue, 4})
+             )
+
+    assert_received {:batch,
+                     [
+                       "schedule_defined",
+                       "occurrence_redefined",
+                       "occurrence_redefined",
+                       "occurrence_redefined"
+                     ]}
+
+    refute_received {:batch, _}
+
+    HookedStore.clear()
+    assert %{"atomic-ops" => %{admitted: 2}} = Scheduler.tick(s, now: minute(5))
+
+    HookedStore.before_append(fn stream, rows ->
+      if stream == "scheduler/atomic-ops" do
+        send(parent, {:batch, Enum.map(rows, & &1.kind)})
+      end
+    end)
+
+    assert {:ok, %{control: :deleted, released: 2}} = Scheduler.delete(s, "atomic-ops")
+    assert_received {:batch, ["schedule_deleted", "occurrence_settled", "occurrence_settled"]}
+    refute_received {:batch, _}
+  end
+
+  test "Wave 4: multi-batch redefine still succeeds if a concurrent write advances the stream between batch 1 and batch 2",
+       ctx do
+    alias Elzoo.Scheduler.HookedStore
+    # Use a small max_batch_size (3) so redefining 4 unsettled occurrences splits across
+    # batch 1 ([schedule_defined, redefined#1, redefined#2]) and batch 2 ([redefined#3, redefined#4]).
+    limits = %{TestHelper.limits() | max_batch_size: 3}
+
+    mem =
+      start_supervised!(
+        {Elzoo.DurableLog.Memory, fold: TestHelper.fold(), limits: limits},
+        id: :redefine_tail_mem
+      )
+
+    inner = Elzoo.DurableLog.Memory.store(mem)
+    hooked = HookedStore.wrap(inner)
+
+    {:ok, s} =
+      Scheduler.new(
+        store: hooked,
+        oban: ctx.scheduler.oban,
+        clock: fn -> TestHelper.epoch() end,
+        timezone_database: Calendar.UTCOnlyTimeZoneDatabase,
+        max_slots_per_tick: 1
+      )
+
+    on_exit(fn -> HookedStore.clear() end)
+
+    assert {:ok, _} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("split-redef",
+                 generation: 1,
+                 overlap_policy: {:queue, 5},
+                 catchup: :all
+               )
+             )
+
+    for m <- 1..4 do
+      assert %{"split-redef" => %{admitted: 1}} = Scheduler.tick(s, now: minute(m))
+    end
+
+    # Right before batch 2 appends, simulate a concurrent tick/control write advancing the stream head.
+    parent = self()
+    counter = :atomics.new(1, [])
+
+    HookedStore.before_append(fn stream, rows ->
+      if stream == "scheduler/split-redef" do
+        n = :atomics.add_get(counter, 1, 1)
+        send(parent, {:redef_batch, n, Enum.map(rows, & &1.kind)})
+
+        if n == 2 do
+          # Advance the stream head by 1 record before batch 2 executes so batch 2 hits {:conflict, _}.
+          {:ok, head} = Elzoo.DurableLog.Memory.head(inner, stream)
+
+          {:ok, competing, _} =
+            Elzoo.Scheduler.Record.records(
+              stream,
+              head.revision,
+              [{"schedule_paused", Elzoo.Scheduler.Record.control_payload(TestHelper.epoch())}],
+              TestHelper.fold(),
+              limits
+            )
+
+          {:committed, _} =
+            Elzoo.DurableLog.Memory.append(inner, stream, head.revision, competing, [])
+        end
+      end
+    end)
+
+    assert {:ok, %{redefined: "split-redef", generation: {1, 2}, superseded: [_, _, _, _]}} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("split-redef", generation: 2, overlap_policy: {:queue, 5})
+             )
+
+    assert_received {:redef_batch, 1,
+                     ["schedule_defined", "occurrence_redefined", "occurrence_redefined"]}
+
+    assert_received {:redef_batch, 2, ["occurrence_redefined", "occurrence_redefined"]}
+    # Batch 2 retried at the refreshed head revision and committed the remaining audit rows!
+    assert_received {:redef_batch, 3, ["occurrence_redefined", "occurrence_redefined"]}
+  end
 end
 
 # Store facade delegate over the Memory double: reads pass through, and the

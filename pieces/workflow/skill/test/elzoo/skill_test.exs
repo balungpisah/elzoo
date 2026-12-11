@@ -839,6 +839,46 @@ defmodule Elzoo.SkillTest do
       assert {:ok, _} = fm(@p <> "k: x # a: 1\na: 2\n")
       assert {:error, :not_a_map} = fm("- a: 1\n- a: 2\n")
     end
+
+    test "2.28 tags glued to flow collections or anchors and tab-separated indicators are refused" do
+      for frontmatter <- [
+            "a: !!seq[&x 1, *x]\n",
+            "a: !<tag:yaml.org,2002:seq>[&x 1, *x]\n",
+            "a: ![&x 1, *x]\n",
+            "a: !!map{<<:{x:1}}\n",
+            "a: !{<<:{x:1}}\n",
+            "a: !<tag:yaml.org,2002:map>{<<:{x:1}}\n",
+            "a: !!map{\"k\":&x 1,\"m\":*x}\n",
+            "a: !<tag:yaml.org,2002:str>&x\nb: *x\n",
+            "a: !<tag:yaml.org,2002:str>\"\\x3c\\x3c\"\n",
+            "a:\n-\t&x 1\n-\t*x\n",
+            "a:\n- \t&x 1\n- \t*x\n",
+            "a:\n-\t[&x 1, *x]\n",
+            "a:\n- \t[&x 1, *x]\n",
+            "a:\n  -\t!!seq[&x 1, *x]\n"
+          ] do
+        assert {:error, :yaml_alias} = fm(frontmatter),
+               "expected yaml_alias for #{inspect(frontmatter)}"
+      end
+
+      for frontmatter <- [
+            "a: !<unclosed\n",
+            "a: [!<unclosed\n  1]\n"
+          ] do
+        assert {:error, :invalid_yaml} = fm(frontmatter),
+               "expected invalid_yaml for #{inspect(frontmatter)}"
+      end
+
+      # Legitimate tagged flow collections without aliases or merge keys remain accepted.
+      assert {:ok, %{entry: %{"frontmatter" => %{"a" => [1, 2]}}}} = fm("a: !!seq[1, 2]\n")
+      assert {:ok, %{entry: %{"frontmatter" => %{"a" => %{"k" => 1}}}}} = fm("a: !!map{k: 1}\n")
+    end
+
+    test "2.29 deeply nested flow frontmatter hits isolated parser heap cap without killing caller" do
+      deep = "a: " <> String.duplicate("[", 7_000) <> "1" <> String.duplicate("]", 7_000) <> "\n"
+      assert byte_size(deep) <= 16_384
+      assert {:error, :frontmatter_too_complex} = fm(deep)
+    end
   end
 
   describe "package_checks_fields" do

@@ -116,15 +116,15 @@ defmodule Elzoo.Principal do
            allowed_spaces: spaces
          } = principal
        ) do
-    map_size(principal) == 8 and delegation?(kind, by) and text?(id) and text?(tenant) and
+    map_size(principal) == 8 and delegation?(kind, by, id) and text?(id) and text?(tenant) and
       epoch?(epoch) and canonical?(scopes) and canonical?(spaces)
   end
 
   defp valid?(_), do: false
 
-  defp delegation?(kind, nil) when kind in [:human, :service], do: true
-  defp delegation?(:agent, by), do: text?(by)
-  defp delegation?(_, _), do: false
+  defp delegation?(kind, nil, _id) when kind in [:human, :service], do: true
+  defp delegation?(:agent, by, id), do: text?(by) and by != id
+  defp delegation?(_, _, _), do: false
 
   defp context?(context) do
     shape?(context, @context_keys) and epoch?(context.current_epoch) and

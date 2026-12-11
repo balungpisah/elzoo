@@ -603,11 +603,11 @@ defmodule Elzoo.EffectIntentTest do
     eventually(fn -> Intent.status(pid).revision == 3 end)
     invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
 
-    for _ <- 1..1022 do
+    for _ <- 1..257 do
       assert {:refused, :retained} = Intent.observe(pid, invalid)
     end
 
-    assert %{phase: {:Dispatched, :Fresh, 1}, evidence: 1022, active: true} = Intent.status(pid)
+    assert %{phase: {:Dispatched, :Fresh, 1}, evidence: 257, active: true} = Intent.status(pid)
     assert {:not_retained, :capacity} = Intent.observe(pid, invalid)
     assert Intent.status(pid).active
     assert {:error, :not_rearmable} = Intent.advance(pid, :rearm)
@@ -615,17 +615,38 @@ defmodule Elzoo.EffectIntentTest do
     assert {:ok, :polling} = Intent.advance(pid, :poll)
     assert_receive {:physical_poll, _, _}
     eventually(fn -> Intent.status(pid).phase == {:Definite, :ProviderNoEffect, 1} end)
-    assert Intent.status(pid).evidence == 1023
+    assert Intent.status(pid).evidence == 258
     assert {:ok, :retained} = Intent.observe(pid, completed(req))
     assert Intent.status(pid).flags.quarantined
-    assert Intent.status(pid).evidence == 1024
+    assert Intent.status(pid).evidence == 259
     assert {:error, :not_rearmable} = Intent.advance(pid, :rearm)
     GenServer.stop(pid)
     Agent.update(c.authority, fn _ -> :recover end)
     recovered = owner(c.opts)
     assert Intent.status(recovered).flags.quarantined
-    assert Intent.status(recovered).evidence == 1024
+    assert Intent.status(recovered).evidence == 259
     assert {:error, :not_rearmable} = Intent.advance(recovered, :rearm)
+  end
+
+  test "optional refusal saturation never blocks a subsequent permitted rearm and dispatch", c do
+    context = %{c.context | poll: fn _ -> {:no_effect, "trusted"} end}
+    pid = owner(Keyword.put(c.opts, :adapter_context, context))
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    assert_receive {:physical_send, _, req}
+    eventually(fn -> Intent.status(pid).revision == 3 end)
+    invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
+
+    for _ <- 1..257, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
+    assert {:not_retained, :capacity} = Intent.observe(pid, invalid)
+
+    assert {:ok, :polling} = Intent.advance(pid, :poll)
+    assert_receive {:physical_poll, _, _}
+    eventually(fn -> Intent.status(pid).phase == {:Definite, :ProviderNoEffect, 1} end)
+
+    assert {:ok, :Stop} = Intent.advance(pid, :rearm)
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    assert_receive {:physical_send, _, req2}
+    assert req2.attempt == 2
   end
 
   test "public observations cannot forge internal mapped or poll authority", c do
@@ -733,11 +754,11 @@ defmodule Elzoo.EffectIntentTest do
       assert_receive {:physical_send, _, req}
       eventually(fn -> Intent.status(pid).revision == 3 end)
       invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
-      for _ <- 1..1022, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
+      for _ <- 1..257, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
       assert {:not_retained, :capacity} = Intent.observe(pid, invalid)
       assert {:ok, :polling} = Intent.advance(pid, :poll)
       eventually(fn -> Intent.status(pid).phase == expected end)
-      assert Intent.status(pid).evidence == 1023
+      assert Intent.status(pid).evidence == 258
       assert Intent.status(pid).active
 
       recovered =
@@ -760,11 +781,11 @@ defmodule Elzoo.EffectIntentTest do
     assert_receive {:physical_send, _, req}
     eventually(fn -> Intent.status(pid).revision == 3 end)
     invalid = put_in(completed(req), ["value", "digest"], <<0::256>>)
-    for _ <- 1..1022, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
+    for _ <- 1..257, do: assert({:refused, :retained} = Intent.observe(pid, invalid))
     Agent.update(c.clock, fn _ -> 5100 end)
     assert {:ok, :Reconcile} = Intent.advance(pid, :expire)
     assert Intent.status(pid).phase == {:Stranded, 1}
-    assert Intent.status(pid).evidence == 1023
+    assert Intent.status(pid).evidence == 258
     revision = Intent.status(pid).revision
     assert {:ok, _} = Intent.advance(pid, :expire)
     assert Intent.status(pid).revision == revision
@@ -958,6 +979,170 @@ defmodule Elzoo.EffectIntentTest do
       assert {:error, :not_rearmable} = Intent.advance(pid, :rearm)
       assert {:error, :not_dispatchable} = Intent.advance(pid, :dispatch)
       refute_receive {:physical_send, _, _}, 20
+    end
+  end
+
+  test "Wave 2: Model.evidence/4 and EffectIntent owner fingerprint opaque adapter details and correlated refusals without crashing",
+       c do
+    ref = make_ref()
+
+    opaque = %{
+      ref: ref,
+      pid: self(),
+      fun: fn x -> x end,
+      bits: <<1::1, 0::2>>,
+      improper: [:head | :tail]
+    }
+
+    ev = Model.evidence(:PermanentNoSend, 1, 100, opaque)
+    assert is_binary(ev)
+    assert byte_size(ev) <= 512
+    assert ev == Model.evidence(:PermanentNoSend, 1, 100, opaque)
+
+    # 1. Mapped permanent no-send error carrying an opaque reference/PID detail.
+    ctx1 = %{c.context | send: fn _ -> {:error, :permanent, {:corr, ref, self()}} end}
+
+    opts1 =
+      c.opts
+      |> Keyword.put(:adapter_context, ctx1)
+      |> Keyword.put(:identity, List.replace_at(c.opts[:identity], 4, "opaque-no-send"))
+
+    pid1 = owner(opts1)
+    assert {:ok, :dispatched} = Intent.advance(pid1, :dispatch)
+    assert_receive {:physical_send, _, _}
+    eventually(fn -> Intent.status(pid1).phase == {:Definite, :AdapterNoSend, 1} end)
+    assert Intent.status(pid1).evidence == 1
+
+    # 2. Correlated but invalid envelope carrying an opaque reference in value (retain_refusal path).
+    ctx2 = %{
+      c.context
+      | send: fn req -> Map.put(completed(req), "value", %{"corr" => ref}) end
+    }
+
+    opts2 =
+      c.opts
+      |> Keyword.put(:adapter_context, ctx2)
+      |> Keyword.put(:identity, List.replace_at(c.opts[:identity], 4, "opaque-refused"))
+
+    pid2 = owner(opts2)
+    assert {:ok, :dispatched} = Intent.advance(pid2, :dispatch)
+    assert_receive {:physical_send, _, _}
+    wait_intent_tasks(pid2)
+    assert Intent.status(pid2).phase == {:Dispatched, :Fresh, 1}
+    assert Intent.status(pid2).evidence == 1
+  end
+
+  test "Wave 5: reopens historical journal-only and checkpointed intents with >256 optional entries, refuses new optional admissions, and settles priority completion",
+       c do
+    alias Elzoo.{Checkpoint, DurableLog}
+
+    for mode <- [:journal_only, :checkpointed] do
+      store_pid =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Memory, fold: Model.fold(c.binding), limits: Model.limits()},
+            id: {:hist_store, mode}
+          )
+        )
+
+      store = Memory.store(store_pid)
+
+      host_pid =
+        start_supervised!(
+          Supervisor.child_spec(
+            {Memory, fold: StoreHost.fold(), limits: StoreHost.limits()},
+            id: {:hist_host, mode}
+          )
+        )
+
+      host_store = Memory.store(host_pid)
+
+      authority =
+        start_supervised!(Supervisor.child_spec({Agent, fn -> :fresh end}, id: {:hist_auth, mode}))
+
+      host = %{
+        store: host_store,
+        authorize: fn _, generation ->
+          case Agent.get(authority, & &1) do
+            :fresh -> :fresh
+            :recover -> {:recovered, generation}
+            _ -> :deny
+          end
+        end
+      }
+
+      opts =
+        c.opts
+        |> Keyword.put(:store, store)
+        |> Keyword.put(:host, {StoreHost, host})
+        |> Keyword.put(:identity, ["tenant", "account", "test", "refund", "hist-#{mode}"])
+
+      pid = owner(opts)
+      assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+      assert_receive {:physical_send, _, req}, 5_000
+      wait_intent_tasks(pid)
+      stream = Model.stream(Intent.status(pid).key)
+      GenServer.stop(pid)
+
+      # Append 301 historical :Refused observations directly to the journal (1 priority +
+      # 300 optional entries, exceeding the new 256 live optional cap).
+      {:ok, %{revision: rev}} = Store.read(store, :head, [stream])
+
+      {:ok, writer} =
+        DurableLog.Writer.start_link(
+          store: store,
+          stream: stream,
+          fold: Model.fold(c.binding),
+          limits: Model.limits(),
+          checkpoint: %{
+            fold_version: 1,
+            decode: &Model.decode(&1, c.binding),
+            recover: &Checkpoint.recover/5,
+            take: &Checkpoint.take/4
+          }
+        )
+
+      final_rev =
+        Enum.reduce(1..301, rev, fn i, cur_rev ->
+          delta =
+            Model.transition(:Refused, 1, 100, %{
+              evidence: Model.evidence(:Refused, 1, 100, {:historical, i})
+            })
+
+          {:committed, next_rev} =
+            DurableLog.Writer.append(writer, [{"intent", 1, Model.binary(delta)}], [])
+
+          assert next_rev == cur_rev + 1
+          next_rev
+        end)
+
+      assert final_rev == rev + 301
+
+      if mode == :checkpointed do
+        assert {:committed, ^final_rev} = Checkpoint.take(writer, stream, 1, &Model.encode/1)
+
+        assert {:ok, %{sequence: ^final_rev}} =
+                 Store.read(store, :latest_checkpoint, [stream, 1])
+      end
+
+      GenServer.stop(writer)
+
+      # Reopen owner after restart: both journal-only and checkpointed historical intents must recover.
+      Agent.update(authority, fn _ -> :recover end)
+      reopened = owner(opts)
+
+      assert %{active: true, phase: {:Dispatched, :Fresh, 1}, revision: ^final_rev} =
+               Intent.status(reopened)
+
+      # Live admission of a 301st optional refusal must be refused by the 256 optional cap.
+      bad_correlated = Map.put(completed(req), "outcome", "invalid_outcome")
+      assert {:not_retained, :capacity} = Intent.observe(reopened, bad_correlated)
+      assert Intent.status(reopened).active
+
+      # Priority settlement on the reopened intent must still succeed cleanly.
+      assert {:ok, :retained} = Intent.observe(reopened, completed(req))
+      assert %{phase: {:Confirmed, 1}, evidence: 302} = Intent.status(reopened)
+      GenServer.stop(reopened)
     end
   end
 end
@@ -1301,7 +1486,7 @@ defmodule Elzoo.EffectIntent.HistoryTest do
         {:ok, checkpoint} = Store.read(store, :latest_checkpoint, [stream, 1])
         {:ok, head} = Store.read(store, :head, [stream])
         {:ok, row, _} = Store.read(store, :read_at, [stream, checkpoint.sequence])
-        reservation = :erlang.binary_to_term(row.payload, [:safe])
+        {:ok, reservation} = Model.decode_term(row.payload, 131_072)
 
         response =
           Agent.get_and_update(control, fn s ->
@@ -1661,8 +1846,56 @@ defmodule Elzoo.EffectIntent.HistoryTest do
         nil
 
       bytes ->
-        {1, event, attempt, _time, _digest} = :erlang.binary_to_term(bytes, [:safe])
+        {:ok, {1, event, attempt, _time, _digest}} = Model.decode_term(bytes, 131_072)
         {event, attempt}
     end
+  end
+
+  test "Wave 2: EffectIntent.Model uses OTP-invariant EZC1 canonical framing and rejects ETF or non-canonical blobs" do
+    sample = %{
+      tuple_key: %{{1, :settlement} => <<1, 2, 3>>, {2, :contradiction} => nil},
+      bools: [true, false, nil],
+      ints: [0, 1, -1, 1_000_000_000_000_000_000_000],
+      float: 1.5,
+      nested: {:step, 1, :Arm, 0}
+    }
+
+    encoded = Model.binary(sample)
+    assert <<"EZC1", _::binary>> = encoded
+    assert {:ok, ^sample} = Model.decode_term(encoded, 131_072)
+
+    # Raw ETF (magic 131) is refused.
+    etf = :erlang.term_to_binary(sample, [:deterministic])
+    assert {:error, :encoding} = Model.decode_term(etf, 131_072)
+
+    # Trailing bytes are refused.
+    assert {:error, :encoding} = Model.decode_term(encoded <> <<0>>, 131_072)
+
+    # Non-canonical integers (small uint8 under tag 3, leading zero byte, non-canonical varint) are refused.
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 3, 0, 1, 42>>, 131_072)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 3, 0, 2, 0, 1>>, 131_072)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 5, 0x80, 0x00>>, 131_072)
+
+    # Unknown atom is refused without interning.
+    unknown = "elzoo_never_interned_wave2_atom_42"
+
+    assert {:error, :encoding} =
+             Model.decode_term(<<"EZC1", 6, byte_size(unknown), unknown::binary>>, 131_072)
+
+    # Boolean/nil encoded under atom tag 6 instead of tags 0/1/2 is refused.
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 6, 3, "nil">>, 131_072)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", 6, 4, "true">>, 131_072)
+
+    # Unsorted or duplicate map keys are refused.
+    k_a = <<5, 1, "a">>
+    k_b = <<5, 1, "b">>
+    unsorted_map = <<"EZC1", 9, 2, k_b::binary, 0, k_a::binary, 0>>
+    duplicate_map = <<"EZC1", 9, 2, k_a::binary, 0, k_a::binary, 1>>
+    assert {:error, :encoding} = Model.decode_term(unsorted_map, 131_072)
+    assert {:error, :encoding} = Model.decode_term(duplicate_map, 131_072)
+
+    # Excessive nesting depth (> 64) is refused cleanly.
+    deep = Enum.reduce(1..70, <<0>>, fn _, acc -> <<8, 1, acc::binary>> end)
+    assert {:error, :encoding} = Model.decode_term(<<"EZC1", deep::binary>>, 131_072)
   end
 end

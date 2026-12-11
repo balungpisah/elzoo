@@ -22,10 +22,10 @@ defmodule Elzoo.CheckedCommand.Projection do
 
   def kind, do: @kind
 
-  def new(tenant) do
+  def new(tenant, stream \\ nil) do
     %{
       tenant: tenant,
-      stream: Codec.stream(tenant),
+      stream: stream || Codec.stream(tenant),
       revision: 0,
       digest: nil,
       low_water: 0,
@@ -42,18 +42,19 @@ defmodule Elzoo.CheckedCommand.Projection do
   # ------------------------------------------------------------------ load
 
   @doc """
-  Load the projection of `tenant`: the newest checkpoint of this Piece's
-  version when it validates, plus the rows after its anchor; with no usable
-  checkpoint, the whole stream when nothing is pruned.
+  Load the projection of `tenant` (on its tenant stream or an explicit sharded
+  `stream`): the newest checkpoint of this Piece's version when it validates,
+  plus the rows after its anchor; with no usable checkpoint, the whole stream
+  when nothing is pruned.
   """
-  def load(store, tenant) do
-    stream = Codec.stream(tenant)
+  def load(store, tenant, stream \\ nil) do
+    stream = stream || Codec.stream(tenant)
 
     with %{append_visibility: :atomic} <- Store.read(store, :capabilities, []),
          {:ok, head} <- Store.read(store, :head, [stream]),
          {:ok, latest} <-
            Store.read(store, :latest_checkpoint, [stream, Codec.checkpoint_version()]),
-         {:ok, seed} <- seed(latest, tenant, head),
+         {:ok, seed} <- seed(latest, tenant, stream, head),
          {:ok, seed, rows} <- seeded_rows(store, stream, seed, head) do
       replay(seed, rows)
     else
@@ -69,25 +70,26 @@ defmodule Elzoo.CheckedCommand.Projection do
     _, _ -> {:error, :storage}
   end
 
-  defp seed(latest, tenant, head) when latest in [:none, :absent], do: unseeded(tenant, head)
+  defp seed(latest, tenant, stream, head) when latest in [:none, :absent],
+    do: unseeded(tenant, stream, head)
 
-  defp seed(checkpoint, tenant, head) when is_map(checkpoint) do
+  defp seed(checkpoint, tenant, stream, head) when is_map(checkpoint) do
     sequence = Map.get(checkpoint, :sequence)
 
     if is_integer(sequence) and sequence > head.revision do
       {:error, :changed}
     else
-      case from_checkpoint(checkpoint, tenant, head) do
+      case from_checkpoint(checkpoint, tenant, stream, head) do
         {:ok, projection} -> {:ok, projection}
-        :invalid -> unseeded(tenant, head)
+        :invalid -> unseeded(tenant, stream, head)
       end
     end
   end
 
-  defp seed(_, _, _), do: {:error, :malformed}
+  defp seed(_, _, _, _), do: {:error, :malformed}
 
-  defp unseeded(tenant, %{low_water: 0}), do: {:ok, new(tenant)}
-  defp unseeded(_tenant, _head), do: {:error, :unresolved}
+  defp unseeded(tenant, stream, %{low_water: 0}), do: {:ok, new(tenant, stream)}
+  defp unseeded(_tenant, _stream, _head), do: {:error, :unresolved}
 
   # Above low_water the anchor row is read too, only to check the checkpoint's
   # witness. A checkpoint whose witness is not the stored row is not usable.
@@ -97,7 +99,7 @@ defmodule Elzoo.CheckedCommand.Projection do
       if witness?(seed, row) do
         {:ok, seed, rest}
       else
-        with {:ok, base} <- unseeded(seed.tenant, head),
+        with {:ok, base} <- unseeded(seed.tenant, stream, head),
              {:ok, rows} <- read_rows(store, stream, 1, head),
              do: {:ok, base, rows}
       end
@@ -127,8 +129,7 @@ defmodule Elzoo.CheckedCommand.Projection do
       {:ok, page, page_head} ->
         with {:ok, count} <- Values.bounded_list_length(page, limit),
              true <- count > 0,
-             true <-
-               page_head.revision == head.revision and page_head.low_water == head.low_water do
+             true <- page_head.revision >= head.revision and page_head.low_water < from do
           read_rows(store, stream, from + count, head, [page | pages])
         else
           _ -> {:error, :changed}
@@ -298,7 +299,7 @@ defmodule Elzoo.CheckedCommand.Projection do
          {:ok, resources, removal} <- apply_delta(projection, record.delta, row.sequence) do
       case Map.get(projection.receipts, record.identity) do
         nil ->
-          with :ok <- valid_initial_events(record, record.approval_events),
+          with :ok <- valid_initial_events(record, record.approval_events, projection.stream),
                :ok <- valid_issuance(record) do
             receipt = receipt(record, row, nil)
 
@@ -378,17 +379,18 @@ defmodule Elzoo.CheckedCommand.Projection do
   defp valid_initial_events(
          %{outcome: {:approval_pending, %{key: key, requirement: requirement} = pending}} =
            record,
-         [{:requested, request}]
+         [{:requested, request}],
+         stream
        )
        when is_map(request) and map_size(request) == 3 do
     with true <- map_size(pending) == 2,
          {:ok, key} <- Values.approval_key(key),
          {:ok, requirement} <- Authorization.validate_requirement(requirement),
          {tenant, actor, operation_id} <- record.identity,
+         owner = Values.approval_owner(record.identity, stream),
          true <-
            key ==
-             {Values.approval_owner(record.identity), operation_id, requirement.name,
-              requirement.version, 1},
+             {owner, operation_id, requirement.name, requirement.version, 1},
          true <- request.key == key and request.status == :open,
          binding when is_map(binding) and not is_struct(binding) <- request.binding,
          true <- Values.exact_map_keys?(binding, [:action, :escrowed, :policy, :requirement]),
@@ -404,7 +406,7 @@ defmodule Elzoo.CheckedCommand.Projection do
          true <- action.resource == record.resource and action.action_id == operation_id,
          true <- action.payload == record.portable_payload and action.writes == writes,
          {:ok, _state, expected_request, expected_event} <-
-           Approval.request(Approval.new(), Values.approval_owner(record.identity), decision),
+           Approval.request(Approval.new(), owner, decision),
          true <- expected_request == request and expected_event == {:requested, request} do
       :ok
     else
@@ -412,16 +414,16 @@ defmodule Elzoo.CheckedCommand.Projection do
     end
   end
 
-  defp valid_initial_events(%{outcome: {:approval_pending, _}}, _), do: {:error, :malformed}
-  defp valid_initial_events(%{decision: %{verdict: :ask}}, []), do: {:error, :malformed}
-  defp valid_initial_events(_record, []), do: :ok
-  defp valid_initial_events(_, _), do: {:error, :malformed}
+  defp valid_initial_events(%{outcome: {:approval_pending, _}}, _, _), do: {:error, :malformed}
+  defp valid_initial_events(%{decision: %{verdict: :ask}}, [], _), do: {:error, :malformed}
+  defp valid_initial_events(_record, [], _), do: :ok
+  defp valid_initial_events(_, _, _), do: {:error, :malformed}
 
   defp valid_release_transition?(record, prior, projection) do
     case {record.outcome, record.delta, record.approval_events, prior.outcome} do
       {{:completed, %{revision: revision, response: response}}, delta, [{:released, release, nil}],
        {:approval_pending, %{key: key, requirement: requirement}}} ->
-        owner = Values.approval_owner(prior.identity)
+        owner = Values.approval_owner(prior.identity, projection.stream)
         {prepared_writes, prepared_response} = prior.prepared
         decision = prior.decision
         binding = release.binding
@@ -587,7 +589,7 @@ defmodule Elzoo.CheckedCommand.Projection do
          true <- value == response,
          true <- binding == Codec.mutation_binding(canonical, writes, response),
          true <-
-           byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes do
+           byte_size(Codec.encode_term(response)) <= @max_response_bytes do
       :ok
     else
       _ -> {:error, :malformed}
@@ -863,7 +865,7 @@ defmodule Elzoo.CheckedCommand.Projection do
   @doc "True when `model` decodes and passes the loader's model checks at `projection`'s anchor."
   def valid_model?(model, projection) do
     with {:ok, decoded} <- Codec.decode_model(model),
-         {:ok, _} <- from_model(decoded, projection.tenant, projection.revision) do
+         {:ok, _} <- from_model(decoded, projection.tenant, projection.stream, projection.revision) do
       true
     else
       _ -> false
@@ -886,9 +888,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     _ -> false
   end
 
-  defp from_checkpoint(checkpoint, tenant, head) do
-    stream = Codec.stream(tenant)
-
+  defp from_checkpoint(checkpoint, tenant, stream, head) do
     with true <- StoreCodec.checkpoint_valid?(checkpoint),
          true <- checkpoint.stream == stream,
          true <- checkpoint.fold_version == Codec.checkpoint_version(),
@@ -897,7 +897,7 @@ defmodule Elzoo.CheckedCommand.Projection do
          true <- checkpoint.cursor == {anchor, false, []},
          [{^anchor, digest}] <- Map.to_list(checkpoint.seen),
          {:ok, model} <- Codec.decode_model(checkpoint.model),
-         {:ok, projection} <- from_model(model, tenant, anchor) do
+         {:ok, projection} <- from_model(model, tenant, stream, anchor) do
       {:ok,
        %{projection | revision: anchor, digest: digest, anchor: anchor, low_water: head.low_water}}
     else
@@ -909,17 +909,17 @@ defmodule Elzoo.CheckedCommand.Projection do
     _, _ -> :invalid
   end
 
-  defp from_model(model, tenant, anchor) do
+  defp from_model(model, tenant, stream, anchor) do
     with true <- model.tenant == tenant,
          true <- Values.uint?(model.removal, 0, anchor),
          true <- Values.uint?(model.watermark, 0, Values.max_i64()),
          true <- model.window == nil or valid_window?(model.window),
          {:ok, resources} <- model_resources(model.resources, anchor),
-         {:ok, receipts} <- model_receipts(model.receipts, tenant, model, anchor),
-         :ok <- valid_approval(model.approval, receipts, model.watermark) do
+         {:ok, receipts} <- model_receipts(model.receipts, tenant, stream, model, anchor),
+         :ok <- valid_approval(model.approval, receipts, model.watermark, stream) do
       {:ok,
        %{
-         new(tenant)
+         new(tenant, stream)
          | removal: model.removal,
            watermark: model.watermark,
            window: model.window,
@@ -961,14 +961,14 @@ defmodule Elzoo.CheckedCommand.Projection do
       end) and Values.resource_size(revision, fields) == :ok
   end
 
-  defp model_receipts(list, tenant, model, anchor) do
+  defp model_receipts(list, tenant, stream, model, anchor) do
     if Values.proper_list?(list) do
       list
       |> Enum.reduce_while({:ok, %{}, nil}, fn receipt, {:ok, acc, last} ->
         identity = is_map(receipt) and Map.get(receipt, :identity)
 
         if is_tuple(identity) and (last == nil or identity > last) and
-             valid_receipt(receipt, tenant, model, anchor) == :ok,
+             valid_receipt(receipt, tenant, stream, model, anchor) == :ok,
            do: {:cont, {:ok, Map.put(acc, identity, receipt), identity}},
            else: {:halt, :error}
       end)
@@ -1010,13 +1010,19 @@ defmodule Elzoo.CheckedCommand.Projection do
     :ask
   ]
 
-  defp valid_receipt(%{outcome: {:approval_pending, pending}} = receipt, tenant, model, _anchor) do
+  defp valid_receipt(
+         %{outcome: {:approval_pending, pending}} = receipt,
+         tenant,
+         stream,
+         model,
+         _anchor
+       ) do
     {_tenant, _actor, operation_id} = receipt.identity
     requirement = receipt.decision.requirement
 
     key =
-      {Values.approval_owner(receipt.identity), operation_id, requirement.name, requirement.version,
-       1}
+      {Values.approval_owner(receipt.identity, stream), operation_id, requirement.name,
+       requirement.version, 1}
 
     with true <- Values.exact_map_keys?(receipt, @pending_keys),
          :ok <- valid_origin(receipt, model),
@@ -1030,7 +1036,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     _ -> {:error, :malformed}
   end
 
-  defp valid_receipt(receipt, tenant, model, anchor) when is_map(receipt) do
+  defp valid_receipt(receipt, tenant, _stream, model, anchor) when is_map(receipt) do
     with true <- Values.exact_map_keys?(receipt, @terminal_keys),
          :ok <- valid_origin(receipt, model),
          {:ok, {^tenant, _actor, _operation_id}} <- Values.validate_identity(receipt.identity),
@@ -1048,7 +1054,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     _ -> {:error, :malformed}
   end
 
-  defp valid_receipt(_, _, _, _), do: {:error, :malformed}
+  defp valid_receipt(_, _, _, _, _), do: {:error, :malformed}
 
   defp valid_origin(%{origin: 1, issued_at_ms: nil}, _model), do: :ok
 
@@ -1068,7 +1074,7 @@ defmodule Elzoo.CheckedCommand.Projection do
        ) do
     if map_size(result) == 2 and Values.uint?(revision, 1, anchor) and
          Values.portable_value(response) == {:ok, response} and
-         byte_size(:erlang.term_to_binary(response, [:deterministic])) <= @max_response_bytes,
+         byte_size(Codec.encode_term(response)) <= @max_response_bytes,
        do: :ok,
        else: {:error, :malformed}
   end
@@ -1121,15 +1127,22 @@ defmodule Elzoo.CheckedCommand.Projection do
   # consent or revocation. Every entry must equal its canonical encoding, which
   # the public `Approval.apply_event/2` rebuilds on a one-line state, so the
   # decoded view determines the stored term exactly.
-  defp valid_approval(%Approval.State{cure: cure} = state, receipts, watermark) do
+  defp valid_approval(%Approval.State{cure: cure} = state, receipts, watermark, stream) do
     with true <- map_size(state) == 2,
          {:ApprState, requests, [], releases, consumed, []} <- cure,
          true <- Enum.all?([requests, releases, consumed], &Values.proper_list?/1),
          true <- length(Enum.uniq(consumed)) == length(consumed),
          {:ok, view} <- approval_view(state),
-         lines = expected_lines(receipts),
-         {:ok, released} <- valid_releases(releases, view.releases, consumed, lines, watermark),
-         {:ok, seen} <- valid_requests(requests, view.requests, lines, released),
+         lines = expected_lines(receipts, stream),
+         {:ok, released} <-
+           valid_releases(
+             Enum.reverse(releases),
+             view.releases,
+             Enum.reverse(consumed),
+             lines,
+             watermark
+           ),
+         {:ok, seen} <- valid_requests(Enum.reverse(requests), view.requests, lines, released),
          true <- map_size(seen) == map_size(lines) do
       :ok
     else
@@ -1139,7 +1152,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     _ -> {:error, :malformed}
   end
 
-  defp valid_approval(_, _, _), do: {:error, :malformed}
+  defp valid_approval(_, _, _, _), do: {:error, :malformed}
 
   defp approval_view(state) do
     {:ok, Approval.inspect_state(state)}
@@ -1147,7 +1160,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     _ -> {:error, :malformed}
   end
 
-  defp expected_lines(receipts) do
+  defp expected_lines(receipts, stream) do
     Enum.reduce(receipts, %{}, fn {identity, receipt}, lines ->
       case ask_requirement(receipt) do
         nil ->
@@ -1155,7 +1168,7 @@ defmodule Elzoo.CheckedCommand.Projection do
 
         requirement ->
           key =
-            {Values.approval_owner(identity), elem(identity, 2), requirement.name,
+            {Values.approval_owner(identity, stream), elem(identity, 2), requirement.name,
              requirement.version, 1}
 
           Map.put(lines, key, {receipt, line_status(receipt)})
@@ -1310,7 +1323,7 @@ defmodule Elzoo.CheckedCommand.Projection do
     lines =
       for identity <- evicted,
           ask_requirement(Map.fetch!(projection.receipts, identity)) != nil,
-          do: {Values.approval_owner(identity), elem(identity, 2)}
+          do: {Values.approval_owner(identity, projection.stream), elem(identity, 2)}
 
     with {:ok, approval} <- retire(projection.approval, lines),
          {:ok, approval} <- Approval.prune(approval, projection.watermark) do

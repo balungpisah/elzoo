@@ -22,7 +22,7 @@ defmodule Elzoo.AuditLog.Definitions do
       {"capture_changes", []},
       {"jsonb_redact_keys", ["jsonb", "_varchar"]},
       {"set_transaction_id", []},
-      {"elzoo_capture_on", []}
+      {"elzoo_capture_on", ["text"]}
     ]
 
   @doc "The definer functions."
@@ -52,9 +52,8 @@ defmodule Elzoo.AuditLog.Definitions do
   @doc "Carbonite's `squish/1` (Carbonite.Migrations.Helper)."
   def squish(statement), do: statement |> String.replace(~r/[[:space:]]+/, " ") |> String.trim()
 
-  # The session setting covers one operation on one stream: an append's exact record digests
-  # or a retention's `through`. A residue of the setting therefore cannot attribute any other
-  # record. Records are insert-only, so UPDATE is refused.
+  # The transaction-local setting covers one operation on one stream: an append's exact record
+  # digests or a retention's `through`. Records are insert-only, so UPDATE is refused.
   defp attribution(carbonite) do
     """
     CREATE FUNCTION #{carbonite}.elzoo_attribute() RETURNS TRIGGER #{@definer} AS $$
@@ -92,14 +91,16 @@ defmodule Elzoo.AuditLog.Definitions do
     """
   end
 
-  # True only when Carbonite holds exactly one configuration row, the Piece's own, in capture mode, keyed on the
-  # record, with nothing filtered and nothing excluded beyond the five columns the consumer may exclude.
+  # True only when Carbonite holds exactly one configuration row, the Piece's own for
+  # `expected_prefix`, in capture mode, keyed on the record, with nothing filtered and nothing
+  # excluded beyond the five columns the consumer may exclude.
   defp capture_on(carbonite) do
     """
-    CREATE FUNCTION #{carbonite}.elzoo_capture_on() RETURNS boolean
+    CREATE FUNCTION #{carbonite}.elzoo_capture_on(expected_prefix text) RETURNS boolean
     LANGUAGE sql STABLE #{@definer} AS $$
     SELECT count(*) = 1 AND coalesce(bool_and(
-             t.table_name = 'elzoo_log_records' AND t.mode = 'capture'
+             t.table_prefix = expected_prefix
+             AND t.table_name = 'elzoo_log_records' AND t.mode = 'capture'
              AND t.primary_key_columns = ARRAY['sequence','stream']::varchar[]
              AND t.filtered_columns = '{}'::varchar[]
              AND t.excluded_columns <@ ARRAY['kind','schema_version','payload','nonce','digest']::varchar[]), false)
@@ -108,7 +109,9 @@ defmodule Elzoo.AuditLog.Definitions do
     """
   end
 
-  # Carbonite 0.17.0, Carbonite.Migrations.V12 (verbatim).
+  # Hardened capture_changes() based on Carbonite 0.17.0 V12: unconditionally ignores
+  # `override_mode` and fails closed with insufficient_privilege whenever the trigger row is not
+  # in 'capture' mode.
   defp capture_changes(prefix) do
     """
     CREATE OR REPLACE FUNCTION #{prefix}.capture_changes() RETURNS TRIGGER AS
@@ -122,20 +125,14 @@ defmodule Elzoo.AuditLog.Definitions do
       pk_col_val VARCHAR;
     BEGIN
       /* load trigger config */
-      WITH settings AS (SELECT NULLIF(current_setting('#{prefix}.override_mode', TRUE), '')::TEXT AS override_mode)
       SELECT
         primary_key_columns,
         excluded_columns,
         filtered_columns,
-        CASE
-          WHEN settings.override_mode = 'override' AND mode = 'ignore' THEN 'capture'
-          WHEN settings.override_mode = 'override' AND mode = 'capture' THEN 'ignore'
-          ELSE COALESCE(settings.override_mode, mode::text)
-        END AS mode,
+        mode::text AS mode,
         store_changed_from
       INTO trigger_row
       FROM #{prefix}.triggers
-      JOIN settings ON TRUE
       WHERE table_prefix = TG_TABLE_SCHEMA AND table_name = TG_TABLE_NAME;
 
       IF (trigger_row IS NULL) THEN
@@ -143,9 +140,9 @@ defmodule Elzoo.AuditLog.Definitions do
           TG_OP, TG_TABLE_SCHEMA, TG_TABLE_NAME USING ERRCODE = 'no_data_found';
       END IF;
 
-      /* skip if ignored */
-      IF (trigger_row.mode = 'ignore') THEN
-        RETURN NULL;
+      /* fail closed if capture mode is disabled */
+      IF (trigger_row.mode IS DISTINCT FROM 'capture') THEN
+        RAISE 'elzoo audit: capture mode refused' USING ERRCODE = 'insufficient_privilege';
       END IF;
 
       /* instantiate change row */

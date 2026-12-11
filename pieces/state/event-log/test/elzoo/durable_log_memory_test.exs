@@ -600,4 +600,118 @@ defmodule Elzoo.DurableLogMemoryTest do
     assert {:ok, ^keyed, _} = Memory.read_at(s, "s", 1)
     assert {:ok, [^keyed, ^plain], _} = Log.read(s, "s", 1, 10)
   end
+
+  test "Wave 2: confirm/5 returns :superseded for shorter rival batch, multi-rival batches, and {:pruned, low} when pruned",
+       %{store: s} do
+    wanted_nonce = <<11::128>>
+    wanted = [row(1, wanted_nonce), row(2, wanted_nonce), row(3, wanted_nonce)]
+
+    # Rival commits only 1 record at seq 1 while our indeterminate batch had 3 records:
+    # seq 2..3 are absent, yet seq 1 already has a rival nonce -> must be :superseded.
+    rival1 = row(1, <<22::128>>)
+
+    assert {:committed, 1} =
+             Memory.append(
+               s,
+               "rival-short",
+               0,
+               [%{rival1 | stream: "rival-short"} |> then(&%{&1 | digest: Log.digest(&1)})],
+               []
+             )
+
+    wanted_short =
+      Enum.map(wanted, fn r ->
+        r = %{r | stream: "rival-short"}
+        %{r | digest: Log.digest(r)}
+      end)
+
+    assert :superseded = Log.confirm(s, "rival-short", 0, wanted_nonce, wanted_short)
+
+    # Two different rivals commit seq 1 and seq 2 with two distinct rival nonces -> :superseded.
+    r1 = %{row(1, <<31::128>>) | stream: "multi-rival"}
+    r1 = %{r1 | digest: Log.digest(r1)}
+    r2 = %{row(2, <<32::128>>) | stream: "multi-rival"}
+    r2 = %{r2 | digest: Log.digest(r2)}
+    assert {:committed, 1} = Memory.append(s, "multi-rival", 0, [r1], [])
+    assert {:committed, 2} = Memory.append(s, "multi-rival", 1, [r2], [])
+
+    wanted_multi =
+      for seq <- 1..2 do
+        r = %{row(seq, wanted_nonce) | stream: "multi-rival"}
+        %{r | digest: Log.digest(r)}
+      end
+
+    assert :superseded = Log.confirm(s, "multi-rival", 0, wanted_nonce, wanted_multi)
+
+    # Pruned range reports {:unknown, {:pruned, low_water}} explicitly.
+    p1 = %{row(1, <<41::128>>) | stream: "pruned-confirm"}
+    p1 = %{p1 | digest: Log.digest(p1)}
+    assert {:committed, 1} = Memory.append(s, "pruned-confirm", 0, [p1], [])
+
+    c = %{
+      stream: "pruned-confirm",
+      sequence: 1,
+      fold_version: 1,
+      model: "1",
+      cursor: {1, false, []},
+      seen: %{1 => p1.digest},
+      nonce: <<42::128>>
+    }
+
+    c = Map.put(c, :digest, Codec.hash(Codec.checkpoint_bytes(c)))
+    assert {:committed, 1} = Memory.put_checkpoint(s, c)
+    assert {:committed, 1} = Memory.retain(s, "pruned-confirm", 0, 1, <<43::128>>)
+
+    assert {:unknown, {:pruned, 1}} = Log.confirm(s, "pruned-confirm", 0, p1.nonce, [p1])
+  end
+
+  test "Wave 5: Memory.read_acks/2 batches present, acked, absent, duplicate, invalid, and fault cases",
+       %{store: s} do
+    assert {:ok, %{}} = Store.read(s, :read_acks, [[]])
+
+    r1 = row(1, <<51::128>>)
+    r2 = row(2, <<52::128>>)
+
+    item_for = fn r ->
+      item = %{
+        stream: r.stream,
+        sequence: r.sequence,
+        position: 1,
+        destination: "sink",
+        payload: "p",
+        nonce: r.nonce,
+        state: :pending,
+        ack_nonce: nil,
+        ack_digest: nil,
+        idempotency_key: Codec.item_key(r.stream, r.sequence, 1)
+      }
+
+      Map.put(item, :digest, Codec.hash(Codec.item_bytes(item)))
+    end
+
+    i1 = item_for.(r1)
+    i2 = item_for.(r2)
+    missing = Codec.item_key("s", 99, 1)
+
+    assert {:committed, 1} = Memory.append(s, "s", 0, [r1], [i1])
+    assert {:committed, 2} = Memory.append(s, "s", 1, [r2], [i2])
+    assert {:committed, 1} = Memory.ack(s, i1.idempotency_key, <<61::128>>)
+
+    assert {:ok, batch} =
+             Store.read(s, :read_acks, [
+               [i1.idempotency_key, i2.idempotency_key, missing, i1.idempotency_key]
+             ])
+
+    assert map_size(batch) == 3
+    assert %{state: :acked, nonce: <<51::128>>} = batch[i1.idempotency_key]
+    assert %{state: :pending, nonce: <<52::128>>} = batch[i2.idempotency_key]
+    assert batch[missing] == :absent
+
+    assert {:error, :malformed} = Store.read(s, :read_acks, [["not-a-key"]])
+    assert {:error, :malformed} = Store.read(s, :read_acks, [[i1.idempotency_key | :improper]])
+    assert {:error, :malformed} = Store.read(s, :read_acks, [:not_a_list])
+
+    Memory.fault(s, :read_acks, :unavailable)
+    assert {:error, :unavailable} = Store.read(s, :read_acks, [[i1.idempotency_key]])
+  end
 end

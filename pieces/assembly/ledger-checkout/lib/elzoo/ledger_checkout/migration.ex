@@ -28,8 +28,17 @@ defmodule Elzoo.LedgerCheckout.Migration do
       state text NOT NULL CHECK (state IN ('running', 'compensating', 'completed', 'compensated', 'needs_operator')),
       failure text,
       revision bigint NOT NULL CHECK (revision >= 1),
-      PRIMARY KEY (tenant, checkout_id)
+      lease_token bytea,
+      lease_until_ms bigint,
+      PRIMARY KEY (tenant, checkout_id),
+      CHECK ((lease_token IS NULL) = (lease_until_ms IS NULL))
     )
+    """)
+
+    execute("""
+    CREATE INDEX elzoo_checkout_checkouts_open_idx
+      ON #{p}.elzoo_checkout_checkouts (tenant, state, checkout_id COLLATE "C")
+      WHERE state IN ('running', 'compensating', 'needs_operator')
     """)
 
     # result is the step's recorded result, compensation the canonical bytes of its

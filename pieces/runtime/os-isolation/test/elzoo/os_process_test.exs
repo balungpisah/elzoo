@@ -1136,4 +1136,129 @@ defmodule Elzoo.OsProcessTest do
     assert File.regular?(exe)
     assert is_pid(Process.whereis(:exec))
   end
+
+  # ---- Wave 1 security & lifecycle hardening
+
+  test "Wave 1: invalid UTF-8 in env.set name or value is rejected at submit without crashing Owner" do
+    sup = start()
+
+    for bad_set <- [
+          [{<<0xFF>>, "ok"}],
+          [{"OK", <<0xFF>>}],
+          [{"GOOD", "ok"}, {"BAD", <<0xC3, 0x28>>}]
+        ] do
+      assert {:error, {:invalid_spec, :env}} =
+               OsProcess.submit(sup, spec("exit", [0], %{env: %{set: bad_set}}), max_run_ms: 5_000)
+    end
+
+    assert %{in_flight: 0, queued: 0} = OsProcess.snapshot(sup)
+  end
+
+  test "Wave 1: format_status redacts env, args, and output on both Owner and Adapter" do
+    sup = start(max_concurrent: 1, queue_limit: 2, queue_timeout_ms: 5_000)
+    env_secret = "SUPER_SECRET_ENV_VALUE_98765"
+    arg_secret = "SUPER_SECRET_ARG_VALUE_54321"
+
+    {:ok, ref1} =
+      OsProcess.submit(
+        sup,
+        spec("sleep", ["5", arg_secret], %{env: %{set: [{"SECRET_TOKEN", env_secret}]}}),
+        max_run_ms: 10_000
+      )
+
+    _ = os_pid_of(sup, ref1)
+    %{owner: owner} = OsProcess.info(sup, ref1)
+
+    {:ok, ref2} =
+      OsProcess.submit(
+        sup,
+        spec("echo", [arg_secret], %{env: %{set: [{"QUEUED_SECRET", env_secret}]}}),
+        max_run_ms: 10_000
+      )
+
+    owner_status = inspect(:sys.get_status(owner), limit: :infinity, printable_limit: :infinity)
+
+    adapter_status =
+      inspect(:sys.get_status(OsProcess.adapter(sup)), limit: :infinity, printable_limit: :infinity)
+
+    refute owner_status =~ env_secret
+    refute owner_status =~ arg_secret
+    refute adapter_status =~ env_secret
+    refute adapter_status =~ arg_secret
+
+    # Direct format_status/1 verification: :message and :log redact stdout/stderr/submit payloads,
+    # and absent :message key is never injected into status maps.
+    out_secret = "SENSITIVE_STDOUT_SECRET_777"
+
+    owner_fmt =
+      Elzoo.OsProcess.Owner.format_status(%{
+        state: %{request: %{args: [arg_secret], env: [env_secret]}, output: out_secret},
+        message: {:stdout, 123, out_secret},
+        log: [{:in, {:stderr, 123, out_secret}}]
+      })
+
+    owner_fmt_str = inspect(owner_fmt, limit: :infinity)
+    refute owner_fmt_str =~ out_secret
+    refute owner_fmt_str =~ arg_secret
+    refute owner_fmt_str =~ env_secret
+    refute Map.has_key?(Elzoo.OsProcess.Owner.format_status(%{state: %{}}), :message)
+
+    adapter_fmt =
+      Elzoo.OsProcess.Adapter.format_status(%{
+        state: %{queued: %{}},
+        message: {:submit, %{args: [arg_secret]}, [max_run_ms: 1], self()},
+        log: [
+          {:in, {:"$gen_call", {self(), make_ref()}, {:submit, %{env: env_secret}, [], self()}}}
+        ]
+      })
+
+    adapter_fmt_str = inspect(adapter_fmt, limit: :infinity)
+    refute adapter_fmt_str =~ arg_secret
+    refute adapter_fmt_str =~ env_secret
+    refute Map.has_key?(Elzoo.OsProcess.Adapter.format_status(%{state: %{queued: %{}}}), :message)
+
+    assert {:ok, :requested} = OsProcess.cancel(sup, ref2)
+    assert %{status: :rejected, reason: :cancelled} = result(ref2)
+    assert {:ok, :requested} = OsProcess.cancel(sup, ref1)
+    assert %{status: :unknown} = result(ref1)
+  end
+
+  test "Wave 1: unrelated or forged :DOWN monitor references are ignored by Adapter and Owner" do
+    sup = start(max_concurrent: 1, queue_limit: 2, queue_timeout_ms: 5_000)
+    {:ok, ref1} = OsProcess.submit(sup, spec("sleep", ["0.5"]), max_run_ms: 5_000)
+    _ = os_pid_of(sup, ref1)
+    %{owner: owner} = OsProcess.info(sup, ref1)
+    adapter = OsProcess.adapter(sup)
+
+    {:ok, ref2} = OsProcess.submit(sup, spec("exit", [0]), max_run_ms: 5_000)
+    assert %{in_flight: 1, queued: 1} = OsProcess.snapshot(sup)
+
+    # Forged DOWN messages with wrong monitor refs must not drop running, queued, or submitter state.
+    send(adapter, {:DOWN, make_ref(), :process, owner, :killed})
+    send(adapter, {:DOWN, make_ref(), :process, self(), :killed})
+    send(owner, {:DOWN, make_ref(), :process, self(), :killed})
+
+    assert %{in_flight: 1, queued: 1} = OsProcess.snapshot(sup)
+    assert %{status: :completed, exit_code: 0} = result(ref1)
+    assert %{status: :completed, exit_code: 0} = result(ref2)
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               2_000
+             )
+  end
+
+  test "Wave 1: pre-deadline self-SIGTERM stays completed even when pgrep observation outlasts max_run_ms" do
+    real_pgrep = System.find_executable("pgrep")
+    assert is_binary(real_pgrep)
+    slow_pgrep = tmp_script("slowpgrep", "sleep 0.6\nexec #{real_pgrep} \"$@\"\n")
+    sup = start(pgrep_path: slow_pgrep, observe_timeout_ms: 5_000)
+
+    # Leader terminates itself with SIGTERM immediately (~10ms), well before max_run_ms (400ms),
+    # while pgrep observation takes 600ms (> 400ms). Because terminated_at is stamped before
+    # :observe polling, the outcome must stay :completed (exit_code 143), not :signal_after_deadline.
+    assert {:ok, %{status: :completed, exit_code: 143}} =
+             OsProcess.run(sup, spec("self-term", []), max_run_ms: 400, await_ms: 5_000)
+  end
 end

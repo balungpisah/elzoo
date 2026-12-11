@@ -767,12 +767,10 @@ defmodule Elzoo.Wave5.TenancyHelper do
     rows
   end
 
-  def stream(tenant),
-    do:
-      "cc1:" <>
-        Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
-          padding: false
-        )
+  def stream(tenant) do
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
+  end
 
   @doc "Raw values and the hex form that a bytea column shows them in."
   def leaks(p, values) do

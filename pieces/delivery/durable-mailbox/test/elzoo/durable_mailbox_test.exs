@@ -1254,7 +1254,7 @@ defmodule Elzoo.DurableMailboxTest do
       # Only the Repo's own transaction statements are logged, never a statement of the Piece.
       statements = Regex.scan(~r/QUERY OK[^\n]*\n([^\n]*)/, log, capture: :all_but_first)
       assert statements != []
-      assert Enum.uniq(List.flatten(statements)) -- ["begin []", "commit []"] == []
+      assert Enum.uniq(List.flatten(statements)) -- ["begin []", "commit []", "rollback []"] == []
       refute log =~ "elzoo_mailbox"
       # The Repo does log a statement without log: false.
       assert capture_log([level: :debug], fn -> SQL.query!(LogRepo, "SELECT 'logged'") end) =~

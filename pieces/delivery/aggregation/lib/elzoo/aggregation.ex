@@ -325,10 +325,76 @@ defmodule Elzoo.Aggregation do
 
   defp value_digest(value) do
     value
-    |> :erlang.term_to_binary()
+    |> canonical_encode()
+    |> IO.iodata_to_binary()
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
   end
+
+  defp canonical_encode(nil), do: <<0>>
+  defp canonical_encode(false), do: <<1>>
+  defp canonical_encode(true), do: <<2>>
+
+  defp canonical_encode(n) when is_integer(n) and n >= 0 do
+    mag = :binary.encode_unsigned(n, :big)
+    [<<3, 0, byte_size(mag)::32>>, mag]
+  end
+
+  defp canonical_encode(n) when is_integer(n) and n < 0 do
+    mag = :binary.encode_unsigned(-n, :big)
+    [<<3, 1, byte_size(mag)::32>>, mag]
+  end
+
+  defp canonical_encode(f) when is_float(f), do: <<4, f::float-big-64>>
+
+  defp canonical_encode(b) when is_binary(b), do: [<<5, byte_size(b)::32>>, b]
+
+  defp canonical_encode(b) when is_bitstring(b) do
+    bits = bit_size(b)
+    pad = rem(8 - rem(bits, 8), 8)
+    [<<11, bits::32>>, <<b::bitstring, 0::size(pad)>>]
+  end
+
+  defp canonical_encode(a) when is_atom(a) do
+    s = Atom.to_string(a)
+    [<<6, byte_size(s)::32>>, s]
+  end
+
+  defp canonical_encode(t) when is_tuple(t) do
+    size = tuple_size(t)
+    [<<7, size::32>> | Enum.map(Tuple.to_list(t), &canonical_encode/1)]
+  end
+
+  defp canonical_encode([]), do: <<8, 0::32>>
+
+  defp canonical_encode(list) when is_list(list) do
+    encode_list(list, 0, [])
+  end
+
+  defp canonical_encode(map) when is_map(map) do
+    pairs =
+      map
+      |> :maps.to_list()
+      |> Enum.map(fn {k, v} ->
+        {IO.iodata_to_binary(canonical_encode(k)), canonical_encode(v)}
+      end)
+      |> then(&:lists.keysort(1, &1))
+
+    [<<9, map_size(map)::32>> | Enum.flat_map(pairs, fn {k, v} -> [k, v] end)]
+  end
+
+  defp canonical_encode(other) do
+    bin = :erlang.term_to_binary(other, [:deterministic, {:minor_version, 2}])
+    [<<12, byte_size(bin)::32>>, bin]
+  end
+
+  defp encode_list([], count, acc), do: [<<8, count::32>> | :lists.reverse(acc)]
+
+  defp encode_list([h | t], count, acc),
+    do: encode_list(t, count + 1, [canonical_encode(h) | acc])
+
+  defp encode_list(improper_tail, count, acc),
+    do: [<<10, count::32>>, :lists.reverse(acc), canonical_encode(improper_tail)]
 
   defp outcome_status("completed"), do: :fulfilled
   defp outcome_status("rejected"), do: :failed

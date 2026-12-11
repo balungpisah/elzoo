@@ -8703,8 +8703,8 @@ defmodule Elzoo.Wave4ChannelExample do
     }
 
   defp checked_stream(tenant) do
-    "cc1:" <>
-      Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]), padding: false)
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
   end
 
   defp input_operation(source, event_id), do: stable_id("input", [source, event_id])
@@ -9656,12 +9656,10 @@ defmodule Elzoo.Wave4ChannelExample.ReplySource do
     domain <> ":" <> Base.url_encode64(digest, padding: false)
   end
 
-  defp stream(tenant),
-    do:
-      "cc1:" <>
-        Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
-          padding: false
-        )
+  defp stream(tenant) do
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
+  end
 
   defp result_scope(profile), do: %{tenant: profile.tenant, actor: profile.actor}
 
@@ -10217,12 +10215,10 @@ defmodule Elzoo.Wave4ChannelExample.Intents do
 
   defp nonce?(nonce), do: is_binary(nonce) and byte_size(nonce) == 16
 
-  defp stream(tenant),
-    do:
-      "cc1:" <>
-        Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
-          padding: false
-        )
+  defp stream(tenant) do
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
+  end
 end
 
 defmodule Elzoo.Wave4ChannelExample.CommandBindings do

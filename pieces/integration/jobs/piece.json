@@ -9,6 +9,7 @@
     "oban",
     "ecto_sql",
     "postgrex",
+    "telemetry",
     "elixir",
     "otp"
   ],
@@ -19,15 +20,16 @@
   "applications": [
     "crypto"
   ],
-  "contract": "Oban 2.24.2 translation: unique job per (queue, job_key), enqueue that reports only persisted job ids (conflict without id is {:retry, :unique_lock_held}), a per-queue runner registration and an Oban worker that traps exits, maps an escaping exit to a snooze and refuses unknown args versions, and a Relay over one ELZ-009 outbox stream that acks :done items, keeps skipped items pending and continues within the page.",
+  "contract": "Oban 2.24.2 translation: unique job per (queue, job_key), enqueue that reports only persisted job ids (conflict without id is {:retry, :unique_lock_held}), durable completion facts surviving Oban pruning via Elzoo.Jobs.Migration, a per-queue runner registration and an Oban worker that traps exits, maps an escaping exit to a snooze and refuses unknown args versions, and a Relay over one ELZ-009 outbox stream with batched acks, exponential backoff, optional dead-lettering and bounded telemetry.",
   "limits": [
     "Subset only: no general Oban wrapper, cron, Pro features, batch/workflow or cross-stream outbox discovery.",
-    "Relay delivery is at-least-once; pending/3 returns the oldest page with no offset, so a full page of permanently skipped items blocks later items (stated limit).",
+    "Relay delivery is at-least-once; pending/3 returns the oldest page with no offset, so a full page of permanently skipped non-dead-lettered items blocks later items (stated limit).",
     "Oban uniqueness is an advisory lock plus query, not a database constraint; Lifeline rescue is time-based and can re-run live jobs (upstream).",
     "The runner registration is node-local :persistent_term state set by the consumer's Assembly; no cross-node registry."
   ],
   "files": [
     "lib/elzoo/jobs.ex",
+    "lib/elzoo/jobs/migration.ex",
     "lib/elzoo/jobs/relay.ex",
     "lib/elzoo/jobs/worker.ex",
     "test/elzoo/jobs_test.exs",
@@ -37,7 +39,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/jobs_test.exs",
-      "claim": "Unique changeset, persisted-id enqueue under a held unique lock, worker dispatch/exit trapping/version refusal, a real Oban execution, query/state/states/cancel reach only this Piece's worker in its Oban queue (foreign_job_is_not_reached, own_job_is_reached), relay ack/skip/in-page continuation, full-page block limit, option validation, and test database check failure_message/1 rules (failure_message_rules: DBConnection.ConnectionError unreachable, Postgrex.QueryError type-bootstrap quote_all_identifiers hint, other exception module and message, never holding the URL) on a disposable PostgreSQL and Memory; finite scenarios."
+      "claim": "Unique changeset, persisted-id enqueue under a held unique lock, durable completion queries surviving Oban row deletion after terminal transition while vanished non-terminal rows stay :absent, worker dispatch/exit trapping/version refusal, a real Oban execution, query/state/states/cancel reach only this Piece's worker in its Oban queue (foreign_job_is_not_reached, own_job_is_reached), relay ack/skip/dead-letter/backoff/telemetry/in-page continuation, full-page block limit, option validation, and test database check failure_message/1 rules on a disposable PostgreSQL and Memory; finite scenarios."
     },
     {
       "kind": "upstream",
@@ -55,34 +57,42 @@
       "kind": "upstream",
       "provider": "postgrex",
       "reference": "https://www.postgresql.org/docs/17/transaction-iso.html",
-      "claim": "PostgreSQL transaction atomicity, row locking, advisory locks and READ COMMITTED behaviour reached through Postgrex 0.22.4 are upstream server contracts, not local proofs."
+      "claim": "PostgreSQL transaction atomicity, row locking, triggers, advisory locks and READ COMMITTED behaviour reached through Postgrex 0.22.4 are upstream server contracts, not local proofs."
+    },
+    {
+      "kind": "upstream",
+      "provider": "telemetry",
+      "reference": "https://hexdocs.pm/telemetry/1.4.2/telemetry.html",
+      "claim": "Synchronous callback dispatch and handler detachment are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/1.20.5/",
       "claim": "Elixir validation, exceptions, exit trapping and BEAM execution are upstream contracts, not proved here."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
-      "claim": "OTP 29.1.2 GenServer, Supervisor, Task.Supervisor, links/monitors and :persistent_term semantics are upstream contracts; no exactly-once or disk durability guarantee."
+      "claim": "OTP 29.2 GenServer, Supervisor, Task.Supervisor, links/monitors and :persistent_term semantics are upstream contracts; no exactly-once or disk durability guarantee."
     },
     {
       "kind": "assumption",
-      "claim": "The consumer owns the Oban instance, queues, Lifeline settings and Oban.Migration; rescue_after exceeds normal attempt duration."
+      "claim": "The consumer owns the Oban instance, queues, Lifeline settings and runs Elzoo.Jobs.Migration; rescue_after exceeds normal attempt duration."
     }
   ],
   "operations": {
     "telemetry": {
-      "status": "inherited",
-      "from": "oban",
-      "contract": "Oban [:oban, :job, :start|:stop|:exception] and plugin events; Elzoo adds none."
+      "status": "supported",
+      "contract": "Oban [:oban, :job, :start|:stop|:exception] events plus bounded Relay events [:elzoo, :jobs, :relay, :pass] and [:elzoo, :jobs, :relay, :dead_letter].",
+      "evidence": [
+        "test/elzoo/jobs_test.exs"
+      ]
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time Relay store, stream, handle, limit and interval (fixed, no hot change); per-insert queue, job_key and provider max_attempts.",
+      "contract": "Construction-time Relay store, stream, handle, limit, interval_ms, max_backoff_ms, dead_letter and dead_letter_reasons (fixed, no hot change); per-insert queue, job_key and provider max_attempts.",
       "evidence": [
         "test/elzoo/jobs_test.exs"
       ]

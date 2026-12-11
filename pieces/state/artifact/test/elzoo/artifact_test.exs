@@ -2970,6 +2970,11 @@ defmodule Elzoo.ArtifactTest do
     Elzoo.Artifact.SelectiveIndexScenarios.repair_pruned_membership(m)
   end
 
+  test "Wave 2: pruned membership child beyond position repair budget falls back to anchor" do
+    {m, _fake} = fake_memory()
+    Elzoo.Artifact.SelectiveIndexScenarios.repair_pruned_membership_over_budget(m)
+  end
+
   test "ELZ-533 index writes carry unread membership damage until full compaction encounters it" do
     {m, _fake} = fake_memory()
     Elzoo.Artifact.SelectiveIndexScenarios.carry_membership_damage(m)

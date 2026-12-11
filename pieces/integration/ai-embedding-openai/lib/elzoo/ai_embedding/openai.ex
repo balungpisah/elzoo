@@ -120,7 +120,7 @@ defmodule Elzoo.AiEmbedding.OpenAI do
     # The input is always a list, so the documented response is always a list.
     case ReqLLM.Providers.OpenAI.prepare_request(:embedding, model, inputs, opts) do
       {:ok, request} ->
-        request
+        %{request | into: &bounded/2}
         |> Req.Request.prepend_response_steps(elzoo_capture: &capture/1)
         |> Req.Request.prepend_error_steps(elzoo_halt: &halt_error/1)
         |> Req.request()
@@ -134,15 +134,50 @@ defmodule Elzoo.AiEmbedding.OpenAI do
   end
 
   @doc false
+  def bounded({:data, data}, {request, response}) do
+    size = (response.private[:elzoo_bytes] || 0) + byte_size(data)
+
+    if size > @max_raw_bytes do
+      resp =
+        %{response | body: ""}
+        |> Req.Response.put_private(:elzoo_oversize, true)
+        |> Req.Response.put_private(:elzoo_chunks, nil)
+        |> Req.Response.put_private(:elzoo_bytes, size)
+
+      {:halt, {request, resp}}
+    else
+      chunks = [data | response.private[:elzoo_chunks] || []]
+
+      resp =
+        %{response | body: ""}
+        |> Req.Response.put_private(:elzoo_chunks, chunks)
+        |> Req.Response.put_private(:elzoo_bytes, size)
+
+      {:cont, {request, resp}}
+    end
+  end
+
+  @doc false
   def capture({request, response}) do
+    oversize = response.private[:elzoo_oversize] == true
+    body = if oversize, do: nil, else: collected_body(response)
+
     raw = %{
       status: response.status,
+      oversize: oversize,
       request_id: header(response, "x-request-id"),
       retry_after: header(response, "retry-after"),
-      body: if(is_binary(response.body), do: response.body, else: nil)
+      body: if(is_binary(body), do: body, else: nil)
     }
 
     Req.Request.halt(request, Req.Response.put_private(response, :elzoo_raw, raw))
+  end
+
+  defp collected_body(response) do
+    case response.private[:elzoo_chunks] do
+      chunks when is_list(chunks) -> chunks |> Enum.reverse() |> IO.iodata_to_binary()
+      _ -> if is_binary(response.body), do: response.body, else: nil
+    end
   end
 
   @doc false
@@ -172,6 +207,8 @@ defmodule Elzoo.AiEmbedding.OpenAI do
   ## decode: documented CreateEmbeddingResponse format
 
   @impl true
+  def decode(%{oversize: true}, _request), do: {:failure, :malformed_response}
+
   def decode(%{status: status} = raw, _request) when status in 200..299 do
     with body when is_binary(body) and byte_size(body) <= @max_raw_bytes <- raw.body,
          {:ok, %{"object" => "list", "data" => data} = m} when is_list(data) <- Jason.decode(body),

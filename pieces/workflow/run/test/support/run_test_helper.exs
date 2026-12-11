@@ -136,14 +136,21 @@ defmodule Elzoo.Run.TestHelper do
 
   def cleanup(c) do
     try do
+      if is_nil(Process.whereis(c.repo)) do
+        {:ok, pid} =
+          c.repo.start_link(url: PostgresHarness.database_url!(), pool_size: 10, log: false)
+
+        Process.unlink(pid)
+      end
+
       PostgresHarness.cleanup(c.controller)
 
       SQL.query!(c.repo, "DROP SCHEMA IF EXISTS #{Postgres.identifier(c.prefix)} CASCADE", [],
         log: false
       )
     after
-      Agent.stop(c.controller)
-      Supervisor.stop(c.repo_pid)
+      if Process.alive?(c.controller), do: Agent.stop(c.controller)
+      if pid = Process.whereis(c.repo), do: Supervisor.stop(pid)
     end
   end
 

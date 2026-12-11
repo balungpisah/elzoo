@@ -247,6 +247,75 @@ defmodule Elzoo.CheckpointTest do
     end
   end
 
+  defmodule IndexedCounting do
+    @moduledoc false
+    for {op, args} <- [
+          head: [:stream],
+          capabilities: [],
+          read: [:stream, :from, :limit],
+          read_at: [:stream, :seq],
+          latest_checkpoint: [:stream, :version],
+          checkpoint_snapshot: [:stream, :version],
+          previous_checkpoint: [:stream, :before_seq, :version, :min_seq],
+          read_checkpoint: [:stream, :seq, :version],
+          put_checkpoint: [:checkpoint],
+          append: [:stream, :expected, :rows, :items]
+        ] do
+      variables = Enum.map(args, &Macro.var(&1, nil))
+
+      def unquote(op)({_, opts}, unquote_splicing(variables)) do
+        send(opts.parent, {:indexed_call, unquote(op), [unquote_splicing(variables)]})
+        apply(Memory, unquote(op), [{Memory, opts}, unquote_splicing(variables)])
+      end
+    end
+  end
+
+  test "Wave 2: O(1) boundary seen witness keeps checkpoint byte size constant across stream length and previous_checkpoint jumps 500-event gaps in 1 call",
+       %{store: s} do
+    rows = Enum.map(1..500, &row/1)
+
+    for chunk <- Enum.chunk_every(rows, 8) do
+      expected = hd(chunk).sequence - 1
+      assert {:committed, _} = Memory.append(s, "s", expected, chunk, [])
+    end
+
+    first_state = Log.replay(Enum.take(rows, 1), 1, fold())
+    last_state = Log.replay(rows, 500, fold())
+    assert map_size(first_state.seen) == 1
+    assert map_size(last_state.seen) == 1
+
+    assert {:committed, 1} = take(s, first_state)
+    assert {:committed, 500} = take(s, last_state)
+    {:ok, c1} = Memory.read_checkpoint(s, "s", 1, 1)
+    {:ok, c500} = Memory.read_checkpoint(s, "s", 500, 1)
+
+    # Only the encoded model string ("2" vs "1000", +3 bytes) differs; seen stays constant 41 bytes.
+    assert abs(
+             byte_size(Checkpoint.canonical_bytes(c500)) - byte_size(Checkpoint.canonical_bytes(c1))
+           ) <= 4
+
+    # Corrupt latest checkpoint at 500 -> indexed previous_checkpoint jumps directly to seq 1 in 1 call.
+    Memory.corrupt(s, :checkpoints, {"s", 500, 1}, %{digest: <<0::256>>})
+    {_, opts} = s
+    counted = {IndexedCounting, Map.put(opts, :parent, self())}
+    recovered = Checkpoint.recover(counted, "s", fold(), 1, &decode/1)
+    assert recovered == last_state
+
+    calls =
+      Stream.repeatedly(fn ->
+        receive do
+          {:indexed_call, op, _args} -> op
+        after
+          0 -> :done
+        end
+      end)
+      |> Enum.take_while(&(&1 != :done))
+
+    assert Enum.count(calls, &(&1 == :checkpoint_snapshot)) == 1
+    assert Enum.count(calls, &(&1 == :previous_checkpoint)) == 1
+    assert Enum.count(calls, &(&1 == :read_checkpoint)) == 0
+  end
+
   test "PR #51 a beyond_head damaged snapshot round-trips through a checkpoint", %{store: s} do
     assert {:committed, 1} = Memory.append(s, "s", 0, [row(1)], [])
     beyond = Log.replay([row(1), row(2)], 1, fold())
@@ -605,7 +674,7 @@ defmodule Elzoo.CheckpointTest do
         acc
         | model: acc.model + String.to_integer(r.payload),
           cursor: {r.sequence, damaged, diagnostics},
-          seen: Map.put(acc.seen, r.sequence, r.digest)
+          seen: %{r.sequence => r.digest}
       }
     end)
   end

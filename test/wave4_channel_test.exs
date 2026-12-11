@@ -20417,8 +20417,8 @@ defmodule Elzoo.Wave4ChannelTest do
       ])
 
   defp checked_stream(tenant) do
-    "cc1:" <>
-      Base.url_encode64(:erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]), padding: false)
+    {:ok, stream} = Elzoo.CheckedCommand.stream(tenant)
+    stream
   end
 
   # v2 shares one Postgres schema across the conversation, command and native
@@ -21273,7 +21273,7 @@ defmodule Elzoo.Wave4ChannelTest do
 
     assert checkpoint.sequence == 1_025
     measured_bytes = byte_size(Elzoo.DurableLog.Codec.checkpoint_bytes(checkpoint)) + 32
-    assert measured_bytes == 29_246_654
+    assert measured_bytes == 28_909_410
     assert measured_bytes <= 33_554_432
   end
 

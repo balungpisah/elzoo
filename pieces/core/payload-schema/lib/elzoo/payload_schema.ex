@@ -51,6 +51,7 @@ defmodule Elzoo.PayloadSchema do
       {key, value} when is_binary(key) ->
         String.valid?(key) and
           case {key, value} do
+            {cast, _} when cast in ["x-jsv-cast", "jsv-cast"] -> false
             {ref, "#" <> _} when ref in ["$ref", "$dynamicRef"] -> String.valid?(value)
             {ref, _} when ref in ["$ref", "$dynamicRef"] -> false
             _ -> local_schema?(value)

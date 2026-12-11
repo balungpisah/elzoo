@@ -37,8 +37,12 @@ defmodule Elzoo.DurableLog.Memory do
         read: [:stream, :from, :limit],
         read_at: [:stream, :sequence],
         latest_checkpoint: [:stream, :version],
+        checkpoint_snapshot: [:stream, :version],
+        previous_checkpoint: [:stream, :before_sequence, :version, :min_sequence],
         pending: [:stream, :limit],
+        pending_snapshot: [:stream, :limit],
         read_ack: [:id],
+        read_acks: [:ids],
         read_checkpoint: [:stream, :sequence, :version],
         read_maintenance: [:stream, :operation],
         lookup: [:stream, :key]
@@ -319,7 +323,7 @@ defmodule Elzoo.DurableLog.Memory do
   end
 
   def handle_call({:operation, op, args}, _, state) do
-    {fault, faults} = Map.pop(state.faults, op)
+    {fault, faults} = pop_fault(state.faults, op)
     state = %{state | faults: faults}
 
     {reply, state} =
@@ -350,6 +354,24 @@ defmodule Elzoo.DurableLog.Memory do
 
     {:reply, reply, state}
   end
+
+  defp pop_fault(faults, op) do
+    case Map.pop(faults, op) do
+      {nil, _} ->
+        case fault_alias(op) do
+          nil -> {nil, faults}
+          fallback -> Map.pop(faults, fallback)
+        end
+
+      found ->
+        found
+    end
+  end
+
+  defp fault_alias(:pending_snapshot), do: :pending
+  defp fault_alias(:checkpoint_snapshot), do: :latest_checkpoint
+  defp fault_alias(:ack_batch), do: :ack
+  defp fault_alias(_), do: nil
 
   defp stream_head(state, stream), do: Map.get(state.heads, stream, %{revision: 0, low_water: 0})
 
@@ -529,9 +551,22 @@ defmodule Elzoo.DurableLog.Memory do
   end
 
   defp execute(:latest_checkpoint, [stream, version], state) do
+    c = latest_checkpoint_for(state, stream, version)
+    {{:ok, c}, state}
+  end
+
+  defp execute(:checkpoint_snapshot, [stream, version], state) do
+    h = stream_head(state, stream)
+    c = latest_checkpoint_for(state, stream, version)
+    {{:ok, h, c}, state}
+  end
+
+  defp execute(:previous_checkpoint, [stream, before_sequence, version, min_sequence], state) do
     c =
       state.checkpoints
-      |> Enum.filter(fn {{s, _, v}, _} -> s == stream and v == version end)
+      |> Enum.filter(fn {{s, seq, v}, _} ->
+        s == stream and v == version and seq < before_sequence and seq >= min_sequence
+      end)
       |> Enum.max_by(fn {{_, seq, _}, _} -> seq end, fn -> {nil, :none} end)
       |> elem(1)
 
@@ -542,17 +577,26 @@ defmodule Elzoo.DurableLog.Memory do
     do: {{:ok, Map.get(state.checkpoints, {stream, seq, version}, :absent)}, state}
 
   defp execute(:pending, [stream, limit], state) do
-    rows =
-      state.items
-      |> Map.values()
-      |> Enum.filter(&(&1.stream == stream and &1.state == :pending))
-      |> Enum.sort_by(&{&1.sequence, &1.position})
-      |> Enum.take(limit)
+    {{:ok, pending_rows(state, stream, limit)}, state}
+  end
 
-    {{:ok, rows}, state}
+  defp execute(:pending_snapshot, [stream, limit], state) do
+    {{:ok, pending_rows(state, stream, limit), stream_head(state, stream)}, state}
   end
 
   defp execute(:read_ack, [id], state), do: {{:ok, Map.get(state.items, id, :absent)}, state}
+
+  defp execute(:read_acks, [ids], state) do
+    case collect_read_ack_ids(ids, []) do
+      {:ok, valid_ids} ->
+        {{:ok, Map.new(valid_ids, &{&1, Map.get(state.items, &1, :absent)})}, state}
+
+      :error ->
+        {{:error, :malformed}, state}
+    end
+  end
+
+  defp execute(:read_acks, _, state), do: {{:error, :malformed}, state}
 
   defp execute(:ack, [id, nonce], state) do
     case Map.get(state.items, id) do
@@ -679,6 +723,21 @@ defmodule Elzoo.DurableLog.Memory do
     end
   end
 
+  defp latest_checkpoint_for(state, stream, version) do
+    state.checkpoints
+    |> Enum.filter(fn {{s, _, v}, _} -> s == stream and v == version end)
+    |> Enum.max_by(fn {{_, seq, _}, _} -> seq end, fn -> {nil, :none} end)
+    |> elem(1)
+  end
+
+  defp pending_rows(state, stream, limit) do
+    state.items
+    |> Map.values()
+    |> Enum.filter(&(&1.stream == stream and &1.state == :pending))
+    |> Enum.sort_by(&{&1.sequence, &1.position})
+    |> Enum.take(limit)
+  end
+
   defp valid_batch?(records, items, stream, expected, state) do
     nonce = hd(records).nonce
 
@@ -712,4 +771,15 @@ defmodule Elzoo.DurableLog.Memory do
       {{:rejected, :torn_repair_unsupported}, state}
     end
   end
+
+  defp collect_read_ack_ids([], acc), do: {:ok, acc}
+
+  defp collect_read_ack_ids([id | rest], acc) do
+    case Codec.parse_key(id) do
+      {:ok, _} -> collect_read_ack_ids(rest, [id | acc])
+      _ -> :error
+    end
+  end
+
+  defp collect_read_ack_ids(_, _acc), do: :error
 end

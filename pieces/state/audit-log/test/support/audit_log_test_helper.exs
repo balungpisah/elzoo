@@ -239,7 +239,7 @@ defmodule Elzoo.AuditLog.Harness do
 
     if Keyword.get(opts, :audit, true) do
       query!(repo, ~s(GRANT USAGE ON SCHEMA #{carbonite} TO "#{role}"))
-      query!(repo, ~s[GRANT EXECUTE ON FUNCTION #{carbonite}.elzoo_capture_on() TO "#{role}"])
+      query!(repo, ~s[GRANT EXECUTE ON FUNCTION #{carbonite}.elzoo_capture_on(text) TO "#{role}"])
     end
 
     :ok

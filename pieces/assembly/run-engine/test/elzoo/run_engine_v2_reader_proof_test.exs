@@ -1994,7 +1994,16 @@ defmodule Elzoo.RunEngineV2ReaderProofTest do
     record = %{record | id: id, input: input}
     payload = :erlang.term_to_binary({1, {id, record}}, [:deterministic, {:minor_version, 2}])
     expected = length(rows(c))
-    row = %{source | sequence: expected + 1, payload: payload, nonce: :crypto.strong_rand_bytes(16)}
+
+    row =
+      source
+      |> Map.delete(:lookup_key)
+      |> Map.merge(%{
+        sequence: expected + 1,
+        payload: payload,
+        nonce: :crypto.strong_rand_bytes(16)
+      })
+
     row = %{row | digest: DurableLog.digest(row)}
 
     assert {:committed, _} =
@@ -2108,16 +2117,21 @@ defmodule Elzoo.RunEngineV2ReaderProofTest do
     local =
       for {function, arity} <- [
             {:dispatch, 3},
-            {:ingest, 4},
+            {:ingest, 5},
             {:apply_control, 4},
             {:commit, 3},
             {:finish_run, 3},
             {:submit_ingress, 6},
             {:internal_outcome, 6}
           ],
-          do: {{RunEngine, function, arity}, [:local]}
+          do: {{Elzoo.RunEngine.Coordinator, function, arity}, [:local]}
 
-    Enum.uniq([{{RunEngine, :step, 2}, [:global]} | exported ++ unit_lifecycle ++ writes ++ local])
+    Enum.uniq(
+      [
+        {{RunEngine, :step, 2}, [:global]},
+        {{Elzoo.RunEngine.Transition, :step, 2}, [:global]}
+      ] ++ exported ++ unit_lifecycle ++ writes ++ local
+    )
   end
 
   defp collect_reader_calls(pids, acc) do

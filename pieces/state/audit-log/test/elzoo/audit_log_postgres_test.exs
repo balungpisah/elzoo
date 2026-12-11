@@ -285,7 +285,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
   end
 
   for path <- [:commit, :rollback] do
-    test "T11 holder killed between write and reset (#{path}): connection discarded, residue unusable",
+    test "T11 holder killed between write and reset (#{path}): SET LOCAL leaves no residue",
          c do
       parent = self()
       single = Harness.store(SingleTestRepo, c.prefix)
@@ -310,7 +310,16 @@ defmodule Elzoo.AuditLog.PostgresTest do
       {:ok, blocking} = AuditLog.bind(blocking, %{@a | actor: "user:dead"})
       holder = spawn(fn -> write(blocking, :append, ["k", 1, [r2], []]) end)
       assert_receive {:held, backend, setting}, 10_000
-      assert setting =~ "user:dead" and setting =~ hex(r2)
+
+      case unquote(path) do
+        :commit ->
+          # SET LOCAL clears automatically at COMMIT, before the holder even exits.
+          assert setting == ""
+
+        :rollback ->
+          assert setting =~ "user:dead" and setting =~ hex(r2)
+      end
+
       ref = Process.monitor(holder)
       Process.exit(holder, :kill)
       assert_receive {:DOWN, ^ref, _, _, _}
@@ -321,7 +330,8 @@ defmodule Elzoo.AuditLog.PostgresTest do
           {pid, Harness.setting(SingleTestRepo)}
         end)
 
-      assert next != backend and residue == ""
+      assert residue == ""
+      if unquote(path) == :rollback, do: assert(next != backend)
       before = changes(c)
 
       case unquote(path) do
@@ -1800,6 +1810,9 @@ defmodule Elzoo.AuditLog.PostgresTest do
   defp signature(c, "jsonb_redact_keys"),
     do: "#{c.carbonite}.jsonb_redact_keys(jsonb, character varying[])"
 
+  defp signature(c, "elzoo_capture_on"),
+    do: "#{c.carbonite}.elzoo_capture_on(text)"
+
   defp signature(c, name), do: "#{c.carbonite}.#{name}()"
 
   # Replaces a function and, for a definer, puts the definer attributes back.
@@ -1833,6 +1846,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
   defp recreate!(c, attr, capture, opts \\ []) do
     when_ = Keyword.get(opts, :when, "")
     fun = Keyword.get(opts, :fun, &"#{c.carbonite}.#{&1}()")
+    deferrable? = Keyword.get(opts, :deferrable, false)
     ddl!("DROP TRIGGER elzoo_audit_attribution ON #{table(c)}")
     ddl!("DROP TRIGGER #{capture_trigger(c)} ON #{table(c)}")
 
@@ -1840,9 +1854,15 @@ defmodule Elzoo.AuditLog.PostgresTest do
       "CREATE TRIGGER elzoo_audit_attribution #{attr} ON #{table(c)} FOR EACH ROW #{when_} EXECUTE FUNCTION #{fun.("elzoo_attribute")}"
     )
 
-    ddl!(
-      "CREATE CONSTRAINT TRIGGER #{capture_trigger(c)} #{capture} ON #{table(c)} DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW #{when_} EXECUTE FUNCTION #{fun.("capture_changes")}"
-    )
+    if deferrable? do
+      ddl!(
+        "CREATE CONSTRAINT TRIGGER #{capture_trigger(c)} #{capture} ON #{table(c)} DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW #{when_} EXECUTE FUNCTION #{fun.("capture_changes")}"
+      )
+    else
+      ddl!(
+        "CREATE TRIGGER #{capture_trigger(c)} #{capture} ON #{table(c)} FOR EACH ROW #{when_} EXECUTE FUNCTION #{fun.("capture_changes")}"
+      )
+    end
   end
 
   defp restore_triggers!(c),
@@ -1888,8 +1908,9 @@ defmodule Elzoo.AuditLog.PostgresTest do
     for {name, _} <- Definitions.functions(),
         do: assert(prosrc(c.carbonite, name) == Definitions.body(name, c.carbonite), name)
 
-    # The Carbonite pin check: up/1 ends with secure/1, which writes the templates, so the three
-    # Carbonite bodies are compared on a schema that Carbonite's own migrations 1..12 alone made.
+    # The Carbonite pin check: up/1 ends with secure/1, which writes the templates; the two
+    # verbatim Carbonite helpers match Carbonite's own migrations 1..12, while capture_changes()
+    # is deliberately replaced by the Piece's hardened body that ignores override_mode.
     carbonite_only = "audcp_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
     on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{carbonite_only} CASCADE") end)
 
@@ -1901,26 +1922,29 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     :ok = Ecto.Migrator.up(TestRepo, 1, __MODULE__.Step, log: false, prefix: carbonite_only)
 
-    for name <- ~w(capture_changes jsonb_redact_keys set_transaction_id),
+    for name <- ~w(jsonb_redact_keys set_transaction_id),
         do:
           assert(
             prosrc(carbonite_only, name) == Definitions.body(name, carbonite_only),
             "Carbonite's #{name}() differs from the Piece's template"
           )
 
+    refute prosrc(c.carbonite, "capture_changes") =~ "override_mode"
+
     assert query!(
              TestRepo,
              """
-             SELECT c.relname, t.tgname, t.tgtype::int, p.proname FROM pg_trigger t
+             SELECT c.relname, t.tgname, t.tgtype::int, p.proname, t.tgdeferrable, t.tginitdeferred
+             FROM pg_trigger t
              JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
              JOIN pg_proc p ON p.oid = t.tgfoid
              WHERE n.nspname IN ($1, $2) AND NOT t.tgisinternal ORDER BY 1, 2
              """,
              [c.prefix, c.carbonite]
            ).rows == [
-             ["elzoo_log_records", capture_trigger(c), 29, "capture_changes"],
-             ["elzoo_log_records", "elzoo_audit_attribution", 31, "elzoo_attribute"],
-             ["transactions", "set_transaction_id_trigger", 7, "set_transaction_id"]
+             ["elzoo_log_records", capture_trigger(c), 29, "capture_changes", false, false],
+             ["elzoo_log_records", "elzoo_audit_attribution", 31, "elzoo_attribute", false, false],
+             ["transactions", "set_transaction_id_trigger", 7, "set_transaction_id", false, false]
            ]
 
     assert query!(
@@ -1937,7 +1961,8 @@ defmodule Elzoo.AuditLog.PostgresTest do
              ]
            ]
 
-    assert [[true]] = query!(AppRepo, "SELECT #{c.carbonite}.elzoo_capture_on()").rows
+    assert [[true]] = query!(AppRepo, "SELECT #{c.carbonite}.elzoo_capture_on($1)", [c.prefix]).rows
+    assert [[false]] = query!(AppRepo, "SELECT #{c.carbonite}.elzoo_capture_on($1)", ["other"]).rows
   end
 
   test "ELZ-550 2 8 replaced_bodies_refused (A); restored_install_verifies", c do
@@ -2478,6 +2503,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     accepted =
       for {name, sql} <- [
             {"mode ignore", "UPDATE #{t} SET mode = 'ignore'"},
+            {"wrong table_prefix", "UPDATE #{t} SET table_prefix = 'other_schema'"},
             {"primary key", "UPDATE #{t} SET primary_key_columns = '{stream,sequence}'"},
             {"filtered", "UPDATE #{t} SET filtered_columns = '{payload}'"},
             {"deleted", "DELETE FROM #{t}"},
@@ -2489,7 +2515,8 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
         if name == "mode ignore" do
           before = change_count(c)
-          assert {{:committed, 1}, _} = bound_append(c)
+          {res, _} = bound_append(c)
+          assert refused?(res)
           assert change_count(c) == before
         end
 
@@ -2504,7 +2531,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
   test "ELZ-550 7f capture_configuration_refused (P8): body, missing USAGE, row security", c do
     replace!(c, "elzoo_capture_on", """
-    CREATE OR REPLACE FUNCTION #{c.carbonite}.elzoo_capture_on() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$
+    CREATE OR REPLACE FUNCTION #{c.carbonite}.elzoo_capture_on(expected_prefix text) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$
     """)
 
     note("elzoo_capture_on body", both(c))
@@ -2516,7 +2543,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     ddl!(~s(GRANT USAGE ON SCHEMA #{c.carbonite} TO "#{app()}"))
     assert both(c) == {:ok, :ok}
 
-    # A decoy row that only elzoo_capture_on() sees (trigger depth 0), the real row ignored.
+    # A decoy row that only elzoo_capture_on() sees (trigger depth 0) for the same prefix, the real row ignored.
     t = "#{c.carbonite}.triggers"
 
     ddl!(
@@ -2529,10 +2556,14 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     ddl!("CREATE POLICY decoy ON #{t} USING ((pg_trigger_depth() = 0) = (table_prefix = 'decoy'))")
 
-    # the state is real: the function alone reports capture on, and a bound append is not captured
-    assert [[true]] = query!(AppRepo, "SELECT #{c.carbonite}.elzoo_capture_on()").rows
+    # Even if RLS hides the real row, elzoo_capture_on(c.prefix) rejects the mismatched table_prefix,
+    # AND capture_changes() fails closed on the ignored row.
+    assert [[false]] =
+             query!(AppRepo, "SELECT #{c.carbonite}.elzoo_capture_on($1)", [c.prefix]).rows
+
     before = change_count(c)
-    assert {{:committed, 1}, _} = bound_append(c)
+    {res, _} = bound_append(c)
+    assert refused?(res)
     assert change_count(c) == before
     note("row-security decoy on triggers", both(c))
 
@@ -2801,7 +2832,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
   end
 
   test "ELZ-550 8b secure_creates_capture_function", c do
-    ddl!("DROP FUNCTION #{c.carbonite}.elzoo_capture_on()")
+    ddl!("DROP FUNCTION #{c.carbonite}.elzoo_capture_on(text)")
     assert v3(c) == {:error, :not_secured}
     ddl!(~s(REVOKE USAGE ON SCHEMA #{c.carbonite} FROM "#{app()}"))
     assert v3(c) == {:error, :not_secured}
@@ -2809,5 +2840,191 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert v3(c) == {:error, :not_secured}
     Harness.grant_app!(TestRepo, c)
     assert v3(c) == :ok
+  end
+
+  test "Wave 1: deferrable capture trigger is refused and SET CONSTRAINTS ALL DEFERRED cannot defer capture",
+       c do
+    # A deferrable constraint trigger is rejected by verify/3 as :not_secured.
+    recreate!(c, "BEFORE INSERT OR UPDATE OR DELETE", "AFTER INSERT OR UPDATE OR DELETE",
+      deferrable: true
+    )
+
+    assert both(c) == @ns
+
+    restore_triggers!(c)
+    assert both(c) == {:ok, :ok}
+
+    # On the installed non-deferrable trigger, SET CONSTRAINTS ALL DEFERRED does not defer
+    # capture_changes(): an INSERT immediately writes a row into changes within the statement.
+    r1 = row("nondef", 1)
+
+    covered =
+      covering("append", "nondef", %{digests: [hex(r1)]})
+
+    {:error, {:checked, count_in_tx}} =
+      TestRepo.transaction(fn ->
+        query!(TestRepo, "SET CONSTRAINTS ALL DEFERRED")
+
+        query!(TestRepo, "SELECT set_config($1, $2, true)", [
+          Elzoo.AuditLog.Store.setting(),
+          covered
+        ])
+
+        query!(
+          TestRepo,
+          "INSERT INTO #{table(c)} (stream, sequence, kind, schema_version, payload, nonce, digest) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+          [r1.stream, r1.sequence, r1.kind, r1.schema_version, r1.payload, r1.nonce, r1.digest]
+        )
+
+        [[in_tx]] =
+          query!(
+            TestRepo,
+            "SELECT count(*) FROM #{c.carbonite}.changes WHERE (table_pk[2])::text = 'nondef'"
+          ).rows
+
+        TestRepo.rollback({:checked, in_tx})
+      end)
+
+    assert count_in_tx == 1
+  end
+
+  test "Wave 1: CREATE privilege on Store schema is refused by verify/3", c do
+    assert both(c) == {:ok, :ok}
+    ddl!(~s(GRANT CREATE ON SCHEMA #{c.prefix} TO "#{app()}"))
+    assert both(c) == @ns
+    ddl!(~s(REVOKE CREATE ON SCHEMA #{c.prefix} FROM "#{app()}"))
+    assert both(c) == {:ok, :ok}
+  end
+
+  test "Wave 1: AuditLog.read/3 bounds change rows per call and rejects single oversized transactions",
+       c do
+    # 3 transactions: tx1 (2 changes), tx2 (3 changes), tx3 (1 change).
+    n1 = :crypto.strong_rand_bytes(16)
+    n2 = :crypto.strong_rand_bytes(16)
+    n3 = :crypto.strong_rand_bytes(16)
+
+    assert {:committed, 2} =
+             write(c.bound, :append, [
+               "b",
+               0,
+               [Harness.row("b", 1, n1), Harness.row("b", 2, n1)],
+               []
+             ])
+
+    assert {:committed, 5} =
+             write(c.bound, :append, [
+               "b",
+               2,
+               [Harness.row("b", 3, n2), Harness.row("b", 4, n2), Harness.row("b", 5, n2)],
+               []
+             ])
+
+    assert {:committed, 6} = write(c.bound, :append, ["b", 5, [Harness.row("b", 6, n3)], []])
+
+    # max_changes: 4 fits tx1 (2 changes) completely but not tx1 + tx2 (5 changes); returns tx1 only.
+    assert {:ok, [tx1]} = AuditLog.read(TestRepo, c.carbonite, limit: 10, max_changes: 4)
+    assert length(tx1.changes) == 2
+
+    # Advancing cursor with max_changes: 4 fits tx2 (3) + tx3 (1) = 4 changes completely.
+    assert {:ok, [tx2, tx3]} =
+             AuditLog.read(TestRepo, c.carbonite,
+               after: tx1.transaction_id,
+               limit: 10,
+               max_changes: 4
+             )
+
+    assert length(tx2.changes) == 3
+    assert length(tx3.changes) == 1
+
+    # Single transaction exceeding max_changes returns {:error, {:page_too_large, tx_id}} rather than truncating.
+    assert {:error, {:page_too_large, oversized_id}} =
+             AuditLog.read(TestRepo, c.carbonite,
+               after: tx1.transaction_id,
+               limit: 10,
+               max_changes: 2
+             )
+
+    assert oversized_id == tx2.transaction_id
+
+    # Stream-filtered read applies the exact same max_changes bound and reports the offending tx_id.
+    assert {:error, {:page_too_large, ^oversized_id}} =
+             AuditLog.read(TestRepo, c.carbonite,
+               stream: "b",
+               after: tx1.transaction_id,
+               limit: 10,
+               max_changes: 2
+             )
+
+    # read_transaction/4 consumes the oversized transaction in bounded change-ID order,
+    # allowing the reader to advance past it and resume read/3 with after: oversized_id.
+    assert {:ok, page1} =
+             AuditLog.read_transaction(TestRepo, c.carbonite, oversized_id, limit: 2)
+
+    assert page1.transaction_id == oversized_id
+    assert length(page1.changes) == 2
+    assert is_integer(page1.next_change_id)
+
+    assert {:ok, page2} =
+             AuditLog.read_transaction(TestRepo, c.carbonite, oversized_id,
+               limit: 2,
+               after_change_id: page1.next_change_id
+             )
+
+    assert length(page2.changes) == 1
+    assert page2.next_change_id == nil
+    assert Enum.map(page1.changes ++ page2.changes, & &1.sequence) == [3, 4, 5]
+
+    # Resuming read/3 after oversized_id reaches tx3 cleanly without deadlocking.
+    assert {:ok, [resumed_tx3]} =
+             AuditLog.read(TestRepo, c.carbonite,
+               after: oversized_id,
+               limit: 10,
+               max_changes: 2
+             )
+
+    assert resumed_tx3.transaction_id == tx3.transaction_id
+
+    # Invalid max_changes options are refused cleanly.
+    assert {:error, :invalid_option} = AuditLog.read(TestRepo, c.carbonite, max_changes: 0)
+    assert {:error, :invalid_option} = AuditLog.read(TestRepo, c.carbonite, max_changes: 10_001)
+  end
+
+  test "Wave 1: DurableLog.Postgres.retain/5 rejects single-transaction ranges above 10,000 records",
+       c do
+    assert {:rejected, :invalid_retention_range} =
+             write(c.bound, :retain, ["s", 0, 10_001, :crypto.strong_rand_bytes(16)])
+  end
+
+  defmodule TestPrefixMig do
+    use Ecto.Migration
+
+    def up,
+      do:
+        Elzoo.DurableLog.Postgres.PrefixIdentityMigration.up(
+          System.fetch_env!("ELZOO_TEST_APP_ROLE")
+        )
+
+    def down, do: Elzoo.DurableLog.Postgres.PrefixIdentityMigration.down()
+  end
+
+  test "Wave 2: AuditLog.verify/3 accepts per-stream PrefixIdentityMigration triggers and AuditLog.Store delegates attested reads",
+       c do
+    :ok = Ecto.Migrator.up(TestRepo, 902, TestPrefixMig, prefix: c.prefix, log: false)
+    assert both(c) == {:ok, :ok}
+    assert :ok = Elzoo.DurableLog.Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    r1 = Harness.row("comp", 1, <<77::128>>)
+    assert {:committed, 1} = write(c.bound, :append, ["comp", 0, [r1], []])
+
+    assert {:ok, [^r1], %{revision: 1, low_water: 0}, id1} =
+             Log.read_with_prefix_identity(c.bound, "comp", 1, 10)
+
+    assert byte_size(id1) == 32
+
+    assert {:ok, %{revision: 1, low_water: 0}, :none} =
+             Elzoo.DurableLog.Store.read(c.bound, :checkpoint_snapshot, ["comp", 1])
+
+    assert {:ok, [], %{revision: 1, low_water: 0}} =
+             Elzoo.DurableLog.Store.read(c.bound, :pending_snapshot, ["comp", 10])
   end
 end

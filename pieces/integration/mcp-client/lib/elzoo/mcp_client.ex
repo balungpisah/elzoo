@@ -103,9 +103,13 @@ defmodule Elzoo.McpClient do
   end
 
   @doc """
-  Connects under the caller's `DynamicSupervisor` (the client is `:temporary`,
-  never restarted). Sends only the protocol handshake. Returns `{:ok, session}`
-  or `{:error, reason}` with a finite reason (`:credentials_unavailable`,
+  Connects by starting a `:temporary` `Elzoo.McpClient.Ledger` child under the
+  caller's `DynamicSupervisor` that owns and tears down `ExMCP.Client` (never
+  restarted). `Ledger` monitors the caller while the handshake is in flight so
+  an abandoned handshake is torn down on caller exit, then demonitors the caller
+  once connected; established sessions stay open until `close/1` or supervisor
+  teardown. Sends only the protocol handshake. Returns `{:ok, session}` or
+  `{:error, reason}` with a finite reason (`:credentials_unavailable`,
   `:authentication_failed`, `:target_refused`, `:connect_failed`).
   """
   def connect(%Config{} = c, supervisor) do
@@ -243,14 +247,13 @@ defmodule Elzoo.McpClient do
   def call_tool(%Session{config: c}, %{key: key}, owner) do
     case Elzoo.EffectIntent.advance(owner, :dispatch) do
       {:ok, :dispatched} ->
-        receive do
-          {:elzoo_mcp_result, ^key, _attempt, {:completed, _} = outcome} ->
-            if confirmed?(owner, 250), do: outcome, else: {:unknown, :settlement_unconfirmed}
+        case current_attempt_id(owner, key) do
+          {:ok, attempt_id} ->
+            deadline_ms = System.monotonic_time(:millisecond) + c.call_timeout_ms + 5_000
+            await_result(owner, key, attempt_id, deadline_ms)
 
-          {:elzoo_mcp_result, ^key, _attempt, outcome} ->
-            outcome
-        after
-          c.call_timeout_ms + 5_000 -> {:unknown, :timeout}
+          :error ->
+            {:unknown, :settlement_unconfirmed}
         end
 
       other ->
@@ -258,6 +261,35 @@ defmodule Elzoo.McpClient do
     end
   catch
     :exit, _ -> {:error, {:intent, :owner_unavailable}}
+  end
+
+  defp current_attempt_id(owner, key) do
+    case Elzoo.EffectIntent.status(owner) do
+      %{attempts: n} when is_integer(n) and n > 0 ->
+        {:ok, Elzoo.EffectIntent.Model.attempt_id(%{key: key}, n)}
+
+      _ ->
+        :error
+    end
+  catch
+    :exit, _ -> :error
+  end
+
+  defp await_result(owner, key, attempt_id, deadline_ms) do
+    remaining = max(deadline_ms - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:elzoo_mcp_result, ^key, ^attempt_id, {:completed, _} = outcome} ->
+        if confirmed?(owner, 250), do: outcome, else: {:unknown, :settlement_unconfirmed}
+
+      {:elzoo_mcp_result, ^key, ^attempt_id, outcome} ->
+        outcome
+
+      {:elzoo_mcp_result, ^key, stale, _} when stale != attempt_id ->
+        await_result(owner, key, attempt_id, deadline_ms)
+    after
+      remaining -> {:unknown, :timeout}
+    end
   end
 
   # The Adapter's message precedes the owner's commit; wait (bounded) for the

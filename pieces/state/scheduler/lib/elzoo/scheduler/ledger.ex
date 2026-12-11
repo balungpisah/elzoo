@@ -202,7 +202,28 @@ defmodule Elzoo.Scheduler.Ledger do
   defp index_row({:retired, sid, _at}, ids), do: {:ok, Map.delete(ids, sid)}
   defp index_row(_, _ids), do: :error
 
-  defp project_row({:defined, defn}, acc), do: {:ok, %{acc | definition: defn}}
+  # Terminal occurrence statuses are sticky: the first committed terminal
+  # record (`settled`, `expired`, `replaced`, `redefined`) stands, so a stale
+  # dispatch, settlement or slot record written after it can never resurrect
+  # the occurrence into the unsettled set.
+  @terminal_statuses [:settled, :expired, :replaced, :redefined]
+
+  defp project_row({:defined, defn}, acc) do
+    occurrences =
+      if acc.definition != nil and defn.generation > acc.definition.generation do
+        Map.new(acc.occurrences, fn {id, occ} ->
+          if occ.status not in @terminal_statuses and older_generation?(id, defn.generation) do
+            {id, Map.merge(occ, %{status: :redefined, to_generation: defn.generation})}
+          else
+            {id, occ}
+          end
+        end)
+      else
+        acc.occurrences
+      end
+
+    {:ok, %{acc | definition: defn, occurrences: occurrences}}
+  end
 
   defp project_row({:control, tag, _at}, acc) do
     control = %{paused: :paused, resumed: :active, deleted: :deleted} |> Map.fetch!(tag)
@@ -271,11 +292,12 @@ defmodule Elzoo.Scheduler.Ledger do
 
   defp project_row(_, _acc), do: :error
 
-  # Terminal occurrence statuses are sticky: the first committed terminal
-  # record (`settled`, `expired`, `replaced`, `redefined`) stands, so a stale
-  # dispatch, settlement or slot record written after it can never resurrect
-  # the occurrence into the unsettled set.
-  @terminal_statuses [:settled, :expired, :replaced, :redefined]
+  defp older_generation?(id, generation) do
+    case Elzoo.ScheduleOccurrence.decode_id(id) do
+      {:ok, {:OccurrenceId, _, occ_gen, _}} -> occ_gen < generation
+      _ -> false
+    end
+  end
 
   # A projection seeded from a checkpoint (`floor` set) holds only the
   # occurrences compaction kept; every dropped one was terminal. So a record

@@ -80,6 +80,18 @@ defmodule Elzoo.DurableLog.Postgres.Migration do
           "sequence >= 0 AND fold_version > 0 AND octet_length(nonce) = 16 AND octet_length(digest) = 32"
       )
     )
+
+    execute(
+      "CREATE INDEX elzoo_outbox_pending_idx ON #{schema}.elzoo_outbox (stream, sequence, position) WHERE state = 'pending'"
+    )
+
+    execute(
+      "CREATE INDEX elzoo_checkpoints_stream_version_seq_idx ON #{schema}.elzoo_checkpoints (stream, fold_version, sequence DESC)"
+    )
+
+    execute(
+      "CREATE INDEX elzoo_log_records_lease_kind_idx ON #{schema}.elzoo_log_records (stream, sequence DESC) WHERE kind IN ('lease_claimed', 'lease_renewed', 'lease_released', 'lease_seized')"
+    )
   end
 
   def down do

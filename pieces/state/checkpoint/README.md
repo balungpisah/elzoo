@@ -13,10 +13,10 @@ Cure is a build-time compiler; the compiled replay runs without Cure.Compiler.
 
 ## Boundary and limits
 
-- Size grows O(applied) with the seen index; oversize snapshots are refused, not truncated.
+- Checkpoint witness `seen` is O(1) (single boundary entry `%{applied => digest}` or `%{}` at sequence 0, codec v2); snapshot size grows only with the consumer's folded model and oversize snapshots are refused, not truncated.
 - Storage guarantees are inherited from the supplied Store; no disk durability, exactly-once or universal refold-equivalence proof.
 - Readers never repair or mutate storage. A damaged snapshot cannot anchor retention; pruned recovery without an anchor fails closed.
-- Fallback after an invalid latest checkpoint probes earlier sequences one read at a time; cost grows with the gap (no indexed predecessor lookup). The probes stop below the stream's low_water read with the head (ELZ-427): a checkpoint exactly at low_water stays eligible, and on a pruned stream (low_water > 0) with none from the failed checkpoint down to low_water recovery returns the pruned result, so the probes are bounded by that distance, not by the pruned sequences; an unpruned stream still replays from sequence 1.
+- `recover/5` reads `{head, latest}` in one snapshot via `checkpoint_snapshot/3` when supported, falls back from an invalid latest checkpoint via indexed `previous_checkpoint/5` (instead of linear per-sequence probing), and bounds tail replay at 10,000 pages. Probes stop below the stream's `low_water` read with the head (ELZ-427): a checkpoint at `low_water` stays eligible, and on a pruned stream (`low_water > 0`) with no usable checkpoint down to `low_water` recovery returns `{:error, {:pruned, low_water}}`; an unpruned stream replays from sequence 1.
 - A Writer uses this Piece through the explicit hook of its :checkpoint option (ELZ-456): %{fold_version, decode, recover: &Elzoo.Checkpoint.recover/5, take: &Elzoo.Checkpoint.take/4}; take/4 with a Writer pid calls Elzoo.DurableLog.Writer.checkpoint/4 (ELZ-523), which asks that Writer to call its take function on its own replay state, and returns its result. A Writer started without the hook never reaches this Piece (ELZ-459): take/4 with its pid returns {:rejected, :checkpoint_not_configured}. recover/5 reads the tail after the seed in 1,000-row pages joined once (linear in the tail; before, each page copied the rows read so far).
 
 ## Evidence and operations
@@ -33,6 +33,10 @@ Proofs, finite tests, local monitored observations, upstream contracts and
 consumer assumptions are distinct; no disk durability or exactly-once claim.
 
 ## Changes
+
+- **2026-12-10 (breaking):** Atomic recovery snapshots, indexed fallback, and O(1) `seen` witness:
+  - `recover/5` reads `{head, latest}` in one snapshot via `checkpoint_snapshot/3` when supported, jumps directly to prior checkpoints via indexed `previous_checkpoint/5` instead of linear per-sequence probing, and bounds tail replay at 10,000 pages.
+  - Checkpoint `seen` maps follow `state/event-log` v2 (boundary-only witness `%{applied => digest}` or `%{}` at sequence 0). **To move:** upgrade `state/event-log` and re-take checkpoints on unpruned streams; streams already pruned under v1 checkpoints cannot be rebuilt from deleted rows and require a fresh cutover/re-initialization (see breaking proposal #1608).
 
 - ELZ-523 (#1125): no behaviour change. `take/4` with a Writer pid now goes
   through the documented `Elzoo.DurableLog.Writer.checkpoint/4` instead of

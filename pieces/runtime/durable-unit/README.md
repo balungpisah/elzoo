@@ -170,6 +170,20 @@ these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 
 ## Changes
 
+- **2026-12-10** (stored-format & interface extension):
+  - On Stores that export `lookup/3` (`Memory`, `Postgres`), `"input"` records now
+    attach `lookup_key = DurableUnit.input_lookup_key(id)` (`"in:" <> id`) for the
+    first occurrence of each input ID, enabling $O(1)$ input lookup via
+    `DurableLog.lookup/5`; evicted IDs that re-apply fall back to unkeyed appends
+    so the first occurrence remains indexed.
+  - Added `"rejected"` v1 state-bearing records to `fold/1` and optional
+    `on_transition_failure: :stop | :quarantine` (default `:stop`): under
+    `:quarantine`, a transition failure appends a `"rejected"` record that clears
+    `pending`, preserves state, records the ID in `completed`, and keeps the Unit
+    running instead of wedging recovery.
+  - Added optional `checkpoint_every: pos_integer()` for automatic periodic
+    checkpoints after every `N` applied transitions.
+
 - ELZ-517 (#1203, part 2 of 3): recovery runs in the started Unit
   (`handle_continue/2`), not in `init/1`, so a supervisor's start, restart or
   stop of a recovering Unit does not wait for its pattern step. Breaking under

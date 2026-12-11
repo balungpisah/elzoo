@@ -40,13 +40,19 @@
     "lib/elzoo/checked_command/projection.ex",
     "lib/elzoo/checked_command/values.ex",
     "examples/elzoo/postgres_trigger_binding.exs",
-    "test/elzoo/checked_command_test.exs"
+    "test/elzoo/checked_command_test.exs",
+    "test/elzoo/checked_command_hardening_test.exs"
   ],
   "grounding": [
     {
       "kind": "test",
       "file": "test/elzoo/checked_command_test.exs",
       "claim": "Finite Memory and real disposable PostgreSQL cases cover public stream/1, decode_stream/1, fold/0..1, and limits/0..1 helpers (canonical round-trip, adversarial malformed/non-canonical stream rejection, option validation, and end-to-end Memory/PostgreSQL Store construction), mutation/replay, gate and Authorization denial, identity conflicts, public bounds/scopes, command-purpose Approval, response-loss confirmation, unresolved paused append, 10,000 operations with expiring receipts and a bounded load, compaction of a checkpoint of 65,536 ASK lines, a full 65,535-pending-ASK queue leaving release room, a cut before a checkpoint, 1,000 resources and removal staleness, retries/eviction/skew, a pending ASK through retention, pinned and acknowledged outbox items, window changes, append/checkpoint/retention races, concurrent maintain/3 vs automatic checkpoint barrier, the live-state budget, time freeing room, checkpoint retention, explicit maintain/3-only retention across direct, confirmed and room cycles, rejected checkpoints including a tampered Approval state, a version 1 stream migration (with max-size legacy retries and v1-released ASKs), and cold-BEAM PostgreSQL recovery without preloading Approval. These scenarios are not proofs of production behavior."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/checked_command_hardening_test.exs",
+      "claim": "Finite Memory and PostgreSQL cases cover multi-page Projection.load/2 without livelock under concurrent writes, batched Store.read(:read_acks) outbox verification during maintain/3, and optional stream_scope: :resource sharding across stream/2, execute/3, resource/3, result/4, release/5, maintain/4, and cross-scope refusal."
     },
     {
       "kind": "upstream",
@@ -96,16 +102,18 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time only: one validated handle over an atomic Store whose max_checkpoint_bytes (at least 2,097,152) is the live-state budget, and an immutable descriptor with checked schema/gate/preparer, command verifier allowlist and optional window_ms (default 86,400,000), max_skew_ms (default 60,000) and checkpoint_rows (default 64, 1..1,024). The first version 2 row of a stream fixes window_ms and max_skew_ms; a handle with other values is refused for that stream before any effect. No hot replacement or global configuration is supplied.",
+      "contract": "Construction-time only: one validated handle over an atomic Store whose max_checkpoint_bytes (at least 2,097,152) is the live-state budget, and an immutable descriptor with checked schema/gate/preparer, command verifier allowlist, optional stream_scope (:tenant default using cc1: streams, or :resource using cc2: per-{tenant, resource} streams with stream-bound approval owners), and optional window_ms (default 86,400,000), max_skew_ms (default 60,000) and checkpoint_rows (default 64, 1..1,024). The first version 2 row of a stream fixes window_ms and max_skew_ms; a handle with other values is refused for that stream before any effect. No hot replacement or global configuration is supplied.",
       "evidence": [
-        "test/elzoo/checked_command_test.exs"
+        "test/elzoo/checked_command_test.exs",
+        "test/elzoo/checked_command_hardening_test.exs"
       ]
     },
     "control": {
       "status": "supported",
-      "contract": "maintain(handle, tenant, now) runs steps 1–5 at the trusted time now: an optional maintenance marker, eviction with Approval retirement and prune, a confirmed checkpoint, and explicit retention through the first pending outbox item. Automatic cadence and pre-append room cycles run steps 1–4 only and never retain. maintain/3 returns {:ok, %{checkpoint, low_water}} or {:error, reason} with reason invalid_request, window_changed, clock_behind, contended, capacity, storage or unresolved; a failed or contended cycle leaves the stream valid and can be repeated. The host authenticates the caller and tenant. No pause, drain, dispatcher or process lifecycle is supplied.",
+      "contract": "maintain(handle, tenant, now) (or maintain(handle, tenant, resource_id, now) under stream_scope: :resource) runs steps 1–5 at the trusted time now: an optional maintenance marker, eviction with Approval retirement and prune, a confirmed checkpoint, and explicit retention through the first pending outbox item (batching outbox ack lookups in chunks of 500 via :read_acks when supported). Automatic cadence and pre-append room cycles run steps 1–4 only and never retain. maintain/3..4 returns {:ok, %{checkpoint, low_water}} or {:error, reason} with reason invalid_request, window_changed, clock_behind, contended, capacity, storage or unresolved; a failed or contended cycle leaves the stream valid and can be repeated. The host authenticates the caller and tenant. No pause, drain, dispatcher or process lifecycle is supplied.",
       "evidence": [
-        "test/elzoo/checked_command_test.exs"
+        "test/elzoo/checked_command_test.exs",
+        "test/elzoo/checked_command_hardening_test.exs"
       ]
     }
   }

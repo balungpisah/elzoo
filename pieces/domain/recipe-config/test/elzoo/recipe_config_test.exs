@@ -496,6 +496,16 @@ defmodule Elzoo.RecipeConfigTest do
                RecipeConfig.check(checked, Map.put(bad_secret, "tree", self()))
 
       assert {:error, :invalid_secret} = RecipeConfig.check(checked, Map.put(bad_secret, "x", 1))
+
+      # Oversized binaries (even with invalid UTF-8) and large lists fail incrementally.
+      huge_bin = :binary.copy("a", 2_000_000) <> <<0xFF>>
+      started = System.monotonic_time(:millisecond)
+      assert {:error, :too_large} = RecipeConfig.check(checked, %{"note" => huge_bin})
+
+      assert {:error, :too_large} =
+               RecipeConfig.check(checked, %{"tree" => List.duplicate(0, 200_000)})
+
+      assert System.monotonic_time(:millisecond) - started < 500
     end
 
     test "sentinels never appear in errors, logs or telemetry" do

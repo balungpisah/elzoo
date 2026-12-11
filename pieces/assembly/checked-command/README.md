@@ -376,7 +376,7 @@ handle or calling an Assembly helper. For a tenant already validated as a
 ```elixir
 "cc1:" <>
   Base.url_encode64(
-    :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
+    <<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>,
     padding: false
   )
 ```
@@ -390,7 +390,7 @@ boundaries; no private handle inspection or adapter wrapper is needed:
 stream =
   "cc1:" <>
     Base.url_encode64(
-      :erlang.term_to_binary({:cc, 1, tenant}, [:deterministic]),
+      <<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>,
       padding: false
     )
 
@@ -572,6 +572,13 @@ are finite evidence, not proofs of production durability, host identity,
 external effects or universally exactly-once behavior.
 
 ## Changes
+
+- **2026-12-10 (additive):** Eliminated multi-page read livelock under concurrent writes, batched outbox ack verification during maintenance, and added optional per-resource stream sharding:
+  - `Projection.load/2..3` accepts monotonic `page_head.revision >= head.revision` with `page_head.low_water < from` across pages instead of failing with `:changed` on every concurrent append.
+  - `maintain/3..4` and automatic compaction batch outbox ack lookups in chunks of 500 via `Elzoo.DurableLog.Store.read(store, :read_acks, [keys])` when supported by the Store (falling back to `:read_ack` on Stores without `read_acks/2`) and fetch `:head` at most once lazily for absent items above `projection.low_water`.
+  - Descriptor accepts optional `stream_scope: :tenant | :resource` (default `:tenant`). Under `stream_scope: :resource`, streams are sharded per `{tenant, resource}` (`stream/2`, `"cc2:" <> sha256`), approval owners bind cryptographically to the `"cc2:"` stream (`{:checked_command_owner, 2, stream, tenant, actor, operation_id}`) so one-time approval evidence cannot cross resource shards, `execute/3` and `resource/3` route automatically, and `result/4`, `release/5`, and `maintain/4` take `resource_id`; mismatched arities fail closed.
+
+- **2026-12-10 (breaking):** Replaced `:erlang.term_to_binary` / `:erlang.binary_to_term` across records, canonical requests, mutation bindings, checkpoints, approval owner digests, resource/response bounds, and tenant stream names with canonical OTP-invariant `EZC1` binary framing (including compact byte-list tag `<<11>>` for non-empty `0..255` integer lists, rejecting non-canonical tag `<<8>>` byte lists and empty `<<11, 0>>`) and deterministic length-prefixed stream framing (`"cc1:" <> Base.url_encode64(<<"cc", 1, byte_size(tenant)::unsigned-big-16, tenant::binary>>, padding: false)`). Rejects raw ETF (`131`), non-canonical varints/integers, unknown atoms, unsorted/duplicate map keys, nesting depth above 64, and trailing bytes. **To move:** re-initialize tenant streams and checkpoints under the new framing (fresh cutover per breaking proposal #1608; pre-upgrade tag-8 byte-list rows/checkpoints on pruned streams are not read by the new codec).
 
 - ELZ-418: no lifetime cap for a tenant. Breaking:
   - `execute/3` requires `now` in the context and `issued_at_ms` in the request;

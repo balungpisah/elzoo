@@ -533,4 +533,67 @@ defmodule Elzoo.AuthorizationTest do
     assert Auth.same_action?(d1.action, d2.action)
     refute Auth.same_action?(d1.action, d3.action)
   end
+
+  test "aggregate proposal and authority node/byte caps reject before Cure translation" do
+    # 40 writes x 4,000 bytes = 160,000 bytes > 131,072 proposal_bytes cap,
+    # even though each individual value is within value_bytes (4,096) and writes <= 256.
+    chunk = String.duplicate("x", 4_000)
+    heavy_writes = for i <- 1..40, do: w("t#{i}", "f", {:text, chunk})
+
+    assert {:error, {:invalid_input, {:bound_exceeded, :proposal_bytes}}} =
+             decide([allow("a")], proposal(heavy_writes), ctx(own: [post()]))
+
+    # 10 writes x 901 nodes = 9,010 nodes > 8,192 proposal_nodes cap,
+    # even though each individual value is within nodes (4,096).
+    wide_list = {:list, Enum.to_list(1..900)}
+    node_writes = for i <- 1..10, do: w("t#{i}", "f", wide_list)
+
+    assert {:error, {:invalid_input, {:bound_exceeded, :proposal_nodes}}} =
+             decide([allow("a")], proposal(node_writes), ctx(own: [post()]))
+
+    # 140 authority writes x 4,000 bytes = 560,000 bytes > 524,288 authority_bytes cap.
+    heavy_auth = for i <- 1..140, do: w("t#{i}", "f", {:text, chunk})
+
+    assert {:error, {:unavailable_context, {:bound_exceeded, :authority_bytes}}} =
+             decide([allow("a")], proposal([post()]), ctx(own: heavy_auth))
+  end
+
+  test "single-pass action-filtered rule scan preserves order and stays fast at scale" do
+    writes = for i <- 1..50, do: w("t#{i}", "f", {:text, "val-#{i}"})
+
+    # 180 non-matching rules + 20 matching allow/ask rules in known order.
+    non_matching =
+      for i <- 1..180 do
+        %{
+          id: "skip-#{i}",
+          effect_class: "publish",
+          resource: {:exact, "other-#{i}"},
+          verdict: :deny
+        }
+      end
+
+    matching =
+      for i <- 1..20 do
+        %{
+          id: "match-#{i}",
+          effect_class: "publish",
+          verdict: if(rem(i, 5) == 0, do: :ask, else: :allow),
+          requirement: if(rem(i, 5) == 0, do: %{name: "human", version: 1, scope: :once}, else: nil)
+        }
+        |> Enum.reject(fn {_, v} -> is_nil(v) end)
+        |> Map.new()
+      end
+
+    rules = non_matching ++ matching
+
+    {elapsed_us, {:ok, d}} =
+      :timer.tc(fn ->
+        decide(rules, proposal(writes), ctx(own: writes))
+      end)
+
+    assert d.verdict == :ask
+    assert d.rules == Enum.map(matching, & &1.id)
+    assert length(d.escrowed) == 50
+    assert elapsed_us < 2_000_000
+  end
 end

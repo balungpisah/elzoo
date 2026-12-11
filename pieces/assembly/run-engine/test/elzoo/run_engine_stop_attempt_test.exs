@@ -5207,8 +5207,15 @@ defmodule Elzoo.RunEngineStopAttemptTest do
     {:ok, rows, _head} = DurableLog.read(c.run_store, "runs", 1, 1_000)
 
     for %{kind: "run", payload: payload} <- rows,
-        {:terminal, "run", _, _, _, _} = event <- [:erlang.binary_to_term(payload, [:safe])],
+        {:ok, {:terminal, "run", _, _, _, _} = event} <- [
+          Elzoo.EffectIntent.Model.decode_term(payload, 131_072)
+        ],
         do: event
+  end
+
+  defp decode(%{kind: kind, payload: payload}) when kind in ["completion", "run"] do
+    {:ok, term} = Elzoo.EffectIntent.Model.decode_term(payload, 131_072)
+    term
   end
 
   defp decode(row), do: :erlang.binary_to_term(row.payload, [:safe])

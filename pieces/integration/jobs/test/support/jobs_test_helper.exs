@@ -6,7 +6,7 @@ end
 defmodule Elzoo.Jobs.TestMigration do
   use Ecto.Migration
   # prefix/0 is Ecto.Migration's: the migrator's :prefix option.
-  def up, do: Oban.Migration.up(prefix: prefix())
+  def up, do: Elzoo.Jobs.Migration.up(prefix: prefix())
 end
 
 defmodule Elzoo.Jobs.TestHelper do

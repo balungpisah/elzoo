@@ -561,4 +561,52 @@ defmodule Elzoo.SchedulerPostgresTest do
 
     Supervisor.stop(oban)
   end
+
+  test "P15: completed job pruned from oban_jobs still settles via durable completion ledger",
+       ctx do
+    {:ok, oban} = Oban.start_link(TestHelper.oban_opts(:sched_oban_p15, ctx.prefix, sched: 2))
+    {s, _} = TestHelper.pg_scheduler(ctx.store, :sched_oban_p15)
+    TestHelper.create!(s, "pruned-settle", overlap_policy: {:queue, 4})
+    assert %{dispatched: 2} = Scheduler.tick(s, now: minute(2))["pruned-settle"]
+
+    [[j1], [j2]] =
+      TestRepo.query!("select id from #{ctx.prefix}.oban_jobs order by id", [], log: false).rows
+
+    # j1 reaches completed then is pruned by Oban.Plugins.Pruner; j2 is deleted while non-terminal.
+    set_job_state!(ctx.prefix, j1, "completed")
+    TestRepo.query!("delete from #{ctx.prefix}.oban_jobs where id=$1", [j1], log: false)
+    TestRepo.query!("delete from #{ctx.prefix}.oban_jobs where id=$1", [j2], log: false)
+
+    assert %{settled: 1, settlement_unknown: 1} =
+             Scheduler.tick(s, now: minute(2))["pruned-settle"]
+
+    assert [%{"kind" => "acknowledged", "via" => "completed"}] =
+             TestHelper.payloads(ctx.store, "scheduler/pruned-settle", "occurrence_settled")
+
+    Supervisor.stop(oban)
+  end
+
+  test "P16: compact prunes undispatched replaced and redefined occurrences when Oban has no live job",
+       ctx do
+    {:ok, oban} = Oban.start_link(TestHelper.oban_opts(:sched_oban_p16, ctx.prefix, sched: 2))
+    {s, _} = TestHelper.pg_scheduler(ctx.store, :sched_oban_p16)
+    unreachable = %{s | oban: :sched_oban_p16_missing}
+
+    # Admit two occurrences while Oban is unreachable so job_id stays nil, then redefine.
+    TestHelper.create!(s, "undisp", spec: {:cron, "* * * * *"}, overlap_policy: {:queue, 4})
+    assert %{admitted: 2, dispatched: 0} = Scheduler.tick(unreachable, now: minute(2))["undisp"]
+
+    assert {:ok, %{superseded: [_, _]}} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("undisp", generation: 2, overlap_policy: {:queue, 4})
+             )
+
+    assert map_size(pg_occurrences(s, "undisp")) == 2
+
+    # With Oban reachable and confirming zero live jobs, compact prunes both undispatched redefined entries.
+    assert {:ok, _} = Scheduler.compact(s, "undisp")
+    assert pg_occurrences(s, "undisp") == %{}
+    Supervisor.stop(oban)
+  end
 end

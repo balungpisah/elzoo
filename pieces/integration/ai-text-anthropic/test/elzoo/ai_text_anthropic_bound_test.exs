@@ -85,9 +85,11 @@ defmodule Elzoo.AiText.AnthropicBoundTest do
       result = Anthropic.bounded(event, pair)
 
       if elem(result, 0) == :halt do
+        retained = response.private[:elzoo_bytes] || 0
+
         send(
           parent,
-          {:measured, prior + byte_size(data), byte_size(data), byte_size(response.body)}
+          {:measured, prior + byte_size(data), byte_size(data), retained}
         )
       end
 
@@ -103,6 +105,7 @@ defmodule Elzoo.AiText.AnthropicBoundTest do
     assert retained <= @cap
     response = Task.await(task, 5000)
     assert response.private.elzoo_oversize
+    assert response.private.elzoo_chunks == nil
     assert response.body == ""
     send(server, :finish)
   end

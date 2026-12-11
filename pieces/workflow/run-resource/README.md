@@ -249,3 +249,16 @@ Apache-2.0 application-owned source bundle; see [consuming](../../../docs/consum
   (so an open reported unknown before its dispatch keeps its cleanup); the
   next write is version 2. Do not roll back to earlier code after a version-2
   record is written.
+- **2026-12-10 (breaking):** `read/2` now checks live lease ownership and exact
+  stream revision (`Lease.status/2` while open, head revision match when closed)
+  and stops the stale owner with `{:error, :ownership_lost}` if fenced or expired;
+  transient `:unavailable` store errors during commands or `:renew`/`:deadline`
+  timers within the remaining lease TTL no longer kill the owner process (timers
+  reschedule with bounded backoff); and committed entries are stored in O(1)
+  newest-first prepend order internally while `read/2` returns matching entries in
+  ascending sequence order. **What breaks:** callers reading from a fenced or
+  lease-expired owner now receive `{:error, :ownership_lost}` instead of stale
+  state, and callers inspecting internal GenServer state directly will observe
+  newest-first `entries`. **How to move:** handle `{:error, :ownership_lost}` on
+  `read/2` by re-acquiring/restarting the owner and read entries only through
+  `read/2`.

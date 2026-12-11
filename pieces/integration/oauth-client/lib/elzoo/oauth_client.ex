@@ -717,14 +717,34 @@ defmodule Elzoo.OauthClient do
     _ -> {:error, :egress}
   end
 
-  # Keep at most @max_body bytes; past that, drop the body and mark the response.
+  # Keep at most @max_body bytes using an iodata chunk list and byte counter; past that, drop and mark oversize.
   defp bounded({:data, data}, {request, response}) do
-    body = if is_binary(response.body), do: response.body, else: ""
+    size = (response.private[:elzoo_bytes] || 0) + byte_size(data)
 
-    if byte_size(body) + byte_size(data) > @max_body do
-      {:halt, {request, Req.Response.put_private(%{response | body: ""}, :elzoo_oversize, true)}}
+    if size > @max_body do
+      resp =
+        %{response | body: ""}
+        |> Req.Response.put_private(:elzoo_oversize, true)
+        |> Req.Response.put_private(:elzoo_chunks, nil)
+        |> Req.Response.put_private(:elzoo_bytes, size)
+
+      {:halt, {request, resp}}
     else
-      {:cont, {request, %{response | body: body <> data}}}
+      chunks = [data | response.private[:elzoo_chunks] || []]
+
+      resp =
+        %{response | body: ""}
+        |> Req.Response.put_private(:elzoo_chunks, chunks)
+        |> Req.Response.put_private(:elzoo_bytes, size)
+
+      {:cont, {request, resp}}
+    end
+  end
+
+  defp collected_body(r) do
+    case r.private[:elzoo_chunks] do
+      chunks when is_list(chunks) -> chunks |> Enum.reverse() |> IO.iodata_to_binary()
+      _ -> if is_binary(r.body), do: r.body, else: ""
     end
   end
 
@@ -761,7 +781,7 @@ defmodule Elzoo.OauthClient do
   end
 
   defp outcome({:ok, %Req.Response{status: status} = r}) when status in 200..299,
-    do: {:ok, if(r.private[:elzoo_oversize], do: :oversize, else: r.body)}
+    do: {:ok, if(r.private[:elzoo_oversize], do: :oversize, else: collected_body(r))}
 
   defp outcome({:ok, %Req.Response{status: status} = r}) when status in 400..499,
     do: {:refused, error_code(r)}
@@ -771,7 +791,7 @@ defmodule Elzoo.OauthClient do
 
   defp error_code(r) do
     with false <- r.private[:elzoo_oversize] == true,
-         body when is_binary(body) <- r.body,
+         body when is_binary(body) <- collected_body(r),
          {:ok, %{"error" => "invalid_grant"}} <- Jason.decode(body) do
       :invalid_grant
     else

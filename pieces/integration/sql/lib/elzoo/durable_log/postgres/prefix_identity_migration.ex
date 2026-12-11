@@ -10,7 +10,7 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
   alias Elzoo.DurableLog.Postgres
 
   def up(runtime_role) do
-    {schema, records, marker, bump} = objects()
+    {schema, records, marker, stream_marker, bump_truncate, bump_delete, bump_update} = objects()
     role = Postgres.identifier(runtime_role)
     installation = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
 
@@ -27,9 +27,16 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
     )
     """)
 
+    execute("""
+    CREATE TABLE #{stream_marker} (
+      stream text PRIMARY KEY,
+      generation bigint NOT NULL CHECK (generation >= 0)
+    )
+    """)
+
     execute("INSERT INTO #{marker} VALUES (true, decode('#{installation}', 'hex'), 0)")
 
-    body = """
+    truncate_body = """
     DECLARE
       affected bigint;
     BEGIN
@@ -45,53 +52,154 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
     END;
     """
 
-    # Consumer identifiers can contain dollar quotes. Pick a delimiter absent
-    # from the fully qualified function body.
-    tag =
-      Stream.iterate("elzoo", &(&1 <> "_"))
-      |> Stream.map(&"$#{&1}$")
-      |> Enum.find(&(not String.contains?(body, &1)))
+    delete_body = """
+    DECLARE
+      marker_ok boolean;
+    BEGIN
+      SELECT EXISTS (
+        SELECT 1 FROM #{marker}
+        WHERE singleton AND generation >= 0 AND octet_length(installation) = 16
+          AND installation <> decode(repeat('00', 16), 'hex')
+      ) INTO marker_ok;
+      IF NOT marker_ok THEN
+        RAISE EXCEPTION 'event-log prefix identity marker is invalid';
+      END IF;
+      INSERT INTO #{stream_marker} (stream, generation)
+      SELECT DISTINCT stream, 1 FROM old_rows ORDER BY stream
+      ON CONFLICT (stream) DO UPDATE
+      SET generation = #{stream_marker}.generation + 1;
+      RETURN NULL;
+    END;
+    """
 
-    execute("""
-    CREATE FUNCTION #{bump}() RETURNS trigger LANGUAGE plpgsql
-    SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-    AS #{tag}#{body}#{tag}
-    """)
+    update_body = """
+    DECLARE
+      marker_ok boolean;
+    BEGIN
+      SELECT EXISTS (
+        SELECT 1 FROM #{marker}
+        WHERE singleton AND generation >= 0 AND octet_length(installation) = 16
+          AND installation <> decode(repeat('00', 16), 'hex')
+      ) INTO marker_ok;
+      IF NOT marker_ok THEN
+        RAISE EXCEPTION 'event-log prefix identity marker is invalid';
+      END IF;
+      INSERT INTO #{stream_marker} (stream, generation)
+      SELECT stream, 1 FROM (
+        SELECT stream FROM old_rows
+        UNION
+        SELECT stream FROM new_rows
+      ) affected_streams
+      ORDER BY stream
+      ON CONFLICT (stream) DO UPDATE
+      SET generation = #{stream_marker}.generation + 1;
+      RETURN NULL;
+    END;
+    """
 
-    execute("REVOKE ALL ON FUNCTION #{bump}() FROM PUBLIC")
+    for {fun, body} <- [
+          {bump_truncate, truncate_body},
+          {bump_delete, delete_body},
+          {bump_update, update_body}
+        ] do
+      tag = dollar_tag(body)
+
+      execute("""
+      CREATE FUNCTION #{fun}() RETURNS trigger LANGUAGE plpgsql
+      SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+      AS #{tag}#{body}#{tag}
+      """)
+
+      execute("REVOKE ALL ON FUNCTION #{fun}() FROM PUBLIC")
+    end
+
     execute("REVOKE ALL ON TABLE #{marker} FROM PUBLIC")
+    execute("REVOKE ALL ON TABLE #{stream_marker} FROM PUBLIC")
     execute("GRANT SELECT ON TABLE #{marker} TO #{role}")
+    execute("GRANT SELECT ON TABLE #{stream_marker} TO #{role}")
 
     execute("""
-    CREATE TRIGGER elzoo_log_prefix_identity_bump
-    AFTER UPDATE OR DELETE OR TRUNCATE ON #{records}
-    FOR EACH STATEMENT EXECUTE FUNCTION #{bump}()
+    CREATE TRIGGER elzoo_log_prefix_identity_truncate
+    AFTER TRUNCATE ON #{records}
+    FOR EACH STATEMENT EXECUTE FUNCTION #{bump_truncate}()
     """)
 
-    execute(fn -> check_role!(role, schema, records, marker, bump) end)
+    execute("""
+    CREATE TRIGGER elzoo_log_prefix_identity_delete
+    AFTER DELETE ON #{records}
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION #{bump_delete}()
+    """)
+
+    execute("""
+    CREATE TRIGGER elzoo_log_prefix_identity_update
+    AFTER UPDATE ON #{records}
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION #{bump_update}()
+    """)
+
+    execute(fn ->
+      check_role!(
+        role,
+        schema,
+        records,
+        marker,
+        stream_marker,
+        bump_truncate,
+        bump_delete,
+        bump_update
+      )
+    end)
   end
 
   def down do
-    {_schema, records, marker, bump} = objects()
+    {_schema, records, marker, stream_marker, bump_truncate, bump_delete, bump_update} =
+      objects()
+
     execute(&require_transaction!/0)
     execute("LOCK TABLE #{records} IN ACCESS EXCLUSIVE MODE")
-    execute("DROP TRIGGER elzoo_log_prefix_identity_bump ON #{records}")
-    execute("DROP FUNCTION #{bump}()")
-    execute("DROP TABLE #{marker}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_truncate ON #{records}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_delete ON #{records}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_update ON #{records}")
+    execute("DROP TRIGGER IF EXISTS elzoo_log_prefix_identity_bump ON #{records}")
+    execute("DROP FUNCTION IF EXISTS #{bump_truncate}()")
+    execute("DROP FUNCTION IF EXISTS #{bump_delete}()")
+    execute("DROP FUNCTION IF EXISTS #{bump_update}()")
+    execute("DROP TABLE IF EXISTS #{stream_marker}")
+    execute("DROP TABLE IF EXISTS #{marker}")
+  end
+
+  # Consumer identifiers can contain dollar quotes. Pick a delimiter absent
+  # from the fully qualified function body.
+  defp dollar_tag(body) do
+    Stream.iterate("elzoo", &(&1 <> "_"))
+    |> Stream.map(&"$#{&1}$")
+    |> Enum.find(&(not String.contains?(body, &1)))
   end
 
   defp objects do
     schema = Postgres.identifier(prefix() || "public")
 
     {schema, schema <> ".elzoo_log_records", schema <> ".elzoo_log_prefix_identity",
-     schema <> ".elzoo_log_bump_prefix_identity"}
+     schema <> ".elzoo_log_stream_prefix_identity", schema <> ".elzoo_log_bump_prefix_identity",
+     schema <> ".elzoo_log_bump_stream_prefix_identity_delete",
+     schema <> ".elzoo_log_bump_stream_prefix_identity_update"}
   end
 
   defp require_transaction! do
     unless repo().in_transaction?(), do: raise("prefix identity requires a DDL transaction")
   end
 
-  defp check_role!(role, schema, records, marker, bump) do
+  defp check_role!(
+         role,
+         schema,
+         records,
+         marker,
+         stream_marker,
+         bump_truncate,
+         bump_delete,
+         bump_update
+       ) do
     result =
       SQL.query!(
         repo(),
@@ -99,8 +207,8 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
         WITH runtime AS (SELECT to_regrole($1)::oid AS oid),
              protected_owners AS (
                SELECT nspowner AS oid FROM pg_namespace WHERE oid = to_regnamespace($2)
-               UNION SELECT relowner FROM pg_class WHERE oid IN (to_regclass($3), to_regclass($4))
-               UNION SELECT proowner FROM pg_proc WHERE oid = to_regprocedure($5)
+               UNION SELECT relowner FROM pg_class WHERE oid IN (to_regclass($3), to_regclass($4), to_regclass($5))
+               UNION SELECT proowner FROM pg_proc WHERE oid IN (to_regprocedure($6), to_regprocedure($7), to_regprocedure($8))
              )
         SELECT NOT EXISTS (
           SELECT 1 FROM pg_roles r, runtime
@@ -111,11 +219,24 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
               OR has_table_privilege(r.oid, to_regclass($3), 'TRIGGER,TRUNCATE')
               OR has_table_privilege(r.oid, to_regclass($4), 'INSERT,UPDATE,DELETE,TRIGGER,TRUNCATE')
               OR has_any_column_privilege(r.oid, to_regclass($4), 'INSERT,UPDATE')
-              OR has_function_privilege(r.oid, to_regprocedure($5), 'EXECUTE')
+              OR has_table_privilege(r.oid, to_regclass($5), 'INSERT,UPDATE,DELETE,TRIGGER,TRUNCATE')
+              OR has_any_column_privilege(r.oid, to_regclass($5), 'INSERT,UPDATE')
+              OR has_function_privilege(r.oid, to_regprocedure($6), 'EXECUTE')
+              OR has_function_privilege(r.oid, to_regprocedure($7), 'EXECUTE')
+              OR has_function_privilege(r.oid, to_regprocedure($8), 'EXECUTE')
               OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))
         )
         """,
-        [role, schema, records, marker, bump <> "()"]
+        [
+          role,
+          schema,
+          records,
+          marker,
+          stream_marker,
+          bump_truncate <> "()",
+          bump_delete <> "()",
+          bump_update <> "()"
+        ]
       )
 
     unless result.rows == [[true]],

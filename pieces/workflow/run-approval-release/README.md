@@ -293,3 +293,8 @@ case at the claim; both are restored.
   field, command, result, event, fold and stored format is unchanged, and the
   owner reads no other rows than before. How to move: nothing, unless a caller
   matches the whole status map exactly; it then adds the key.
+- **2026-12-10 (breaking):** Switched persisted `"run"` stream events and referenced
+  evidence decoding to canonical OTP-invariant `EZC1` binary framing via
+  `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
+  replacing raw ETF. **To move:** initialize new Run streams and write evidence rows
+  with `Elzoo.EffectIntent.Model.binary/1`.

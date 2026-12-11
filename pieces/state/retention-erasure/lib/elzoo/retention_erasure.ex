@@ -49,19 +49,23 @@ defmodule Elzoo.RetentionErasure do
 
       v.repo.transact(
         fn ->
-          q!(
-            v,
-            "INSERT INTO #{v.prefix}.elzoo_vault_subjects (subject, state) VALUES ($1, 'active') ON CONFLICT (subject) DO NOTHING",
-            [subject]
-          )
+          if read_committed?(v) do
+            q!(
+              v,
+              "INSERT INTO #{v.prefix}.elzoo_vault_subjects (subject, state) VALUES ($1, 'active') ON CONFLICT (subject) DO NOTHING",
+              [subject]
+            )
 
-          case q!(
-                 v,
-                 "SELECT state FROM #{v.prefix}.elzoo_vault_subjects WHERE subject = $1 FOR SHARE",
-                 [subject]
-               ) do
-            [["active"]] -> seal_entry(v, subject, ref, plaintext)
-            [["erased"]] -> {:error, :erased}
+            case q!(
+                   v,
+                   "SELECT state FROM #{v.prefix}.elzoo_vault_subjects WHERE subject = $1 FOR UPDATE",
+                   [subject]
+                 ) do
+              [["active"]] -> seal_entry(v, subject, ref, plaintext)
+              [["erased"]] -> {:error, :erased}
+            end
+          else
+            {:error, :unavailable}
           end
         end,
         log: false
@@ -120,22 +124,26 @@ defmodule Elzoo.RetentionErasure do
       result =
         v.repo.transact(
           fn ->
-            # The upsert takes the subject row lock that put/3 holds FOR SHARE. The first
-            # erasure time is kept.
-            q!(
-              v,
-              """
-              INSERT INTO #{v.prefix}.elzoo_vault_subjects AS s (subject, state, erased_at)
-              VALUES ($1, 'erased', floor(extract(epoch FROM clock_timestamp()))::bigint)
-              ON CONFLICT (subject) DO UPDATE
-                SET state = 'erased', erased_at = COALESCE(s.erased_at, EXCLUDED.erased_at)
-              """,
-              [subject]
-            )
+            if read_committed?(v) do
+              # The upsert takes the subject row lock that put/3 holds FOR UPDATE. The first
+              # erasure time is kept.
+              q!(
+                v,
+                """
+                INSERT INTO #{v.prefix}.elzoo_vault_subjects AS s (subject, state, erased_at)
+                VALUES ($1, 'erased', floor(extract(epoch FROM clock_timestamp()))::bigint)
+                ON CONFLICT (subject) DO UPDATE
+                  SET state = 'erased', erased_at = COALESCE(s.erased_at, EXCLUDED.erased_at)
+                """,
+                [subject]
+              )
 
-            q!(v, "DELETE FROM #{v.prefix}.elzoo_vault_entries WHERE subject = $1", [subject])
-            q!(v, "DELETE FROM #{v.prefix}.elzoo_vault_keys WHERE subject = $1", [subject])
-            {:ok, :ok}
+              q!(v, "DELETE FROM #{v.prefix}.elzoo_vault_entries WHERE subject = $1", [subject])
+              q!(v, "DELETE FROM #{v.prefix}.elzoo_vault_keys WHERE subject = $1", [subject])
+              {:ok, :ok}
+            else
+              {:error, :unavailable}
+            end
           end,
           log: false
         )
@@ -157,6 +165,10 @@ defmodule Elzoo.RetentionErasure do
     end)
   end
 
+  defp read_committed?(v) do
+    q!(v, "SELECT pg_catalog.current_setting('transaction_isolation')", []) == [["read committed"]]
+  end
+
   # Shape first, then the caller's transaction, both before any query or Need call. Any failure
   # of the Repo, the database or the driver is :unavailable; nothing raised reaches the caller,
   # so no driver message (which can quote parameters) does either.
@@ -170,7 +182,7 @@ defmodule Elzoo.RetentionErasure do
 
   defp call(_, _, _), do: {:error, :malformed}
 
-  # Inside put/3's transaction under the subject row's FOR SHARE lock; an error rolls back.
+  # Inside put/3's transaction under the subject row's FOR UPDATE lock; an error rolls back.
   defp seal_entry(v, subject, ref, plaintext) do
     with {:ok, key} <- subject_key(v, subject),
          {:ok, envelope} <- Encryption.seal(plaintext, ref, subject, key) do

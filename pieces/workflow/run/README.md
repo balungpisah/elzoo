@@ -174,3 +174,11 @@ The stream is host-sized and retained whole; individual events are capped at
 128 KiB by the Store and requests/evidence by ready Approval bounds. There is no
 claim of constant memory or bounded aggregate history. Consumer-controlled
 untrusted payloads must not be used as commands or stored authentication evidence.
+
+## Changes
+
+- **2026-12-10 (breaking):** Switched persisted `"run"` stream events and referenced
+  evidence decoding to canonical OTP-invariant `EZC1` binary framing via
+  `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
+  replacing raw ETF. **To move:** initialize new Run streams and write evidence rows
+  with `Elzoo.EffectIntent.Model.binary/1`.

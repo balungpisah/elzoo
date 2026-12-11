@@ -38,17 +38,27 @@ defmodule Elzoo.ObjectStore.Request do
   defp transport_reason(%Req.TransportError{reason: :timeout}), do: :deadline
   defp transport_reason(_), do: :transport
 
+  @connect_timeout_ms 10_000
+
   defp build(config, ak, sk, remaining_ms) do
+    base = [
+      retry: false,
+      redirect: false,
+      compressed: false,
+      decode_body: false,
+      receive_timeout: remaining_ms,
+      aws_sigv4: [access_key_id: ak, secret_access_key: sk, region: config.region, service: :s3]
+    ]
+
+    # Req forbids `connect_options` alongside a named `finch:` pool, and Req caches
+    # dynamic Finch pools keyed by `connect_options`, so varying `remaining_ms` per call
+    # would leak one supervised Finch pool per distinct millisecond.
     options =
-      [
-        retry: false,
-        redirect: false,
-        compressed: false,
-        decode_body: false,
-        receive_timeout: remaining_ms,
-        connect_options: [timeout: remaining_ms],
-        aws_sigv4: [access_key_id: ak, secret_access_key: sk, region: config.region, service: :s3]
-      ] ++ if(config.finch, do: [finch: config.finch], else: [])
+      if config.finch do
+        base ++ [finch: [name: config.finch]]
+      else
+        base ++ [connect_options: [timeout: @connect_timeout_ms]]
+      end
 
     options
     |> Req.new()

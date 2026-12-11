@@ -789,9 +789,11 @@ defmodule Elzoo.AiText.CompatibleTest do
     # and drops what was received.
     acc = {Req.new(), Req.Response.new(status: 429, body: "")}
     {:cont, {_, at_bound}} = Compatible.bounded({:data, String.duplicate("a", 4_194_304)}, acc)
-    assert byte_size(at_bound.body) == 4_194_304
+    assert at_bound.private.elzoo_bytes == 4_194_304
+    assert IO.iodata_length(at_bound.private.elzoo_chunks) == 4_194_304
     assert {:halt, {_, over}} = Compatible.bounded({:data, "b"}, {Req.new(), at_bound})
     assert over.body == ""
+    assert over.private.elzoo_chunks == nil
     assert over.private.elzoo_oversize == true
     assert {:failure, :malformed_response} = Compatible.decode(%{oversize: true, status: 429}, nil)
   end

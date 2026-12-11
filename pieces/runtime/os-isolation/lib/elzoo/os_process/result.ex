@@ -68,8 +68,8 @@ defmodule Elzoo.OsProcess.Result do
 
   defp name_value?({n, v}),
     do:
-      is_binary(n) and n != "" and not String.contains?(n, ["=", "\0"]) and is_binary(v) and
-        not String.contains?(v, "\0")
+      is_binary(n) and n != "" and String.valid?(n) and not String.contains?(n, ["=", "\0"]) and
+        is_binary(v) and String.valid?(v) and not String.contains?(v, "\0")
 
   defp name_value?(_), do: false
 
