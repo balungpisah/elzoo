@@ -92,7 +92,7 @@ defmodule Elzoo.Jobs.Migration do
     # and trigger activation.
     execute("""
     INSERT INTO #{q}."elzoo_job_completions" (job_id, queue, job_key, state, recorded_at)
-    SELECT id, queue, args->>'job_key', state::text, COALESCE(completed_at, discarded_at, cancelled_at, now())
+    SELECT id, queue, args->>'job_key', state::text, COALESCE(COALESCE(completed_at, discarded_at, cancelled_at) AT TIME ZONE 'UTC', now())
     FROM #{q}."oban_jobs"
     WHERE worker = '#{@worker}'
       AND pg_catalog.jsonb_typeof(args->'job_key') = 'string'
