@@ -433,8 +433,103 @@ defmodule Elzoo.EffectIntent.Model do
     # Only bounded summary/digest is retained; raw provider values are never
     # copied to checkpoints or status. Positive evidence is authenticated first;
     # refused input is only an untrusted digest and never settlement authority.
-    binary({1, event, attempt, now, hash(binary(raw))})
+    # Use a total canonical fingerprinter so opaque adapter details (references,
+    # PIDs, ports, functions, improper lists, bitstrings) never crash the owner.
+    binary({1, event, attempt, now, hash(fingerprint(raw))})
   end
+
+  defp fingerprint(term), do: IO.iodata_to_binary(["EZF1", fingerprint_value(term)])
+
+  defp fingerprint_value(nil), do: <<0>>
+  defp fingerprint_value(false), do: <<1>>
+  defp fingerprint_value(true), do: <<2>>
+  defp fingerprint_value(n) when is_integer(n) and n >= 0 and n <= 255, do: <<10, n>>
+
+  defp fingerprint_value(n) when is_integer(n) and n > 255 do
+    mag = :binary.encode_unsigned(n, :big)
+    [<<3, 0>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp fingerprint_value(n) when is_integer(n) and n < 0 do
+    mag = :binary.encode_unsigned(-n, :big)
+    [<<3, 1>>, encode_varint(byte_size(mag)), mag]
+  end
+
+  defp fingerprint_value(f) when is_float(f), do: <<4, f::float-big-64>>
+
+  defp fingerprint_value(b) when is_binary(b) and byte_size(b) < 128,
+    do: <<5, byte_size(b), b::binary>>
+
+  defp fingerprint_value(b) when is_binary(b), do: [<<5>>, encode_varint(byte_size(b)), b]
+
+  defp fingerprint_value(a) when is_atom(a) do
+    s = Atom.to_string(a)
+
+    if byte_size(s) < 128,
+      do: <<6, byte_size(s), s::binary>>,
+      else: [<<6>>, encode_varint(byte_size(s)), s]
+  end
+
+  defp fingerprint_value(t) when is_tuple(t) do
+    [<<7>>, encode_varint(tuple_size(t)) | Enum.map(Tuple.to_list(t), &fingerprint_value/1)]
+  end
+
+  defp fingerprint_value([]), do: <<8, 0>>
+  defp fingerprint_value(l) when is_list(l), do: fingerprint_list(l, 0, [])
+
+  defp fingerprint_value(m) when is_map(m) do
+    case map_size(m) do
+      0 ->
+        <<9, 0>>
+
+      size ->
+        sorted =
+          :lists.keysort(
+            1,
+            Enum.map(:maps.to_list(m), fn {k, v} ->
+              {IO.iodata_to_binary(fingerprint_value(k)), fingerprint_value(v)}
+            end)
+          )
+
+        [<<9>>, encode_varint(size) | flatten_pairs(sorted)]
+    end
+  end
+
+  defp fingerprint_value(b) when is_bitstring(b) do
+    bits = bit_size(b)
+    pad = rem(8 - rem(bits, 8), 8)
+    [<<12>>, encode_varint(bits), <<b::bitstring, 0::size(pad)>>]
+  end
+
+  defp fingerprint_value(r) when is_reference(r) do
+    bin = IO.iodata_to_binary(:erlang.ref_to_list(r))
+    [<<13>>, encode_varint(byte_size(bin)), bin]
+  end
+
+  defp fingerprint_value(p) when is_pid(p) do
+    bin = IO.iodata_to_binary(:erlang.pid_to_list(p))
+    [<<14>>, encode_varint(byte_size(bin)), bin]
+  end
+
+  defp fingerprint_value(p) when is_port(p) do
+    bin = IO.iodata_to_binary(:erlang.port_to_list(p))
+    [<<15>>, encode_varint(byte_size(bin)), bin]
+  end
+
+  defp fingerprint_value(f) when is_function(f) do
+    info =
+      for key <- [:type, :module, :name, :arity, :uniq], do: :erlang.fun_info(f, key)
+
+    [<<16>>, fingerprint_value(info)]
+  end
+
+  defp fingerprint_list([], count, acc), do: [<<8>>, encode_varint(count) | :lists.reverse(acc)]
+
+  defp fingerprint_list([h | t], count, acc),
+    do: fingerprint_list(t, count + 1, [fingerprint_value(h) | acc])
+
+  defp fingerprint_list(tail, count, acc),
+    do: [<<11>>, encode_varint(count), :lists.reverse(acc), fingerprint_value(tail)]
 
   # Size-only envelope for all outstanding priority commitments and one planned
   # attempt: full 512-byte evidence, maximum scalar encodings, complete witnesses.

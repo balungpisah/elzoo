@@ -338,7 +338,7 @@ search, permissions authority, embedding quality or source authenticity is claim
 - **2026-12-10 (breaking):** Unconditional `READ COMMITTED` enforcement, queued DDL migration protection, batched `UNNEST` inserts, availability caching, and OTP-invariant EZC1 storage encoding:
   - `put_source/5` now enforces `READ COMMITTED` transaction isolation unconditionally (both guarded and unguarded puts), refusing `REPEATABLE READ` / `SERIALIZABLE` sessions with `{:refused, :isolation}` so concurrent source replacements cannot leave duplicate versions.
   - `Migration.protect/1` queues `LOCK TABLE ... IN ACCESS EXCLUSIVE MODE` and the tenant scope scan inside `Ecto.Migration.execute/1` (executing in migration order inside the DDL transaction) and paginates distinct tenants using `COLLATE "C"` so non-C collations cannot skip tenants.
-  - `put_source/5` batches chunk writes in slices of 500 via `UNNEST(...)`, and `available?/1` caches positive Repo extension visibility keyed by Repo PID.
+  - `put_source/5` batches chunk writes in slices of 500 via `UNNEST(...)`, and `available?/1` caches positive extension visibility per default Repo PID (dynamic repos bound via `put_dynamic_repo/1` bypass the cache; dropping `pgvector` or changing `search_path` requires restarting the Repo to clear the positive cache).
   - Stored `descriptor`, `embedding_descriptor`, `embedding_provenance`, item IDs, and advisory lock keys now use canonical OTP-invariant `EZC1` binary framing instead of `:erlang.term_to_binary`. **To move:** re-install indexes and re-ingest sources under the new format.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from

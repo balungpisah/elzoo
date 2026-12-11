@@ -772,6 +772,46 @@ defmodule Elzoo.DurableLog.WriterTest do
     {:ok, {_, chunks}} = :beam_lib.chunks(:code.which(Writer), [:imports])
     refute Enum.any?(chunks[:imports], &match?({Elzoo.Checkpoint, _, _}, &1))
   end
+
+  test "Wave 2: confirm/5 returns {:unknown, :mismatch} on mixed-nonce candidate ranges and :superseded only when all rows carry rival nonces",
+       %{store: s} do
+    own = <<11::128>>
+    rival = <<22::128>>
+
+    r1_own = %Record{
+      stream: "mixed",
+      sequence: 1,
+      kind: "added",
+      schema_version: 1,
+      payload: "a",
+      nonce: own
+    }
+
+    r1_own = %{r1_own | digest: Log.digest(r1_own)}
+
+    r2_rival = %Record{
+      stream: "mixed",
+      sequence: 2,
+      kind: "added",
+      schema_version: 1,
+      payload: "b",
+      nonce: rival
+    }
+
+    r2_rival = %{r2_rival | digest: Log.digest(r2_rival)}
+
+    r2_own = %{r2_rival | nonce: own}
+    r2_own = %{r2_own | digest: Log.digest(r2_own)}
+
+    assert {:committed, 1} = Memory.append(s, "mixed", 0, [r1_own], [])
+    assert {:committed, 2} = Memory.append(s, "mixed", 1, [r2_rival], [])
+
+    # Candidate range [1, 2] mixes caller's own nonce with rival nonce: fail closed as mismatch.
+    assert {:unknown, :mismatch} = Log.confirm(s, "mixed", 0, own, [r1_own, r2_own])
+
+    # Candidate range [2] has only rival nonces: :superseded.
+    assert :superseded = Log.confirm(s, "mixed", 1, own, [r2_own])
+  end
 end
 
 defmodule Elzoo.DurableLog.WriterHistoryTest do
@@ -1364,7 +1404,7 @@ defmodule Elzoo.DurableLog.WriterHistoryTest do
       committed == [] ->
         {:unknown, :unfenced}
 
-      Enum.any?(committed, fn {id, _} -> id != r.id end) ->
+      Enum.all?(committed, fn {id, _} -> id != r.id end) ->
         :superseded
 
       :absent in cells ->
