@@ -27,8 +27,8 @@ shapes compile onto **four tiny Work Primitives**:
 | --- | --- | --- |
 | **1. `Intent / Horizon`** *(Optional)* | Parent mission, quarterly objective, or annual budget line that gives meaning to child commitments. | **Strictly optional (`nil` allowed):** a grassroots circle never manufactures OKR trees just to coordinate Friday sound setup. |
 | **2. `Work Unit / Commitment`** | One concrete deliverable, event, decision packet, or operational case. | **The attachment point:** binds one Track 5 Accountability + Decision Preset ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)) and one Exchange Mode (§3). |
-| **3. `Cadence / Trigger`** | When and why a `Work Unit` spawns: *one-off*, *recurring calendar/ritual* (explicit local IANA timezone), or *event/threshold-triggered*. | **Atomic Rescheduling + Revision Supersession (Review 04 Fix):** Shifting an event date/time or material scope atomically recalculates child checkpoints, increments **`revision + 1`**, and deterministically marks all prior `Amanah` claims, `BACKUP` acceptances, `VETO` clearances, and `Consent`/vote tallies **`:superseded`**—requiring fresh confirmation (preventing bait-and-switch date shifts or forced artificial cutoffs). |
-| **4. `Checkpoints & Cutoffs`** | Ordered time gates attached to a `Work Unit`. | **Preset A Circle Ritual sequence (aligned with `02-v1-pilot-wedge.md`):** `T-7d` invitational nudge → **`T-48h` hard guilt-free scale-down cutoff** (*acoustic circle* if open 1-of-N *amanah* unclaimed; never auto-shaming a `Cadangan`) → **`T-24h` pre-event 1-page Candlelight offline sheet export** → Event Night (**post-confirmation `BACKUP` failover strictly if a confirmed steward drops out**) → post-event reconciliation. *(Contracted operational shift failover in CRIB is a separate Phase 2+ preset.)* |
+| **3. `Cadence / Trigger`** | When and why a `Work Unit` spawns: *one-off*, *recurring calendar/ritual* (explicit local IANA timezone), or *event/threshold-triggered*. | **Atomic Rescheduling + Revision Fencing (Reviews 04–05):** Material fields are defined deterministically (in Stage 1: `{date, time, venue, gear_requirement}`; typo edits do not bump revision). A material shift **before `T-48h`** increments **`revision + 1`**, marks prior claims/votes **`:superseded`**, omits any past-clock checkpoints (`state/scheduler` refuses past `{:at, instant}`), and re-confirms explicitly. A material shift or withdrawal **inside `T-48h`** defaults to the agreed acoustic scale-down unless explicitly reconfirmed for the new `revision` and communicated to offline card holders (`02-v1-pilot-wedge.md` §4). |
+| **4. `Checkpoints & Cutoffs`** | Ordered time gates attached to a `Work Unit` (scheduled with `{:queue, n}` catch-up for cutoff/card jobs and fenced by `{event_id, revision}`). | **Preset A Circle Ritual sequence (governed by `02-v1-pilot-wedge.md` §4):** `T-7d` nudge (guarded so undelivered invites alert Maintainer/Scribe rather than silently scaling down!) → **`T-48h` hard guilt-free scale-down cutoff** (`system-recorded` provenance) → provisional contact-free **Candlelight** card at confirmation + refreshed at **`T-24h`** → Event Night (**post-confirmation `BACKUP` failover strictly if a confirmed steward drops out**) → post-event reconciliation. |
 
 ### Ready-to-Use Pluggable Work-Shape Presets
 
@@ -62,37 +62,43 @@ dispute runs through **one 4-step canonical kernel**:
                                           │
                                           ▼
   [4. ATTRIBUTED RESOLUTION]  [3. ROUTE TO INDEPENDENT RESOLVER]
-  • Append-only B-ledger  ◄───• Deterministic conflict check:
-    `corrected` or `upheld`     resolver ≠ accused AND resolver ≠ primary actor
-  • Human rationale +         • Conflicted Manager / Tenant Admin -> alternate
-    signed receipt to both    • No independent anchor -> visibility-only notice
+  • Append-only B-ledger: ◄───• Deterministic conflict check:
+    epistemic `corrected` or    resolver ≠ accused AND resolver ≠ primary actor
+    `verified` (`dispute_     • Conflicted Manager / Tenant Admin -> alternate
+    outcome: upheld`)         • No independent anchor -> visibility-only notice
 ```
 
-### Hardened Safeguards Against Both Power Abuse and Dispute-Spam DoS (Review 04 Fixes)
+### Hardened Safeguards Against Both Power Abuse and Dispute-Spam DoS (Reviews 04–05)
 
-1. **Post-Offboarding Dispute Capability Token (Closes SIM-Recycle & `Principal` Revocation Conflict):**
+1. **Post-Offboarding Dispute Capability Token *(Phase 2+)*:**
    At offboarding, revoking the departed member's `Elzoo.Principal`
    (`revoked_ids` / `auth_epoch`) immediately revokes all operational and
    `B-work` access—and **never leaves a departed phone handle active** (which
    would expose internal dispute packets to strangers after 60–90 day prepaid
-   SIM recycling, *kartu hangus*). Instead, every signed `B-ledger` receipt
-   and offboarding packet issues a **separate, non-phone-assumed, receipt-bound
-   Dispute Capability Token** scoped strictly to `{tenant, subject_id,
-   ledger_entry_id}` with zero access to post-departure records.
-2. **Explicit Payment-Freeze & SLA Semantics (Closes 72h Catch-22):**
-   - **Authorized `VETO` / `VERIFY` dispute on an uncommitted internal payout:**
-     **Fails closed**—payout stays held until cleared by the independent
-     resolver. Missing the primary resolver SLA (e.g., 24–72h) **never silently
-     releases funds**; it automatically escalates to the named alternate or
-     Board Audit Committee.
-   - **Non-`VETO` / Non-`VERIFY` dispute on an external third-party payout:**
-     Does **not** unilaterally block disbursement (preventing payout DoS by a
-     bad-faith actor); instead it immediately tags the record `disputed` in all
-     views and dispatches an expedited mandatory review alert to `DECIDE` and
-     `VERIFY`.
-   - **Personal attribution / rationale / flag disputes:** Always immediately
-     tag the record `disputed` and pause automated downstream actions relying
-     on that attribution.
+   SIM recycling, *kartu hangus*). Instead, Phase 2+ offboarding packets issue
+   a **separate, non-phone-assumed, receipt-bound Dispute Capability Token**
+   delivered out-of-band (printed/exported receipt or non-phone web link, not
+   over the untrusted phone SIM), bounded by **fixed expiry, revocability,
+   rate limits**, and scoped either to `{tenant, subject_token_ref,
+   ledger_entry_id}` or `{tenant, subject_token_ref, period}` (supporting
+   omission disputes while surviving subject PII erasure via opaque token ref).
+2. **Explicit Payment-Freeze, v1 Non-Blocking & SLA Semantics (Reviews 04–05):**
+   - **v1 Pilot (`02-v1-pilot-wedge.md` §5):** Basic `disputed` tagging marks
+     the entry visibly and alerts the neutral steward pair privately for
+     *Tabayyun* **without halting the `T-48h` cutoff or `T-24h` Candlelight
+     card export** (preventing unguarded v1 DoS!).
+   - **Authorized `VETO` / `VERIFY` dispute on an uncommitted internal payout
+     *(Phase 2+)*:** **Fails closed**—payout stays held until cleared by the
+     independent resolver. Missing the primary resolver SLA (e.g., 24–72h)
+     **never silently releases funds**; it automatically escalates to the named
+     alternate or Board Audit Committee.
+   - **Non-`VETO` / Non-`VERIFY` dispute on an external third-party payout
+     *(Phase 2+)*:** Does **not** unilaterally block disbursement; instead it
+     tags the record `disputed` and dispatches an expedited mandatory review
+     alert to `DECIDE` and `VERIFY`.
+   - **Personal attribution / rationale / flag disputes *(Phase 2+)*:** Tag the
+     record `disputed` and pause automated downstream actions relying on that
+     attribution.
 3. **Bounded Legal Hold & Statutory Erasure Precedence (`UU PDP`):**
    Unilateral dispute holds freeze deletion **only** of the disputed item's own
    metadata and brief snapshot for a finite `max_hold_days` review window
@@ -101,15 +107,15 @@ dispute runs through **one 4-step canonical kernel**:
    statutory erasure request (e.g., UU PDP) collides with an active legal hold,
    **human legal counsel—not automated `state/retention-erasure` `erase/2`—
    adjudicates the statutory exception**.
-4. **Two-Tier `Operator/Admin`, `Model Vendor` & No-Anchor Honesty:**
+4. **Two-Tier `Operator/Admin`, External Vendors & No-Anchor Honesty:**
    - Automatic conflict recusal routes around implicated `Manager` and `Tenant
      Steward Admin` actors to the named alternate or External Anchor.
    - Consistent with [`05-end-user-delivery.md`](05-end-user-delivery.md) §3.1
      and [`06-ai-network-topology.md`](06-ai-network-topology.md) §3, software
      recusal **cannot override a compromised `Platform SaaS Operator` or
-     external `Model Vendor`**—disputes implicating platform infrastructure or
-     model providers rely on contractual/statutory channels outside the app,
-     disclosed plainly under Physics Law 2.
+     external `Model Vendor` / `Speech Vendor` / `Channel Platform`**—disputes
+     implicating external providers rely on contractual/statutory channels
+     outside the app, disclosed plainly under Physics Law 2.
    - Where a collective has **no independent resolver** configured, the kernel
      still tags the record `disputed` and issues a signed receipt while stating
      explicitly: *"No independent resolver configured—dispute logged for
@@ -119,7 +125,7 @@ dispute runs through **one 4-step canonical kernel**:
 
 | Resolver Preset | Scope Tier | Primary Resolver | Alternate / Escalation |
 | --- | --- | --- | --- |
-| **Peer *Tabayyun* / Elder Pair** | **Active v1 Pilot** *(light)* | Rotating neutral circle steward pair (`≠ disputant`, `≠ primary actor`) | Full circle gathering (*Musyawarah*) |
+| **Peer *Tabayyun* / Elder Pair** | **Active v1 Pilot** *(light)* | Rotating neutral circle steward pair (`≠ disputant`, `≠ primary actor`) | Informal in-person circle conversation *(formal Timeboxed Musyawarah aggregation is Phase 2+)* |
 | **Skip-Level & External Audit Counsel** | Phase 2+ | Skip-level executive / HR-independent panel (with recusal) | Named funded External Audit Counsel / Board Audit Committee (plus statutory labor/data regulator outside software) |
 | **Statutory Civic Oversight** | Phase 2+ | Village **BPD** / *Musdes* open forum (subject to Review 03 BPD-capture & retaliation limits) | *Inspektorat Daerah* / statutory civic channels outside the collective |
 | **Neutral Cooperative Arbitrator** | Deferred Horizon | Independent cooperative mediation panel (neutral `application_id`) | Statutory mediation / court |

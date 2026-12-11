@@ -87,61 +87,73 @@ and separation-of-duties rules**, and **(3) prompting sequence**:
 
 | Preset | Scope Tier | Verb Mapping | Built-in Deterministic Guardrails |
 | --- | --- | --- | --- |
-| **Quiet *Amanah*** *(Preset A default)* | **Active v1 Pilot** | `Amanah` → `PERFORM`<br>`Cadangan` → `BACKUP` *(post-confirm no-show only)*<br>`Saksi` → `VERIFY`<br>`Musyawarah` → `INPUT`/`DECIDE`<br>`Jamaah` → `OBSERVE` | Invitational 1-of-N claim (silence never assigns); **`T-48h` hard scale-down cutoff** on unclaimed invites; `Saksi ≠ Amanah` on *kas* (Phase 2+). |
+| **Quiet *Amanah*** *(Preset A default)* | **Active v1 Pilot** *(Amanah + Backup subset only)* | `Amanah` → `PERFORM` *(v1)*<br>`Cadangan` → `BACKUP` *(v1: explicit acceptance; post-confirm no-show only)*<br>`Saksi` → `VERIFY` *(Phase 2+)*<br>`Musyawarah` → `INPUT`/`DECIDE` *(Phase 2+)*<br>`Jamaah` → `OBSERVE` *(v1)* | Invitational 1-of-N claim (silence never assigns); **`T-48h` hard scale-down cutoff** on unclaimed invites (guarded against undelivered `T-7d` dispatch); `Saksi ≠ Amanah` on *kas* (Phase 2+). |
 | **RACI** | Phase 2+ | `R` → `PERFORM`<br>`A` → `DECIDE` (+ Sponsor)<br>`C` → `INPUT`<br>`I` → `OBSERVE` | Exactly `1 DECIDE`; `≥ 1 PERFORM`; optional `DECIDE ≠ PERFORM` in fiduciary mode. |
 | **RASCI / RACI-VS** | Phase 2+ | RACI + `S` → `ASSIST`<br>RACI-VS adds `V` → `VERIFY`, `S` → `DECIDE` (Signatory) | `VERIFY ≠ PERFORM`; **`VERIFY ≠ DECIDE` mandatory** in fiduciary mode; rotating/randomized `VERIFY` peer selection when $N \ge 4$ (preventing 2-person reciprocal rings). |
 | **DACI** | Phase 2+ | `D` → `DRIVE`<br>`A` → `DECIDE`<br>`C` → `INPUT`<br>`I` → `OBSERVE` | Exactly `1 DRIVE` and `1 DECIDE` (separates pushing the process from making the call). |
 | **RAPID** | Phase 2+ | `R` → `DRIVE` (Recommend)<br>`A` → `VETO` (`HARD_VETO` or `ESCALATABLE_OBJECTION`)<br>`P` → `PERFORM`<br>`I` → `INPUT`<br>`D` → `DECIDE` | Exactly `1 DECIDE`; **`Sponsor ≠ DECIDE` and `Sponsor ≠ DRIVE`**; every `VETO` must clear per §4 before `DECIDE` unlocks. |
 | **MOCHA** | Phase 2+ | `M` → Sponsor / Escalation<br>`O` → `DRIVE` (Owner)<br>`C` → `INPUT`<br>`H` → `PERFORM` / `ASSIST`<br>`A` → `DECIDE` | Separates day-to-day Owner (`DRIVE`) from Manager (Sponsor) and Helper (`PERFORM`/`ASSIST`); `M ≠ O` when escalation independence is required. |
-| **CRIB** | Phase 2+ | `C` → `INPUT`<br>`R` → `PERFORM`<br>`I` → `OBSERVE`<br>`B` → `BACKUP` | **`BACKUP` mandatory and `≠ PERFORM`**; decline or timeout auto-offers handoff to `BACKUP`; AI may not hold mutating `PERFORM` without a human gate. |
+| **CRIB** | Phase 2+ | `C` → `INPUT`<br>`R` → `PERFORM`<br>`I` → `OBSERVE`<br>`B` → `BACKUP` | **`BACKUP` mandatory and `≠ PERFORM`**; decline or timeout triggers an explicit handoff **offer** to pre-enrolled `BACKUP` (requiring acceptance, never silent coercion); AI may not hold mutating `PERFORM` without a human gate. |
 | **Custom Composite** | Phase 2+ | Any collective-defined labels mapped onto the 9 verbs | Must preserve Physics Laws, `HARD_VETO` non-override rules, and declared cardinality rules. |
 
 ---
 
 ## 4. `VETO` Split & Pluggable Decision Aggregation Presets *(Phase 2+)*
 
-### 4.1 Two-Class `VETO` Gate (Closes Single-Sponsor Override — Review 04 Fix)
-A `VETO` always evaluates **upstream** of `DECIDE` aggregation and is strictly
-divided into two classes so an executive or Sponsor can never turn a legal or
-fiduciary control into advisory prose:
+### 4.1 Two-Class `VETO` Gate (Closes Sponsor Override & Statutory Bypass — Reviews 04–05)
+A `VETO` always evaluates **upstream** of `DECIDE` aggregation, with its class
+bound **deterministically by Spine rule category** (never arbitrarily
+reclassified mid-flight by a Manager or Sponsor):
 
 1. **`HARD_VETO` *(Non-Overridable)*:** Covers statutory legal/safety
-   baselines, three-way-match variances, mandatory safety licensing, and
-   Protected Parameter invariants. **Never overridable by Sponsor rationale**;
-   resolves only by correcting the underlying defect or amending the Spine rule
-   through dual-steward approval + cooling-off.
+   baselines, mandatory licensing, three-way-match variances, and Protected
+   Parameter invariants. **Never overridable by Sponsor rationale.**
+   - **Statutory / licensing defects:** Resolve **only** with verifiable
+     evidence that the statutory obligation was cured (no Spine amendment or
+     steward vote may waive statutory law — [`01-conceptual-model.md`](01-conceptual-model.md)
+     §2 Law 3).
+   - **Internal collective Spine rules:** Resolve by curing the defect or
+     amending the internal rule via dual-steward approval + cooling-off.
+   - **Anti-bottleneck deputy:** Every `HARD_VETO` holder names a designated
+     qualified deputy/alternate with a bounded review SLA so one absent person
+     cannot silently freeze operations indefinitely.
 2. **`ESCALATABLE_OBJECTION` *(Dual-Control Override Only)*:** Covers
    non-statutory policy or cross-functional objections. Blocks `DECIDE` until
    cleared by the objector **or** overridden by an **`M-of-N` distinct-principal
-   escalation panel where `overriders ∩ {DRIVE, PERFORM, DECIDE} = ∅`** (closing
-   both single-Sponsor and RACI `A = Sponsor` self-override), recorded with
+   escalation panel where `overriders ∩ {DRIVE, PERFORM, DECIDE, Sponsor} = ∅`**
+   (excluding the Sponsor as well as operational actors), recorded with
    human-originated rationale in `B-ledger`.
 
 ### 4.2 Six Pluggable Decision Aggregation Presets (How `DECIDE` Resolves)
 
-| Decision Aggregation Preset | Resolution Rule | Quorum / Deadline Fallback | Safety & Anti-Abuse Guardrails (Review 04) |
+| Decision Aggregation Preset | Resolution Rule | Quorum / Deadline Fallback | Safety & Anti-Abuse Guardrails (Reviews 04–05) |
 | --- | --- | --- | --- |
 | **1. Single Decider (`1-of-1`)** | One named accountable human signs with human-originated rationale when material. | Escalates to Sponsor or pauses; never auto-approves on silence. | Default for CEO / Manager approvals in DACI, RAPID, RACI. |
 | **2. `M-of-N` Dual-Control** | Requires `M` distinct authorized principals (with optional segregation constraint, e.g., `confirmer ≠ cash handler`). | Stalls visibly and alerts Sponsor/Audit if threshold unmet before deadline. | Mandatory for Protected Spine Parameters, `ESCALATABLE_OBJECTION` overrides, and 2-person *kas* releases. |
 | **3. Consent (*No-Objection*)** | Passes if all participating deciders confirm **"no paramount reasoned objection"** within the decision round (Sociocracy). | Any stated objection pauses resolution and routes back to `DRIVE`; silence never counts toward `min_quorum`. | **Requires full-pool notice + mandatory `min_open_window`** before early close (blocking midnight friendly-quorum packing). *Honest trade-off:* high `min_quorum` allows silent pocket-veto; repeated obstruction routes to timeboxed facilitation or Quorum Vote—never unilateral Sponsor override. |
 | **4. Timeboxed *Musyawarah*** | Deliberative consensus-seeking over a declared window (Preset A / Village *Musdes*), capturing dissenting concerns cleanly in the brief. | At timebox expiry, executes the declared fallback: *defer to next gathering*, *scale down*, or *trigger Quorum Vote* (never silent pass). | Protects minorities from attrition fatigue while preventing indefinite deadlock. |
 | **5. Quorum Majority / Supermajority Vote** | Formal recorded tally (`>50%`, `2/3`, etc.) once minimum quorum is met; records vote counts and abstentions truthfully in `B-ledger`. | Fails closed (`no_quorum`) if turnout falls below threshold; optionally reschedules once. | Suitable for Boards, Cooperatives, and statutory village BPD / *Musdes* votes. |
-| **6. Lazy Consensus (Cooling Window)** | Strictly low-stakes operational housekeeping passes at deadline unless any eligible member taps **Object** during the cooling window. | Single objection cancels auto-pass and converts to explicit review (`Single Decider` or `Consent`). | **Hard ban** on money commitments, `VETO` clearances, Protected Parameters, legal/safety clauses, PII policy, **AND fairness-sensitive Tier 1 shift schedules, routing, or meeting times/venues** (`01` §6). Eligibility itself is a **Protected Parameter**. **Must fail closed (abort auto-pass)** unless verified outbound delivery receipts confirm the eligible pool received notice (blocking silent pass during spend-cap `kill-switch` or WhatsApp outages!). |
+| **6. Lazy Consensus (Cooling Window)** | Strictly low-stakes operational housekeeping passes at deadline unless any eligible member taps **Object** during the cooling window. | Single objection cancels auto-pass and converts to explicit review (`Single Decider` or `Consent`). | **Hard ban** on money commitments, `VETO` clearances, Protected Parameters, legal/safety clauses, PII policy, **AND fairness-sensitive Tier 1 shift schedules, routing, or meeting times/venues** (`01` §6). Eligibility itself is a **Protected Parameter**. **Must fail closed (abort auto-pass)** unless verified per-recipient outbound delivery receipts confirm notice—making this preset **unavailable on group-bot channels that lack per-recipient receipts**. |
 
 ---
 
 ## 5. Choreography Patterns (How the Quiet Steward Runs Them)
 
-1. **Volunteer Circle Choreography (Quiet *Amanah* — Active v1 Pilot):**
-   `T-7d` invitational 1-of-N offer (silence never assigns) → if unclaimed at
-   **`T-48h`**, deterministic **hard guilt-free scale-down cutoff** (*acoustic
-   circle*, never auto-shaming `Cadangan`) → at **`T-24h`**, export pre-event
-   1-page **Candlelight** offline card → on Event Night, `Cadangan` (`BACKUP`)
-   activates **only if an already-confirmed steward cannot attend** → post-event
-   `VERIFY` on money/equipment (Phase 2+).
+1. **Volunteer Circle Choreography (Quiet *Amanah* — Active v1 Pilot, governed by `02-v1-pilot-wedge.md` §4):**
+   `T-7d` invitational 1-of-N offer (`revision = 1`; if `T-7d` dispatch fails,
+   `T-48h` alerts Maintainer/Scribe rather than silently scaling down!) → if
+   unclaimed at **`T-48h`**, deterministic **hard guilt-free scale-down cutoff**
+   (`system-recorded`: *acoustic circle*, never auto-shaming `Cadangan`) →
+   provisional contact-free **Candlelight** card at confirmation + refreshed at
+   **`T-24h`** → late withdrawal (`T-48h` to Event Night) or material shift
+   inside `T-48h` defaults to acoustic scale-down unless replacement explicitly
+   reconfirms new `revision` and a Steward notifies offline holders → on Event
+   Night, explicitly accepted `Cadangan` (`BACKUP`) activates if the confirmed
+   steward drops out.
 2. **Operational Shift Choreography (CRIB — Phase 2+):**
    Offer to `PERFORM` → on polite decline or timeout, deterministic failover
-   hands off to contracted `BACKUP` (`≠ PERFORM`) → `OBSERVE` notified.
+   offers handoff to pre-enrolled `BACKUP` (`≠ PERFORM`) for explicit
+   acceptance → `OBSERVE` notified.
 3. **Decision-First Choreography (DACI / RAPID — Phase 2+):**
    `DRIVE` prepares Clay packet → bounded `INPUT` window → blocking `HARD_VETO`
    / `ESCALATABLE_OBJECTION` clearance (§4.1) → `DECIDE` resolves via declared

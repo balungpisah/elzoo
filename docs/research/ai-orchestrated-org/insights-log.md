@@ -838,12 +838,78 @@ Status values:
   statutory erasure (UU PDP).
 
 ### INS-067 — Frozen Research Baseline & Pre-Build Validation Discipline
-- **Status:** `active`
+- **Status:** `active` *(all 5 final external build blockers closed in `02-v1-pilot-wedge.md` v0.2 via `INS-068`–`INS-072`; research baseline now frozen for Stage 1 build)*
 - **Origin:** Session 1 — Review 04 Synthesis (2026-12-11)
 - **Idea:** Freeze `docs/research/ai-orchestrated-org/` (`01`–`08`, `INS-001`–
-  `INS-067`) after one final external cold-read sanity check, keeping **Active
-  v1 Pilot** strictly bounded to Stage 1 Quiet Steward + one Circle Ritual
-  handoff in consumer assembly (Elzoo intact, no pre-pilot overhaul), while
-  holding Tracks 4–6's Stage 2 and enterprise presets cleanly in **Phase 2+
-  Post-Pilot Candidate Scope** until real product execution validates the
-  core loop.
+  `INS-072`) keeping **Active v1 Pilot** strictly governed by
+  [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.2 (Stage 1 tool-less Quiet
+  Steward + one Circle Ritual handoff in consumer assembly with Elzoo intact),
+  while holding Tracks 4–6's Stage 2 and enterprise presets cleanly in
+  **Phase 2+ Post-Pilot Candidate Scope** until the **Full Continuation Rule**
+  (`02` §6) passes.
+
+### INS-068 — Locked Pre-Cycle-1 Channel Gate & Tool-Less Stage 1 Model Boundary
+- **Status:** `active`
+- **Origin:** Session 1 — Reviews 05A/05B/05C Pilot Closure (2026-12-11)
+- **Idea:** Do not migrate a consenting circle off its existing app; lock
+  exactly one end-to-end channel path before Baseline Cycle 1 (`Path T`
+  Telegram-native direct-reply/addressed return path vs. `Path W` official
+  WhatsApp 1-to-1 DM Utility templates + authorized Human Relay + direct DM or
+  Scribe-witnessed return path), disclosing unvalidated limits and keeping the
+  Stage 1 AI model strictly **tool-less / draft-only** while deterministic
+  consumer code commits authenticated transitions. See
+  [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §2.
+
+### INS-069 — Shared Phones, Scribe-Witnessed Elder Read-Back & Out-of-Band Re-Binding
+- **Status:** `active`
+- **Origin:** Session 1 — Reviews 05A/05B/05C Pilot Closure (2026-12-11)
+- **Idea:** Close the shared-phone and recycled-SIM provenance gap without
+  excluding non-reading elders: bind direct replies to `{enrolled_member,
+  event_id, revision, ask_id, exact_slots_shown}` (treating the confirming tap
+  as a `human-entered` event while retaining `ai-extracted` draft provenance),
+  allow identified Scribes to read discrete slots aloud and record elder
+  confirmations truthfully as **`witnessed_by: scribe_id, attested_for:
+  member_id`**, and require **out-of-band verification** (monthly in-person
+  roll-call / maintainer check) rather than in-band phone checks or
+  elder-dropping inactivity auto-revocation. See
+  [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §3.
+
+### INS-070 — Revision-Fenced Claim Lifecycle, Undelivered-Invite Guard & Contact-Free Early Candlelight Cards
+- **Status:** `active`
+- **Origin:** Session 1 — Reviews 05A/05B/05C Pilot Closure (2026-12-11)
+- **Idea:** Fence every claim, explicit `Backup` acceptance, `{:queue, n}`
+  scheduler job, reply, and Candlelight card by `{event_id, revision}` (with
+  material fields deterministically defined as `{date, time, venue,
+  gear_requirement}`): (1) undelivered `T-7d` invites alert Maintainer/Scribe
+  instead of silently scaling down at `T-48h`; (2) late withdrawals (`T-48h`
+  to Event Night) or material shifts inside `T-48h` default to acoustic
+  scale-down unless reconfirmed for the new `revision` and communicated to
+  offline holders; (3) provisional **contact-free, revision-stamped** cards
+  generate at confirmation (refreshed at `T-24h`), stay readable across
+  spend-cap halts, and pair with a plain-chat/paper Scribe fallback from
+  Cycle 1. See [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §4.
+
+### INS-071 — Hard 24h Audio/Draft TTL, Zero-Free-Text Permanent Streams & Individual Opt-In + Controller
+- **Status:** `active`
+- **Origin:** Session 1 — Reviews 05A/05B/05C Pilot Closure (2026-12-11)
+- **Idea:** Auto-delete raw voice audio and unconfirmed transcripts at **24h
+  max from intake** (and immediately on confirmation, rejection, withdrawal,
+  or STT failure); write **zero free-form chat/STT text** to permanent Elzoo
+  streams (`delivery/room`, `state/conversation`, `durable-mailbox`) and keep
+  multi-day open claims outside open Runs; require **individual per-member
+  opt-in**, a named human **Data Controller**, full Power Map disclosure
+  including **Channel Platform, Umbrella Legal Entity & Speech Vendor**, and a
+  written Clean-Exit Data Destruction Procedure before Day 1. See
+  [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §5.
+
+### INS-072 — Un-Gameable A/B Protocol, Neutral Stop-Signal Collector & Full Continuation Rule
+- **Status:** `active`
+- **Origin:** Session 1 — Reviews 05A/05B/05C Pilot Closure (2026-12-11)
+- **Idea:** Run the **exact same `T-48h` cutoff, backup, and acoustic
+  scale-down social protocol in both arms**, log completed handoffs,
+  scale-downs, and missed handoffs separately (preventing abandonment from
+  masquerading as lower effort), include Human Relay and maintainer labor in
+  total coordination minutes, collect private `"please stop"` signals via a
+  **neutral circle member other than the builder**, and require the **Full
+  Continuation Rule** (`02-v1-pilot-wedge.md` §6 — never the bare 25%
+  shorthand) to unlock any post-pilot Phase 2 or Elzoo Piece work.

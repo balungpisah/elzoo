@@ -68,13 +68,14 @@ layer expresses **one canonical, jurisdiction-neutral cycle** obeying the
 ### Custody & Authority Guardrails (Review 03 Hardening)
 1. **Strict Custody Boundary for Primitive #2 (*Living Humans*):**
    Consistent with [`01-conceptual-model.md`](01-conceptual-model.md) §7
-   (where Plane 1 personal vaults, worker profiling, and company-side capacity
-   signals are **OFF / Deferred**), Primitive #2 personal growth edges, life
-   capacity, and career direction **never live inside an employer's Plane 2
-   database** (which would hand the employer's `Operator/Admin` a worker
-   profiling & capacity-surveillance DB). Those personal fields activate only
-   when hosted in a separate individual-owned or neutral commons custody layer
-   (Sidequest 02 / future Plane 1).
+   (where Plane 1 personal vaults and worker profiling are **OFF / Deferred**)
+   and [`reviews/02-second-model-critique-a.md`](reviews/02-second-model-critique-a.md)
+   (excluding company-side capacity signals), Primitive #2 personal growth
+   edges, life capacity, and career direction **never live inside an employer's
+   Plane 2 database** (which would hand the employer's `Operator/Admin` a
+   worker profiling & capacity-surveillance DB). Those personal fields activate
+   only when hosted in a separate individual-owned or neutral commons custody
+   layer (Sidequest 02 / future Plane 1).
 2. **Independent Neutral `application_id` for Two-Way Employer Trust:**
    In `RataHQ` (`f03127c`), each platform workload signs evidence inside its
    own `application_id`, `platform_handle` acts only as an actor (never a

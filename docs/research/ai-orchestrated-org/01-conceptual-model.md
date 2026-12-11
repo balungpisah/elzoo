@@ -1,13 +1,16 @@
 # Conceptual Model: AI-Orchestrated Collectives (Substrate & Spectrum)
 
-Status: Working conceptual draft (**v0.5** — Post-Second-Model Hardening &
-Spectrum Architecture, 2026-12-11). Conceptual exploration only—no
-implementation claims, proofs, tests, or Elzoo Piece commitments yet.
-Incorporates findings from
+Status: Working conceptual draft (**v0.5+** — Hardened across Reviews 01–05,
+2026-12-11). Conceptual exploration only—no implementation claims, proofs,
+tests, or Elzoo Piece commitments yet. Incorporates findings from
 [`reviews/01-red-team-critique.md`](reviews/01-red-team-critique.md),
 [`reviews/02-second-model-critique-a.md`](reviews/02-second-model-critique-a.md),
-and
-[`reviews/02-second-model-critique-b.md`](reviews/02-second-model-critique-b.md).
+[`reviews/02-second-model-critique-b.md`](reviews/02-second-model-critique-b.md),
+[`reviews/03-carbon-high-critique.md`](reviews/03-carbon-high-critique.md),
+[`reviews/04-carbon-high-tracks4-6-critique.md`](reviews/04-carbon-high-tracks4-6-critique.md),
+and [`reviews/05-external-final-audit-a.md`](reviews/05-external-final-audit-a.md) /
+[`05B`](reviews/05-external-final-audit-b.md) /
+[`05C`](reviews/05-external-final-audit-c.md).
 
 ---
 
@@ -58,12 +61,18 @@ against:
    may exert formal or informal social pressure on peers/subordinates.
 3. **Worker / Member / Volunteer** — Executes field work, originates reality
    inputs, and bears downstream operational or social risk.
-4. **Operator / Admin *(Highest Technical Power — human systems operator, not
-   an Elzoo pure Operator)*** — Runs Plane 2 infrastructure, deploys
-   prompts/models, configures parameters, controls logs/retention, and assigns
-   routing pools. **Never an unwatched watcher.**
-5. **Model Vendor** — Sees non-local inference inputs/outputs and may change
-   model behavior upstream unless pinned or self-hosted.
+4. **Operator / Admin *(Two-Tier in Hosted Deployments — human systems
+   operator, not an Elzoo pure Operator)*** — Splits into **`Platform SaaS
+   Operator`** (DB table owner, master KEKs, global model routing) and
+   **`Tenant Steward Admin`** (configures collective schedules, roles, and
+   rules). **Never an unwatched watcher.**
+5. **External Platform & Inference Vendors *(Disclosed Under Physics Law 2)***
+   — Covers **`Model Vendor`** (sees non-local LLM prompts unless tokenized or
+   self-hosted), **`Speech Vendor`** (receives raw voice audio for STT),
+   **`Channel Platform`** (e.g., WhatsApp/Telegram—reads/routes chat, sets
+   pricing, pauses templates, or bans accounts), and **`Umbrella Legal
+   Entity`** (holds verified business-sender identity for unincorporated
+   circles).
 6. **External Institutional Anchor** — Independent human or statutory body
    (e.g., village BPD, external audit counsel, court, or cooperative custodian)
    capable of hearing disputes or holding oversight outside the Manager and
@@ -83,8 +92,8 @@ non-negotiable "physics" across every preset:
    epistemic state—never claiming a human verified what an AI cleared, and
    never hiding uncertainty behind a false certainty label.
 2. **Visible Posture & Power Map (No Hidden Priesthood):** Every member can see
-   which posture dials are active, who holds `Operator/Admin` and `Model
-   Vendor` access, and whenever protected Spine parameters change.
+   which posture dials are active, who holds `Operator/Admin` and external
+   vendor/channel access, and whenever protected Spine parameters change.
 3. **Informed Consent & Clean Exit:** Turning any dial past its safe
    precondition surfaces a plain-English risk warning and records an attributed
    human opt-in rather than paternalistically banning choice—and every
@@ -114,18 +123,24 @@ real human collectives in the field.)*
 2. **Every Record Tells the Truth About Its Origin:**
    Every field in `B-ledger` carries:
    - **Provenance class:** `human-entered`, `computed-from-human-entered`,
+     `system-recorded` (for deterministic runtime observations such as cutoff
+     ticks, schedule firings, and verified delivery receipts),
      `ai-extracted-human-confirmed`, `ai-cleared` (only when explicitly enabled
      on the AI Authority dial), or `ai-inferred`.
-   - **Epistemic state:** `reported`, `observed`, `verified`, `disputed`, or
-     `corrected` *(kept strictly separate from operational workflow statuses
-     such as `count unverified`, `verification pending`, or `unresolved`)*.
+   - **Epistemic state (strictly closed 5-state enum):** `reported`,
+     `observed`, `verified`, `disputed`, or `corrected` *(kept strictly
+     separate from operational workflow statuses such as `count unverified`,
+     `scaled_down_acoustic`, or `dispute_outcome: upheld`)*.
    Under safe defaults, deterministic blocking/clearing rules consume **only**
-   `human-entered` and `computed-from-human-entered` fields;
-   `ai-extracted-human-confirmed` may inform operational coordination and
-   reminders (and requires confirmation by a second steward who did not handle
-   cash for money entries), never unilaterally clear fiduciary or legal gates;
-   `ai-inferred` values may only attach advisory flags; and `ai-cleared`
-   requires an explicit Preset D opt-in under Physics Law 3.
+   `human-entered`, `computed-from-human-entered`, and `system-recorded`
+   events. When a member confirms a voice-extracted draft via discrete-slot
+   read-back, the **confirming tap or Scribe-witnessed attestation is itself a
+   `human-entered` commitment event** (allowing deterministic cutoff rules to
+   consume it cleanly) while the underlying parsed draft fields retain
+   `ai-extracted-human-confirmed` provenance; money entries still require
+   confirmation by a second steward who did not handle cash; `ai-inferred`
+   values may only attach advisory flags; and `ai-cleared` requires an explicit
+   Preset D opt-in under Physics Law 3.
 3. **Asymmetric Default & Contestability *(AI May Raise, Never Clear)*:**
    By default, **AI may raise flags or prepare Clay, never silently clear
    exceptions**—unknown, incomplete, or modified legal/safety/financial terms
@@ -285,13 +300,16 @@ opportunity or skew fairness).
 ## 7. Frozen Scope Boundaries: v1 Pilot vs. Phase 2+ Candidate vs. Deferred Horizon
 
 To preserve the Review 02A 45% cut (9 of 20 earlier mechanisms trimmed) and
-prevent pre-pilot scope accretion (Review 04), the corpus separates **three
+prevent pre-pilot scope accretion (Reviews 04–05), the corpus separates **three
 strictly distinct tiers**. No new Piece proposals or Phase 2+ machinery build
-until [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) completes its 2 baseline +
-2 Quiet Steward cycles and beats a pinned chat message by $\ge 25\%$:
+until [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) passes its **Full
+Continuation Rule** (§6 — lower total coordination minutes including relay &
+maintainer labor, no rise in missed handoffs or involuntary scale-downs,
+private steward request to continue via neutral collector, and zero unresolved
+stop signals):
 
 | Tier | What Is Included |
 | --- | --- |
-| **1. Active v1 Pilot Wedge** *(Build & Test First — [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md))* | Stage 1 single Quiet Steward (externalized state, zero agent-to-agent hops); one Preset A **Circle Ritual** handoff (1-of-N invitational *amanah*, `T-48h` guilt-free scale-down cutoff, `T-24h` pre-event 1-page **Candlelight** sheet, Event-Night `BACKUP` strictly for post-confirmation no-show); Pure Mutual Aid (zero cash); Level 0 chat/voice + discrete-slot elder read-back + immediate raw-audio deletion; basic `disputed` tagging & *Tabayyun* route; Power Map disclosure; Bus Factor $\ge 2$; Deterministic Friction Digest. |
-| **2. Phase 2+ Post-Pilot Candidate Scope** *(Conceptually Hardened, Frozen Until Pilot Passes)* | Preset B/C fiduciary controls (2-person *kas* confirm, Blind Receiving + 3-way match, Statutory Treasury Coexistence); perimeter-safe Layer 2 Child Helper (`B-work`); human-originated rationale + unedited-acceptance streak monitor; fact-only checks with dead-check alert; Stage 2 Member Concierge + Division Specialists + deterministic non-LLM Cross-Division Summary Endpoints ([`06-ai-network-topology.md`](06-ai-network-topology.md)); enterprise Accountability & Decision Aggregation presets—RAPID (`HARD_VETO` / `ESCALATABLE_OBJECTION`), DACI, MOCHA, RACI-VS, Consent, Quorum Votes, bounded Lazy Consensus ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)); OKR, Kanban, Case Queue & Annual Public Budget presets + full Contestability & Receipt-Bound Offboarding Dispute Tokens ([`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)); 3 targeted in-place Elzoo Piece evolutions ([`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §4). |
+| **1. Active v1 Pilot Wedge** *(Single Authoritative Spec: [`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.2)* | Strict subset of Preset A only: Stage 1 tool-less single Quiet Steward (`06`), one **Circle Ritual** handoff (`08` / `07` `Quiet Amanah` claim + Event-Night backup), locked single channel (`Path T` or `Path W`), Scribe-witnessed elder read-back, contact-free revision-stamped Candlelight card, 24h max audio TTL, zero free-form text in permanent Elzoo streams, and the exact Level 0 governance surface listed in `02-v1-pilot-wedge.md` §5. |
+| **2. Phase 2+ Post-Pilot Candidate Scope** *(Conceptually Hardened, Frozen Until Pilot Passes)* | Preset B/C fiduciary controls (2-person *kas* confirm, Blind Receiving + 3-way match, Statutory Treasury Coexistence); perimeter-safe Layer 2 Child Helper (`B-work`); human-originated rationale + unedited-acceptance streak monitor; fact-only checks with dead-check alert; Stage 2 Member Concierge + Division Specialists + rate-limited deterministic non-LLM Cross-Division Summary Endpoints ([`06-ai-network-topology.md`](06-ai-network-topology.md)); enterprise Accountability & Decision Aggregation presets—RAPID (`HARD_VETO` / `ESCALATABLE_OBJECTION`), DACI, MOCHA, RACI-VS, Consent, Quorum Votes, bounded Lazy Consensus ([`07-accountability-frameworks.md`](07-accountability-frameworks.md)); OKR, Kanban, Case Queue & Annual Public Budget presets + full Contestability & Receipt-Bound Offboarding Dispute Tokens ([`08-work-cadence-and-remedy.md`](08-work-cadence-and-remedy.md)); 3 post-pilot Elzoo initiatives ([`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §4). |
 | **3. Deferred Horizon** *(Preserved, Strictly OFF)* | Plane 1 Sovereign Personal Agent, personal vaults & pairwise sync; [Schrödinger Record escrow](sidequests/01-schrodinger-note.md), blind indexing & ZKP Zone C pools; Silent Hold *(superseded by Blind Receiving + 3-way match)*; Autonomous Plane 3 5-contract RSI engine & personal coaching; automated worker profiling / talent placement; heavy architectural compilers (Zachman / full ERP modeling); automated qualitative Value-Drift Mirroring; Stage 3 federated cross-collective agent protocols, `RataHQ` cross-app passports & `Sidequest 02`. |

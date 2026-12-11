@@ -1,9 +1,10 @@
 # Track 3 — End-User Delivery: Canonical Platform Topology & Field Presets
 
-Status: Working conceptual draft (**v0.2** — Hardened against Review 03 with
-Canonical Core + Pluggable Jurisdiction/Field Presets, 2026-12-11; aligned with
-[`01-conceptual-model.md`](01-conceptual-model.md) v0.5 and
-[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.3). Conceptual
+Status: Working conceptual draft (**v0.3** — Hardened against Reviews 03–05
+with Canonical Core + Pluggable Jurisdiction/Field Presets, 2026-12-11; aligned
+with [`01-conceptual-model.md`](01-conceptual-model.md) v0.5+,
+[`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) v0.2, and
+[`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) v0.5). Conceptual
 delivery architecture only; strictly roles-only for public repository hygiene.
 
 ---
@@ -31,7 +32,7 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
 
 | Surface Level | Primary Users | Interaction Mode | Non-Negotiable Guarantees |
 | --- | --- | --- | --- |
-| **Level 0 — Zero-App Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Existing chat channels, short voice notes with **discrete-slot read-back**, and dated 1-page visual **Candlelight** cards (PNG/PDF/print). | **Governance Parity (Review 03 fix):** Level 0 MUST expose chat-native commands/cards for **Power Map disclosure**, **receipt checks**, **contestability**, and **data opt-out/erasure**—so Physics Laws 2 & 3 do not belong solely to web-console admins. |
+| **Level 0 — Zero-App Edge** *(v1 Pilot Default)* | Volunteer circles, village elders, field crews, casual participants. | Existing chat channels, short voice notes with **discrete-slot read-back** (text or Scribe-spoken read-aloud), and revision-stamped, contact-free 1-page visual **Candlelight** cards (PNG/PDF/print). | **Governance Parity:** Level 0 exposes chat-native commands/cards for Power Map disclosure, receipt checks, private stop/opt-out, and contestability ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md) §5 is the authoritative v1 Pilot list; full self-service multi-store erasure activates in Phase 2+). |
 | **Level 1 — Hosted Virtual Office Console** | Circle maintainers (bus factor $\ge 2$), small teams, public-fund oversight stewards. | Web workspace managing rooms, versioned shared notes, posture config, Protected Parameters, durable human approval receipts, and Friction Digests. | Pooled `$0/seat` usage credits under hard monthly spend caps; clean data export/exit; optional thin culturally tailored skins over the same API later. |
 | **Level 2 — Zero-Proxy Enterprise Embed** *(Phase 2)* | Regulated firms, mid-size companies, institutions with existing internal apps. | Embedded widget/SDK inside internal apps + outbound VPC runner accessing local DBs/vaults. | **Honest Model-Vendor Egress Qualification (Review 03 fix):** Keeping databases inside a company VPC does **not** keep text or figures inside the VPC during external cloud LLM calls! True VPC containment requires either **VPC-local/self-hosted inference** or **pre-egress vault tokenization** enforced by `domain/provider-data-policy`. |
 
@@ -39,44 +40,59 @@ Elzoo-based **Virtual Office & Zero-Proxy Embed** consumer platform:
 
 ## 3. Canonical Delivery Rules (Universal Across Every Country & Channel)
 
-1. **Two-Tier Hosted `Operator/Admin` Disclosure (Power Map Upgrade):**
-   In any hosted Level 1 deployment, `Operator/Admin` splits into **two
-   distinct human power holders**—both disclosed under Physics Law 2:
+1. **Full Hosted & Level 0 Power Map Disclosure (Reviews 03 & 05):**
+   In any hosted Level 0/1 deployment, Physics Law 2 must disclose **every**
+   actor touching member messages or state:
    - **Platform SaaS Operator:** Holds database table-owner roles (capable of
      bypassing PostgreSQL RLS), master KEKs, and global model routing.
    - **Tenant Steward Admin:** Configures collective schedules, roles, and
      rules (e.g., circle maintainer, corporate IT admin, or municipal officer).
+   - **External Infrastructure & Vendors:** **`Model Vendor`**, **`Speech
+     Vendor`**, **`Channel Platform`** (WhatsApp/Telegram), and **`Umbrella
+     Legal Entity`** (holding business-sender verification), together with
+     their separate third-party retention policies.
 2. **Channel Delivery Split (Group Bots vs. Windowed 1-to-1 APIs):**
    Because Quiet Steward **inverts initiation** (sending proactive scheduled
    prompts at `T-7d` / `T-48h`), delivery must distinguish two structurally
-   different channel models (split into separate Elzoo provider Pieces in
-   [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)):
+   different channel models (split into separate post-pilot Elzoo provider
+   Pieces in [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)):
    - *Group-capable bot channels* (e.g., Telegram, Slack, Discord): support
-     free proactive group prompts and native group Visible Solidarity.
+     free proactive group prompts, noting that privacy-mode bots see only
+     direct replies or addressed commands (not ordinary unaddressed chat).
    - *1-to-1 windowed business APIs* (e.g., official WhatsApp Business Cloud
-     API): forbid bots in normal multi-human groups and charge per proactive
-     template outside a 24h window—requiring verified legal-entity senders +
-     **forwardable 1-page Solidarity/Candlelight cards** for human groups.
-     **Unofficial reverse-engineered chat scrapers are forbidden** (high ban
-     risk on critical nights; violates upstream contract discipline).
-3. **Voice STT / Biometric Privacy Hygiene:**
-   - Enforce hard audio duration/byte caps *before* STT inference to prevent
-     accidental budget exhaustion.
-   - Use **discrete structured confirmation slots** (*Role / Date / Location /
-     Amount — tap 1 to confirm, 2 to fix*) rather than prose TTS paragraphs
-     that hide mangled numbers or negations.
-   - **Auto-expire raw voice audio blobs immediately** after human
-     confirmation (raw voice is sensitive biometric data).
-4. **Pre-Write PII Tokenization & Identity `auth_epoch`:**
-   Because Elzoo rooms/conversations retain text permanently, pluggable
-   **Jurisdiction PII Tokenizers** must tokenize phone numbers and national IDs
-   into `state/retention-erasure` *before* writing. Phone-based identities must
-   carry **`auth_epoch` revocation** and periodic re-verification against
-   prepaid SIM recycling and shared family devices.
-5. **Graceful Spend-Cap Degradation:**
-   Hitting a monthly usage cap (`domain/kill-switch`) must never corrupt state
-   or drop an upcoming event—the collective falls back cleanly to its last
-   dated **Candlelight** card and plain human chat.
+     API): enforce 1-to-1 business messaging (platform-created Groups API is
+     invite-only / 8-participant capped and cannot adopt existing community
+     groups), require pre-approved fixed templates outside 24h (carrying
+     Utility→Marketing recategorization, error `131049`, and AI-assistant
+     policy risk), and require a verified legal-entity sender + an authorized
+     **Human Relay** forwarding contact-free revision-stamped cards into the
+     human group with explicit DM or Scribe-witnessed return paths.
+     **Unofficial reverse-engineered chat scrapers are forbidden.**
+3. **Voice STT / Biometric Privacy Hygiene & Hard Intake TTL:**
+   - Enforce hard audio duration/byte caps *before* STT inference.
+   - Use **discrete structured confirmation slots** (*Role / Date / Location —
+     tap 1 to confirm, 2 to fix*) paired with **Scribe spoken read-aloud**
+     (`witnessed_by` / `attested_for`) for non-reading elders or shared family
+     phones—never attributing a Scribe's click as the elder's direct send!
+   - **Hard 24h Max Intake TTL (Reviews 05A–05C fix):** Raw voice audio blobs
+     and unconfirmed transcripts auto-expire at **24 hours max from intake**,
+     and delete **immediately** upon confirmation, rejection, withdrawal, or
+     failed transcription. Disclose speech-vendor retention separately.
+4. **Zero-Free-Text Permanent Logs & Out-of-Band Identity Re-Binding:**
+   Because Elzoo rooms/conversations retain text permanently and
+   `integration/pii-redaction` caps exact name matching at 64 entries, Stage 1
+   writes **only confirmed structured slots** (with personal refs vaulted in
+   `state/retention-erasure`)—never raw chat or STT transcripts. Phone-bound
+   identities use **`auth_epoch` revocation + out-of-band verification**
+   (monthly in-person roll-call or maintainer check—never in-band same-number
+   checks or elder-dropping inactivity timeouts).
+5. **Graceful Spend-Cap Degradation (No Stale Last-Month Cards!):**
+   Monthly budget caps cover **both LLM tokens AND paid channel templates**.
+   Hitting the cap (`domain/kill-switch`) pauses *new LLM/template spend only*—
+   reading/exporting the **current confirmed revision-stamped Candlelight card**
+   (provisionally generated at confirmation, plus the Scribe's plain-chat/paper
+   fallback from Cycle 1) remains available so members are never pointed to
+   last month's stale card.
 
 ---
 

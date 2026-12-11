@@ -188,34 +188,40 @@ cannot be disabled by any preset—including Preset D (Open Lab):
      bridges **must** execute solely as **deterministic, non-LLM database
      projections/queries returning a fixed closed enum or boolean** (e.g.,
      `vendor_cleared: true | false | unknown`) registered as a Protected
-     Parameter.
+     Parameter, bounded by **strict parameter-domain validation, per-principal
+     rate limits, and audit logging** to prevent repeated-probe oracle
+     reconstruction (Phase 2+).
 3. **Untrusted Data Never Holds Execution Authority:**
    External inputs, vendor attachments, chat messages, and recalled memory
    records enter model contexts strictly tagged as untrusted data with
-   provenance metadata, and **nodes ingesting untrusted external inputs hold
-   zero mutating or inter-agent dispatch tools**.
+   provenance metadata, and **nodes ingesting untrusted inputs hold zero
+   mutating or inter-agent dispatch tools**. In **Stage 1**, the single Quiet
+   Steward model is strictly **tool-less / draft-only** (extracting structured
+   slots only; deterministic consumer code commits transitions strictly after
+   an authenticated or Scribe-witnessed human confirmation event).
 4. **Every Delegation Has a Budget, a Depth Ceiling, and a Human Fallback:**
    No agent call may execute unbounded in cost, cross-Run hop depth, or time.
    Every terminal refusal, timeout, or exhaustion produces an attributable
    escalation so no commitment is silently dropped.
 
-### Two-Tier Hosted Power Map Disclosure (Review 04 Fix)
+### Two-Tier Hosted Power Map Disclosure (Reviews 04–05)
 Consistent with [`05-end-user-delivery.md`](05-end-user-delivery.md) §3.1,
 network laws constrain different operators differently—and this boundary must
 be disclosed honestly under Organizational Physics Law 2:
 
 - **`Tenant Steward Admin` (Constrained by Software & Protected Parameters):**
   Cannot silently widen Division Specialist scope ceilings, relax `Memory
-  Write Policy`, or flip a deterministic `Redacted Summary Endpoint` into a
-  `Shared Project Pod`—all three are **Protected Parameters** requiring
-  dual-steward ratification, cooling-off, and auditable change logs.
-- **`Platform SaaS Operator` & `Model Vendor` (External Trust Boundaries):**
+  Write Policy`, or flip a `Deterministic Summary Endpoint` into a `Shared
+  Project Space`—all three are **Protected Parameters** requiring dual-steward
+  ratification, cooling-off, and auditable change logs.
+- **`Platform SaaS Operator` & External Vendors (External Trust Boundaries):**
   Neither PostgreSQL RLS nor pure Elixir application checks constrain the
   `Platform SaaS Operator` (who holds DB table-owner/DDL roles, master KEKs,
-  and deploys the BEAM host vouching `principal`, `scopes`, and `policy`) or an
-  external cloud `Model Vendor` (who sees non-tokenized prompts). Containment
-  against them requires contractual/operational transparency, VPC self-hosting
-  (Level 2), or pre-egress vault tokenization.
+  and deploys the BEAM host vouching `principal`, `scopes`, and `policy`) or
+  external **`Model Vendor`**, **`Speech Vendor`**, **`Channel Platform`**,
+  and **`Umbrella Legal Entity`** actors. Containment against them requires
+  transparent disclosure, VPC self-hosting (Level 2), or pre-egress vault
+  tokenization.
 
 ---
 
@@ -226,27 +232,27 @@ on Day 1:
 
 | Growth Stage | Active Network Topology | Scope Tier |
 | --- | --- | --- |
-| **Stage 1 — Single Quiet Steward** | 1 Steward node, 1 shared circle scope, externalized `B-ledger` + scoped memory, **zero agent-to-agent hops** (delegation bindings omitted). | **Active v1 Pilot** ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)) |
-| **Stage 2 — Member Concierge + Scoped Division Specialists** | 1 calm Member Concierge per human routing intra-scope requests to Division Specialists under strict attenuation (Law 2A), plus **deterministic non-LLM Cross-Division Summary Endpoints** (Law 2B). | **Phase 2+ Post-Pilot Candidate** (Presets B & C) |
+| **Stage 1 — Single Quiet Steward** | 1 **tool-less / draft-only** Steward node, 1 shared circle scope, externalized `B-ledger`, **zero agent-to-agent hops** (delegation bindings omitted; deterministic consumer code writes confirmed transitions). | **Active v1 Pilot** ([`02-v1-pilot-wedge.md`](02-v1-pilot-wedge.md)) |
+| **Stage 2 — Member Concierge + Scoped Division Specialists** | 1 calm Member Concierge per human routing intra-scope requests to Division Specialists under strict attenuation (Law 2A), plus **rate-limited deterministic non-LLM Cross-Division Summary Endpoints** (Law 2B). | **Phase 2+ Post-Pilot Candidate** (Presets B & C) |
 | **Stage 3 — Federated Boundary Mesh** | Collective Boundary Gateway exchanging quarantined structured proposals, schedules, or `RataHQ` attestations with external collectives and vendor agents. | **Deferred Horizon** (Preset D & Phase 3 Ecosystem) |
 
 ### Four Tunable Topology Dials *(Stage 2–3 dials frozen until Pilot passes)*
 
 | Dial | Tight / Conservative | Balanced | Wide / Experimental |
 | --- | --- | --- | --- |
-| **1. Topology Depth** | Stage 1 (single node; no delegation bindings) | Stage 2 (Concierge + Specialists; `max_depth = 2`) | Stage 3 (Federated Gateway; explicit hop & domain allowlist) |
+| **1. Topology Depth** | Stage 1 (single tool-less node; no delegation bindings) | Stage 2 (Concierge + Specialists; `max_depth = 1` on current `domain/principal`, or `2` only with host-enforced outer attenuation / post-pilot extension) | Stage 3 (Federated Gateway; explicit hop & domain allowlist) |
 | **2. Memory Write Policy** *(Protected Parameter)* | Human-confirmed ledger entries + short-TTL session notes only | Agents propose scoped memory updates into a provenance queue (**human confirmation required before entering shared space/tenant recall**) | Automated non-ledger operational summaries with mandatory TTL, rate cap & 1-tap steward tombstone rollback (`B-ledger` remains provenance-gated) |
-| **3. Cross-Division Bridge** *(Protected Parameter)* | Single open commons (small circle; no silos) | **Deterministic Summary Endpoint:** non-LLM query returning closed enum/boolean only (never LLM prose over raw restricted rows) | Policy-defined shared project spaces with explicit member enrollment |
+| **3. Cross-Division Bridge** *(Protected Parameter)* | Single open commons (small circle; no silos) | **Deterministic Summary Endpoint:** rate-limited, audited non-LLM query returning closed enum/boolean only (never LLM prose over raw restricted rows) | Policy-defined **Shared Project Space** with explicit member enrollment |
 | **4. External Agent Posture** | Air-gapped (human-to-human outside the collective) | **Tool-Less Intake Quarantine:** external proposals parsed by zero-tool intake node into drafts for human review | Bounded auto-negotiation / scheduling within Spine caps (tagged `ai-cleared` per Organizational Physics Law 1) |
 
 ---
 
-## 5. Contract-Audited Elzoo Mapping & Real Engineering Boundaries (Review 04)
+## 5. Contract-Audited Elzoo Mapping & Real Engineering Boundaries (Reviews 04–05)
 
 Auditing the `ready` Elzoo Pieces cited for Track 4 directly against their
 `pieces/**/README.md` Contracts shows what Elzoo already handles vs. **eight
 concrete Contract limits** that host/consumer layers (or post-pilot Piece
-evolutions) must explicitly supply:
+initiatives) must explicitly supply:
 
 | Network Responsibility | Current `ready` Elzoo Piece(s) | Exact Contract Reality (Do NOT Overstate!) |
 | --- | --- | --- |
@@ -256,17 +262,18 @@ evolutions) must explicitly supply:
 | **Budgets & Quotas** | `workflow/budget`, `domain/quota`, `delivery/rate-limit` | **Limit 4:** `workflow/budget` is a **volatile `:temporary` GenServer** for one positive-integer unit (explicitly non-monetary; open reservations forfeited across restarts/resets so multi-incarnation spend can exceed one cap). `domain/quota` tracks **AI token units only** (`:utc_month`, no tool-call/wall-clock/currency units) and never auto-frees expired holds by time. |
 | **Stall, Loop & Delegation Caps** | `workflow/stall-detect`, `workflow/delegation` | **Limit 5:** `stall-detect` checks **one single Run's** 256-entry exact `===` payload equality or total silence and **"stops nothing"**—it cannot catch oscillating cross-Run A↔B bounces or paraphrased loops. `delegation` supports `max_depth` `1..8` (omit binding for Stage 1) and leaves fan-out caps and per-child deadlines unbuilt (`Kept open`). |
 | **Kill-Switch & Live Halts** | `domain/kill-switch` | **Limit 6:** Supports only `kind ∈ {"tenant", "recipe", "tool"}` (max 64 entries; no division/space or agent-node kind, no circuit-breaker threshold); `RunEngine` snapshots the gate once before start, so halting live Runs requires separate `RunEngine.control/4` calls. |
-| **Async Mailboxes & Envelopes** | `delivery/durable-mailbox`, `delivery/room`, `assembly/run-engine` | **Limit 7:** `durable-mailbox` carries only `{sender, address, message}` (no built-in Envelope provenance/scope/depth headers, no expiry or dead-lettering) and grants `NO DELETE` (permanent text requiring pre-write PII tokenization into `state/retention-erasure`). |
+| **Async Mailboxes & Envelopes** | `delivery/durable-mailbox`, `delivery/room`, `assembly/run-engine` | **Limit 7:** `durable-mailbox` carries only `{sender, address, message}` (no built-in Envelope provenance/scope/depth headers, no expiry or dead-lettering) and grants `NO DELETE` (permanent text requiring zero-free-text / pre-write PII vaulting). |
 | **Context Selection & Compaction** | `workflow/context-selection`, `workflow/context-compaction`, `workflow/tool-result-limit` | **Limit 8:** `workflow/context-compaction` is an **LLM `model_call`** emitting `trust: "derived"` (not deterministic compaction), with no built-in trigger policy or anti-injection guarantee. |
 
-### Settled Elzoo Evolution Path (Post-Review 04)
+### Settled Elzoo Evolution Path (Post-Reviews 04–05)
 Per [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) §4 and refined
 `INS-055`, **no pre-pilot hard-cut overhaul of Elzoo** will be performed.
-The v1 Pilot runs strictly on **Stage 1 (Single Quiet Steward)** inside a thin
-consumer assembly using Elzoo as-is; only after field validation will Elzoo
-receive its three targeted in-place evolutions (including wiring 2-level
-`Tenant × Space` RLS into `state/memory-record` and `integration/search-data`
-and vaulting `assembly/knowledge-ingest` chunk texts).
+The v1 Pilot runs strictly on **Stage 1 (tool-less Single Quiet Steward)**
+inside a thin consumer assembly using Elzoo as-is; only after passing the
+**Full Continuation Rule** (`02-v1-pilot-wedge.md` §6) will Elzoo proceed with
+its three post-pilot initiatives (2 in-place evolutions + Post-Pilot Wave 1
+admission trio), while Limits 2 and 4–8 above remain explicitly host-owned
+unless separately proposed in Phase 2+.
 
 ---
 
