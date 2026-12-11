@@ -49,9 +49,12 @@ real server).
   `handshake_timeout_ms`, `max_request_bytes`, `max_response_bytes`, `max_pages`,
   `max_tools`, `max_descriptor_bytes`, and `runtime` with `RuntimeBinding` only.
   Nothing else is accepted; no hot update.
-- `connect(config, dynamic_supervisor)` / `close(session)` — the `ExMCP.Client` runs
-  under the caller's supervisor as `:temporary`, paired with a session `Ledger` process
-  that monitors both caller and client and tears down unclosed clients on caller exit.
+- `connect(config, dynamic_supervisor)` / `close(session)` — starts a `:temporary`
+  `Elzoo.McpClient.Ledger` child under the caller's `DynamicSupervisor` that owns and
+  tears down `ExMCP.Client`. `Ledger` monitors the caller while the handshake is in
+  flight (tearing down an abandoned handshake on caller exit) and demonitors the caller
+  once the handshake succeeds; established sessions remain open until `close(session)`
+  is called or the supervisor/client terminates.
 - `list_tools(session)` — `{:ok, %{server, protocol_version, tools, truncated}}`; each
   descriptor is `%{"trust" => "untrusted", "name", "description", "input_schema",
   "annotations"}`. Annotations (`readOnlyHint` and others) and descriptions are
