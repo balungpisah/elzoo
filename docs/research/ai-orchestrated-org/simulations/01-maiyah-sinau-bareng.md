@@ -1,13 +1,13 @@
 # Simulation 01: Grassroots Volunteer Organism (Maiyah / *Sinau Bareng* Simpul)
 
-Status: Working simulation draft (v0.3 — Red-Team Hardened, 2026-12-10).
-Conceptual stress-test of the Three-Plane Architecture + Five Canonical
-Principles on a monthly grassroots volunteer circle (*Sinau Bareng* Simpul).
-All participants below are roles-only.
+Status: Working simulation draft (**v0.4** — Aligned with v0.5 & Preset A
+"Quiet Circle", 2026-12-11). Conceptual walkthrough only (a scripted claim to
+test with one real consenting circle—not an observed field deployment). All
+participants below are roles-only.
 
 ---
 
-## Why This Arena Is the Ultimate Stress Test
+## Why This Arena Tests Preset A ("Quiet Circle")
 
 The Maiyah movement explicitly frames itself as **"organisme, bukan
 organisasi"** (*an organism, not an organization*): egalitarian (*Sinau Tanpa
@@ -15,118 +15,104 @@ Panggung*), self-funded (*swadaya / urunan*), non-partisan, rooted in living
 philosophy (*seduluran*, *ikhlas*, *kebenaran*, *kesungguhan*, *otentisitas*,
 *kesetiaan*, *keikhlasan*), and decentralized across autonomous *Simpul*.
 
-Red-Team Review 01 caught crucial over-engineering in v0.2 (putting secret ZKP
-ballots inside a 15-person *Reboan*, letting auto-declines empty the sound crew,
-and over-labeling simple observations as autonomous RSI). This v0.3 revision
-applies **Canonical Principle 3 (Precondition-Gated Capabilities)** cleanly:
-a small volunteer circle activates **Regime A** tools—Quiet Stewardship,
-universal routine checks, visible solidarity, and plain deterministic friction
-digests—with **zero ZKP compliance theater**.
+**Pre-condition (`Build with, never for`):** No system may be deployed into or
+publicly attributed to a real circle without explicit circle consent, a named
+account owner, and **bus factor $\ge 2$ human maintainers**—plus an honest
+right for the circle to say *"no, thank you"* and revert to plain chat.
 
 ---
 
-## The Simpul's Spine (Tier 4 — Owned & Audited Openly by the Circle)
+## The Simpul's Spine (Preset A — Openly Audited by the Circle)
 
 - **Living Philosophy:** Egalitarianism (*no podium cult*), independence
-  (*swadaya / non-partisan*), brotherhood (*seduluran*), sustainable voluntarism
-  (*ikhlas*).
-- **Transparent Circle Rules (Anti-Priesthood):** Any change to the Simpul's
-  monthly checklist, *kas* transparency format, or reminder cadence is agreed
-  openly in *Reboan* and visibly logged—never tweaked secretly by one tech
-  volunteer behind *"the algorithm."*
+  (*swadaya / non-partisan*), brotherhood (*seduluran*), voluntary
+  sustainability (*ikhlas*).
+- **Protected Parameters (Anti-Priesthood):** Any change to the monthly
+  checklist, *kas* confirmation rule, or reminder timing requires two stewards
+  to agree openly in *Reboan* and is logged visibly—never tweaked silently by
+  a single tech volunteer.
 
 ---
 
-## Walkthrough 1: One Monthly *Sinau Bareng* Cycle (Regime A — Quiet Stewardship)
+## Walkthrough 1: One Monthly *Sinau Bareng* Cycle (Preset A)
 
-### Scene 1 — Week 1: Post-Gathering Clay & Capacity-Aware Solidarity
-- **Collective AI (Plane 2)** collects consented audio/notes/photos from last
-  night's gathering, prepares rough **Clay** (quotes, timestamps, key threads,
-  links to past *Sinau Bareng* archives as *sangu*), and leaves public voice
-  100% to human *penggiat*.
-- **Invitational Prompt + Visible Solidarity:**
-  - Plane 2 sends a gentle invitation for *reportase* polishing and next
-    month's logistics *amanah*.
-  - If a volunteer's **Personal Agent (Plane 1)** knows they are drowning in a
-    brutal work week and family stress, it shields them privately without
-    revealing personal reasons—**while Plane 2 keeps unfilled critical spots
-    visibly open to the circle** (*"Sound setup & tea still need hands for
-    Friday—who can stretch together this month?"*). Individuals stay protected
-    from guilt *without* silent mutual auto-declines leaving the circle empty.
+### Scene 1 — Week 1: Post-Gathering Clay & Guilt-Free Cutoff
+- **Collective AI (Quiet Steward)** works only from consented steward notes
+  and explicitly shared text (never assuming mass per-speaker audio recording
+  consent across an open public gathering!), drafting rough **Clay** for the
+  *reportase* while leaving public voice 100% to human *penggiat*.
+- **Invitational Prompt + Visible Solidarity + Hard Scale-Down Cutoff:**
+  - Quiet Steward invites volunteers for next month's rotating *amanah*
+    (sound, venue, *mukadimah*, poster). **Silence never assigns anyone.**
+  - Unfilled critical roles stay visibly open to the circle, paired with an
+    agreed **hard scale-down cutoff** (e.g., T-48 hours): *"If no sound steward
+    claims setup by Wednesday evening, we simply hold a warm acoustic gathering
+    with no PA."*
+  - Because scaling down is a real, honored option, an exhausted equipment
+    owner can decline cleanly without feeling implicitly singled out—and
+    without private family reasons ever needing to be stored.
 
-### Scene 2 — Week 2–3: Rotating *Amanah*, Organic Inclusion & Layer 2 Clay Room
-- No permanent boss titles: volunteers claim rotating monthly *amanah* for
-  venue, sound, *mukadimah*, poster, and *kas* tracking.
-- When a newcomer previously noted they enjoy graphic design, Plane 2 invites
-  them with curated past style examples. Clicking the invitation opens a
-  **Layer 2 Child Helper Session** (inside the Simpul's Plane 2 space) pre-loaded
-  with the *mukadimah* theme so they can iterate drafts freely before sharing
-  the polished poster with the circle.
+### Scene 2 — Week 2–3: Rotating *Amanah* & Layer 2 Clay Sandbox
+- Volunteers claim single-cycle *amanah* rather than permanent boss titles.
+- When a willing newcomer picks up the monthly poster role, opening the brief
+  spawns a **Layer 2 Child Helper** inside the Simpul's `B-work` space,
+  pre-loaded with past tone examples and the *mukadimah* theme so they can
+  draft freely before sharing their finished poster into `B-ledger`.
 
-### Scene 3 — Week 3: Protecting *Pekewuh / Sungkan* **Without** ZKP Paranoia
-- **Red-Team Fix (Regime A, $k < 25$):** In a 15-person *Reboan*, an
-  algorithmic *"two anonymous members flagged Pak X's venue"* alert breeds
-  instant paranoia and poisons *seduluran*—and if only 8 tech-savvy volunteers
-  hold app keys while elders use WhatsApp, it creates a hidden digital elite.
-- **Better, Simpler Design — Universal Routine Reflection:**
-  - *Every* monthly venue, donor, and guest offer—no matter who suggested it—
-    automatically includes the **exact same 2-minute universal *Swadaya* check**
-    on the *Reboan* agenda (*"Confirm: zero political/commercial logos or
-    strings; simple mats & coffee"*).
-  - Because the check is **universal and routine** rather than triggered by a
-    secret snitch, nobody has to play "the bad loud mouth" *and* nobody wonders
-    who secretly reported a friend!
-  - For delicate interpersonal friction (such as a senior *penggiat* dominating
-    discussion), the system does **not** broadcast cold algorithmic complaints;
-    it honors warm human *tabayyun* (private 1-on-1 elder/peer coffee chats),
-    while anonymous personal burnout check-ins remain strictly aggregated only
-    if the wider multi-*Simpul* pool is large enough ($k \ge 25$).
+### Scene 3 — Week 3: Protecting *Pekewuh / Sungkan* Honestly
+- **Review 02A/02B Tightening:** Universal checks remove the stigma of
+  *raising* a topic, not the social cost of *answering "No"* aloud in front of
+  a respected local host—and subjective checklists decay into waved-through
+  green boxes by month 4.
+- **Hardened Pattern — Observable Fact Checks + Rotating Pair + Private Reopen:**
+  - Routine checks record **observable facts only** (e.g., *"Site confirmation
+    note + venue photo attached: yes/no"*) answered by a **rotating pair** of
+    stewards rather than one individual.
+  - A **dead-check detector** flags in the Friction Digest whenever a check
+    records 0% `"no"` for six straight months so the circle knows if a ritual
+    turned into dead theater.
+  - If a host offers a venue cleanly and later asks to hang a partisan banner,
+    either steward in the rotating pair has a quiet path to mark the venue
+    status `disputed / unresolved` and hold a warm 1-on-1 *tabayyun*—honoring
+    human relationship etiquette without automated public accusation.
 
-### Scene 4 — Quarterly Circle Review: Deterministic Friction Digest ("Experiment While Laughing")
-- **Red-Team Fix (Small-$N$ Honesty):** With only 3 monthly gatherings
-  ($N = 3$), Plane 3 does **not** run heavy autonomous RSI. Deterministic
-  bookkeeping simply surfaces a 1-page **Friction Digest** at *Reboan*:
-  - *Fact:* *Mukadimah* finished <24h before event 3 months in a row.
-  - *Fact:* Same 2 stewards handled post-midnight cable packing 3 months straight.
+### Scene 4 — Quarterly Circle Review: Plain Deterministic Friction Digest
+- No autonomous RSI over tiny $N = 3$ samples. Deterministic counting produces
+  a 1-page **Friction Digest** of plain `human-entered` timestamps:
+  - *Fact:* *Mukadimah* finalized <24h before event 3 cycles straight.
+  - *Fact:* Backup steward was needed on 2 of 3 pack-downs.
 - Humans laugh over coffee, invent a 2-month playful trial (*"Draft theme at
-  Week 1 Reboan; invite 4 rotating attendees before closing prayer for 15-minute
-  cleanup"*), feel the result next month immediately, and keep or drop it.
+  Week 1 Reboan; invite 4 rotating volunteers before closing prayer for
+  15-minute pack-down"*), feel the outcome next month immediately, and keep or
+  drop it.
 
 ---
 
 ## Walkthrough 2: Three "Bad Day" Stress Tests
 
 ### Bad Day 1 — "Half the Circle Refuses to Install a New App"
-- **Zero-App Inclusion (Without Digital Caste):** Plane 2 meets elders and
-  casual *jamaah* via existing chat, short voice notes, or a 2-minute verbal
-  *Reboan* recap. Because Regime A uses **universal open agenda checks** rather
-  than app-only ZKP ballots, non-app elders have **100% equal voice** in the
-  circle—no hidden digital elite.
+- **Zero-App Inclusion + Equal Voice Read-Back:** Elders and casual attendees
+  participate via existing chat, voice notes, or verbal *Reboan* check-ins.
+  Crucially, equal voice requires **output parity as well as input access**:
+  any extracted note or *amanah* update from an elder is **read back cleanly**
+  (text or short voice summary) so the elder can confirm or correct any
+  misattribution *before* anyone acts.
 
-### Bad Day 2 — "AI Misses the Soul—or Flags a Sincere Friend"
-- **Clay, Never Verdicts:** AI never publishes community prose directly; it
-  outputs raw clay for human *penggiat*. And because the *Swadaya* check runs
-  routinely on *every* venue, checking a sincere friend's backyard takes 60
-  seconds with zero accusation or awkwardness.
+### Bad Day 2 — "AI Misses the Soul—or Two Stewards Report Conflicting *Kas* Numbers"
+- **AI May Raise, Never Clear:** AI never publishes community prose directly
+  (always editable Clay) and never auto-commits money figures.
+- **Segregation of Duties on Money (*Kas*):** When a steward sends a Sunday
+  voice recap (*"Kas in 1.2M, sound paid 600k"*), the entry stays
+  `ai-extracted-unconfirmed` until a **second steward who did not handle the
+  cash** confirms it. If two stewards report conflicting figures, `B-ledger`
+  truthfully marks the entry `disputed` until humans reconcile it.
 
 ### Bad Day 3 — "The Sound Steward Disappears + Internet Dies on Event Night"
-- **Warm Handoff + Candlelight Mode (With Zero-Friction Reconciliation):**
-  - Confirmed vendor numbers, venue details, and *kas* status live in **Zone B
-    (the Simpul ledger)** so backup stewards get an immediate Warm Handoff Brief
-    if someone faces a family emergency.
-  - Twenty-four hours before gathering night, Plane 2 generates a **1-page
-    offline/printable Candlelight sheet**.
-  - **Closing the reconciliation-rot bug:** Instead of asking tired volunteers
-    to type paper notes into a form Monday morning, any steward simply drops a
-    **60-second voice note** on Sunday morning (*"Kas in 1.2M, sound paid 600k,
-    leftover cable at Mas B's house"*), and Plane 2 drafts the Zone B update
-    for one-tap confirmation.
-
----
-
-## Design Ethos Crystallized: Quiet Stewardship
-
-> **AI works quietly in the background—remembering what humans forget,
-> surfacing plain facts, protecting energy, and nudging the collective toward
-> its purpose—without ever becoming obnoxious, creating a digital elite, or
-> taking the stage.**
+- **Warm Handoff + Dated 1-Page Candlelight Copy:**
+  - Confirmed venue contact, gear location, and backup steward live in
+    `B-ledger` (with explicit privacy limits on what personal contact details
+    are printed on paper copies).
+  - Twenty-four hours before gathering night, Quiet Steward generates a dated
+    **1-page offline/printable Candlelight sheet** synced to stewards' phones.
+  - Post-event reconciliation takes a **60-second voice note** on Sunday
+    morning, confirmed by human tap before committing to `B-ledger`.

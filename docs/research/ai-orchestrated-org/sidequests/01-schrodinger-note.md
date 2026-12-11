@@ -1,150 +1,91 @@
-# Sidequest 01: Schrödinger Record & Integrity Mechanisms
+# Sidequest 01: Schrödinger Record & Cryptographic Deterrence (Deferred Horizon)
 
-Status: Working conceptual draft (v0.3 — Red-Team Hardened, 2026-12-10).
-Conceptual exploration only—not an implemented cryptographic protocol, Elzoo
-Piece, or security audit. Incorporates structural fixes from
-[`reviews/01-red-team-critique.md`](reviews/01-red-team-critique.md) under the
-Five Canonical Principles.
-
----
-
-## 1. Diagnosis: Why "Total Transparency" Breaks Down
-
-Two chronic failures haunt organizations and institutions:
-1. **Reality Grounding Gap:** Official records diverge from physical, verbal,
-   and social reality—creating the grey zone where coercion and corruption live.
-2. **Failure of Naive Transparency:** In an attention economy of buzzers and
-   viral outrage, public leaks of incomplete fragments create noise without
-   remedy while leaving witnesses exposed to immediate retaliation.
-
-People act on perceived risk. **Schrödinger Record** flips the risk asymmetry
-**pre-emptively and without pre-judgment**—making misconduct an incalculable
-bet while keeping honest actors safe—subject strictly to the **Five Canonical
-Principles** (especially Perimeter Sovereignty, Never Lie to the Ledger,
-Precondition-Gated Capabilities, and Honest Boundaries of Software).
+Status: **Deferred Horizon (v0.4**, 2026-12-11). Preserved for future
+exploration; **OFF by default in v1** under Working Principle 5 (*Precondition
+& Anchor Gating*). Incorporates structural audits from
+[`reviews/01-red-team-critique.md`](reviews/01-red-team-critique.md),
+[`reviews/02-second-model-critique-a.md`](reviews/02-second-model-critique-a.md),
+and
+[`reviews/02-second-model-critique-b.md`](reviews/02-second-model-critique-b.md).
 
 ---
 
-## 2. Regime-Matched Integrity Ladder (Canonical Principle 3)
+## 1. Original Insight Worth Preserving
 
-Red-Team Review 01 demonstrated that **cryptographic ZKP anonymity collapses
-when the effective set of witnesses with domain knowledge is small** (e.g., 3–4
-people on a warehouse dock, or 15 volunteers in a monthly circle). Therefore,
-integrity protection is **precondition-gated by effective interchangeable pool
-size $k$**:
-
-| Effective Witness Pool ($k$) | Mechanism Activated | Why |
-| --- | --- | --- |
-| **Small / High-Context ($k < 25$)** *(e.g., local volunteer circle, small team, single dock)* | 1. **Universal Routine Checks** (same neutral policy check asked on *every* item/venue—never triggered by secret votes, preventing paranoia).<br>2. **Silent Hold / Masked Random Sampling** (below).<br>3. **External Human Ombudsman / Statutory Channel.** | Below $k = 25$, domain knowledge immediately identifies who spoke regardless of ZKP math. Universal neutral procedures protect both truth and relationships without ZKP theater. |
-| **Large / Interchangeable ($k \ge 25$)** *(e.g., enterprise division, agency, multi-site network)* | **ZKP Set-Membership + Separate Risk Nullifiers + Signal Fusion** (combining multi-witness anonymous ZKP proofs with objective operational/financial telemetry). | Pool size is genuinely large enough that structured risk buckets + temporal jitter provide meaningful anonymity while preventing spam. |
+Naive "total transparency" breaks down in attention-economy / buzzer
+environments because bad actors weaponize incomplete viral leaks while honest
+witnesses face immediate personal retaliation. The **Schrödinger Record** idea
+proposed flipping risk asymmetry through **uncertainty (superposition)**: making
+it impossible for a bad actor to calculate whether—or by how many witnesses—an
+immutable, timestamped record of misconduct was created.
 
 ---
 
-## 3. Never Lie to the Ledger: Silent Hold / Masked Verification (Replaces Coerced Falsification)
+## 2. Why This Mechanism Is Honestly Deferred Out of v1
 
-*Supersedes the earlier v0.2 "Coerced-Compliance Shield" (`INS-029`), which
-Red-Team Review 01 proved dangerous on two grounds: knowingly attesting false
-numbers in Zone B lets bad money leave immediately (active complicity hazard)
-and hands a genuinely colluding insider a free "I was pressured" alibi card.*
+Two independent rounds of adversarial review exposed five concrete blockers
+that must be genuinely solved (not hand-waved) before Schrödinger Record, ZKP
+risk pools, or Plane 1 sovereign vaults can safely ship in a high-stakes
+workplace:
 
-**Replacement Pattern — Silent Hold / Masked Random Sampling:**
-1. The collective runs a **baseline deterministic random audit rate** (e.g.,
-   10% of receiving confirmations, vendor changes, or disbursements are
-   automatically routed to an independent 2nd-pair-of-eyes verification before
-   payment releases).
-2. When a junior worker is pressured by a corrupt supervisor to rubber-stamp a
-   short delivery or shady record, the worker does **not** falsify Zone B.
-   Instead, they trigger a **Silent Hold**—which routes the item into the
-   **exact same neutral verification queue** with the exact same UI message
-   (*"Selected for routine automated verification hold"*).
-3. **Result:** Payment/execution freezes **before** money disappears; the
-   supervisor cannot tell whether the worker nudged the check or the routine
-   random dice roll hit; and the official ledger (Zone B) stays truthful.
-
----
-
-## 4. Perimeter Sovereignty & Honest Personal Vault Scope (Canonical Principle 1)
-
-Red-Team Review 01 showed that mirroring bulk corporate quotes, vendor PDFs,
-customer PII, or Layer 2 work scratchpads into an unrevocable employee personal
-cloud destroys trade-secret legal standing and breaches GDPR/PDPA.
-
-Therefore, the boundary between **Plane 1 (Individual)** and **Plane 2
-(Collective)** is drawn cleanly:
-
-- **Inside Plane 2 (Collective-Governed, Offboard-Revocable):**
-  - Layer 1 Mother Briefs, work inputs, corporate documents, and Layer 2
-    private Child Helper draft sessions.
-  - Zone B Permanent Collective Ledger (deliverables, formal decisions, human
-    rationales).
-  - Zone C Systemic Aggregates (ZKP-authenticated only when $k \ge 25$).
-- **Inside Plane 1 (Individual-Owned, Survives Termination):**
-  - **Lightweight Dual-Sided Signed Receipt Hashes:** Small cryptographic
-    receipts proving *"Role X submitted artifact hash `H` / logged exception at
-    time `T`"*—giving tamper-evident anti-scapegoating proof **without**
-    retaining bulk corporate IP databases.
-  - **Personal Whole-Life Journal & Working Style:** Private reflections,
-    personal goals, opt-in Plane 3 personal coaching, and portable ergonomics.
-  - **External Statutory Witness Records (Schrödinger Vault):** Strictly
-    voluntary contemporaneous witness notes concerning unlawful or unethical
-    acts, held outside employer control and governed by statutory whistleblower
-    and legal due-process rules.
+1. **Perimeter Sovereignty Removed Independent Brief Verification:**
+   Once corporate work (`B-ledger` / `B-work`) stays inside the collective's
+   perimeter to protect trade secrets and Indonesian UU PDP compliance, an
+   off-perimeter Plane 1 Personal Agent can no longer read corporate documents
+   to cross-check whether the Company AI omitted an unfavorable clause.
+   Lightweight receipt hashes prove acknowledgment of *what was shown*, **not**
+   completeness (`coverage unknown` absent an independent versioned source
+   register).
+2. **Silent Hold Failed Both Logic and Bayes' Math *(Superseded)*:**
+   Earlier v0.3/v0.4 attempts to replace coerced falsification with a "Silent
+   Hold" disguised as a 10% random audit broke down under Review 02A & 02B:
+   - *Bayes collapse:* At random rate $r = 0.10$ and clerk trigger rate
+     $p = 0.5$, the supervisor's posterior probability that the clerk triggered
+     the hold is **$82\%$** (4-to-1 odds against the clerk). Masking below 50%
+     requires $r \ge 33\%$, which recurring labor costs make unsustainable.
+   - *Ledger-truth contradiction:* Storing a fake `"automated random"` reason
+     breaks Working Principle 2, while storing the true reason leaks to Plane 2
+     `Operator/Admin`.
+   - *Cleaner standard fix:* **Blind receiving + three-way match** (clerk
+     counts without seeing PO quantity, or records truthful `count unverified` /
+     `verification pending` before payment authority releases funds) removes
+     the coercion point cleanly without ledger deception.
+3. **Effective Incident Pool Size ($k$) Almost Never Reaches 25:**
+   Even in a large company, the set of people who witnessed a *specific* shady
+   meeting or delivery is usually 2–6 people. Separating risk nullifiers from
+   check-ins closed Nullifier Burn, but removing chaffing restored timing
+   correlation—leaving ZKP incident signaling ineffective for small-witness
+   events.
+4. **Unresolved Custodian, Blind-Indexing & Linkage Decisions:**
+   - Selective unsealing via "time-bucketed escrow" either decrypts everyone's
+     bucket (mass decryption) or reveals person+time metadata to the custodian.
+   - A shared cooperative/union Plane 1 host or chat phone number re-introduces
+     a linkage point across collectives.
+   - Real Indonesian SMEs lack a standing neutral statutory ombudsman for
+     private-sector internal reporting (LPSK covers criminal proceedings, not
+     routine internal SME disputes; PKWT non-renewal requires zero cause).
+5. **Unfunded Plane 1 Hosting & Key-Custody UX:**
+   Someone must fund and maintain independent personal infrastructure and key
+   recovery for minimum-wage workers without giving control back to employers.
 
 ---
 
-## 5. Honest Cryptographic Split & Hardened Defenses
+## 3. Prerequisites to Re-Open This Sidequest in a Future Horizon
 
-- **Where ZKP does *not* fit:** Proving semantic truthfulness of LLM prose
-  (zkML). Prose distillation and verification rely on clear trust boundaries
-  and human review of editable **Clay**, plus signed source-artifact provenance
-  (noting honestly that hashing proves post-upload integrity, while vendor
-  registry checks and market benchmarks address pre-upload quote rigging).
-- **Where cryptography & deterministic math *do* work (with Red-Team fixes):**
-  1. **Append-Only Timestamp Commitments:** `H = Hash(record || salt)` anchored
-     to a transparency log proves contemporaneous existence.
-  2. **ZKP Set-Membership + Isolated Risk Nullifiers ($k \ge 25$ only):**
-     - **Closing Nullifier Burn:** Routine team climate check-ins MUST use a
-       separate nullifier domain from independent risk/integrity flags so a
-       manager cannot force an "all-green" check-in to consume employees' fraud
-       nullifiers.
-     - **Closing Admin Sybil / Root Forking:** ZKP pool membership roots must
-       be tied to independently verified payroll/membership ledgers and
-       published on a single public/auditable root log so admins cannot inject
-       ghost accounts or fork roots per shift to tag whistleblowers.
-  3. **Signal Fusion:** Combining independent ZKP risk flags with objective
-     operational/financial anomalies (including rolling vendor aggregation,
-     unit-price outlier detection against market benchmarks, and nominee-vendor
-     beneficial-owner checks—not merely same-vendor invoice splitting).
-  4. **Pairwise Cryptographic Unlinkability Across Collectives:** Identities
-     used across workplaces, schools, and civic bodies are mathematically
-     unlinkable to prevent cross-institutional surveillance.
+Re-activate Schrödinger Record / Plane 1 sovereign escrow **only** for a
+deployment that satisfies all five gates explicitly:
 
----
-
-## 6. Honest Boundaries of Software (Canonical Principle 5)
-
-To keep the concept intellectually honest and avoid cryptographic theater, four
-hard limits are explicitly acknowledged rather than hand-waved:
-
-1. **Social & Economic Retaliation:** Even with Masked Random Holds and ZKP
-   pools, software cannot legally stop a malicious manager from silently
-   declining to renew a temporary employee's contract. Software narrows the
-   attacker's certainty and preserves tamper-evident receipts; **labor law,
-   independent oversight, and human governance** must protect livelihood.
-2. **Real Institutional Custodians (No Phantom Quorums):** A 60-person SME does
-   not have a magical internal "Ethics Quorum." Any threshold-escrowed witness
-   vault requires a **real external institutional anchor** (e.g., statutory
-   ombudsman, external legal counsel, or accredited third-party whistleblower
-   escrow) and a concrete **blind-indexing** scheme (such as time-bucketed
-   escrow identifiers) so a narrow legal order can unseal one specific incident
-   without mass-decrypting unrelated personal journals.
-3. **Media & Traffic Reality:** Uploading large evidence photos immediately
-   after a dock incident breaks steady-cadence chaffing cover and carries
-   physical risk on a supervised floor. High-risk evidence capture requires
-   explicit operational safety guidance, not reliance on invisible chaff cover.
-4. **Plane 1 Hosting Economics & Key UX:** Low-income workers will not pay for
-   an independent frontier-LLM cloud, and employer-paid hosting compromises
-   independence. Sustainable deployment requires **lightweight local-first
-   clients** (with low-cost/free cryptographic receipt anchoring) and/or
-   **cooperative, union, or public-interest non-profit Plane 1 hosting**, backed
-   by passkey/hardware key custody with clear recovery.
+1. **Named, Funded External Institutional Anchor** with real jurisdiction,
+   conflict-of-interest alternate, and enforcement authority (not a phantom
+   internal committee).
+2. **Explicit Custodian Metadata Policy** solving selective blind-indexing
+   without mass decryption or on-device plaintext tags.
+3. **Independent Witnessed Transparency Log** (so collective retention/deletion
+   cannot silently invalidate worker receipt hashes, and briefs + source
+   registers are versioned independently of the briefing agent).
+4. **Sustainable Non-Employer Payer & Custody Model** for Plane 1 (e.g.,
+   funded cooperative/union/public-interest infrastructure with audited local
+   passkey recovery).
+5. **Honest Scope Claims:** Never claim cryptographic immunity against economic
+   retaliation (such as PKWT contract non-renewal) or small-witness ($k < 25$)
+   anonymity.

@@ -1,14 +1,15 @@
 # Insight & Evolution Log
 
 Append-only ledger of conceptual insights from design discussions. Earlier ideas
-are **never silently deleted** when refined or superseded; their progression and
-rationale are preserved here so reasoning remains traceable.
+are **never silently deleted** when refined, deferred, or superseded; their
+progression and rationale are preserved here so reasoning remains traceable.
 
 Status values:
-- `active` — Currently part of the working conceptual model.
+- `active` — Currently active in the v0.5 working model and v1 scope.
 - `refined` — Preserved in spirit, sharpened or constrained by later insight.
+- `deferred` — Valid long-term horizon concept, explicitly **OFF by default in
+  v1** until preconditions, payers, and real institutional anchors exist.
 - `superseded` — Replaced or lifted into a broader framing (original preserved).
-- `sidequest` — Parked for dedicated deep-dive exploration.
 
 ---
 
@@ -22,13 +23,21 @@ Status values:
   prepared context when human judgment, authority, or action is required.
 
 ### INS-002 — Human-Owned Spine & Active Cross-Cutting Concerns
-- **Status:** `active`
+- **Status:** `refined` *(auto-clear clause removed in v0.5 by `INS-036`)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** The Spine is owned by humans (founders/governance) and encompasses
-  not just hierarchy/vision but **cross-cutting concerns** (finance, legal,
-  compliance, security, quality, HR, risk). AI turns cross-cutting rules from
-  passive shelfware or manual bottlenecks into active runtime guardrails that
-  auto-clear compliant work and escalate exceptions to cross-cutting owners.
+- **Original idea:** The Spine is owned by humans (founders/governance) and
+  encompasses not just hierarchy/vision but **cross-cutting concerns**
+  (finance, legal, compliance, security, quality, HR, risk). AI turns
+  cross-cutting rules from passive shelfware or manual bottlenecks into active
+  runtime guardrails that auto-clear compliant work and escalate exceptions to
+  cross-cutting owners.
+- **Refinement (v0.5):** Kept active Spine guardrails, but **removed AI
+  "auto-clear"** as the safe default (`INS-036`: **AI may raise, never
+  clear**). Only deterministic rules over positively identified `human-entered`
+  or `computed-from-human-entered` inputs may clear standard bounds; unknown or
+  AI-classified terms always route to humans unless a collective explicitly
+  unlocks bounded AI clearing under Preset D with truthful `ai-cleared`
+  provenance.
 
 ### INS-003 — Branch Workers, Context/Stake Delivery & RACI Retention
 - **Status:** `active`
@@ -40,18 +49,18 @@ Status values:
   when AI handles much of **R** and orchestrates **C/I**.
 
 ### INS-004 — AI Worker Profiling for Adaptive Prompting & Talent Placement
-- **Status:** `refined`
+- **Status:** `deferred` *(refined in v0.1; deferred out of v1 in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
 - **Original idea:** Observing how humans interact with prompted work enables AI
   to profile each worker to prompt them more effectively and potentially place
   them in better positions matching their talent.
-- **Refinement:** Split into two distinct capabilities—(a) adaptive prompting
-  ergonomics and (b) capability/placement insights—guarded by **worker
-  transparency, co-ownership, opt-in/undo controls**, and **advisory-only**
-  status for role changes to prevent surveillance backlash and Goodhart's Law.
+- **Refinement & Deferral:** Split into ergonomic preferences (opt-in Tier 0)
+  vs. capability/placement insights; automated worker profiling & talent
+  placement carry the highest surveillance-perception risk for the lowest v1
+  value and are explicitly deferred out of v1.
 
 ### INS-005 — Structured Goal Hierarchy, Recurring Work & Spine Framework Placeholder (e.g., Zachman)
-- **Status:** `superseded` (lifted into `INS-006` and `INS-007`)
+- **Status:** `superseded` *(lifted into `INS-006`, `INS-007`, and `INS-039`)*
 - **Origin:** Session 1 (2026-12-10)
 - **Original idea:** Organizations need structured alignment across vision,
   long-term goals, short-term goals, recurring tasks, and ad-hoc work. Maybe
@@ -59,20 +68,23 @@ Status values:
   letting organizations choose their framework.
 - **Why evolved:** Hardcoding or centering on existing frameworks risked
   inheriting their rigidity and cornering the system (`INS-007`). Re-framed
-  first into a two-layer Kernel + Lenses model (`INS-006`), then lifted into
-  starting postures along a Plasticity Spectrum (`INS-007`).
+  into a Kernel + Lenses model (`INS-006`), then lifted into a configurable
+  Spectrum of Dials + Starter Presets (`INS-039`).
 
 ### INS-006 — Universal "ORGANIZE" Kernel + Pluggable Framework Lenses
-- **Status:** `refined` (integrated with `INS-007`)
+- **Status:** `deferred` *(taxonomy deferred out of v1 in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
 - **Idea:** Separate six universal organizational invariants (Intent Tree, 4
   Work Modes, Topology & Actors, Authority/Accountability, Spine/Policies,
   Flow/Disposition Engine) from selectable methodology lenses (Zachman as Spine
   completeness lens, OKR/EOS for intent, RACI/DACI/Holacracy for authority,
   Disposisi/SOP/Kanban for flows).
+- **Why deferred:** Reviews 02A & 02B noted that building a universal taxonomy
+  before validating one concrete recurring workflow is premature; deferred
+  until multiple real workflows earn abstraction.
 
 ### INS-007 — The Organization (Machine) ↔ Organism Spectrum
-- **Status:** `active`
+- **Status:** `active` *(integrated into Dial 2 & Starter Presets in `INS-039`)*
 - **Origin:** Session 1 (2026-12-10)
 - **Idea:** Existing frameworks are rigid largely because historical technology
   and manual human coordination made continuous structural evolution impossible.
@@ -82,16 +94,18 @@ Status values:
   plasticity per branch).
 
 ### INS-008 — Human-AI Recursive Self-Improvement (Co-Evolution) & Pace Layering
-- **Status:** `active`
+- **Status:** `deferred` *(replaced in v1 by human-led Friction Digests)*
 - **Origin:** Session 1 (2026-12-10)
 - **Idea:** Extend the concept of Recursive Self-Improvement (RSI) to
   human-AI collaboration so a collective continuously improves how its people,
   AI agents, workflows, and resources fit together. Stabilized via biological
   **pace layering** (Fast nervous system / Medium human-ratified structure /
   Slow human-owned DNA Spine) so adaptation does not devolve into chaos.
+- **Why deferred:** Small-$N$ collectives do not have the statistical volume
+  for autonomous RSI; v1 uses deterministic Friction Digests reviewed by humans.
 
 ### INS-009 — Standalone, Pluggable Metacognitive (RSI) Engine
-- **Status:** `active`
+- **Status:** `deferred` *(preserved for high-$N$ collectives & technical services)*
 - **Origin:** Session 1 (2026-12-10)
 - **Idea:** The metacognitive evolution loop deserves to be its own decoupled,
   reusable system—not buried inside the org workflow—so it can plug into many
@@ -112,7 +126,7 @@ Status values:
   sovereignty and long-term trust.
 
 ### INS-011 — Living Philosophy: Core Values as Operational Fitness Function
-- **Status:** `active`
+- **Status:** `deferred` *(qualitative compilation deferred in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
 - **Idea:** Many organizations post "Core Values" without understanding why they
   exist because values are disconnected from daily operations. Here, a
@@ -121,267 +135,306 @@ Status values:
   philosophy directly as **operational trade-off rules**, surfacing value
   tensions in human briefs, and **mirroring value drift** when actions diverge
   from stated principles.
+- **Why deferred:** Reviews 01 and 02A/02B showed that qualitative virtues
+  (*ikhlas*, *seduluran*) do not safely compile into automated drift detectors
+  without Goodhart gaming; automated Value-Drift Mirroring is deferred until
+  values are explicitly paired with human-chosen operational metrics and
+  hypothesis labeling.
 
 ### INS-012 — Unified 5-Tier Adaptation & Governance Ladder (Tiers 0–4)
-- **Status:** `active`
+- **Status:** `refined` *(Tiers 0–1 active in v1; Tiers 2–4 human-run / deferred automation)*
 - **Origin:** Session 1 (2026-12-10)
 - **Idea:** Unify blast radius, pacing/reversibility, and mutation authority
   into five tiers: Tier 0 (Personal Ergonomics), Tier 1 (Tactical Flow), Tier 2
   (Local Process), Tier 3 (Structure & Roles), and Tier 4 (DNA / Spine,
-  strictly human-owned). Serves as the concrete dial controlling Machine ↔
-  Organism plasticity per collective or per branch.
+  strictly human-owned).
+- **Refinement (v0.5):** Classify changes by **consequence** (not just
+  reversibility—a Tier 1 queue shift can expire a real opportunity), publish
+  monthly Tier 1 allocation summaries in fiduciary settings, and guard
+  Protected Parameters with dual-steward approval (`INS-037`).
 
 ### INS-013 — Day-0 Bootstrap: Discover (Scrape + Interview + Verify) → Shadow → Wedge
-- **Status:** `active`
+- **Status:** `refined`
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Onboard messy real-world organizations through human-friendly
-  interfaces rather than blank-page setup: AI ingests existing digital material
-  and interviews humans to draft an inferred Spine/workflow for verification,
-  calibrates in observe-only Shadow Mode, then activates via a single bounded
-  Wedge workflow before expanding.
+- **Original idea:** Onboard messy real-world organizations through
+  human-friendly interfaces: scrape digital material + interview humans to
+  draft an inferred Spine for verification, calibrate in Shadow Mode, then
+  activate one bounded Wedge.
+- **Refinement (v0.5):** Reviews 01 & 02A noted that messy SMEs and grassroots
+  circles run on verbal habits (scraping captures aspirational shelfware;
+  interviews receive polite deflection). Start directly with **one consented
+  observable handoff wedge** (`02-v1-pilot-wedge.md`) measured honestly against
+  a plain pinned chat baseline.
 
 ### INS-014 — "Schrödinger Note" → "Schrödinger Record" (Reality Grounding, Deterrence & Accountability)
-- **Status:** `active` *(matured from `sidequest` in Session 1)*
+- **Status:** `deferred` *(demoted to Deferred Horizon in v0.5 after Reviews 01, 02A & 02B)*
 - **Origin:** Session 1 (2026-12-10)
 - **Original placeholder:** User-originated deep concept addressing how the
   system stays grounded in messy real-world human/physical reality, with a
   working hypothesis that it also integrates with failure modes and
   accountability.
-- **Matured concept:** Modern attention-economy transparency (buzzers, viral
-  spin) fails because risk calculation favors bad actors over witnesses.
-  **Schrödinger Record** flips risk asymmetry via superposition: one private raw
-  channel per worker produces (1) an immutable, timestamped, cryptographically
-  locked vault (exists-or-not deterrence), (2) curated operational work reality
-  reports, and (3) anonymized psychological climate & non-prejudicial
-  pre-emptive Spine nudges. Confirmed to integrate directly with AI failure
-  modes and accountability (early reality-mismatch detection + contemporaneous
-  anti-scapegoating proof). Full detail in
+- **Matured concept (v0.2):** Flip risk asymmetry via superposition: one
+  private raw channel producing an immutable locked vault, curated work
+  reports, and anonymous pre-emptive Spine nudges.
+- **Why deferred (v0.5):** Perimeter Sovereignty (corporate IP / UU PDP)
+  removed bulk work routing through personal vaults; small incident witness
+  pools break ZKP anonymity ($k < 25$); and real institutional custodians,
+  blind-indexing policy, and Plane 1 funding remain prerequisites. Preserved in
   [`sidequests/01-schrodinger-note.md`](sidequests/01-schrodinger-note.md).
 
 ### INS-015 — Dual-Agent Trust Boundary (Personal Trusted Agent ↔ Organizational AI)
-- **Status:** `active`
+- **Status:** `deferred` *(contradicted by Perimeter Sovereignty for corporate briefs; deferred in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Workers will—and should—distrust a company-run AI with raw private
-  or whistleblower notes. Give each individual their own **Personal Trusted
-  Agent** that holds raw reality locally/privately, seals the vault, distills
-  safe reports on the worker's side, and cross-checks incoming Organizational AI
-  briefs via signed source provenance.
+- **Original idea:** Give each individual their own **Personal Trusted Agent**
+  that holds raw reality locally, seals the vault, distills safe reports on the
+  worker's side, and cross-checks incoming Organizational AI briefs via signed
+  source provenance.
+- **Why deferred (v0.5):** Reviews 01, 02A & 02B exposed that under Perimeter
+  Sovereignty, an off-perimeter Personal Agent cannot access corporate sources
+  to cross-check briefs (and receipts without preimages/independent source
+  registers yield `coverage unknown` on omitted clauses). Preserved for Preset
+  D / future funded Plane 1 architectures.
 
 ### INS-016 — Honest ZKP & Cryptographic Split
-- **Status:** `active`
+- **Status:** `deferred` *(chaffing & incident ZKP deferred in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Do not overclaim ZKP for LLM prose truthfulness (handle semantic
-  distillation inside the worker's Personal Agent). Use practical cryptography
-  and ZKP where math excels: (1) Hash + append-only Merkle timestamp commitments
-  with steady daily-log **chaffing** to defeat traffic analysis, (2) **ZKP
-  Set-Membership + Nullifiers** for anonymous, anti-spam multi-witness
-  corroboration, (3) **$k$-anonymity pools + temporal jitter** against
-  small-team de-anonymization, and (4) **M-of-N threshold unsealing** with
-  simultaneous disclosure.
+- **Original idea:** Separate semantic distillation from math: Hash + Merkle
+  timestamps with steady **chaffing**, **ZKP Set-Membership + Nullifiers**,
+  **$k$-anonymity pools + temporal jitter**, and **M-of-N threshold unsealing**.
+- **Why deferred (v0.5):** Media/timing spikes broke chaffing; removing
+  chaffing with separate risk nullifiers restored timing correlation; and real
+  incident witness sets are almost always $k < 25$ (while diffuse climate
+  surveys do not require ZKP). Deferred until preconditions hold.
 
 ### INS-017 — Two Seal Classes (Personal Shield vs. Coercion-Resistant Escrow)
-- **Status:** `active`
+- **Status:** `deferred` *(blocked on external anchor & blind-indexing policy in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Split sealed records into **Class A** (owner-readable
-  contemporaneous shield against scapegoating) and **Class B** (M-of-N
-  threshold-locked legal escrow that even the individual cannot be coerced by a
-  toxic boss into decrypting on the spot).
+- **Idea:** Split sealed records into **Class A** (owner-readable shield) and
+  **Class B** (M-of-N threshold-locked escrow resistant to on-the-spot boss
+  coercion).
+- **Why deferred (v0.5):** Requires a real funded external custodian (no
+  phantom SME "Ethics Quorum") and a solved blind-indexing metadata policy;
+  Class A remains exposed under unlocked-phone inspection.
 
 ### INS-018 — Independent Person-Owned Service & 3-Plane Society Architecture
-- **Status:** `active`
+- **Status:** `deferred` *(Plane 1 deferred out of v1; linkage caveat logged)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** **Personal Trusted Agent + Schrödinger Record** should be an
-  independent, individual-owned service—not employer SaaS—so sealed records
-  survive job termination and one person can sync selectively across every
-  collective they participate in (workplace, school, community, civic body).
-  Factors the overall architecture into three planes: (1) Sovereign Individual,
-  (2) Collective Orchestration, and (3) Pluggable Metacognitive/RSI. Guarded by
-  **Pairwise Cryptographic Unlinkability** across collectives so it can never
-  become a cross-institutional surveillance or social-credit graph.
+- **Idea:** **Personal Trusted Agent + Schrödinger Record** as an independent
+  person-owned service syncing selectively across workplace, school, community,
+  and civic collectives under pairwise cryptographic unlinkability.
+- **Refinement & Deferral (v0.5):** Requires a sustainable non-employer payer
+  and must honestly state that a shared Plane 1 host or chat phone number
+  remains a linkage point outside pairwise collective keys. Deferred out of v1.
 
 ### INS-019 — Symmetric RSI on the Individual (Personal Self-Development / Life Coach)
-- **Status:** `active`
+- **Status:** `deferred` *(deferred out of v1 in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Plugging Plane 3 (Metacognitive/RSI) into Plane 1 (Individual) falls
-  out naturally with no special-casing: using whole-life context, personal core
-  values, and goals (strictly private and opt-in), the Personal Agent acts as an
-  aligned self-development / life-coaching loop mirroring personal value drift
-  and running consent-bounded habit experiments.
+- **Idea:** Plugging Plane 3 into Plane 1 naturally produces an opt-in private
+  self-development / life-coaching loop aligned with the individual's own
+  values and whole-life load.
+- **Why deferred:** Out of v1 scope and a consent minefield if ever adjacent to
+  employment; deferred alongside Plane 1 and Plane 3.
 
 ### INS-020 — Crystal-Clear Three-Zone Data Ownership & Publication Gate Boundary
-- **Status:** `active`
+- **Status:** `refined` *(Zone B split into `B-ledger` and `B-work` in v0.5)*
 - **Origin:** Session 1 (2026-12-10)
-- **Idea:** Legally and operationally defendable ownership split from Day 1:
-  - **Zone A (Personal Vault):** Raw notes, life context, sealed witness
-    records → **100% Individual-Owned**.
-  - **Zone B (Published Collective Ledger):** Curated work reports,
-    deliverables, decisions once published across the Publication Gate →
-    **100% Collective-Owned** (permanent business history & continuity even
-    after departure), with **Dual-Sided Signed Provenance Receipts**.
-  - **Zone C (Anonymous Systemic Signals):** ZKP-authenticated climate/risk
-    buckets → **Collective-Owned Aggregate Only**, unattributed.
+- **Original idea:** Split Zone A (Personal Vault, 100% individual-owned),
+  Zone B (Published Collective Ledger, 100% collective-owned with dual-sided
+  receipts), and Zone C (Anonymous Systemic Signals).
+- **Refinement (v0.5):** Review 02A & 02B caught that a single Zone B cannot be
+  both append-only/permanent and mutable/erasable under UU PDP retention rules,
+  and that "100% owned" leaves disputed/multi-party disclosures unassigned.
+  Zone B is split cleanly into **`B-ledger`** (append-only, minimal PII,
+  provenance-tagged) and **`B-work`** (mutable drafts/Layer 2, retention- and
+  legal-hold-governed, with explicit exceptional-access disclosure).
 
 ### INS-021 — Cultural Superpower of Schrödinger Record: Solving *Pekewuh / Sungkan*
-- **Status:** `active`
+- **Status:** `refined` *(anonymous bot flagging retired for small circles; replaced by observable fact checks + rotating pair + warm *tabayyun*)*
 - **Origin:** Session 1 — Simulation 01 (2026-12-10)
-- **Idea:** Beyond legal whistleblowing in adversarial bureaucracies,
-  Schrödinger Record solves a pervasive everyday barrier in harmony-first /
-  high-context cultures (*pekewuh / sungkan*): people hide vital friction,
-  burnout, or co-optation concerns because nobody wants to be "the bad loud
-  mouth" who disrupts brotherhood (*seduluran*). Converting private discomfort
-  into non-prejudicial, principle-grounded circle prompts protects both truth
-  and relationships.
+- **Original idea:** Use Schrödinger Record in harmony-first / *pekewuh*
+  cultures so people can raise discomfort without playing "the bad loud mouth."
+- **Refinement (v0.5):** Reviews 01 & 02A/02B showed that anonymous bot alerts
+  in a 15-person *Reboan* breed instant paranoia (*"who snitched to the bot?"*)
+  and fail at answer time. Small circles instead use **observable fact-only
+  checks** (rotating pair + dead-check detector), a private reopen path, and
+  warm human *tabayyun* for interpersonal judgment.
 
 ### INS-022 — Invitational Prompting, Capacity Shielding & Rotating *Amanah*
-- **Status:** `active`
+- **Status:** `refined` *(hardened with Visible Solidarity, hard scale-down cutoff & Preset A scoping in v0.5)*
 - **Origin:** Session 1 — Simulation 01 (2026-12-10)
-- **Idea:** Volunteer organisms reject managerial directives and permanent boss
-  titles. Human Prompts in high-plasticity / volunteer collectives must be
-  **invitational, guilt-free, and capacity-shielded** (Plane 1 can decline on a
-  member's behalf using whole-life load without leaking private family details),
-  while RACI's **A (Accountable)** adapts into **rotating voluntary
-  stewardship (*amanah*)** per cycle—preventing veteran burnout and inviting
-  newcomers organically.
+- **Original idea:** Shift volunteer prompts to invitational, guilt-free,
+  capacity-shielded briefs with rotating voluntary stewardship (*amanah*).
+- **Refinement (v0.5):** Restricted capacity shielding strictly to Preset A
+  (volunteer circles—never employment hierarchies); added **Visible
+  Solidarity** + a **hard scale-down cutoff** (e.g., acoustic gathering if
+  sound unclaimed by T-48h) so declining is genuinely guilt-free without
+  leaving events unstaffed or implicitly shaming one known gear owner.
 
 ### INS-023 — "Experiment While Laughing" (Playful, Immediate-Feedback Tier 2 RSI)
-- **Status:** `active`
+- **Status:** `active` *(powered in v1 by plain Deterministic Friction Digests)*
 - **Origin:** Session 1 — Simulation 01 (2026-12-10)
-- **Idea:** Tier 2 organizational evolution works best in living collectives
-  when framed as lightweight, transparent, reversible trials where everyone
-  experiences the real outcome on the very next cycle—making self-improvement
-  joyful and concrete rather than sterile corporate change management.
+- **Idea:** Process evolution works best in living collectives when framed as
+  lightweight, transparent, reversible human trials whose real outcome everyone
+  experiences on the very next cycle.
 
 ### INS-024 — Zero-App Inclusion (Software Never Gatekeeps Belonging)
-- **Status:** `active`
+- **Status:** `refined` *(hardened with elder read-back confirmation in v0.5)*
 - **Origin:** Session 1 — Simulation 01, Bad Day 1 (2026-12-10)
-- **Idea:** Collectives cannot force every member (elders, casual attendees,
-  non-technical workers) onto a new app. Plane 2 must meet people through
-  low-friction existing channels (chat, voice notes, verbal recaps), treating
-  full Plane 1 Personal Agent adoption as an optional, incremental power-up.
+- **Original idea:** Meet elders and non-app members on existing chat/voice
+  channels without forcing new app installs.
+- **Refinement (v0.5):** Review 02B highlighted that input access alone is not
+  equal voice—non-app elders must **hear the recorded summary back and be able
+  to correct mistakes before anyone acts**.
 
 ### INS-025 — AI Outputs Are Always "Clay," Never "Verdicts"
-- **Status:** `active`
+- **Status:** `active` *(strengthened into `INS-036`: AI may raise, never clear)*
 - **Origin:** Session 1 — Simulation 01, Bad Day 2 (2026-12-10)
-- **Idea:** AI prepares raw structural clay (quotes, drafts, options) while
-  humans keep authentic public voice and final meaning. Equally, Spine
-  guardrail nudges are **never accusations or verdicts**—they open neutral,
-  warm human checks that gracefully absorb false alarms and feed nuance back to
-  Plane 3.
+- **Idea:** AI prepares raw structural clay while humans keep authentic public
+  voice and final meaning; nudges never accuse or act as verdicts.
 
 ### INS-026 — Warm Handoff Ledger & "Candlelight Mode" (Graceful Offline Degradation)
-- **Status:** `active`
+- **Status:** `refined` *(paired with voice reconciliation, 2-person money confirmation & paper PII limits in v0.5)*
 - **Origin:** Session 1 — Simulation 01, Bad Day 3 (2026-12-10)
-- **Idea:** Because live operational continuity belongs to Zone B (Collective
-  Ledger), sudden steward absence triggers an immediate Warm Handoff Brief to
-  backups with zero lost context. Prior to critical events or cycles, Plane 2
-  exports a compact **1-page offline / printable "Candlelight" snapshot** so
-  humans operate smoothly even during complete network or AI outages and
-  reconcile afterward.
+- **Idea:** Shared operational state enables instant Warm Handoffs; critical
+  events export a dated **1-page offline/printable Candlelight sheet** with
+  explicit privacy limits on printed personal details, reconciled afterward via
+  a short human-confirmed voice note (and 2-person confirmation for money).
 
 ### INS-027 — Core Design Ethos: Quiet Stewardship (*Pamomong* / Calm Backstage Caretaker)
 - **Status:** `active`
 - **Origin:** Session 1 — Simulation 01 Reflection (2026-12-10)
-- **Idea:** The defining UX and behavioral invariant of the entire system: AI
-  works quietly in the background—remembering what gets forgotten, flagging
-  what might matter, and gently nudging people and collectives toward their
-  goals—with **zero obnoxiousness and zero spotlight-stealing**, freeing humans
-  to stay genuinely human with one another.
+- **Idea:** The defining UX and behavioral invariant: AI works quietly in the
+  background—remembering forgotten details, surfacing plain facts, and gently
+  nudging collectives toward their purpose—with zero obnoxiousness and zero
+  spotlight-stealing, freeing humans to stay human with one another.
 
 ### INS-028 — Signal Fusion (Anonymous ZKP Human Corroboration + Objective Telemetry)
-- **Status:** `active`
+- **Status:** `deferred` *(objective fraud telemetry active under Preset B; ZKP fusion deferred in v0.5)*
 - **Origin:** Session 1 — Simulation 02 (2026-12-10)
-- **Idea:** Fusing independent ZKP-authenticated human risk signals with
-  objective operational/financial anomalies (e.g., split-invoice clusters right
-  below approval thresholds) dramatically cuts false positives while closing
-  sophisticated threshold-dodging fraud before damage compounds.
+- **Idea:** Combine anonymous ZKP witness signals with objective financial or
+  operational anomalies to cut false positives. Objective telemetry (vendor
+  beneficial-owner overlap, price benchmarks, rolling spend) stays active in
+  Preset B; ZKP fusion is deferred until $k \ge 25$ incident pools exist.
 
 ### INS-029 — Coerced-Compliance Shield (Class B Contemporaneous Dissent)
-- **Status:** `superseded` *(superseded by `INS-033` after Red-Team Review 01)*
+- **Status:** `superseded` *(superseded by `INS-033`, then `INS-038`)*
 - **Origin:** Session 1 — Simulation 02 v0.1 (2026-12-10)
-- **Original idea:** When steep workplace power asymmetry forces a subordinate
-  to sign a falsified Zone B official entry under intimidation, sealing a
-  timestamped Class B coercion note (with evidence hashes such as photos)
-  protects immediate personal safety while proving contemporaneous coercion
-  rather than complicity during later due process.
-- **Why superseded:** Red-Team Review 01 exposed two fatal flaws: (1) knowingly
-  attesting false Zone B records lets fraudulent disbursement pay out
-  immediately and creates active legal complicity, and (2) genuinely colluding
-  insiders could abuse Class B notes as pre-baked "I was pressured" immunity
-  cards. Replaced by **Canonical Principle 2 (Never Lie to the Ledger)** and
-  **Silent Hold / Masked Verification (`INS-033`)**.
+- **Original idea:** Allow a coerced worker to sign a false Zone B receiving
+  log while sealing a timestamped Class B coercion note.
+- **Why superseded:** Red-Team Review 01 proved this causes immediate bad
+  payout, active legal complicity, and a pre-baked alibi loophole for colluding
+  insiders.
 
 ### INS-030 — Three-Layer Human-AI Communication Abstraction & Isolated Child Helper Sessions
-- **Status:** `refined` *(hardened after Red-Team Review 01)*
+- **Status:** `refined` *(hardened across Reviews 01, 02A & 02B)*
 - **Origin:** Session 1 (2026-12-10)
-- **Original idea:** Separate interaction into Mother Thread (Layer 1),
-  Isolated Child Helper Sessions spawned off each prompt under Plane 1
-  (Layer 2), and Raw Sovereign Stream (Layer 3).
-- **Refinement:** Moved **Layer 2 (Child Helper Sessions on collective work)**
-  firmly **inside Plane 2's collective-governed, offboard-revocable private
-  draft sandbox**—eliminating corporate trade-secret/GDPR exfiltration while
-  keeping scratchpad thinking private from peers and off the Mother Thread.
-  Added mandatory concise **Human-Edited Decision Rationale + Rejected
-  Alternatives** commit into Zone B for material approvals (`INS-035`).
+- **Original idea:** Mother Thread (Layer 1) + Isolated Child Helper Session
+  under Plane 1 (Layer 2) + Raw Sovereign Stream (Layer 3).
+- **Refinement (v0.5):** Layer 2 Child Helper lives strictly inside the
+  collective's governed `B-work` perimeter (explicitly disclosing retention and
+  non-privileged discovery status); Layer 1 commits require **human-originated
+  rationale** (`INS-038`) rather than AI-extracted rationales; Layer 3 Personal
+  Vault is deferred out of v1.
 
-### INS-031 — Five Canonical Principles (The Constitution)
-- **Status:** `active`
+### INS-031 — Five Canonical Principles → Three Physics Laws + Five Working Principles
+- **Status:** `refined` *(evolved into `INS-039` in v0.5)*
 - **Origin:** Session 1 — Post-Red-Team Synthesis (2026-12-10)
-- **Idea:** Resolve the tension between "custom solution per situation" and
-  "one rigid universal system" via five immutable laws:
-  1. **Strict Perimeter Sovereignty** (collective assets & Layer 2 work stay
-     inside Plane 2; Plane 1 holds personal vault + lightweight signed receipt
-     hashes only).
-  2. **Never Lie to the Ledger** (hold or mask, never knowingly falsify Zone B).
-  3. **Precondition-Gated Capabilities** (every mechanism declares hard
-     preconditions—$k$, $N$, social/legal contract—and activates only when met).
-  4. **Transparent Stewardship, Never Invisible Priesthood** (human rationale
-     on material decisions, logged human-attributed Spine config edits, AI as
-     Clay).
-  5. **Honest Boundaries of Software** (explicitly name where math stops and
-     real human institutions—ombudsmen, courts, cooperatives, elders—take over).
+- **Original idea:** Five "immutable" canonical principles resolving situational
+  custom hacks vs. universal architecture.
+- **Refinement (v0.5):** Dropped premature "immutable" label; separated **Three
+  Physics Laws** (Truthful Provenance, Visible Posture/Power Map, Informed
+  Consent & Exit) from **Five Ratifiable Working Principles** incorporating
+  Contestability, Separation of Powers, and `AI may raise, never clear` so the
+  substrate stays empowering rather than paternalistic (`INS-039`).
 
 ### INS-032 — Clear Tri-Partite Separation: Human vs. Deterministic Algorithm vs. AI
-- **Status:** `active`
+- **Status:** `refined` *(paired with Design Power & Authority Map in `INS-037`)*
 - **Origin:** Session 1 — Post-Red-Team Synthesis (2026-12-10)
-- **Idea:** Explicitly narrate and architect three clean spheres—**Humans**
-  (Spine/values, Accountability **A**, judgment, voice, solidarity),
-  **Deterministic Algorithms** (immutable ledger, receipts, access control,
-  budget/threshold gates, masked random sampling, ZKP math where $k \ge 25$,
-  friction counts, Spine audit logs), and **AI** (editable clay, synthesis,
-  drafting, interactive brainstorming, soft drift surfacing). Directly answers
-  public anxiety about AI replacing or ruling over humans.
+- **Idea:** Publicly narrate three clean spheres—Humans, Deterministic
+  Algorithms, and AI—answering fear of AI replacing or silently ruling over
+  humans. Paired in v0.5 with a **Power Map** (`INS-037`) because modality
+  alone hides opposing human powers (especially `Operator/Admin`).
 
-### INS-033 — Silent Hold / Masked Exception (Replacing Coerced Zone B Falsification)
-- **Status:** `active`
+### INS-033 — Silent Hold / Masked Exception
+- **Status:** `superseded` *(superseded by `INS-038` Blind Receiving after Reviews 02A & 02B)*
 - **Origin:** Session 1 — Post-Red-Team Synthesis (2026-12-10)
-- **Idea:** Pair a baseline deterministic random-audit queue (e.g., 10% of
-  deliveries/disbursements) with a worker-triggerable **Silent Hold** that
-  renders identically to a routine random verification hold—halting bad payouts
-  *before* money leaves while keeping Zone B truthful and protecting pressured
-  staff from visible defiance.
+- **Original idea:** Disguise a pressured clerk's hold inside a 10% random
+  automated audit queue.
+- **Why superseded:** Reviews 02A & 02B proved Bayes' theorem breaks the 10%
+  mask (~82% odds against the clerk; masking requires an unsustainable 33%+
+  physical recount rate), count/reason fields contradict truthful ledgers or
+  leak to admins, and queues can be overloaded. Replaced by **Blind Receiving +
+  Three-Way Match** (`INS-038`).
 
 ### INS-034 — Regime-Matched Safeguards ($k \ge 25$ ZKP Floor, Universal Routine Checks & Visible Solidarity)
-- **Status:** `active`
+- **Status:** `refined` *(refined into fact-only checks, scale-down cutoff & independent per-mechanism gates in v0.5)*
 - **Origin:** Session 1 — Post-Red-Team Synthesis (2026-12-10)
-- **Idea:** Enforce an honest minimum effective pool size ($k \ge 25$) and
-  isolated check-in vs. risk nullifiers before enabling ZKP Zone C signaling.
-  Below $k = 25$ (e.g., 15-person Maiyah circles or 3-person docks), use
-  **universal routine checks** (asked on every venue/item—eliminating snitching
-  paranoia and app-only digital elites), Masked Holds, or external ombudsmen.
-  In volunteer circles, pair individual capacity shielding with **Visible
-  Solidarity** so unfilled critical roles remain openly visible to the circle.
+- **Refinement (v0.5):** Dropped whole-organization "Regime A/B" labels (each
+  mechanism gates independently on its own preconditions & anchor); narrowed
+  universal checks to observable facts with dead-check detection; paired
+  Visible Solidarity with a hard scale-down cutoff.
 
 ### INS-035 — Human Rationale Commit & Anti-Priesthood Spine Audit
-- **Status:** `active`
+- **Status:** `refined` *(strengthened to human-originated rationale & protected parameters in `INS-037`/`INS-038`)*
 - **Origin:** Session 1 — Post-Red-Team Synthesis (2026-12-10)
-- **Idea:** Close the 30-second rubber-stamp and ephemeral-scratchpad audit
-  gaps by distilling a concise **human-edited Decision Rationale + Rejected
-  Alternatives summary** from Layer 2 into Zone B on material approvals,
-  banning silent AI auto-clearing on non-standard legal/safety clauses, and
-  making every Spine configuration change logged and attributed to named human
-  stewards.
+- **Refinement (v0.5):** AI-extracted rationales move the rubber stamp one step
+  later; rationales must be **human-originated** with sentence provenance and
+  unedited-acceptance monitoring, and Spine audits must protect a named list of
+  **Protected Parameters** via dual-steward approval + cooling-off.
 
+### INS-036 — Asymmetric Automation ("AI May Raise, Never Clear") & Record Provenance Classes
+- **Status:** `active`
+- **Origin:** Session 1 — Post-Review 02A/02B Synthesis (2026-12-11)
+- **Idea:** Ban silent AI auto-clearing as the safe default—if an AI classifier
+  misses a changed legal clause, deterministic gates never fire. Tag every
+  `B-ledger` field with explicit provenance (`human-entered`,
+  `computed-from-human-entered`, `ai-extracted-human-confirmed`, `ai-cleared`,
+  `ai-inferred`) and epistemic state (`reported`, `observed`, `verified`,
+  `disputed`, `corrected`). Deterministic clearing rules consume only the first
+  two classes unless a collective explicitly opts into bounded AI clearing
+  under Preset D.
 
+### INS-037 — Power & Authority Map (`Operator/Admin`, `Model Vendor`), Protected Parameters & Contestability
+- **Status:** `active`
+- **Origin:** Session 1 — Post-Review 02A/02B Synthesis (2026-12-11)
+- **Idea:** Complement the public Human/Algorithm/AI split with an explicit
+  **Power Map** (`Owner/Board`, `Manager`, `Worker/Volunteer`,
+  `Operator/Admin`, `Model Vendor`, `External Anchor`). Protect critical Spine
+  parameters via dual-steward approval and cooling-off ("No Unwatched
+  Watchers"), require 2-person confirmation on money, and grant every affected
+  person a timely **Contestability & Human Remedy** path.
 
+### INS-038 — Human-Originated Rationales & Blind Receiving + Three-Way Match
+- **Status:** `active`
+- **Origin:** Session 1 — Post-Review 02A/02B Synthesis (2026-12-11)
+- **Idea:** (1) On material fiduciary decisions, the human originates 1–2 lines
+  of rationale (permitting *"did not evaluate C"* / *"insufficient evidence"*),
+  AI only tidies, and unedited-acceptance streaks are monitored. (2) In
+  physical/procurement receiving, replace fragile Silent Hold theater with
+  standard **blind receiving + three-way match** (or truthful `count
+  unverified` / `verification pending`) so coercion cannot force a false
+  attestation.
 
+### INS-039 — Three Physics Laws + Spectrum of Dials + Named Starter Presets
+- **Status:** `active`
+- **Origin:** Session 1 — User Spectrum Insight (2026-12-11)
+- **Idea:** Avoid building a paternalistic, over-opinionated system while
+  preserving full red-team rigor. Enforce only **Three Physics Laws**
+  (Truthful Provenance, Visible Posture & Power Map, Informed Consent & Clean
+  Exit), expose five tunable posture dials with plain-English risk warnings
+  when loosened, and ship **Four Starter Presets** (*Preset A: Quiet Circle*,
+  *Preset B: Clean Enterprise*, *Preset C: Hybrid Organism*, *Preset D: Open
+  Lab / Custom Experiment*—allowing even consenting AI-led experiments with
+  honest `ai-cleared` provenance).
 
+### INS-040 — Village *Gotong Royong* Hybrid (Preset C Archetype — Modernizing Old Wisdom)
+- **Status:** `active`
+- **Origin:** Session 1 — User Village Inquiry (2026-12-11)
+- **Idea:** An Indonesian village (*Desa*) is the quintessential Preset C
+  hybrid: strict Preset B fiduciary dials on *Dana Desa / APBDes / BUMDes*
+  (blind receiving for infrastructure materials, 2-person disbursement confirm,
+  backed by real statutory oversight anchors **BPD + *Musdes***) living
+  harmoniously alongside Preset A Quiet Circle dials for *gotong royong / kerja
+  bakti / ronda / sambatan* (Zero-App elder read-back, printed noticeboard
+  Candlelight sheets, commuter-youth inclusion, scale-down cutoffs, and warm
+  human *rembug warga*).
