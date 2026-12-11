@@ -456,3 +456,130 @@ Status values:
   bakti / ronda / sambatan* (Zero-App elder read-back, printed noticeboard
   Candlelight sheets, commuter-youth inclusion, scale-down cutoffs, and warm
   human *rembug warga*).
+
+### INS-041 — Integrate `RataHQ` via Elzoo Adapter Piece (Do Not Port)
+- **Status:** `active` *(architectural boundary for Track 2; OFF in v1 pilot)*
+- **Origin:** Session 1 — Track 1 & `balungpisah/ratahq` Review (2026-12-11)
+- **Idea:** Keep `balungpisah/ratahq` as an independent exact-rational Rust
+  trust-authority service rather than porting its 16 crates into Elzoo. Doing
+  so honors Elzoo's reuse check (`docs/capability-model.md`), preserves
+  `RataHQ`'s certified interval arithmetic and conformance gates, and preserves
+  separation of powers + cross-app passport portability. Expose it to Elzoo
+  apps through a consolidated Integration Adapter Piece wrapping
+  `ratahq/sdk/elixir`.
+
+### INS-042 — One Canonical 4-Primitive Societal Loop (Replacing Old-World Silos)
+- **Status:** `active` *(horizon north star; v1 pilot remains narrow)*
+- **Origin:** Session 1 — Track 1 Societal Expansion (2026-12-11)
+- **Idea:** Education, Personal Trackers, Collectives/*Gotong Royong*, and Job
+  Markets were separate silos forced by pre-AI coordination and Dunbar's-number
+  limits. Unify them as postures on one 4-primitive cycle: **Real Needs**
+  (spanning micro-contributions through stable multi-year retainers, with
+  formal safety licensing where required) → **Living Humans** (proven craft,
+  growth edges, capacity, direction) → **Shared Activity** (Quiet Steward +
+  honest `B-ledger`) → **Optional Contextual Memory (`RataHQ`)** (two-way
+  functional + referral trust, anti-blacklist abstentions). See
+  [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md).
+
+### INS-043 — Two-Loops System Change & Paced Choice
+- **Status:** `active`
+- **Origin:** Session 1 — Track 1 Societal Expansion (2026-12-11)
+- **Idea:** Apply the Two-Loops model of system change: honor and coexist with
+  Loop 1 (stable salaried employment, formal audits, statutory licensing) while
+  growing Loop 2 (organism collectives, scaffolded real *amanah*, contextual
+  trust) beside it—letting every individual and collective choose their posture
+  and pace freely.
+
+### INS-044 — Honest Boundary on *Ikhlas* (Never Score the Heart; Protect Sincerity Structurally)
+- **Status:** `active`
+- **Origin:** Session 1 — Track 1 Societal Expansion (2026-12-11)
+- **Idea:** No machine can detect *niat* (sincerity of the heart), and an "AI
+  Sincerity Score" or public badge would trigger Goodhart's Law (*riya'* /
+  performative farming). Protect *ikhlas* structurally (no virtue scores or
+  leaderboards, pure mutual-aid circles default `RataHQ` export OFF, double
+  opt-in craft-only contexts) while letting genuine character naturally earn
+  human peer trust, referrals, and organic *rezeki* over seasons.
+
+### INS-045 — Unsolicited Peer Witnessing ("Thank You in the Right Place") → Event-Anchored Peer Witnessing
+- **Status:** `refined` *(silent ambient chat scraping retired after Review 03; replaced with event-anchored human-confirmed witnessing at activity close)*
+- **Origin:** Session 1 — Track 1 *Ikhlas* Refinement (2026-12-11)
+- **Original idea:** Quietly capture unsolicited, context-grounded peer
+  gratitude passively from chat ("silent harvest") while filtering out
+  reflexive `"thx"` noise and avoiding public leaderboards.
+- **Refinement (Review 03):** Passive ambient chat scraping violates Working
+  Principle 1 (data minimisation / surveillance), Working Principles 2–3
+  (acting on `ai-inferred` sarcasm/banter), Contestability (hidden shadow
+  dossiers), and `RataHQ`'s write-time grant/epoch/roster rules. Replaced with
+  **Event-Anchored Peer Witnessing at Activity Close**: optional, craft-scoped,
+  human-confirmed (`ai-extracted-human-confirmed`) peer acknowledgment prompted
+  only at explicit activity close/reconciliation for double-opted-in members—
+  still zero self-evidence, zero leaderboards, and never labeled an "Ikhlas
+  Score."
+
+### INS-046 — Elzoo Catalogue Audit: Contract-Audited Reusable Core, 5 Canonical Piece Families & 4 Host Glue Gaps (v0.3)
+- **Status:** `refined` *(hardened against 14 real Piece READMEs and `docs/capability-model.md` after Review 03)*
+- **Origin:** Session 1 — Track 2 Catalogue Inspection (2026-12-11)
+- **Original idea:** Claimed "~85% ready" with 6 (then 11) missing Piece
+  candidates across Phases 1–3.
+- **Refinement (Review 03):** Dropped ungrounded `"~85%"` percentage and
+  documented **six real Contract caveats** on cited `ready` Pieces
+  (`workflow/work-item` child-Run-only & non-erasable; `delivery/room` &
+  `state/conversation` non-erasable text requiring pre-write PII vaulting;
+  `workflow/wait-for-person` `:ambiguous_ask` + 1-of-N limit; separate scoped
+  Room for Layer 2 `B-work` so `delegation` does not stall Mother Room;
+  caller-ticked `tz`-injected `state/scheduler`; `ratahq_consumer` git/`:mint`
+  vs. Elzoo `integration/http` + `egress-policy`). Trimmed candidates to **5
+  canonical Elzoo Piece families** (`workflow/provenance-gate`, split
+  `integration/chat-*`, split `integration/ai-audio*`, unbundled
+  `domain/dual-control`, protocol-faithful `integration/ratahq`), moving the
+  remaining 6 cleanly to the **Consumer Product / Assembly layer**, and added
+  4 critical host glue requirements (SIM-recycle `auth_epoch`, 1-of-N open
+  claims, pre-write PII/audio staging, 1-page Candlelight visual card
+  renderer). See [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md).
+
+### INS-047 — Delivery Strategy: Elevate Existing Virtual Office + Zero-Proxy Platform (Hardened Governance & Egress)
+- **Status:** `refined` *(hardened after Review 03)*
+- **Origin:** Session 1 — Track 3 Delivery & Platform Fit Analysis (2026-12-11)
+- **Idea:** Elevate an existing Elzoo-based Virtual Office + Zero-Proxy Embed
+  platform for Plane 2 rather than building a second competing backend.
+- **Refinement (Review 03):** Added **Level 0 chat-native governance parity**
+  (Power Map, receipts, contestability, erasure on chat/voice—not web console
+  only), split Hosted `Operator/Admin` into **Platform SaaS Operator vs. Tenant
+  Steward Admin**, qualified Level 2 Zero-Proxy VPC claims with explicit
+  **Model Vendor inference egress**, and required discrete-slot voice
+  read-back + immediate raw-audio TTL expiry. See
+  [`05-end-user-delivery.md`](05-end-user-delivery.md).
+
+### INS-048 — Keep Cross-Collective Social Discovery Separate From Tenant-Isolated Workspaces (`Sidequest 02`)
+- **Status:** `deferred` *(parked for dedicated Sidequest 02 discussion)*
+- **Origin:** Session 1 — Track 3 Scope Clarification (2026-12-11)
+- **Idea:** Do not pollute a tenant-isolated Virtual Office's strict RLS with a
+  public social-media feed. Park cross-collective social discovery, open
+  *gotong royong* Needs browsing, and personal commons UX as a separate future
+  sidequest (`Sidequest 02`) built as a distinct thin layer alongside `RataHQ`.
+
+### INS-049 — Pluggable Jurisdiction & Field Presets (Canonical Universal Core, Local Reality as a Preset)
+- **Status:** `active`
+- **Origin:** Session 1 — Post-Review 03 Synthesis (2026-12-11)
+- **Idea:** Keep the canonical conceptual model, Elzoo Piece contracts, and
+  delivery architecture strictly **universal and country-neutral**, while
+  packaging regional legal baselines, statutory treasury coexistence, PII
+  tokenizers, messaging-channel economics, dialect voice tuning, local payment
+  rails, and time zones into pluggable **Jurisdiction & Field Presets** (with
+  **Indonesia**—UU PDP, PKWT, LPSK, Siskeudes/BPD, `08xx`/NIK, *kartu hangus*,
+  WhatsApp Cloud API vs. Telegram, Bahasa/Javanese code-switching, QRIS,
+  *APBDes* *Pagu Anggaran*—documented as the first concrete reference preset in
+  [`05-end-user-delivery.md`](05-end-user-delivery.md) §5 and
+  [`simulations/03-village-gotong-royong.md`](simulations/03-village-gotong-royong.md)).
+
+### INS-050 — Channel & Identity Grounding (Windowed 1-to-1 vs. Group Bots, Pre-Write PII Vaulting & SIM-Recycle `auth_epoch`)
+- **Status:** `active`
+- **Origin:** Session 1 — Review 03 Operational Hardening (2026-12-11)
+- **Idea:** Proactive Quiet Stewardship faces fundamentally different delivery
+  contracts on group-bot channels vs. 1-to-1 windowed template APIs (such as
+  official WhatsApp Business Cloud API, which forbids normal group bots and
+  requires paid Utility Templates + legal-entity verification outside 24h;
+  unofficial scrapers are banned). Equally, because Elzoo rooms/conversations
+  retain text permanently, jurisdiction-aware PII tokenization into
+  `state/retention-erasure` must execute *before* room writes, and phone-bound
+  principals require `auth_epoch` revocation against recycled prepaid SIMs.
