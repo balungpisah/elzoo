@@ -164,6 +164,17 @@ defmodule Elzoo.CompileCureFingerprintTest do
     assert compile(ctx) == :compiled
   end
 
+  test "overlapping cure_paths deduplicate sources and recompilation reloads loaded modules",
+       ctx do
+    assert compile(ctx, cure_paths: ["cure", "./cure"]) == :compiled
+    assert compile(ctx, cure_paths: ["cure", "./cure"]) == :skipped
+    assert ctx.module.answer() == 42
+
+    File.write!(ctx.source, String.replace(File.read!(ctx.source), "= 42", "= 99"))
+    assert compile(ctx, cure_paths: ["cure", "./cure"]) == :compiled
+    assert ctx.module.answer() == 99
+  end
+
   defp compile(ctx, post_config \\ [], args \\ []) do
     flush_shell()
 

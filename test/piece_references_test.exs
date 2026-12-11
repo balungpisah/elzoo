@@ -75,6 +75,20 @@ defmodule Elzoo.PieceReferencesTest do
     assert error.message =~ "x: ReferenceFixture.X references :jason (undeclared application)"
   end
 
+  test "catches undeclared applications via external captures and dynamic apply", ctx do
+    for {body, expected} <- [
+          {"def f, do: &:crypto.hash/2", ":crypto (undeclared application)"},
+          {"def f, do: &Jason.encode!/1", ":jason (undeclared application)"},
+          {"def f, do: apply(Jason, :encode!, [:ok])", ":jason (undeclared application)"}
+        ] do
+      compile(ctx.root, "x/lib/x.ex", "defmodule ReferenceFixture.X do\n#{body}\nend")
+
+      error = assert_raise ArgumentError, fn -> PieceReferences.check!(ctx.registry, ctx.root) end
+      assert error.message =~ expected
+      discard(ctx.root, ReferenceFixture.X)
+    end
+  end
+
   test "allows inherited OTP apps, the baseline and a provider's transitive dependency", ctx do
     compile(ctx.root, "z/lib/z.ex", """
     defmodule ReferenceFixture.Z do

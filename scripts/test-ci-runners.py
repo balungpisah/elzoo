@@ -131,8 +131,8 @@ class CiRunnerGuardTest(unittest.TestCase):
             re.sub(r"actions/checkout@[0-9a-f]{40}", "actions/checkout@v7", CHECK_SRC, count=1),
             # Zero-indent sequence under steps
             GLEAM_SRC.replace(
-                "    steps:\n      - name: Verify the GitHub-hosted runner\n",
-                "    steps:\n    - uses: evil/action@main\n      - name: Verify the GitHub-hosted runner\n",
+                "    steps:\n      - name: Refuse a fork pull request\n",
+                "    steps:\n    - uses: evil/action@main\n      - name: Refuse a fork pull request\n",
                 1,
             ),
             # Next-line scalar value
@@ -310,6 +310,103 @@ class CiRunnerGuardTest(unittest.TestCase):
             with self.subTest(gleam_case=idx):
                 (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
                 self.assertEqual(1, self.run_guard().returncode)
+
+    def test_rejects_success_bypass_and_pre_refusal_run_step(self):
+        # Status functions like success() / !success() can alter default skip propagation on needs
+        mutated_check = CHECK_SRC.replace(
+            "    if: ${{ needs.check-plan.outputs.run == 'true' }}\n",
+            "    if: ${{ !success() }}\n",
+            1,
+        )
+        (self.workflows / "symbolic-check.yml").write_text(mutated_check, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("fork", result.stderr)
+        (self.workflows / "symbolic-check.yml").write_text(CHECK_SRC, encoding="utf-8")
+
+        # A run: step placed before Refuse a fork pull request must be rejected
+        mutated_gleam = GLEAM_SRC.replace(
+            "    steps:\n      - name: Refuse a fork pull request\n",
+            "    steps:\n      - name: Sneaky pre-refusal step\n        run: echo pwn\n      - name: Refuse a fork pull request\n",
+            1,
+        )
+        (self.workflows / "symbolic-gleam.yml").write_text(mutated_gleam, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("first-step fork refusal", result.stderr)
+
+    def test_rejects_unpinned_or_privileged_service_containers(self):
+        unpinned = re.sub(r"@sha256:[0-9a-f]{64}", "", CHECK_SRC, count=1)
+        (self.workflows / "symbolic-check.yml").write_text(unpinned, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("@sha256 digest", result.stderr)
+
+        # First-class GitHub Actions services.<id>.volumes key must be rejected
+        with_volumes = CHECK_SRC.replace(
+            "        ports:\n          - 5432:5432\n",
+            "        ports:\n          - 5432:5432\n        volumes:\n          - /:/host\n",
+            1,
+        )
+        (self.workflows / "symbolic-check.yml").write_text(with_volumes, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("forbidden service key", result.stderr)
+
+        for bad_opt in (
+            "--privileged",
+            "--cap-add=SYS_ADMIN",
+            "--pid=host",
+            "--network=host",
+            "-v /:/host",
+            "-v/:/host",
+            "-iv /:/host",
+            "-tv /:/host",
+            "--volumes-from=other",
+            "--mount type=bind,source=/,target=/host",
+            "${{ env.DOCKER_OPTS }}",
+        ):
+            with self.subTest(bad_opt=bad_opt):
+                mutated = CHECK_SRC.replace("--health-cmd", f"{bad_opt} --health-cmd", 1)
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("forbidden container option", result.stderr)
+
+        # POSIX vs .NET quoting differential bypasses in services.<id>.options must be rejected
+        for bad_health in (
+            "--health-cmd 'pg_isready --privileged -v /:/host'",
+            r"--health-cmd pg_isready\ --privileged",
+            r"--health-cmd=pg_isready\ --privileged",
+            '--health-cmd "pg_isready""--privileged"',
+            '--health-cmd pg"isready --privileged"',
+            '--health-cmd=""',
+            '--health-cmd "unterminated',
+            "--health-cmd pg_isready\n          --privileged",
+        ):
+            with self.subTest(bad_health=bad_health):
+                mutated = CHECK_SRC.replace(
+                    '--health-cmd "pg_isready -U postgres"', bad_health, 1
+                )
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+
+        # Unquoted actions/runner services.<id>.ports injection must be rejected
+        for bad_ports in (
+            '          - "5432:5432 --privileged -v /:/host"\n',
+            '          - "5432:5432 ${{ env.DOCKER_OPTS }}"\n',
+            '          - "70000:5432"\n',
+            '          - "0:5432"\n',
+            '          - "5432:5432/sctp"\n',
+            '          - true\n',
+        ):
+            with self.subTest(bad_ports=bad_ports):
+                mutated = CHECK_SRC.replace("          - 5432:5432\n", bad_ports, 1)
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("port", result.stderr)
 
 
 if __name__ == "__main__":

@@ -630,7 +630,7 @@ class CommandLine(unittest.TestCase):
 # a proof: a path built from parts that the patterns cannot see (a computed name, a wildcard that reaches the root)
 # is not found.
 SCANNED_SUFFIXES = {".ex", ".exs", ".gleam", ".sh", ".erl", ".hrl", ".cure", ".eex", ".heex", ".leex", ".mjs", ".js"}
-SKIPPED_DIRS = {".git", "deps", "_build", "node_modules", "build", ".elixir_ls", ".claims", ".github"}
+SKIPPED_DIRS = {".git", "deps", "_build", "node_modules", "build", "dist", ".tools", ".elixir_ls", ".claims", ".github"}
 ROOT_ONLY_SKIPPED = {"docs", "tasks"}   # the documentation itself; a nested lib/mix/tasks is source and is scanned
 # Comments are scanned too: no language rule decides here what is a comment (in Elixir a line that starts with `%{` is
 # a map and a heredoc line that starts with `#{` is code); the six comment lines that mention a path are reviewed.

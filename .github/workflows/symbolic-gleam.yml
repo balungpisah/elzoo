@@ -24,16 +24,6 @@ jobs:
       ImageOS: ubuntu24
       ERL_FLAGS: '+S 2:2 +SDcpu 1 +SDio 1'
     steps:
-      - name: Verify the GitHub-hosted runner
-        working-directory: /
-        run: |
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = X64
-          . /etc/os-release
-          test "$ID" = ubuntu
-          test "$VERSION_ID" = 24.04
-          echo "Hosted runner: $RUNNER_NAME"
       - name: Refuse a fork pull request
         working-directory: /
         env:
@@ -45,6 +35,16 @@ jobs:
             echo "fork pull requests are not checked; push the change to a branch of this repository"
             exit 1
           fi
+      - name: Verify the GitHub-hosted runner
+        working-directory: /
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+          echo "Hosted runner: $RUNNER_NAME"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

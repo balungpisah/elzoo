@@ -77,9 +77,17 @@ defmodule Elzoo.InstallConfigurationTest do
              "```elixir\n# integration/ai-text-anthropic: Otherwise req_llm loads a .env file " <>
                "from the working directory when its application starts under Mix.\n#{@line}\n```\n"
 
-    # The receipt is unchanged in shape: it does not take the new key.
+    # The receipt records declared install_configuration for downstream audits while omitting
+    # the key from pieces that declare none.
     receipt = Jason.decode!(plan.files[plan.receipt])
-    refute Enum.any?(receipt["pieces"], &Map.has_key?(&1, "install_configuration"))
+    anthropic_entry = Enum.find(receipt["pieces"], &(&1["id"] == @anthropic))
+
+    assert [%{"line" => @line, "reason" => reason}] = anthropic_entry["install_configuration"]
+    assert is_binary(reason) and reason != ""
+
+    for other <- Enum.reject(receipt["pieces"], &(&1["id"] == @anthropic)) do
+      refute Map.has_key?(other, "install_configuration")
+    end
   end
 
   test "an exact duplicate line keeps its first declaration in selection order", ctx do

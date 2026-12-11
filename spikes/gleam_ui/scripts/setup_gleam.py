@@ -36,6 +36,9 @@ RETRY_STATUS = {500, 502, 503, 504}
 ATTEMPTS = 3
 REDIRECT_STATUS = {301, 302, 303, 307, 308}
 USER_AGENT = "elzoo-setup-gleam"
+MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 128 * 1024 * 1024
+MAX_ERROR_BYTES = 64 * 1024
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -48,15 +51,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def http_get(url, headers, timeout=60):
+def _read_bounded(stream, limit):
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"response body exceeded {limit} bytes")
+    return data
+
+
+def http_get(url, headers, timeout=60, max_bytes=MAX_ARCHIVE_BYTES):
     """One GET without following redirects. Returns (status, headers, body)."""
     request = urllib.request.Request(url, headers=headers)
     try:
         with _OPENER.open(request, timeout=timeout) as response:
-            return response.status, response.headers, response.read()
+            return response.status, response.headers, _read_bounded(response, max_bytes)
     except urllib.error.HTTPError as error:  # includes the 3xx answers, as redirects are not followed
         try:
-            return error.code, error.headers, error.read()
+            return error.code, error.headers, error.read(MAX_ERROR_BYTES)
         finally:
             error.close()
 
@@ -110,7 +120,8 @@ def fetch_asset(asset_id, token, get=http_get, sleep=time.sleep):
     raise SystemExit(f"Gleam asset download failed: HTTP {last}")
 
 
-def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=subprocess.run):
+def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=subprocess.run,
+            max_extracted_bytes=MAX_EXTRACTED_BYTES):
     binary = root / ".tools" / "gleam"
     key = (system, machine)
     if key not in ASSETS:
@@ -126,7 +137,15 @@ def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=su
             members = [m for m in archive.getmembers() if m.isfile() and pathlib.PurePosixPath(m.name).name == "gleam"]
             if len(members) != 1:
                 raise SystemExit("Expected exactly one compiler executable")
-            compiler = archive.extractfile(members[0]).read()
+            if members[0].size > max_extracted_bytes:
+                raise SystemExit("Gleam release archive extracted binary exceeded limit")
+            extracted = archive.extractfile(members[0])
+            if extracted is None:
+                raise SystemExit("Expected exactly one compiler executable")
+            with extracted:
+                compiler = _read_bounded(extracted, max_extracted_bytes)
+    except ValueError as error:
+        raise SystemExit("Gleam release archive extracted binary exceeded limit") from error
     except (tarfile.TarError, EOFError, OSError) as error:
         raise SystemExit(f"Gleam release archive could not be read: {type(error).__name__}") from error
     binary.parent.mkdir(parents=True, exist_ok=True)

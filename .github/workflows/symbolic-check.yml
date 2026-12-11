@@ -902,16 +902,6 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - name: Verify the GitHub-hosted runner
-        run: |
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$RUNNER_OS" = Linux
-          test "$RUNNER_ARCH" = X64
-          . /etc/os-release
-          test "$ID" = ubuntu
-          test "$VERSION_ID" = 24.04
-          echo "Hosted runner: $RUNNER_NAME"
-          free -h || true
       - name: Refuse a fork pull request
         env:
           EVENT: ${{ github.event_name }}
@@ -922,6 +912,16 @@ jobs:
             echo "fork pull requests are not checked; push the change to a branch of this repository"
             exit 1
           fi
+      - name: Verify the GitHub-hosted runner
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+          . /etc/os-release
+          test "$ID" = ubuntu
+          test "$VERSION_ID" = 24.04
+          echo "Hosted runner: $RUNNER_NAME"
+          free -h || true
       - name: Require every job
         env:
           PLAN: ${{ needs.check-plan.result }}

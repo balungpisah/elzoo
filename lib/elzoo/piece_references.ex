@@ -121,15 +121,33 @@ defmodule Elzoo.PieceReferences do
     {:ok, {^module, chunks}} =
       :beam_lib.chunks(beam, [:atoms, :literals, :attributes, :imports], [:allow_missing_chunks])
 
+    referenced_atoms =
+      term_atoms([chunks[:atoms], chunks[:literals], chunks[:attributes]], MapSet.new())
+
     module_violations =
-      for target <-
-            term_atoms([chunks[:atoms], chunks[:literals], chunks[:attributes]], MapSet.new()),
+      for target <- referenced_atoms,
           {_, owners} <- List.wrap(beams[target]),
           kind = module_kind(owners, ids),
           do: message(id, module, target, kind)
 
+    imported_modules = for {target, _, _} <- chunks[:imports], into: MapSet.new(), do: target
+    external_funs = external_fun_modules(chunks[:literals], MapSet.new())
+
+    prefixed_modules =
+      for target <- referenced_atoms,
+          prefixed_module?(target),
+          :code.which(target) != :non_existing or
+            String.starts_with?(Atom.to_string(target), "Cure.Std."),
+          into: MapSet.new(),
+          do: target
+
+    application_targets =
+      imported_modules
+      |> MapSet.union(external_funs)
+      |> MapSet.union(prefixed_modules)
+
     application_violations =
-      for {target, _, _} <- chunks[:imports],
+      for target <- application_targets,
           not Map.has_key?(beams, target),
           {app, allowed?} = application_access(target, otp, packages, applications, platform),
           not allowed?,
@@ -143,6 +161,29 @@ defmodule Elzoo.PieceReferences do
   defp module_kind(owners, ids) do
     if Enum.any?(owners, &MapSet.member?(ids, &1)), do: nil, else: "outside Piece closure"
   end
+
+  defp prefixed_module?(atom) when is_atom(atom) do
+    name = Atom.to_string(atom)
+    String.starts_with?(name, "Elixir.") or String.starts_with?(name, "Cure.")
+  end
+
+  defp external_fun_modules(term, acc) when is_function(term) do
+    case {Function.info(term, :type), Function.info(term, :module)} do
+      {{:type, :external}, {:module, mod}} -> MapSet.put(acc, mod)
+      _ -> acc
+    end
+  end
+
+  defp external_fun_modules([head | tail], acc),
+    do: external_fun_modules(tail, external_fun_modules(head, acc))
+
+  defp external_fun_modules(term, acc) when is_tuple(term),
+    do: external_fun_modules(Tuple.to_list(term), acc)
+
+  defp external_fun_modules(term, acc) when is_map(term),
+    do: external_fun_modules(Map.to_list(term), acc)
+
+  defp external_fun_modules(_, acc), do: acc
 
   # The atom table carries instruction operands and imports. External captures
   # can also be stored as literal function terms in the literal table.
