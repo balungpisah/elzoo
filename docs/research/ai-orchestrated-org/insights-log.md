@@ -583,3 +583,67 @@ Status values:
   retain text permanently, jurisdiction-aware PII tokenization into
   `state/retention-erasure` must execute *before* room writes, and phone-bound
   principals require `auth_epoch` revocation against recycled prepaid SIMs.
+
+### INS-051 — Canonical AI Network Primitives (Externalized State, Principal-Bound Nodes, Typed Seams, Deterministic Governor)
+- **Status:** `active`
+- **Origin:** Session 1 — Track 4 AI Network Topology (2026-12-11)
+- **Idea:** Rather than wiring ad-hoc specialized bots for world memory, tasks,
+  division data, member concierges, internal specialists, and external agents,
+  reduce the entire live AI network to **four irreducible primitives**:
+  (1) **Scoped World State** (externalized brain; agents never own truth, and
+  recalled memory is marked untrusted content with provenance),
+  (2) **Principal-Bound Agent Nodes** (ephemeral compute unifying Member
+  Concierge, Division Specialists, and Quiet Stewards behind one scope-bound
+  primitive), (3) **Typed Interaction Seams** (schema-checked async Internal
+  Seam vs. hard-quarantined External Boundary Gateway), and (4) **Deterministic
+  Execution Governor** (non-LLM budget, depth/fan-out, stall/loop, kill-switch,
+  and human escalation layer). See
+  [`06-ai-network-topology.md`](06-ai-network-topology.md).
+
+### INS-052 — Four AI Network Physics Laws (Always On Across Every Posture)
+- **Status:** `active`
+- **Origin:** Session 1 — Track 4 AI Network Topology (2026-12-11)
+- **Idea:** Companion runtime invariants to the Three Organizational Physics
+  Laws: (1) **State Outlives Agents** (killing/swapping any node loses zero
+  canonical state), (2) **Authority Only Attenuates, Never Amplifies**
+  (`scope(caller) ∩ scope(node A) ∩ scope(node B)`, blocking Confused Deputy
+  leaks by construction), (3) **Untrusted Data Never Becomes Instruction**
+  (external inputs and recalled memory enter prompts strictly as untrusted
+  data), and (4) **Every Delegation Has a Budget, a Depth Ceiling, and a Human
+  Fallback** (no infinite loops, runaway spend, or silent dropped balls).
+
+### INS-053 — Three-Stage Network Growth Spectrum & Four Topology Dials
+- **Status:** `active`
+- **Origin:** Session 1 — Track 4 AI Network Topology (2026-12-11)
+- **Idea:** Collectives scale smoothly across the same four primitives without
+  rewriting their substrate: **Stage 1 — Single Quiet Steward** (Preset A / v1
+  pilot; zero agent-to-agent hops) → **Stage 2 — Member Concierge + Scoped
+  Division Specialists** (Presets B & C; one calm human face with airtight
+  division scopes behind it) → **Stage 3 — Federated Boundary Mesh** (Preset D
+  / Phase 3 ecosystem), configured through four tunable dials: Topology Depth,
+  Memory Write Policy, Cross-Division Bridge, and External Agent Posture.
+
+### INS-054 — Network-Layer Grounding Caveats (Division-Scope Isolation & Horizon Federated Identity)
+- **Status:** `active`
+- **Origin:** Session 1 — Track 4 Elzoo Grounding Check (2026-12-11)
+- **Idea:** Document two concrete runtime boundaries upfront: (1) Elzoo's
+  `state/memory-record` enforces PostgreSQL RLS on `tenant`
+  (`space_column: nil`), relying on application-enforced `scope_kind`/`scope_id`
+  filtering for finer boundaries—Stage 2 multi-division deployments must enforce
+  strict division-level isolation (e.g., `Tenant × Space/Division` RLS plus
+  scoped retrieval) before any memory or search result reaches an LLM prompt;
+  (2) Stage 3 cross-collective agent identity, mutual negotiation, and
+  anti-spam economics remain Phase 3 Horizon alongside `Sidequest 02` and
+  `RataHQ`, not v1.
+
+### INS-055 — Strategic Option: Hard-Cut Overhaul of Elzoo Is on the Table
+- **Status:** `active`
+- **Origin:** Session 1 — Post-Track 4 Strategic Direction (2026-12-11)
+- **Idea:** Architecture and capability design are explicitly **not** locked
+  into working permanently around legacy Elzoo Piece Contract friction (such as
+  child-Run-only `workflow/work-item`, non-erasable `delivery/room` /
+  `state/conversation` text, single-ask/pre-named `workflow/wait-for-person`,
+  blocking Room `workflow/delegation`, or tenant-only RLS on
+  `state/memory-record` and `state/retention-erasure`). A clean **hard-cut
+  overhaul of Elzoo** to natively embody these canonical collective and AI
+  network primitives is on the table once conceptual closure is reached.

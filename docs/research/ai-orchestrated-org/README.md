@@ -47,7 +47,8 @@ the first concrete field preset):
 | [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md) | Track 1 societal expansion: 4-primitive Capability–Contribution–Trust loop, Primitive #2 custody, Event-Anchored Peer Witnessing, and `RataHQ` (`f03127c`) contract realities | Hardened (v0.2) |
 | [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) | Track 2 Elzoo mapping: 6 `ready` Piece Contract caveats, 5 canonical Piece families vs. Product/Assembly layer, and 4 critical host glue requirements | Hardened (v0.3) |
 | [`05-end-user-delivery.md`](05-end-user-delivery.md) | Track 3 delivery: canonical Virtual Office + Zero-Proxy topology, Level 0 governance parity, two-tier `Operator/Admin`, and pluggable Jurisdiction/Field Presets (Indonesia reference preset) | Hardened (v0.2) |
-| [`insights-log.md`](insights-log.md) | Append-only ledger (`INS-001`–`INS-050`) reconciled across v0.5 + Tracks 1–3 + Review 03, preserving every refined, deferred, and superseded idea | Reconciled (v0.5+) |
+| [`06-ai-network-topology.md`](06-ai-network-topology.md) | Track 4 AI network topology: 4 canonical primitives (Scoped World State, Principal-Bound Nodes, Typed Seams, Deterministic Governor), 4 Network Physics Laws, 3-stage growth spectrum & 4 dials | Drafted (v0.1) |
+| [`insights-log.md`](insights-log.md) | Append-only ledger (`INS-001`–`INS-055`) reconciled across v0.5 + Tracks 1–4 + Review 03, preserving every refined, deferred, and superseded idea | Reconciled (v0.5+) |
 | [`sidequests/01-schrodinger-note.md`](sidequests/01-schrodinger-note.md) | **Schrödinger Record & Cryptographic Deterrence** — honestly marked **Deferred Horizon** with Silent Hold retirement and 5 reopening prerequisites | Deferred Horizon (v0.4) |
 | [`simulations/01-maiyah-sinau-bareng.md`](simulations/01-maiyah-sinau-bareng.md) | Preset A walkthrough (*Sinau Bareng* Simpul): scale-down cutoff, fact-only checks, elder read-back, 2-person *kas* confirm, Candlelight mode | Hardened (v0.4) |
 | [`simulations/02-midsize-operating-company.md`](simulations/02-midsize-operating-company.md) | Preset B ("Clean Enterprise") walkthrough with hybrid Ops branch (60-person Indonesian operating firm): UU PDP/PKWT/LPSK baseline, Blind Receiving, human rationale, Power Map | Hardened (v0.3) |
@@ -57,8 +58,9 @@ the first concrete field preset):
 | [`reviews/02-second-model-critique-b.md`](reviews/02-second-model-critique-b.md) | Independent second-model cold-read critique (Reviewer B) of v0.4 | Archived |
 | [`reviews/03-carbon-high-critique.md`](reviews/03-carbon-high-critique.md) | Independent cold-read critique (`gemini-4-carbon-high`) of Tracks 1–3, Elzoo Piece Contracts, `RataHQ` `f03127c`, and Indonesian field realities | Archived |
 
-## Active 3-Track Status
+## Active 4-Track Status
 
 1. **Track 1 — Concept Expansion (Hardened v0.2):** [`03-societal-ecosystem-ratahq.md`](03-societal-ecosystem-ratahq.md)
-2. **Track 2 — Elzoo Modular Component Mapping (Hardened v0.3):** [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md)
+2. **Track 2 — Elzoo Modular Component Mapping (Hardened v0.3):** [`04-elzoo-piece-mapping.md`](04-elzoo-piece-mapping.md) *(hard-cut Elzoo overhaul also explicitly on the table per `INS-055`).*
 3. **Track 3 — End-User Delivery & Jurisdiction Presets (Hardened v0.2):** [`05-end-user-delivery.md`](05-end-user-delivery.md) *(cross-collective social/human commons parked as `Sidequest 02`).*
+4. **Track 4 — Canonical AI Network Topology (Drafted v0.1):** [`06-ai-network-topology.md`](06-ai-network-topology.md)
