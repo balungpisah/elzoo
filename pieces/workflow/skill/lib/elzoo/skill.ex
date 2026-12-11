@@ -781,48 +781,75 @@ defmodule Elzoo.Skill do
     parent = self()
     ref = make_ref()
 
-    {worker, mon} =
+    {guard, mon} =
       :erlang.spawn_opt(
         fn ->
-          result = YamlElixir.read_from_string(text, [])
-          send(parent, {ref, result})
+          Process.flag(:trap_exit, true)
+          parent_mon = Process.monitor(parent)
+
+          worker =
+            :erlang.spawn_opt(
+              fn ->
+                result = YamlElixir.read_from_string(text, [])
+                send(parent, {ref, result})
+              end,
+              [
+                :link,
+                {:max_heap_size,
+                 %{
+                   size: @max_parse_heap_words,
+                   kill: true,
+                   error_logger: false,
+                   include_shared_binaries: true
+                 }}
+              ]
+            )
+
+          receive do
+            {:EXIT, ^worker, :normal} ->
+              Process.demonitor(parent_mon, [:flush])
+
+            {:EXIT, ^worker, reason} ->
+              Process.demonitor(parent_mon, [:flush])
+              exit(reason)
+
+            {:DOWN, ^parent_mon, :process, ^parent, _reason} ->
+              Process.exit(worker, :kill)
+              exit(:normal)
+          after
+            @max_parse_ms ->
+              Process.exit(worker, :kill)
+              Process.demonitor(parent_mon, [:flush])
+              exit(:killed)
+          end
         end,
-        [
-          :monitor,
-          {:max_heap_size,
-           %{
-             size: @max_parse_heap_words,
-             kill: true,
-             error_logger: false,
-             include_shared_binaries: true
-           }}
-        ]
+        [:monitor]
       )
 
     receive do
       {^ref, {:ok, map}} when is_map(map) ->
-        receive do: ({:DOWN, ^mon, :process, ^worker, _} -> :ok)
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
         {:ok, map}
 
       {^ref, {:ok, _other}} ->
-        receive do: ({:DOWN, ^mon, :process, ^worker, _} -> :ok)
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
         {:error, :not_a_map}
 
       {^ref, {:error, _error}} ->
-        receive do: ({:DOWN, ^mon, :process, ^worker, _} -> :ok)
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
         {:error, :invalid_yaml}
 
-      {:DOWN, ^mon, :process, ^worker, :killed} ->
+      {:DOWN, ^mon, :process, ^guard, :killed} ->
         drain_parse_result(ref)
         {:error, :frontmatter_too_complex}
 
-      {:DOWN, ^mon, :process, ^worker, _reason} ->
+      {:DOWN, ^mon, :process, ^guard, _reason} ->
         drain_parse_result(ref)
         {:error, :invalid_yaml}
     after
-      @max_parse_ms ->
-        Process.exit(worker, :kill)
-        receive do: ({:DOWN, ^mon, :process, ^worker, _} -> :ok)
+      @max_parse_ms + 50 ->
+        Process.exit(guard, :kill)
+        receive do: ({:DOWN, ^mon, :process, ^guard, _} -> :ok)
         drain_parse_result(ref)
         {:error, :frontmatter_too_complex}
     end

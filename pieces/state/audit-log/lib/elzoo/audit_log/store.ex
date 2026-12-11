@@ -77,7 +77,13 @@ defmodule Elzoo.AuditLog.Store do
 
     before_write = fn tx_opts, request ->
       if is_function(existing, 2), do: existing.(tx_opts, request)
-      SQL.query!(tx_opts.repo, "SELECT set_config($1, $2, true)", [@setting, value], log: false)
+
+      SQL.query!(
+        tx_opts.repo,
+        "SELECT pg_catalog.set_config($1, $2, true)",
+        [@setting, value],
+        log: false
+      )
     end
 
     wrapped = {module, Map.put(inner_opts, :before_write, before_write)}

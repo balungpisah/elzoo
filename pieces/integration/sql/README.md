@@ -93,6 +93,16 @@ the capability. The read relies on PostgreSQL's snapshot and lock semantics.
 
 ## Changes
 
+- **2026-12-10 (breaking):** `DurableLog.Postgres.retain/5` now enforces a per-transaction cap of
+  `10,000` records (`max_retain_records/0`), returning `{:rejected, :invalid_retention_range}` when
+  `through - expected > 10_000` so single retention transactions stay bounded for PostgreSQL lock
+  duration and `state/audit-log` change capture. Maintenance callers (`state/scheduler`,
+  `state/artifact`, `assembly/checked-command`) now advance retention in bounded chunks of at most
+  `10,000` records per transaction. Also adds the internal `:before_write` option invoked inside
+  `write/3` transactions (used by `state/audit-log` for `SET LOCAL` attribution). **To move:**
+  custom `retain/5` callers with spans over `10,000` records must loop in chunks of at most
+  `Elzoo.DurableLog.Postgres.max_retain_records/0`.
+
 - ELZ-568 (#1440) adds an optional migration for same-snapshot pages with a
   committed prefix identity. Existing consumers can keep using ordinary reads.
   To opt in, use the migration and runtime role described above.

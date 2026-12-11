@@ -37,6 +37,6 @@
   "operations": {
     "telemetry": {"status": "not_applicable", "contract": "Pure functions over intrinsic operands and fixed bounds; no logs or telemetry emitted."},
     "config": {"status": "not_applicable", "contract": "Pure functions over intrinsic operands and fixed bounds; no selectable settings."},
-    "control": {"status": "not_applicable", "contract": "Pure functions over intrinsic operands and fixed bounds; no process or lifecycle."}
+    "control": {"status": "not_applicable", "contract": "No long-lived process or lifecycle; frontmatter YAML parsing spawns a short-lived guard with a linked max_heap_size/timeout-bounded worker (terminated before read/4 returns or on caller exit), returning {:error, :frontmatter_too_complex} on budget exhaustion."}
   }
 }

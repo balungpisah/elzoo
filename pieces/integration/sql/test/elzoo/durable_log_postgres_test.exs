@@ -1922,6 +1922,31 @@ defmodule Elzoo.DurableLog.PostgresTest do
              "PostgreSQL test database refused the first query: a reason of kind exception"
   end
 
+  test "Wave 1: retain/5 enforces max_retain_records/0 bound and invokes :before_write inside the transaction",
+       %{prefix: prefix} do
+    assert Postgres.max_retain_records() == 10_000
+    s = Postgres.store(TestRepo, prefix: String.trim(prefix, "\""), fold: fold(), limits: @limits)
+
+    # Ranges strictly above max_retain_records/0 are rejected statically before any SQL.
+    assert {:rejected, :invalid_retention_range} =
+             Postgres.retain(s, "cap-stream", 0, 10_001, <<91::128>>)
+
+    # :before_write runs inside the Store write transaction (with in_transaction?/0 == true)
+    # and receives transaction opts and the write receipt before SQL mutations commit.
+    parent = self()
+    {mod, opts} = s
+
+    hooked =
+      {mod,
+       Map.put(opts, :before_write, fn tx_opts, request ->
+         send(parent, {:before_write, tx_opts.repo.in_transaction?(), request.operation})
+       end)}
+
+    record = row(1, <<92::128>>, "hook-stream")
+    assert {:committed, 1} = Postgres.append(hooked, "hook-stream", 0, [record], [])
+    assert_received {:before_write, true, :append}
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])

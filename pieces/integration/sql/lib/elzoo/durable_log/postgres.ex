@@ -431,6 +431,10 @@ defmodule Elzoo.DurableLog.Postgres do
 
   @max_retain_records 10_000
 
+  @doc "Maximum number of log records deleted in a single `retain/5` transaction."
+  @spec max_retain_records() :: pos_integer()
+  def max_retain_records, do: @max_retain_records
+
   @impl true
   def retain(store, stream, expected, through, nonce) do
     if Codec.stream?(stream) and Codec.uint?(expected) and Codec.uint?(through) and
