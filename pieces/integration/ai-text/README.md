@@ -278,14 +278,21 @@ result, because no provider supplies a replay-safe ground.
   `..`). At most 8 `text_ref` parts are allowed per request (a ninth is
   `:too_large`). Without a `staged_texts` Need, any request with a `text_ref`
   part is refused `:unsupported_feature`.
-- **Enforced `reference_only: true` refusal rules:** `Request.decode/2,3`
-  (with `reference_only: true`), `Request.validate_reference_only/1`,
-  `AiText.admission/2`, `AiText.check/2`, and `Adapter.send_effect/1` refuse
-  any inline `"user"` `"text"`, inline `"user"` `"parts"` `"text"` element,
-  `"assistant"` message, or `"tool_result"` message locally with
-  `{:error, {:refused, :inline_text_forbidden}}` before calling any Need or
-  creating an `EffectIntent`. Total bytes across all `"system"` messages in the
-  request are bounded to `4,096` bytes (`:too_large`).
+- **Enforced `reference_only: true` refusal rules:** Inline user text (including
+  text parts), assistant messages and tool results return
+  `{:error, :inline_text_forbidden}` from `Request.decode/2,3` with the option,
+  `Request.validate_reference_only/1` and `AiText.check/2`. Admission returns
+  `{:error, {:refused, :inline_text_forbidden}}` before any Need. The host must
+  start an intent only with the bytes from successful admission. The owner
+  persists arguments before dispatch, so the Adapter's defensive refusal
+  (`{:error, :adapter_error, :ai_text}`) cannot protect improperly stored input.
+  Total bytes across all `"system"` messages in the
+  request are bounded to `4,096` bytes (`:too_large`). Only system messages
+  and user `text_ref` parts are admitted. Images, tool definitions and forced
+  tool choices return `:unsupported_feature`. The host must supply reviewed
+  static system prompts and static request metadata, keep dynamic input in
+  staged references, and authorize each lookup against tenant, space, circle
+  and purpose. The byte cap alone cannot establish that a prompt was reviewed.
 - **In-memory keyed-HMAC verification and `UntrustedContent` rendering:** at
   admission and inside `Adapter.send_effect/1` **before credential lookup**,
   the interface calls `staged_texts.(%{id: ref_id, tenant: tenant}, host_scope)`
@@ -296,10 +303,12 @@ result, because no provider supplies a replay-safe ground.
   checks non-empty valid UTF-8, wraps `raw_bytes` via
   `Elzoo.UntrustedContent.decode/1` → `render/1` (`<= 4,608` rendered bytes),
   collapses text-only resolved user `parts` into `%{role: :user, text: ...}`
-  (keeping `parts` when `:image` parts are also present), and checks total
-  resolved text bytes against `max_request_bytes`. Neither `raw_bytes`,
-  `hmac_key`, rendered delimiters, nor plain unkeyed `SHA-256(raw_bytes)` enter
-  `EffectIntent` arguments, logs, outcomes, errors, or `Inspect`. Any
+  (keeping `parts` for mixed legacy image requests), and checks total
+  resolved text bytes against `max_request_bytes`. The Piece never copies
+  staged bytes, the key, rendered delimiters or an unkeyed input digest into
+  intent arguments or error details. Treat the resolved wire from `check/2`
+  and volatile model output (which may echo input) as sensitive. The host and
+  provider must keep metadata and response identifiers free of content. Any
   dispatch-time resolution failure (including revoked or purged staging) is
   reported as attested no-send `:input_unavailable` before reading credentials
   or calling the provider.
@@ -443,7 +452,7 @@ refuses it.
     => id, "hmac_sha256" => hex64, "max_bytes" => 1..4096}}`, capped at 8 per
     request), `Request.decode/2,3` `reference_only` option, and
     `Request.validate_reference_only/1` refusing inline user, assistant, and
-    tool_result text locally with `{:error, {:refused, :inline_text_forbidden}}`
+    tool_result text locally with `{:error, :inline_text_forbidden}`
     and bounding total system prompt bytes to `4,096`.
   - Resolved `text_ref` parts in memory via `staged_texts.(%{id: id, tenant:
     tenant}, host_scope)` at admission and in `Adapter.send_effect/1` before

@@ -158,8 +158,11 @@ defmodule Elzoo.AiText.Prepare do
   defp text_refs(request),
     do: for(%{parts: parts} <- request.messages, %{type: :text_ref} = p <- parts, do: p)
 
-  defp valid_text_ref_part?(%{type: :text_ref, id: id, hmac_sha256: hmac, max_bytes: max_bytes}) do
-    is_binary(id) and byte_size(id) in 1..128 and Regex.match?(@text_ref_id, id) and
+  defp valid_text_ref_part?(
+         %{type: :text_ref, id: id, hmac_sha256: hmac, max_bytes: max_bytes} = part
+       ) do
+    map_size(part) == 4 and is_binary(id) and byte_size(id) in 1..128 and
+      Regex.match?(@text_ref_id, id) and
       id not in [".", ".."] and not String.contains?(id, "..") and
       is_binary(hmac) and byte_size(hmac) == 64 and Regex.match?(@hex64, hmac) and
       is_integer(max_bytes) and max_bytes in 1..@max_text_ref_bytes

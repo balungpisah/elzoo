@@ -24,6 +24,22 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
       reference_only: true
   end
 
+  defmodule MapBinding do
+    use Elzoo.AiText.Binding, %{
+      id: "ai-text-test",
+      provider_account: "test:account",
+      recovery_grace_ms: 1000
+    }
+  end
+
+  defmodule LegacyLastWinsBinding do
+    use Elzoo.AiText.Binding,
+      id: "old",
+      id: "ai-text-test",
+      provider_account: "test:account",
+      recovery_grace_ms: 1000
+  end
+
   defmodule ExplicitFalseBinding do
     use Elzoo.AiText.Binding,
       id: "ai-text-test",
@@ -159,6 +175,8 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     {:ok, ref_only} = Binding.load(RefOnlyBinding)
 
     assert legacy.operation == "generate"
+    assert {:ok, ^legacy} = Binding.load(MapBinding)
+    assert {:ok, ^legacy} = Binding.load(LegacyLastWinsBinding)
     assert explicit_false == legacy
     assert explicit_false.digest == legacy.digest
     refute Binding.reference_only?(Elzoo.AiText.TestBinding)
@@ -185,7 +203,13 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     bad_opts = [
       [id: "b1", provider_account: "p:1", recovery_grace_ms: 1000, reference_only: "true"],
       [id: "b2", provider_account: "p:1", recovery_grace_ms: 1000, unknown: true],
-      [id: "b3", provider_account: "p:1", recovery_grace_ms: 1000, id: "dup"],
+      [
+        id: "b3",
+        provider_account: "p:1",
+        recovery_grace_ms: 1000,
+        reference_only: true,
+        reference_only: false
+      ],
       [id: "b4", provider_account: "p:1"]
     ]
 
@@ -254,6 +278,7 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     assert c.host_scope == @scope
 
     inspected = inspect(c)
+    refute inspected =~ inspect(staged)
     refute inspected =~ "space-secret-42"
     refute inspected =~ "circle-secret-7"
     refute inspected =~ @secret
@@ -391,6 +416,21 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
         end
       )
 
+    tool = %{"name" => "echo", "description" => "Echo", "input_schema" => %{}}
+
+    for request <- [
+          ref_request([img_part]),
+          ref_request([ref_part, img_part]),
+          ref_request([ref_part], %{"tools" => [tool]}),
+          ref_request([ref_part], %{"tool_choice" => %{"type" => "any"}})
+        ] do
+      bytes = Jason.encode!(request)
+      assert {:error, :unsupported_feature} = Request.decode(bytes, reference_only: true)
+      assert {:ok, decoded, _} = Request.decode(bytes)
+      assert {:error, :unsupported_feature} = AiText.check(c, decoded)
+      assert {:error, {:refused, :unsupported_feature}} = admit(c, request, "disallowed")
+    end
+
     forbidden_messages = [
       [%{"role" => "user", "text" => "inline user text"}],
       [%{"role" => "user", "text" => ""}],
@@ -448,7 +488,18 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
       "max_output_tokens" => 64
     }
 
-    {:ok, decoded_inline, _} = Request.decode(Jason.encode!(inline_req))
+    {:ok, decoded_inline, forbidden_bytes} = Request.decode(Jason.encode!(inline_req))
+    {:ok, binding} = Binding.load(c.binding)
+
+    assert {:error, :adapter_error, :ai_text} =
+             Adapter.send_effect(%{
+               context: c,
+               binding: binding.digest,
+               key: "forbidden",
+               attempt_id: "att-1",
+               arguments: forbidden_bytes
+             })
+
     assert {:error, :inline_text_forbidden} = AiText.check(c, decoded_inline)
 
     # Direct synthetic map with both :parts and :text refused
@@ -464,6 +515,10 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     }
 
     assert {:error, :inline_text_forbidden} = AiText.check(c, forged_msg)
+
+    {:ok, decoded, _} = Request.decode(Jason.encode!(ref_request([ref_part])))
+    extra = put_in(decoded, [:messages, Access.at(1), :parts, Access.at(0), :text], "inline")
+    assert {:error, :invalid_request} = AiText.check(c, extra)
 
     refute_received :staged_need_called
     refute_received :artifact_need_called
@@ -745,6 +800,7 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
 
       # 2. ZERO plain unkeyed SHA-256(short_reply) in any durable surface
       refute durable_dump =~ plain_sha_lower
+      refute :binary.match(durable_bin, binary_part(plain_sha_lower, 0, 32)) != :nomatch
       refute durable_dump =~ plain_sha_upper
       refute :binary.match(durable_bin, plain_sha_raw) != :nomatch
       refute :binary.match(durable_bin, plain_sha_lower) != :nomatch
@@ -918,6 +974,9 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     # Now test EVERY failure mode at DISPATCH (valid at admission, mutated/revoked before :dispatch).
     # Every single one must become attested no-send :input_unavailable BEFORE credential read and provider call!
     dispatch_mutations = [
+      {:spoofed_bounds, fn _, _ -> {:bounds, false} end},
+      {:spoofed_text, fn _, _ -> {:valid_text, false} end},
+      {:spoofed_render, fn _, _ -> {:rendered_bounds, false} end},
       {:tampered_bytes,
        fn _, _ ->
          {:ok, %{id: ref_id, raw_bytes: "mutated", hmac_key: hmac_key, source: "intake/ok"}}
@@ -1055,7 +1114,7 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     assert calls() == 1
   end
 
-  test "multi-text_ref collapses to plain user text; mixed [image, text_ref] keeps parts; legacy mode supports staged_texts",
+  test "multi-text_ref collapses to plain user text; legacy mixed [image, text_ref] keeps parts; legacy mode supports staged_texts",
        ctx do
     parent = self()
     k1 = :crypto.strong_rand_bytes(32)
@@ -1099,7 +1158,7 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     assert joined =~ "<<<end untrusted-content"
     assert calls() == 1
 
-    # B. Mixed [image, text_ref] under reference_only: true on image-capable provider keeps :parts
+    # B. Mixed [image, text_ref] under reference_only: false on image-capable provider keeps :parts
     png = Conformance.image()
     png_hash = :crypto.hash(:sha256, <<1, png::binary>>) |> Base.encode16(case: :lower)
 
@@ -1120,6 +1179,8 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
 
     c_mix =
       ref_config(
+        binding: Elzoo.AiText.TestBinding,
+        reference_only: false,
         provider: Elzoo.AiText.TestProviderImages,
         artifacts: artifacts,
         staged_texts: staged,

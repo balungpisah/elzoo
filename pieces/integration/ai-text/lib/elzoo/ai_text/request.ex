@@ -119,10 +119,14 @@ defmodule Elzoo.AiText.Request do
   or `tool_result` message with `{:error, :inline_text_forbidden}`, and bounds
   total `:system` prompt bytes across all `:system` messages to `4,096` bytes
   (`{:error, :too_large}`).
+  Images, tool definitions and forced tool use return `{:error, :unsupported_feature}`.
   """
-  def validate_reference_only(%{messages: messages}) when is_list(messages) and messages != [] do
+  def validate_reference_only(%{messages: messages, tools: tools, tool_choice: choice})
+      when is_list(messages) and messages != [] do
     with :ok <- check_no_inline_text(messages) do
-      check_system_bytes(messages)
+      if tools == [] and choice in [:auto, :none],
+        do: check_system_bytes(messages),
+        else: {:error, :unsupported_feature}
     end
   end
 
@@ -148,7 +152,10 @@ defmodule Elzoo.AiText.Request do
           Enum.any?(parts, &match?(%{type: :text}, &1)) ->
             {:halt, {:error, :inline_text_forbidden}}
 
-          Enum.all?(parts, &match?(%{type: t} when t in [:text_ref, :image], &1)) ->
+          Enum.any?(parts, &match?(%{type: :image}, &1)) ->
+            {:halt, {:error, :unsupported_feature}}
+
+          Enum.all?(parts, &match?(%{type: :text_ref}, &1)) ->
             {:cont, :ok}
 
           true ->

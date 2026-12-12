@@ -25,11 +25,10 @@ defmodule Elzoo.AiText.Binding do
 
   defmacro __before_compile__(env) do
     raw_opts = Module.get_attribute(env.module, :ai_text_options)
-    true = Keyword.keyword?(raw_opts)
-    keys = Keyword.keys(raw_opts)
-    true = length(Enum.uniq(keys)) == length(keys)
-
-    opts = Map.new(raw_opts)
+    # Keep Map.new/1 semantics for legacy bindings. A profile must be unambiguous.
+    pairs = Enum.to_list(raw_opts)
+    true = Enum.count(pairs, &match?({:reference_only, _}, &1)) <= 1
+    opts = Map.new(pairs)
     true = Enum.all?(@required_keys, &Map.has_key?(opts, &1))
     true = Enum.all?(Map.keys(opts), &(&1 in @allowed_keys))
 
