@@ -2,16 +2,19 @@
 
 `Elzoo.RunApprovalRelease` is an explicit source variant of `Elzoo.Run`, not a
 wrapper, separate approval owner or engine. A live Run stream belongs to **one**
-of these owners, never both. Old `workflow/run` remains unchanged; no migration,
-live substitution or ownership handoff is supplied.
+of these owners, never both. `workflow/run` remains a separate Piece (without
+`release_approved`, `renew/2` or `renewed_since`); no migration, live
+substitution or ownership handoff is supplied.
 
 ## Source provenance and inherited Contract
 
 Copied from repository baseline `2b3c3fc763eb8eef0d4d4cfbe694098ea83de217`:
 `pieces/workflow/run/lib/elzoo/run.ex`, `test/elzoo/run_test.exs`,
 `test/support/run_test_helper.exs` and `examples/run.exs` under that Piece.
-The owner runtime last changed in `d4320d49f3a66e23c8b3adc9941df295bec748bd`;
-the copied helper includes the later sibling-first SQL-helper repair. Public
+When it was copied, the owner runtime had last changed in
+`d4320d49f3a66e23c8b3adc9941df295bec748bd`; repairs of the shared code since then
+are applied to both owners. The copied helper includes the later sibling-first
+SQL-helper repair. Public
 owner and test namespaces are renamed. The runtime additions are
 `release_approved`, with a minimal private waiting-result translation that
 preserves `dispatch_approved`, `renew/2` with its `expected_revision` rule
@@ -69,6 +72,13 @@ The five immutable outcomes remain `completed`, `failed`, `cancelled`,
 The retained dispatch route records its exact action-to-intent binding, commits
 approval before admission and never resends/rearms a reserved intent. Unknown
 effects remain separate from terminal Run outcomes, including late settlement.
+A settled effect keeps its first evidence reference: that reference again is
+duplicate, another one for the same Attempt and intent key is
+`{:refused, :effect_conflict}`, also on a terminal Run and before the revision check.
+`effect_result` settles any bound unsettled effect of its Attempt, whatever its
+dispatch classification (`waiting_approval`, `dispatched`, `unknown`,
+`reconciliation_required` or `not_sent`): `not_sent` is not a no-send
+certificate, and committed provider evidence decides.
 An intent retains all five identity fields, canonical arguments, binding
 reference/digest and deadline. Changed bindings cannot replace a recorded key.
 `effect_result` applies only to these existing Run-bound effects, not external
@@ -212,6 +222,19 @@ Copy validation uses the existing consumer helper with this ID alone and with
 both Run IDs selected. When old Run is co-installed, the isolation case operates
 both owners on separate streams; it is not a dependency of a standalone copy.
 Baseline source preservation is checked by diff, not a source-hash test.
+**Differential** (inside the repository, where `Elzoo.Run` must load; skipped in a
+copy without it) gives `Elzoo.Run` and this owner, each on its own schema, one
+directed history through the real dispatch path (dispatch before the intent
+deadline, a repeated dispatch that finds the reservation, the send driven to its
+end, then settlement and a second reference before and after cancellation and a
+restart) and three seeded random histories of 60 shared commands (create,
+begin_attempt, approval_request, approval_evidence, dispatch_approved at the intent
+deadline, effect_result, complete, cancel, attach_child, child_result, restarts)
+after a common prefix that creates two Runs, begins their Attempts and approves
+one request, and requires equal replies and equal status apart from
+`renewed_since`. It is a finite drift check, not an equivalence proof; removing
+the `:effect_conflict` classification from either owner alone fails it, and from
+this owner it also fails the random histories alone.
 
 Two temporary mutations of this new production owner bypass respectively the
 release-event commit and existing-release revalidation; the named release and
@@ -220,8 +243,10 @@ authority cases must fail before restoration. Repair groups
 add finite cases; the Store fault seam gives only an indeterminate write, so a write
 that fails with an error is made by a temporary change of the log table shape. Two
 temporary mutations (the stored evidence condition and the kept deaths) fail their
-groups, then are restored. These finite scenarios are tests,
-not universal no-send/durability/cancellation proofs or production monitoring.
+groups, then are restored. The case `settled effect evidence is immutable` matches
+the one of `workflow/run`; removing the `:effect_conflict` classification fails it.
+These finite scenarios are tests, not universal no-send/durability/cancellation
+proofs or production monitoring.
 Approval owns its unchanged pure laws; no new law is claimed here.
 
 Group `lease_renewal` (ELZ-422) adds thirteen finite cases: writes after a
@@ -298,3 +323,14 @@ case at the claim; both are restored.
   `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
   replacing raw ETF. **To move:** initialize new Run streams and write evidence rows
   with `Elzoo.EffectIntent.Model.binary/1`.
+- **2026-12-13 (breaking):** `effect_result` for an effect that is already settled
+  with another `evidence_ref` (same `attempt_id` and `intent_key`) now returns
+  `{:refused, :effect_conflict}` before the revision check, also on a terminal Run.
+  Before, a second valid reference replaced the first and was committed. The same
+  reference stays `{:unchanged, :duplicate, revision}`; an unsettled effect,
+  including one of a terminal Run, still settles late; a different intent key
+  still returns `{:refused, :effect_evidence}`. `workflow/run` changes the same
+  way. No event, fold or stored format changes, and replay of a stream that
+  already holds a replaced reference keeps the last one. **To move:** treat
+  `:effect_conflict` as a reconciliation finding (two settlement records for one
+  effect), not as a retryable error; read the kept reference through `status/2`.

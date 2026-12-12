@@ -5,8 +5,7 @@ An object-store Adapter for the S3 API (ELZ-053) on [`req_s3`](https://hexdocs.p
 bucket under a named backing-store identity, in one of two dialects: `:s3` (the default, the pinned
 MinIO) or `:gcs` (Google Cloud Storage's XML API with an HMAC key, see [GCS dialect](#gcs-dialect)).
 Each call performs one operation and returns one result of a finite table; the Adapter never
-retries. Contract record:
-[docs/work/ELZ-053.md](../../../docs/work/ELZ-053.md).
+retries. This README is the Contract record.
 
 ## Interface
 
