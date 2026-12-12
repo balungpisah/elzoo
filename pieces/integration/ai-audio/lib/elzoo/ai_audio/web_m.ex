@@ -51,7 +51,6 @@ defmodule Elzoo.AiAudio.WebM do
     # Bill only playable samples after CodecDelay and DiscardPadding.
     true = abs(excess) < scale * 48000 * d
     discarded = div(padding * 48000 + div(@ns, 2), @ns)
-    true = abs(discarded * @ns - padding * 48000) <= 48000
     {samples - skip - discarded, 48000}
   end
 
@@ -59,7 +58,9 @@ defmodule Elzoo.AiAudio.WebM do
 
   defp unpack({0xA0, group}) do
     parts = fields(group)
-    {one(parts, 0xA1), uint(one(parts, 0x75A2, <<0>>))}
+    # DiscardPadding is signed. Only a trailing (nonnegative) trim is supported.
+    <<0::1, _::bitstring>> = padding = one(parts, 0x75A2, <<0>>)
+    {one(parts, 0xA1), uint(padding)}
   end
 
   defp ticks(<<n::float-32>>) when n > 0, do: n

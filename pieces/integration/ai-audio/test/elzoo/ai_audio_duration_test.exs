@@ -39,6 +39,10 @@ defmodule Elzoo.AiAudioDurationTest do
     end
 
     assert {:ok, %{billing_units: 1}} = measure("audio/webm", webm_seconds(1), 1, 1)
+    fractional = webm_seconds(1, <<13_510_000::32>>)
+    assert {:ok, %{duration: {48000, 48000}}} = measure("audio/webm", fractional, 1, 1)
+    negative = webm_seconds(120, <<-3_277_216::signed-24>>)
+    assert {:error, :unverifiable_duration} = measure("audio/webm", negative, 1, 120)
     full = webm_seconds(120)
     assert {:ok, %{billing_units: 120}} = measure("audio/webm", full, 1, 120)
     extra = replace(full, <<0x75, 0xA2, 0x84>>, 3, <<13_479_167::32>>)
@@ -46,7 +50,7 @@ defmodule Elzoo.AiAudioDurationTest do
   end
 
   # Repeat the synthetic Opus silence packet in one cluster per second.
-  defp webm_seconds(seconds) do
+  defp webm_seconds(seconds, padding \\ <<13_500_000::32>>) do
     <<header::binary-size(40), _::64, segment::binary>> = webm()
     [prefix, _] = :binary.split(segment, <<0x1F43B675::32>>)
     info = replace(prefix, <<0x44, 0x89, 0x88>>, 3, <<seconds * 1000 + 8::float-64>>)
@@ -61,8 +65,8 @@ defmodule Elzoo.AiAudioDurationTest do
         last =
           if second + 1 == seconds,
             do:
-              <<0xA0, 0x90, 0xA1, 0x87, 0x81, 1001::16, 0, 0xF8, 0xFF, 0xFE, 0x75, 0xA2, 0x84,
-                13_500_000::32>>,
+              <<0xA0, 0x8C + byte_size(padding), 0xA1, 0x87, 0x81, 1001::16, 0, 0xF8, 0xFF, 0xFE,
+                0x75, 0xA2, 0x80 + byte_size(padding), padding::binary>>,
             else: <<>>
 
         data = <<0xE7, 0x84, second * 1000::32, blocks::binary, last::binary>>
