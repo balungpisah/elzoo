@@ -51,8 +51,14 @@ defmodule Elzoo.DurableUnitTest do
     end
 
     def put_checkpoint({__MODULE__, opts}, checkpoint) do
-      send(Agent.get(Probe, & &1.observer), {:checkpoint, checkpoint})
-      Memory.put_checkpoint({Memory, opts}, checkpoint)
+      %{observer: observer} = probe = Agent.get(Probe, & &1)
+      send(observer, {:checkpoint, checkpoint})
+
+      # An optional placed Store reply for the checkpoint write, instead of storing it.
+      case Map.get(probe, :checkpoint) do
+        nil -> Memory.put_checkpoint({Memory, opts}, checkpoint)
+        reply -> reply
+      end
     end
 
     def read({__MODULE__, opts}, stream, from, limit) do
@@ -1562,14 +1568,48 @@ defmodule Elzoo.DurableUnitTest do
     assert {:error, :durable_unit_transition_failed} = DurableUnit.step(unit, "bad-1", :raise)
     assert Process.alive?(unit)
     assert DurableUnit.snapshot(unit) == 7
-    assert {:ok, :duplicate} = DurableUnit.step(unit, "bad-1", :raise)
+    # A retry of a quarantined ID answers its recorded rejection, never :duplicate (which
+    # would claim an applied result), and appends nothing; a different input still collides.
+    recorded = contents(ctx.raw)
+    assert {:error, :durable_unit_transition_failed} = DurableUnit.step(unit, "bad-1", :raise)
+    assert {:error, :input_id_conflict} = DurableUnit.step(unit, "bad-1", {1, 1, false})
+    assert contents(ctx.raw) == recorded
     assert {:ok, :applied} = DurableUnit.step(unit, "ok-2", {2, 0, false})
     assert DurableUnit.snapshot(unit) == 14
 
     GenServer.stop(unit)
     restarted = start(opts)
     assert DurableUnit.snapshot(restarted) == 14
-    assert {:ok, :duplicate} = DurableUnit.step(restarted, "bad-1", :raise)
+    assert {:error, :durable_unit_transition_failed} = DurableUnit.step(restarted, "bad-1", :raise)
+    assert {:ok, :duplicate} = DurableUnit.step(restarted, "ok-2", {2, 0, false})
+    assert Process.alive?(restarted)
+  end
+
+  test "completed {id, digest} entries of an earlier v1 checkpoint answer as applied results",
+       ctx do
+    opts = Keyword.put(ctx.opts, :store, ctx.raw)
+    unit = start(opts)
+    assert {:ok, :applied} = DurableUnit.step(unit, "A", {3, 5, false})
+    assert {:ok, :applied} = DurableUnit.step(unit, "B", {2, -4, false})
+    GenServer.stop(unit)
+
+    # The checkpoint an earlier v1 Unit took: completed entries without a recorded outcome.
+    {:ok, log, head} = Log.read(ctx.raw, "unit", 1, 100)
+    replay = Log.replay(log, head, DurableUnit.fold(opts))
+    legacy = Enum.map(replay.model.completed, fn {id, hash, :applied} -> {id, hash} end)
+    replay = put_in(replay.model.completed, legacy)
+
+    assert {:committed, 4} =
+             Checkpoint.take({ctx.raw, replay, DurableUnit.limits(opts)}, "unit", 1, &encode/1)
+
+    recovered = start(opts)
+    assert :sys.get_state(recovered).model.completed == legacy
+    assert {:ok, :duplicate} = DurableUnit.step(recovered, "A", {3, 5, false})
+    assert {:error, :input_id_conflict} = DurableUnit.step(recovered, "B", {2, -3, false})
+    assert {:ok, :applied} = DurableUnit.step(recovered, "C", {1, 1, false})
+    assert {:ok, :duplicate} = DurableUnit.step(recovered, "C", {1, 1, false})
+    assert DurableUnit.snapshot(recovered) == 19
+    assert Process.alive?(recovered)
   end
 
   test "checkpoint_every takes automatic periodic checkpoints and invalid options are rejected",
@@ -1589,5 +1629,67 @@ defmodule Elzoo.DurableUnitTest do
     assert {:ok, :applied} = DurableUnit.step(unit, "c2", {1, 2, false})
     assert {:ok, cp} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
     assert cp.sequence == 4
+  end
+
+  test "checkpoint_every counts applied transitions only, not quarantined inputs", ctx do
+    opts =
+      Keyword.merge(ctx.opts,
+        store: ctx.raw,
+        on_transition_failure: :quarantine,
+        checkpoint_every: 2
+      )
+
+    unit = start(opts)
+    assert {:ok, :applied} = DurableUnit.step(unit, "ok-1", {1, 1, false})
+    assert {:error, :durable_unit_transition_failed} = DurableUnit.step(unit, "bad-1", :raise)
+    assert {:error, :durable_unit_transition_failed} = DurableUnit.step(unit, "bad-2", :raise)
+    assert {:ok, :none} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+
+    assert {:ok, :applied} = DurableUnit.step(unit, "ok-2", {1, 2, false})
+    assert {:ok, cp} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+    assert cp.sequence == 8
+  end
+
+  test "a refused automatic checkpoint keeps the applied reply and the Unit; the count restarts",
+       ctx do
+    opts = Keyword.put(ctx.opts, :checkpoint_every, 2)
+    probe(%{checkpoint: {:rejected, :checkpoint_beyond_tail}})
+    unit = start(opts)
+
+    assert {:ok, :applied} = DurableUnit.step(unit, "c1", {1, 1, false})
+    refute_received {:checkpoint, _}
+    assert {:ok, :applied} = DurableUnit.step(unit, "c2", {1, 2, false})
+    assert_received {:checkpoint, %Checkpoint{sequence: 4}}
+    assert Process.alive?(unit)
+    assert {:ok, :none} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+
+    # The refused attempt restarted the count: the next applied step takes none.
+    probe(%{checkpoint: nil})
+    assert {:ok, :applied} = DurableUnit.step(unit, "c3", {1, 3, false})
+    refute_received {:checkpoint, _}
+    assert {:ok, :applied} = DurableUnit.step(unit, "c4", {1, 4, false})
+    assert_received {:checkpoint, %Checkpoint{sequence: 8}}
+    assert {:ok, %{sequence: 8}} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+    assert DurableUnit.snapshot(unit) == 12
+  end
+
+  test "an indeterminate automatic checkpoint stops the Unit after its step committed", ctx do
+    opts = Keyword.put(ctx.opts, :checkpoint_every, 1)
+    probe(%{checkpoint: {:error, :unavailable}})
+    unit = start(opts)
+    ref = Process.monitor(unit)
+
+    assert {:indeterminate, %{operation: :put_checkpoint, cause: :unavailable}} =
+             DurableUnit.step(unit, "c1", {1, 1, false})
+
+    assert_receive {:DOWN, ^ref, :process, ^unit, {:shutdown, :durable_unit_indeterminate}}
+    assert {:ok, :none} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+
+    # The step's result committed before the checkpoint attempt: a restarted Unit has it.
+    probe(%{checkpoint: nil})
+    recovered = start(opts)
+    assert DurableUnit.snapshot(recovered) == 3
+    assert {:ok, :duplicate} = DurableUnit.step(recovered, "c1", {1, 1, false})
+    assert [{"input", 1, _}, {"result", 1, {"c1", 3}}] = contents(ctx.raw)
   end
 end

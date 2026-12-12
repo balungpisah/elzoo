@@ -47,8 +47,10 @@ Store, pure terminating deterministic operator, trusted serializable plain BEAM
 data, prompt offer callback and caller-owned dispatcher. Inputs, state and
 outputs exclude processes, references, funs, resources and secrets. The fixed
 v1 encoding is an OTP external term `{1, data}`, minor version 2, deterministic
-encoding and safe decoding. Record kinds are `"input"` and `"result"`, schema
-version 1, carrying `{input_id, input}` and `{input_id, next_state}`. Operator,
+encoding and safe decoding. Record kinds are `"input"`, `"result"` and
+`"rejected"` (written only under `on_transition_failure: :quarantine`), schema
+version 1, carrying `{input_id, input}`, `{input_id, next_state}` and
+`{input_id, :transition_failed}`. Operator,
 initial state, retention and format interpretation remain fixed for the stream's
 lifetime. Application-data compatibility is the caller's responsibility; no
 hostile-data, implicit migration or rolling-upgrade guarantee.
@@ -61,6 +63,8 @@ message is `{:durable_unit_input, input_id, input}`, with identical intake
 semantics but no acknowledgement. IDs are caller-stable UTF-8 binaries of
 1..160 bytes without NUL, scoped to one stream. Mailbox delivery is volatile;
 only the synchronous applied/duplicate reply establishes the committed result.
+A retained input that was quarantined (see below) answers
+`{:error, :durable_unit_transition_failed}` again, never `:duplicate`.
 The caller owns resubmission after uncertainty. Unrelated messages are ignored.
 
 `step(server, input_id, input, timeout)` and `snapshot(server, timeout)` (ELZ-501)
@@ -79,8 +83,10 @@ refused may still be applied, so treat it as uncertain).
 
 Validation errors are `:invalid_input`, `:input_too_large` and
 `:input_id_conflict`, with no append/transition for refused admission. Retained
-same-ID/same-digest duplicates append and offer nothing new; a different input
-digest is a collision. Distinct completion evicts the oldest completed ID;
+same-ID/same-digest duplicates append and offer nothing new: an applied ID
+answers `{:ok, :duplicate}`, a quarantined ID
+`{:error, :durable_unit_transition_failed}`. A different input digest is a
+collision. Distinct completion evicts the oldest completed ID;
 duplicates do not refresh FIFO. **An evicted ID can apply again.** Unresolved
 input is never evicted, and is finished before new admission after recovery.
 
@@ -97,6 +103,11 @@ application state; it is inspection, not monitoring.
   result/outbox. Deliberate restart retries unresolved input once; persistent
   failure is the started Unit's exit `{:shutdown, :durable_unit_transition_failed}`
   during recovery. Transient supervision does not loop on that shutdown.
+  With the optional `on_transition_failure: :quarantine` (default `:stop`) the
+  same failure instead appends a `"rejected"` record, the reply is
+  `{:error, :durable_unit_transition_failed}` and the Unit keeps running: state
+  is unchanged, nothing is offered, and the ID is retained as rejected (a
+  rejected record that would exceed `max_record_bytes` stops the Unit as above).
 - Append conflict: `{:error, :durable_unit_conflict}` and exactly
   `{:shutdown, :durable_unit_conflict}`. No losing state/outbox is installed or
   offered. Result-stage evaluation may already have run. Writer remains
@@ -110,7 +121,8 @@ application state; it is inspection, not monitoring.
 - Unavailable storage, unknown schema version, damaged replay, or a needed
   pruned prefix without a usable checkpoint end the started Unit during
   recovery with `{:shutdown, :durable_unit_recovery_failed}`. Public errors exclude payloads
-  and exception text. No poison skip or repair record is supplied.
+  and exception text. Apart from the opt-in `:quarantine` `"rejected"` record,
+  no poison skip or repair record is supplied.
 
 ## Explicit controls and limits
 
@@ -123,6 +135,20 @@ application state; it is inspection, not monitoring.
 `{:conflict, info}`, `{:rejected, reason}`, `{:error, reason}` or
 `{:indeterminate, receipt}`). Indeterminate stops as above, with no retry.
 Incompatible fold versions are skipped for full log replay.
+
+With the optional `checkpoint_every: n` (positive integer, default `nil`: none),
+the Unit takes the same checkpoint after every `n` applied transitions of
+intake, within that step's call limit. Duplicates, refused input and quarantined
+inputs do not count. An automatic checkpoint that is refused or fails
+(`{:rejected, reason}`, `{:conflict, info}` or `{:error, reason}`) is not
+reported: the step still answers `{:ok, :applied}`, the Unit keeps running and
+the count starts again, so the next attempt is `n` applied transitions later.
+An indeterminate automatic checkpoint stops the Unit with
+`{:shutdown, :durable_unit_indeterminate}` and the step answers
+`{:indeterminate, info}` (the checkpoint write's receipt, or
+`:storage_unknown`) **although that step's
+result and output already committed**; a restarted Unit has them, and a retry
+of the same input answers `{:ok, :duplicate}`.
 
 `offer_pending(server)` reads at most 64 items with ready `Outbox.pending/3`,
 offering once each, and returns `{:ok, offered_count}` or
@@ -154,7 +180,10 @@ start and after an append) and the ELZ-501 scenarios (the call limit of
 `step/4` and `snapshot/2`, the limit each Writer call receives, a zero limit,
 and invalid limits), and the ELZ-517 scenarios (start_returns_before_recovery,
 stop_during_recovery, input_during_recovery_waits and
-recovery_failure_is_the_units_exit). Piece-local
+recovery_failure_is_the_units_exit). It also covers quarantine (a retried
+rejected ID answers its rejection across restart and appends nothing), legacy
+`{id, digest}` checkpoint entries, and `checkpoint_every` (quarantined inputs
+do not count, a refused automatic checkpoint, an indeterminate one). Piece-local
 instrumented fixtures place failures; production has no test hooks. The DU6
 negative control temporarily bypasses deduplication and must fail, then is
 reverted. These finite scenarios are not universal recovery/exactly-once proofs.
@@ -169,6 +198,29 @@ the ready Store CAS, Writer, Checkpoint and Outbox contracts; none is proved by
 these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 
 ## Changes
+
+- **2026-12-13** (breaking: changed reply and stored model):
+  - Under `on_transition_failure: :quarantine`, a retry of a quarantined input
+    ID (same input) now answers `{:error, :durable_unit_transition_failed}`
+    instead of `{:ok, :duplicate}`, which claimed an applied result that never
+    happened. A different input under that ID is still
+    `{:error, :input_id_conflict}`. Nothing is appended either way.
+  - The folded model's `completed` entries are now
+    `{input_id, digest, :applied | :rejected}` (before `{input_id, digest}`), so
+    checkpoints written from now on carry the outcome. A `{input_id, digest}`
+    entry from an earlier fold version 1 checkpoint is read as applied. Records in
+    the log are unchanged, so a Unit that recovers from the log alone gets the
+    right outcome; a quarantined ID held only in such an earlier checkpoint still
+    answers `{:ok, :duplicate}` until it is evicted. Earlier code stops with a
+    `CaseClauseError` on a retained ID recovered from a checkpoint written by
+    this version (no rolling downgrade).
+  - `checkpoint_every` now counts applied transitions only; quarantined inputs no
+    longer count. Refused or failed automatic checkpoints and the indeterminate
+    stop are now documented (above).
+  - How to move: treat `{:error, :durable_unit_transition_failed}` on a retry
+    as the final rejection of that input (it will not apply under that ID while
+    retained); code that read `model.completed` directly must accept both tuple
+    shapes.
 
 - **2026-12-10** (stored-format & interface extension):
   - On Stores that export `lookup/3` (`Memory`, `Postgres`), `"input"` records now
