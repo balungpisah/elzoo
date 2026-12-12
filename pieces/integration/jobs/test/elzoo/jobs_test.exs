@@ -154,6 +154,14 @@ defmodule Elzoo.JobsTest do
     assert Worker.backoff(job.(%{"v" => 1, "queue" => "w", "job_key" => "k"})) == 7
   end
 
+  test "unregister is :ok also for a queue that was never registered" do
+    assert Jobs.unregister("never-registered") == :ok
+    :ok = Jobs.register("once", %{perform: fn _ -> :ok end, backoff: fn _ -> 1 end})
+    assert Jobs.unregister("once") == :ok
+    assert Jobs.runner("once") == nil
+    assert Jobs.unregister("once") == :ok
+  end
+
   test "an exit escaping the runner is a non-attempt outcome: snooze, never an Oban error" do
     :ok =
       Jobs.register("exits", %{
@@ -678,6 +686,35 @@ defmodule Elzoo.JobsTest do
              Relay.start_link(store: nil, stream: "s", handle: :no, interval_ms: :manual)
   end
 
+  test "relay refuses dead_letter_reasons without a dead_letter sink at start" do
+    Process.flag(:trap_exit, true)
+    store = memory_with_items(1)
+    opts = [store: store, stream: "jobs/r", handle: fn _ -> :done end, interval_ms: :manual]
+
+    assert {:error, :invalid_options} =
+             Relay.start_link(opts ++ [dead_letter_reasons: [:malformed]])
+
+    assert {:ok, _} = Relay.start_link(opts ++ [dead_letter_reasons: []])
+  end
+
+  test "relay without a dead_letter sink keeps a {:dead_letter, reason} item pending, never acks it" do
+    store = memory_with_items(2)
+
+    handle = fn item ->
+      if item.payload == "item-1", do: {:dead_letter, :poison}, else: :done
+    end
+
+    {:ok, relay} =
+      Relay.start_link(store: store, stream: "jobs/r", handle: handle, interval_ms: :manual)
+
+    assert {:ok, pass} = Relay.run_once(relay)
+    assert pass.acked == ["jobs/r/2/1"]
+    assert pass.dead_lettered == []
+    assert pass.skipped == [{"jobs/r/1/1", {:dead_letter, :no_dead_letter_sink}}]
+    {:ok, pending} = Elzoo.Outbox.pending(store, "jobs/r", 10)
+    assert Enum.map(pending, & &1.payload) == ["item-1"]
+  end
+
   @admission_commands [:enqueue, :switch_queue, :switch_key, :cancel, :read, :foreign, :extra]
   @admission_races for outcome <- [:commit, :rollback, :crash],
                        first <- [:a, :b],
@@ -955,7 +992,7 @@ defmodule Elzoo.JobsTest do
       send(contender, {token, :contend})
       {other_backend, reply} = admission_message(token, second, :entered)
       job_expect(:independent_connections, false, other_backend == held_backend)
-      job_expect(:unique_lock_retry, {:retry, :unique_lock_held}, reply)
+      job_expect(:unique_lock_retry, contender_reply(m), reply)
       job_expect(:contender_finished, {:ok, nil}, admission_message(token, second, :finished))
       observe_admission(oban, prefix, m)
 
@@ -986,6 +1023,18 @@ defmodule Elzoo.JobsTest do
         Process.demonitor(monitor, [:flush])
       end
     end
+  end
+
+  # A key with a terminal fact in elzoo_job_completions is answered from that
+  # ledger (the newest fact) before Oban's unique lock is taken, so a contender
+  # gets the persisted id instead of {:retry, :unique_lock_held}.
+  defp contender_reply(m) do
+    facts =
+      for {id, state} <- keyed_rows(m, m.queue, m.key),
+          state in ~w(completed discarded cancelled),
+          do: id
+
+    if facts == [], do: {:retry, :unique_lock_held}, else: {:ok, Enum.max(facts)}
   end
 
   defp admission_message(token, name, phase) do
@@ -1056,6 +1105,126 @@ defmodule Elzoo.JobsTest do
     assert Jobs.state_by_id(o, done_id) == {:ok, :absent}
   end
 
+  test "a pruned terminal job keeps its key: enqueue answers the completed id and inserts nothing until prune_completions/2",
+       ctx do
+    o = oban(ctx, JobsPrunedEnqueue)
+    {:ok, done_id} = Jobs.enqueue(o, Jobs.changeset("q", "done", 3))
+    {:ok, gone_id} = Jobs.enqueue(o, Jobs.changeset("q", "gone", 3))
+
+    # done_id completes, then Oban.Plugins.Pruner (simulated) deletes the finished row.
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+      [done_id],
+      log: false
+    )
+
+    TestRepo.query!("DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = ANY($1)", [[done_id, gone_id]],
+      log: false
+    )
+
+    parent = self()
+    handler_id = {__MODULE__, :insert_job, make_ref()}
+
+    :telemetry.attach(
+      handler_id,
+      [:oban, :engine, :insert_job, :start],
+      fn _, _, _, _ -> send(parent, :insert_attempted) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    # The ledger answers without an Oban insert attempt.
+    assert Jobs.enqueue(o, Jobs.changeset("q", "done", 3)) == {:ok, done_id}
+    refute_received :insert_attempted
+    assert oban_ids(ctx) == []
+
+    # A row deleted before any terminal state left no fact: the key is inserted again.
+    assert {:ok, again} = Jobs.enqueue(o, Jobs.changeset("q", "gone", 3))
+    assert again != gone_id
+    assert_received :insert_attempted
+
+    # Uniqueness after pruning lasts only while elzoo_job_completions keeps the row.
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.elzoo_job_completions SET recorded_at = now() - interval '2 hours' WHERE job_id = $1",
+      [done_id],
+      log: false
+    )
+
+    assert Jobs.prune_completions(o, 3_600) == {:ok, 1}
+    assert {:ok, new_id} = Jobs.enqueue(o, Jobs.changeset("q", "done", 3))
+    assert new_id != done_id
+  end
+
+  test "a completion committed and pruned between the ledger lookup and the insert answers the completed id; a caller's transaction still commits",
+       ctx do
+    o = oban(ctx, JobsPruneRace)
+
+    for nested? <- [false, true] do
+      key = "raced-#{nested?}"
+      {:ok, first} = Jobs.enqueue(o, Jobs.changeset("q", key, 3))
+      parent = self()
+      handler_id = {__MODULE__, :race, make_ref()}
+
+      # Oban emits [:oban, :engine, :insert_job, :start] in the caller after the
+      # ledger lookup and before its unique query: another connection completes
+      # and prunes the first job there.
+      :telemetry.attach(
+        handler_id,
+        [:oban, :engine, :insert_job, :start],
+        fn _, _, %{changeset: changeset}, _ ->
+          if Ecto.Changeset.get_field(changeset, :args)["job_key"] == key do
+            Task.async(fn ->
+              TestRepo.query!(
+                "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+                [first],
+                log: false
+              )
+
+              TestRepo.query!("DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1", [first],
+                log: false
+              )
+            end)
+            |> Task.await(30_000)
+
+            send(parent, :raced)
+          end
+        end,
+        nil
+      )
+
+      try do
+        if nested? do
+          assert {:ok, {{:ok, other}, {:ok, ^first}}} =
+                   TestRepo.transaction(fn ->
+                     other = Jobs.enqueue(o, Jobs.changeset("q", "beside-#{key}", 3))
+                     {other, Jobs.enqueue(o, Jobs.changeset("q", key, 3))}
+                   end)
+
+          # The caller's own write in the same transaction committed.
+          assert Jobs.state_by_id(o, other) == {:ok, {other, "available"}}
+          assert oban_ids(ctx) == [other]
+        else
+          assert Jobs.enqueue(o, Jobs.changeset("q", key, 3)) == {:ok, first}
+          assert oban_ids(ctx) == []
+        end
+      after
+        :telemetry.detach(handler_id)
+      end
+
+      assert_received :raced
+      assert Jobs.states(o, "q", key) == {:ok, [{first, "completed"}]}
+      TestRepo.query!("DELETE FROM #{ctx.prefix}.oban_jobs", [], log: false)
+    end
+  end
+
+  defp oban_ids(ctx) do
+    %{rows: rows} =
+      TestRepo.query!("SELECT id FROM #{ctx.prefix}.oban_jobs ORDER BY id", [], log: false)
+
+    List.flatten(rows)
+  end
+
   test "Wave 4: completion trigger ignores NULL job_key and foreign-queue mismatches, backfills pre-existing terminal rows, and missing table stays transaction-safe",
        ctx do
     o = oban(ctx, JobsTriggerHardening)
@@ -1065,10 +1234,10 @@ defmodule Elzoo.JobsTest do
       TestRepo.query(
         """
         INSERT INTO #{ctx.prefix}.oban_jobs (state, queue, worker, args)
-        VALUES ('available', 'q', 'Elzoo.Jobs.Worker', '{"job_key": null, "queue": "q"}'::jsonb)
+        VALUES ('available', 'q', $1, '{"job_key": null, "queue": "q"}'::jsonb)
         RETURNING id
         """,
-        [],
+        [Oban.Worker.to_string(Worker)],
         log: false
       )
 
@@ -1084,10 +1253,10 @@ defmodule Elzoo.JobsTest do
       TestRepo.query(
         """
         INSERT INTO #{ctx.prefix}.oban_jobs (state, queue, worker, args)
-        VALUES ('available', 'q', 'Elzoo.Jobs.Worker', '{"job_key": "k-foreign", "queue": "other_q"}'::jsonb)
+        VALUES ('available', 'q', $1, '{"job_key": "k-foreign", "queue": "other_q"}'::jsonb)
         RETURNING id
         """,
-        [],
+        [Oban.Worker.to_string(Worker)],
         log: false
       )
 

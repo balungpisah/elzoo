@@ -20,11 +20,13 @@
   "applications": [
     "crypto"
   ],
-  "contract": "Oban 2.24.2 translation: unique job per (queue, job_key), enqueue that reports only persisted job ids (conflict without id is {:retry, :unique_lock_held}), durable completion facts surviving Oban pruning via Elzoo.Jobs.Migration, a per-queue runner registration and an Oban worker that traps exits, maps an escaping exit to a snooze and refuses unknown args versions, and a Relay over one ELZ-009 outbox stream with batched acks, exponential backoff, optional dead-lettering and bounded telemetry.",
+  "contract": "Oban 2.24.2 translation: unique job per (queue, job_key), also after Oban prunes a finished row while elzoo_job_completions keeps its terminal fact (enqueue answers the completed id), enqueue that reports only persisted job ids (conflict without id is {:retry, :unique_lock_held}), durable completion facts surviving Oban pruning via Elzoo.Jobs.Migration, a per-queue runner registration and an Oban worker that traps exits, maps an escaping exit to a snooze and refuses unknown args versions, and a Relay over one ELZ-009 outbox stream with batched acks, exponential backoff, dead-lettering only through a configured sink (without one the item stays pending) and bounded telemetry.",
   "limits": [
     "Subset only: no general Oban wrapper, cron, Pro features, batch/workflow or cross-stream outbox discovery.",
     "Relay delivery is at-least-once; pending/3 returns the oldest page with no offset, so a full page of permanently skipped non-dead-lettered items blocks later items (stated limit).",
     "Oban uniqueness is an advisory lock plus query, not a database constraint; Lifeline rescue is time-based and can re-run live jobs (upstream).",
+    "Uniqueness after Oban pruning lasts only while elzoo_job_completions keeps the terminal fact: after prune_completions/2 removed it, without Elzoo.Jobs.Migration, or for a row deleted before any terminal state, the key is inserted again; the ledger checks rely on READ COMMITTED.",
+    "A snooze consumes no Oban attempt, so an exit escaping the runner or a queue without a registered runner snoozes without bound and max_attempts never ends the job; the caller owns the deadline.",
     "The runner registration is node-local :persistent_term state set by the consumer's Assembly; no cross-node registry."
   ],
   "files": [
@@ -39,7 +41,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/jobs_test.exs",
-      "claim": "Unique changeset, persisted-id enqueue under a held unique lock, durable completion queries surviving Oban row deletion after terminal transition while vanished non-terminal rows stay :absent, worker dispatch/exit trapping/version refusal, a real Oban execution, query/state/states/cancel reach only this Piece's worker in its Oban queue (foreign_job_is_not_reached, own_job_is_reached), relay ack/skip/dead-letter/backoff/telemetry/in-page continuation, full-page block limit, option validation, and test database check failure_message/1 rules on a disposable PostgreSQL and Memory; finite scenarios."
+      "claim": "Unique changeset, persisted-id enqueue under a held unique lock, durable completion queries surviving Oban row deletion after terminal transition while vanished non-terminal rows stay :absent, enqueue of a pruned terminal key answering the completed id without an insert attempt until prune_completions/2, a completion committed and pruned between the ledger lookup and the insert (directly and inside a caller's transaction that still commits), worker dispatch/exit trapping/version refusal, unregister of an unknown queue, a real Oban execution, query/state/states/cancel reach only this Piece's worker in its Oban queue (foreign_job_is_not_reached, own_job_is_reached), relay ack/skip/dead-letter/backoff/telemetry/in-page continuation, a dead-letter item kept pending without a sink, full-page block limit, option validation including dead_letter_reasons without a sink, and test database check failure_message/1 rules on a disposable PostgreSQL and Memory; finite scenarios."
     },
     {
       "kind": "upstream",
@@ -92,7 +94,7 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time Relay store, stream, handle, limit, interval_ms, max_backoff_ms, dead_letter and dead_letter_reasons (fixed, no hot change); per-insert queue, job_key and provider max_attempts.",
+      "contract": "Construction-time Relay store, stream, handle, limit, interval_ms, max_backoff_ms, dead_letter and dead_letter_reasons (fixed, no hot change; non-empty dead_letter_reasons without a dead_letter sink is refused at start); per-insert queue, job_key and provider max_attempts.",
       "evidence": [
         "test/elzoo/jobs_test.exs"
       ]
