@@ -1931,6 +1931,84 @@ defmodule Elzoo.RunApprovalReleaseTest do
   end
 
   # Renews at least once, then until it receives :stop.
+  # This variant is a hand-kept copy of Elzoo.Run (see Source provenance), so a
+  # fix in one owner can miss the other. The differential gives both owners the
+  # same histories of the commands they share, each on its own schema, and
+  # requires equal replies and equal status (without the variant's
+  # renewed_since): one directed history with the settled-effect conflict, then
+  # seeded random ones. Elzoo.Run is optional in a copied consumer and is called
+  # through apply/3, as in the isolation case; inside this repository it must load.
+  @differential_kinds [
+    :create,
+    :begin_attempt,
+    :approval_request,
+    :approval_evidence,
+    :dispatch_approved,
+    :dispatch_approved,
+    :effect_result,
+    :effect_result,
+    :effect_result,
+    :complete,
+    :cancel,
+    :attach_child,
+    :child_result,
+    :restart
+  ]
+
+  test "Differential: shared commands give the replies and status of Elzoo.Run", c do
+    old_module = Elzoo.Run
+
+    if Mix.Project.config()[:app] == :elzoo,
+      do: assert(Code.ensure_loaded?(old_module), "Elzoo.Run must load inside the repository")
+
+    if Code.ensure_loaded?(old_module) do
+      tasks = start_supervised!(Supervisor.child_spec({Task.Supervisor, []}, id: :differential))
+      ctx = context()
+      {:ok, decision} = Elzoo.Authorization.decide(ctx.policy, ctx.proposal, ctx.authority)
+      {:ok, _, %{key: key}, _} = Approval.request(Approval.new(), "run", decision)
+      intent_key = Elzoo.EffectIntent.Model.key(intent().identity)
+      shared = %{ctx: ctx, decision: decision, key: key, intent_key: intent_key}
+      step = &differential_command(&1, &2, &3, &4, shared)
+      conflict = {:refused, :effect_conflict}
+
+      directed = [
+        {nil, :current, step.(:create, "run", "attempt-1", 0)},
+        {nil, :current, step.(:begin_attempt, "run", "attempt-1", 0)},
+        {nil, :current, step.(:approval_request, "run", "attempt-1", 0)},
+        {nil, :current, step.(:approval_evidence, "run", "attempt-1", 0)},
+        {nil, :current, step.(:dispatch_approved, "run", "attempt-1", 0)},
+        {nil, :current, step.(:effect_result, "run", "attempt-1", 0)},
+        {conflict, :current, step.(:effect_result, "run", "attempt-1", 1)},
+        {conflict, :zero, step.(:effect_result, "run", "attempt-1", 1)},
+        {nil, :current, step.(:cancel, "run", "attempt-1", 0)},
+        {conflict, :current, step.(:effect_result, "run", "attempt-1", 1)},
+        {nil, :current, step.(:effect_result, "run", "attempt-1", 0)},
+        :restart,
+        {conflict, :current, step.(:effect_result, "run", "attempt-1", 1)}
+      ]
+
+      differential(c, old_module, tasks, intent_key, directed, "directed")
+
+      prefix = [
+        {nil, :current, step.(:create, "run", "attempt-1", 0)},
+        {nil, :current, step.(:create, "child", "attempt-1", 0)},
+        {nil, :current, step.(:begin_attempt, "run", "attempt-1", 0)},
+        {nil, :current, step.(:begin_attempt, "child", "attempt-1", 0)},
+        {nil, :current, step.(:approval_request, "run", "attempt-1", 0)},
+        {nil, :current, step.(:approval_evidence, "run", "attempt-1", 0)}
+      ]
+
+      for seed <- [11, 23, 47] do
+        {history, _} =
+          Enum.map_reduce(1..60, :rand.seed_s(:exsss, {seed, seed + 1, seed + 2}), fn _, st ->
+            differential_random(st, shared)
+          end)
+
+        differential(c, old_module, tasks, intent_key, prefix ++ history, "seed #{seed}")
+      end
+    end
+  end
+
   defp renew_until_stopped(p, renewals) do
     renewals = [Run.renew(p, @ttl) | renewals]
 
@@ -2127,6 +2205,244 @@ defmodule Elzoo.RunApprovalReleaseTest do
     do: assert(match?({:error, {:unavailable_context, _}}, result))
 
   defp assert_refusal(reason, result), do: assert(result == {:refused, reason})
+
+  defp differential(c, old_module, tasks, intent_key, history, label) do
+    envs = Enum.map([old_module, Run], &differential_env(c, &1, tasks, intent_key))
+
+    history
+    |> Enum.with_index()
+    |> Enum.reduce(envs, fn {step, i}, envs ->
+      differential_step(envs, step, "#{label}, step #{i}")
+    end)
+  end
+
+  defp differential_env(c, module, tasks, intent_key) do
+    prefix = "run_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    schema = Postgres.identifier(prefix)
+    SQL.query!(c.repo, "CREATE SCHEMA #{schema}", [], log: false)
+    on_exit(fn -> SQL.query!(c.repo, "DROP SCHEMA IF EXISTS #{schema} CASCADE", [], log: false) end)
+
+    :ok =
+      Ecto.Migrator.up(c.repo, 1, Elzoo.DurableLog.TestMigration, prefix: prefix, log: false)
+
+    store = &Postgres.store(c.repo, prefix: prefix, fold: &1, limits: &2)
+    binding_module = Elzoo.RunApprovalRelease.TestBinding
+    {:ok, binding} = Elzoo.EffectIntent.Binding.load(binding_module)
+    run_store = store.(apply(module, :fold, []), apply(module, :limits, []))
+    {:ok, lease} = Lease.new(store: run_store, clock: :store)
+    {:held, _} = Lease.claim(lease, "runs", "owner", 3_600_000)
+    host_store = store.(Elzoo.EffectIntent.StoreHost.fold(), Elzoo.EffectIntent.StoreHost.limits())
+
+    intents = %{
+      "binding" => [
+        binding: binding_module,
+        store: store.(Elzoo.EffectIntent.Model.fold(binding), Elzoo.EffectIntent.Model.limits()),
+        clock: fn -> 10_000 end,
+        host:
+          {Elzoo.EffectIntent.StoreHost, %{store: host_store, authorize: fn _, _ -> :fresh end}},
+        task_supervisor: tasks,
+        adapter_context: self()
+      ]
+    }
+
+    evidence_fold = %{
+      initial: nil,
+      kinds: %{"evidence" => :state_bearing},
+      versions: [1],
+      reduce: fn _, _, _, bytes -> bytes end
+    }
+
+    evidence_store = store.(evidence_fold, Run.limits())
+
+    for {stream, data} <- differential_evidence(intent_key) do
+      payload = Elzoo.EffectIntent.Model.binary(data)
+
+      {:ok, rows, request} =
+        Lease.Record.records(stream, 0, [{"evidence", 1, payload}], evidence_fold, Run.limits())
+
+      assert {:committed, 1} = Store.write(evidence_store, :append, [stream, 0, rows, []], request)
+    end
+
+    differential_start(%{
+      module: module,
+      lease: lease,
+      opts: [store: run_store, lease: lease, effect_intent: intents]
+    })
+  end
+
+  defp differential_start(env) do
+    {:held, held} = Lease.hold(env.lease, "runs", "owner")
+    {:ok, pid} = apply(env.module, :start_link, [Keyword.put(env.opts, :held, held)])
+    Process.unlink(pid)
+    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    Map.merge(env, %{pid: pid, revision: held.live.revision})
+  end
+
+  defp differential_step(envs, :restart, _) do
+    Enum.map(envs, fn env ->
+      GenServer.stop(env.pid)
+      differential_start(env)
+    end)
+  end
+
+  defp differential_step([first | _] = envs, {expected, revision, command}, label) do
+    command =
+      command
+      |> Map.put(:expected_revision, differential_revision(first, revision))
+      |> differential_child_revision(first)
+
+    [reply | _] = replies = Enum.map(envs, &apply(&1.module, :command, [&1.pid, command]))
+    assert Enum.uniq(replies) == [reply], "#{label}: #{inspect(command)} -> #{inspect(replies)}"
+    if expected, do: assert(reply == expected, "#{label}: #{inspect(reply)}")
+
+    for run <- ["run", "child"] do
+      views = Enum.map(envs, &differential_view(apply(&1.module, :status, [&1.pid, run])))
+      assert Enum.uniq(views) == [hd(views)], "#{label}: status of #{run} differs"
+    end
+
+    revision =
+      case reply do
+        {:ok, revision, _} -> revision
+        {:unchanged, _, revision} -> revision
+        _ -> first.revision
+      end
+
+    Enum.map(envs, &%{&1 | revision: revision})
+  end
+
+  defp differential_revision(env, :current), do: env.revision
+  defp differential_revision(env, :previous), do: max(env.revision - 1, 0)
+  defp differential_revision(_, :zero), do: 0
+
+  defp differential_child_revision(%{child_completion_revision: :child} = command, env) do
+    revision =
+      case apply(env.module, :status, [env.pid, "child"]) do
+        {:ok, %{completion_revision: revision}} when is_integer(revision) -> revision
+        _ -> 1
+      end
+
+    %{command | child_completion_revision: revision}
+  end
+
+  defp differential_child_revision(command, _), do: command
+
+  defp differential_view({:ok, view}), do: {:ok, Map.delete(view, :renewed_since)}
+  defp differential_view(other), do: other
+
+  defp differential_random(st, shared) do
+    {kind, st} = differential_pick(@differential_kinds, st)
+    {run, st} = differential_pick(["run", "run", "child"], st)
+    {attempt, st} = differential_pick(["attempt-1", "attempt-1", "attempt-1", "attempt-2"], st)
+    {variant, st} = differential_pick([0, 1, 2, 3], st)
+
+    {revision, st} =
+      differential_pick([:current, :current, :current, :current, :previous, :zero], st)
+
+    case differential_command(kind, run, attempt, variant, shared) do
+      :restart -> {:restart, st}
+      command -> {{nil, revision, command}, st}
+    end
+  end
+
+  defp differential_pick(list, st) do
+    {i, st} = :rand.uniform_s(length(list), st)
+    {Enum.at(list, i - 1), st}
+  end
+
+  defp differential_command(:restart, _, _, _, _), do: :restart
+
+  defp differential_command(:create, run, _, n, _) do
+    operation = if n == 3, do: "other-operation", else: "operation"
+
+    %{
+      kind: :create,
+      run_id: run,
+      operation_id: operation,
+      provider_refs: %{"provider" => "external"}
+    }
+  end
+
+  defp differential_command(kind, run, attempt, n, shared) do
+    fields =
+      case kind do
+        k when k in [:begin_attempt, :cancel] ->
+          %{}
+
+        :complete ->
+          outcome = Enum.at([:completed, :completed, :failed, :cancelled], n)
+
+          ref =
+            Enum.at([differential_ref(run, attempt), nil, nil, differential_ref(run, attempt)], n)
+
+          %{outcome: outcome, reason: nil, evidence_ref: ref}
+
+        :approval_request ->
+          %{decision: shared.decision}
+
+        :approval_evidence ->
+          %{request_key: shared.key, evidence: evidence(shared.key)}
+
+        :dispatch_approved ->
+          %{request_key: shared.key, context: shared.ctx, intent: intent()}
+
+        :effect_result ->
+          key = if n == 3, do: "other-intent", else: shared.intent_key
+          ref = Enum.at([{attempt, "a"}, {attempt, "b"}, :unsettled, {attempt, "a"}], n)
+          %{action_id: "action", intent_key: key, evidence_ref: differential_ref(ref)}
+
+        :attach_child ->
+          %{child_run_id: "child", child_pid: nil}
+
+        :child_result ->
+          %{child_run_id: "child", child_completion_revision: if(n < 2, do: :child, else: n)}
+      end
+
+    Map.merge(%{kind: kind, run_id: run, attempt_id: attempt}, fields)
+  end
+
+  # Committed evidence, written alike into each schema: completion evidence for
+  # each Run and Attempt, two settlements of the action for each Attempt and one
+  # unsettled classification.
+  defp differential_evidence(intent_key) do
+    attempts = ["attempt-1", "attempt-2"]
+
+    completions =
+      for run <- ["run", "child"], attempt <- attempts do
+        data = %{run_id: run, attempt_id: attempt, operation_id: "operation", action_id: "action"}
+        {differential_ref(run, attempt).stream, data}
+      end
+
+    settlements =
+      for attempt <- attempts, tag <- ["a", "b"] do
+        data = %{
+          run_id: "run",
+          attempt_id: attempt,
+          action_id: "action",
+          intent_key: intent_key,
+          classification: :settled
+        }
+
+        {differential_ref({attempt, tag}).stream, data}
+      end
+
+    unsettled = %{
+      run_id: "run",
+      attempt_id: "attempt-1",
+      action_id: "action",
+      intent_key: intent_key,
+      classification: :unknown
+    }
+
+    completions ++ settlements ++ [{differential_ref(:unsettled).stream, unsettled}]
+  end
+
+  defp differential_ref(run, attempt),
+    do: %{stream: "evidence/complete/#{run}/#{attempt}", sequence: 1}
+
+  defp differential_ref({attempt, tag}),
+    do: %{stream: "evidence/settled/#{attempt}/#{tag}", sequence: 1}
+
+  defp differential_ref(:unsettled), do: %{stream: "evidence/unsettled", sequence: 1}
 
   defp eventually(fun, attempts \\ 100)
   defp eventually(fun, 0), do: assert(fun.())

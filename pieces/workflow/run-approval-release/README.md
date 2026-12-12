@@ -215,6 +215,17 @@ Copy validation uses the existing consumer helper with this ID alone and with
 both Run IDs selected. When old Run is co-installed, the isolation case operates
 both owners on separate streams; it is not a dependency of a standalone copy.
 Baseline source preservation is checked by diff, not a source-hash test.
+**Differential** (inside the repository, where `Elzoo.Run` must load; skipped in a
+copy without it) gives `Elzoo.Run` and this owner, each on its own schema, one
+directed history (settle an effect, then a second reference before and after
+cancellation and a restart) and three seeded random histories of 60 shared
+commands (create, begin_attempt, approval_request, approval_evidence,
+dispatch_approved with an expired deadline, effect_result, complete, cancel,
+attach_child, child_result, restarts) after a common prefix that creates two Runs,
+begins their Attempts and approves one request, and requires equal replies and
+equal status apart from `renewed_since`. It is a finite drift check, not an
+equivalence proof; removing the `:effect_conflict` classification from either
+owner alone fails it, and from this owner it also fails the random histories alone.
 
 Two temporary mutations of this new production owner bypass respectively the
 release-event commit and existing-release revalidation; the named release and
