@@ -22,21 +22,27 @@ consumer copies the interface plus only the providers it uses. Apache-2.0.
    `Task.Supervisor` name: an atom other than `nil`, `true`, `false` and
    `:owner`, `{:global, n}`, `{:via, mod, n}` or `{name, node}`; any other
    value is `{:error, :configuration}`), the result sink and, for image input,
-   the optional artifact read Need and image bounds (see "Image input"). Fixed
-   for its lifetime; no hot reconfiguration.
+   the optional artifact read Need and image bounds (see "Image input"), and
+   for staged text references the optional `reference_only` boolean (default
+   `false`; must match the compile-time `reference_only` setting of `binding`),
+   two-arity `staged_texts` Need (required when `reference_only: true`), and
+   redacted `host_scope` (see "Reference-only mode and staged text
+   references"). Fixed for its lifetime; no hot reconfiguration.
 2. `Elzoo.AiText.admission/2` takes a `core/effect` declaration (untrusted,
    capability `integration/ai-text`, operation `generate`, command schema
    `elzoo/ai-text-request` version 1, explicit idempotency key and deadline; the
    payload is the request JSON described in `Elzoo.AiText.Request`). Every
    locally decided refusal (`invalid_request`, `unsupported_feature`,
-   `too_large`, `input_unavailable`) returns here: **no intent is created, no
-   credential is read and the provider's transport is not called**; a request
-   with image parts calls the artifact Need once per image part. Otherwise it
-   returns the intent key, identity, canonical argument bytes and deadline.
+   `too_large`, `input_unavailable`, `inline_text_forbidden`) returns here:
+   **no intent is created, no credential is read and the provider's transport is
+   not called**; a request with image or `text_ref` parts calls the respective
+   Need once per part. Otherwise it returns the intent key, identity, canonical
+   argument bytes and deadline.
 3. The host starts `Elzoo.EffectIntent` with `adapter_context: config` and
    advances `:dispatch`. `Elzoo.AiText.Adapter.send_effect/1` runs the neutral
-   checks, resolves each image part through the artifact Need (any failure is
-   the attested no-send `input_unavailable`), calls the provider's pure
+   checks, resolves each image and `text_ref` part through the artifact and
+   `staged_texts` Needs (any failure is the attested no-send
+   `input_unavailable`), calls the provider's pure
    `translate/2`, then the credential Need, exactly one `call/2`, and
    `decode/2` or `classify_failure/1`. The Adapter never retries. The one
    `call/2` runs through `runtime/bounded-call` (ELZ-507) with `timeout_ms` =
@@ -248,6 +254,56 @@ result, because no provider supplies a replay-safe ground.
   the object. No image-capable provider is part of this Piece, so no
   provider's image handling is evidenced here.
 
+## Reference-only mode and staged text references
+
+- **Compile-time `Binding` option (`Elzoo.AiText.Binding`):** `use
+  Elzoo.AiText.Binding` accepts an optional boolean `reference_only: false |
+  true` alongside `id`, `provider_account`, and `recovery_grace_ms`. Legacy
+  3-key bindings default to `reference_only: false` (`operation: "generate"`,
+  byte-identical descriptor and digest). Setting `reference_only: true` compiles
+  `operation: "generate_reference_only"` into the `EffectIntent` binding digest
+  and intent identity, preventing cross-mode replay or dispatch.
+- **Runtime `Config` options (`Elzoo.AiText.Config` & `configure/1`):**
+  optional defaults `reference_only: false`, `staged_texts: nil`, and
+  `host_scope: nil` sit outside `@enforce_keys` so existing `struct!/2` callers
+  (such as `Elzoo.AiBatch.text_config/1`) stay compatible. `configure/1`
+  requires `Binding.reference_only?(binding) == reference_only`, requires a
+  2-arity `staged_texts` Need when `reference_only: true` (and allows `nil` or
+  a 2-arity function when `reference_only: false`), and keeps `staged_texts`
+  and `host_scope` redacted from `Inspect`.
+- **`text_ref` user part schema (`Elzoo.AiText.Request`):** inside a `"user"`
+  message's `"parts"` list, a part may be `{"type": "text_ref", "staging":
+  {"id": ref_id, "hmac_sha256": lowercase_hex64, "max_bytes": 1..4096}}` where
+  `ref_id` is 1..128 bytes of `[A-Za-z0-9._:-]` (never `.`, `..`, or containing
+  `..`). At most 8 `text_ref` parts are allowed per request (a ninth is
+  `:too_large`). Without a `staged_texts` Need, any request with a `text_ref`
+  part is refused `:unsupported_feature`.
+- **Enforced `reference_only: true` refusal rules:** `Request.decode/2,3`
+  (with `reference_only: true`), `Request.validate_reference_only/1`,
+  `AiText.admission/2`, `AiText.check/2`, and `Adapter.send_effect/1` refuse
+  any inline `"user"` `"text"`, inline `"user"` `"parts"` `"text"` element,
+  `"assistant"` message, or `"tool_result"` message locally with
+  `{:error, {:refused, :inline_text_forbidden}}` before calling any Need or
+  creating an `EffectIntent`. Total bytes across all `"system"` messages in the
+  request are bounded to `4,096` bytes (`:too_large`).
+- **In-memory keyed-HMAC verification and `UntrustedContent` rendering:** at
+  admission and inside `Adapter.send_effect/1` **before credential lookup**,
+  the interface calls `staged_texts.(%{id: ref_id, tenant: tenant}, host_scope)`
+  expecting `{:ok, %{id: ^ref_id, raw_bytes: raw, hmac_key: <<_::256>>, source:
+  src}}`. It checks `byte_size(raw) <= min(max_bytes, 4_096)` before hashing,
+  verifies constant-time `:crypto.mac(:hmac, :sha256, hmac_key, raw_bytes)`
+  with `:crypto.hash_equals/2` against the decoded 32-byte `hmac_sha256`,
+  checks non-empty valid UTF-8, wraps `raw_bytes` via
+  `Elzoo.UntrustedContent.decode/1` → `render/1` (`<= 4,608` rendered bytes),
+  collapses text-only resolved user `parts` into `%{role: :user, text: ...}`
+  (keeping `parts` when `:image` parts are also present), and checks total
+  resolved text bytes against `max_request_bytes`. Neither `raw_bytes`,
+  `hmac_key`, rendered delimiters, nor plain unkeyed `SHA-256(raw_bytes)` enter
+  `EffectIntent` arguments, logs, outcomes, errors, or `Inspect`. Any
+  dispatch-time resolution failure (including revoked or purged staging) is
+  reported as attested no-send `:input_unavailable` before reading credentials
+  or calling the provider.
+
 ## Conformance kit
 
 `Elzoo.AiText.Conformance` holds provider-neutral scenarios (text completion,
@@ -305,23 +361,33 @@ refuses it.
   the time left; a start request queued in a suspended supervisor at the
   bound is a timeout whose late start never calls the provider; a release
   that the supervisor never answers exhausts the budget with no provider
-  call. Finite scenarios, not proofs.
+  call. Tests (`test/elzoo/ai_text_reference_only_test.exs`), with the scripted
+  test provider and volatile Memory store: compile-time `Binding` digest
+  separation, `Config` validation/redaction/`struct!/2` bypass defense,
+  `reference_only: true` `:inline_text_forbidden` and 4,096-byte system cap
+  refusals, `text_ref` schema validation, a keyed-HMAC canary confirming zero
+  raw text, `hmac_key`, rendered wrapper, or plain `SHA-256(short_reply)` in
+  durable `EffectIntent` records, admission and dispatch-time attested no-send
+  `:input_unavailable` failures before credentials/provider calls with retry
+  recovery, and multi-part/mixed-part/boundary cases. Finite scenarios, not
+  proofs.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
-  `delivery/retry-timeout` and `runtime/bounded-call` Contracts (ELZ-507: its
-  properties P1 to P9, with P6a, P6b, P8b and P8c, E-1 and E-2, and its
-  Limits); `jsv` 0.28.1 through `core/payload-schema`; Jason; Cure, Elixir 1.20.4
-  and OTP 29.1.2 (`:crypto` HMAC).
+  `delivery/retry-timeout`, `runtime/bounded-call` (ELZ-507: its properties P1
+  to P9, with P6a, P6b, P8b and P8c, E-1 and E-2, and its Limits), and
+  `workflow/untrusted-content` Contracts; `jsv` 0.28.3 through
+  `core/payload-schema`; Jason; Cure 0.40.0, Elixir 1.20.5 and OTP 29.2
+  (`:crypto` HMAC-SHA-256, `hash_equals/2`, and SHA-256).
 - Telemetry `planned` (no Elzoo event; provider libraries may emit their own).
   Config `supported` at construction only. Control `not_applicable`: dispatch,
   rearm and expiry are the EffectIntent owner's Control; a deadline cannot erase
   a dispatched call.
-- The total bound covers `call/2` only. Credential reading, artifact
-  resolution, `translate/2`, `decode/2` and the interface's checks run outside
-  it, so a send task can last longer than `total_timeout_ms` by the time of
-  ELZ-470's checker per tool proposal and per structured output (bounded by
-  its work bound of 20,000,000 reductions, with a 30,000 ms default
+- The total bound covers `call/2` only. Credential reading, artifact and
+  `staged_texts` resolution, `translate/2`, `decode/2` and the interface's
+  checks run outside it, so a send task can last longer than `total_timeout_ms`
+  by the time of ELZ-470's checker per tool proposal and per structured output
+  (bounded by its work bound of 20,000,000 reductions, with a 30,000 ms default
   `backstop_ms` per build and per check as the wall-clock limit), plus the time
-  of the credential and artifact Needs.
+  of the credential, artifact and `staged_texts` Needs.
 - Return time: each `runtime/bounded-call` run returns within its own deadline
   plus its second bound of 5,000 ms (ELZ-507 P6a), whatever the supervisor
   does. With `nil` and `:owner` the send makes one run, so the call part of
@@ -359,6 +425,35 @@ refuses it.
 
 ## Changes
 
+- **2026-12-12 (additive):** Enforced `reference_only: true` profile and
+  in-memory keyed-HMAC `staged_texts` resolution (Proposal Issue #1617):
+  - Added `"workflow/untrusted-content"` dependency in `piece.json` (zero new
+    providers; source audit preserved).
+  - Added optional compile-time `reference_only: false | true` option to `use
+    Elzoo.AiText.Binding` (encoding `reference_only: true` as `operation:
+    "generate_reference_only"` in the compiled binding digest and intent
+    identity, plus `__ai_text_binding__/0` and `Binding.reference_only?/1`),
+    preserving 3-key compatibility and byte-identical digests for existing
+    bindings.
+  - Added optional `reference_only: false`, `staged_texts: nil`, and redacted
+    `host_scope: nil` defaults outside `@enforce_keys` on `Elzoo.AiText.Config`
+    so existing `struct!/2` callers (such as `Elzoo.AiBatch.text_config/1`)
+    stay source- and behavior-compatible.
+  - Added `"text_ref"` user parts (`%{"type" => "text_ref", "staging" => %{"id"
+    => id, "hmac_sha256" => hex64, "max_bytes" => 1..4096}}`, capped at 8 per
+    request), `Request.decode/2,3` `reference_only` option, and
+    `Request.validate_reference_only/1` refusing inline user, assistant, and
+    tool_result text locally with `{:error, {:refused, :inline_text_forbidden}}`
+    and bounding total system prompt bytes to `4,096`.
+  - Resolved `text_ref` parts in memory via `staged_texts.(%{id: id, tenant:
+    tenant}, host_scope)` at admission and in `Adapter.send_effect/1` before
+    credential lookup, verifying upper bounds before hashing, constant-time
+    `HMAC-SHA-256(hmac_key, raw_bytes)`, non-empty UTF-8, and
+    `Elzoo.UntrustedContent.decode/1` → `render/1` (`<= 4,608` B), collapsing
+    text-only resolved parts into `%{role: :user, text: ...}`, and reporting
+    dispatch-time failures as attested no-send `:input_unavailable`.
+  - Legacy `reference_only: false` behavior and golden requests remain
+    unchanged.
 - **ELZ-472** (#1113): request schemas are built and checked by
   `core/payload-schema`'s bounded `Elzoo.PayloadSchema.Untrusted` checker
   (new dependency) instead of direct, unbounded JSV calls in the caller's

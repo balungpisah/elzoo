@@ -2,20 +2,21 @@
 defmodule Elzoo.AiText.Adapter do
   @moduledoc """
   The `delivery/effect-intent` Adapter for one text-model call. Order inside the
-  send task: binding and argument checks; the neutral checks of
-  `Elzoo.AiText.check/2`, with the resolution of each image part through the
-  artifact Need (any resolution failure is the attested no-send
-  `input_unavailable`) and the provider's pure `translate/2`; the credential
-  Need (a failure is the attested no-send `credentials_unavailable`); exactly
-  one `call/2`; `decode/2` or `classify_failure/1`; the
-  interface's own checks of the completion (tool proposals against their declared
-  schemas, structured output against the requested schema, usage and
-  provenance); the volatile sink; the envelope. The Adapter never retries.
+  send task: binding, `reference_only` profile, and argument checks; the neutral
+  checks of `Elzoo.AiText.check/2`, with the resolution of each image and
+  `text_ref` part through the artifact and `staged_texts` Needs (any resolution
+  failure is the attested no-send `input_unavailable`) and the provider's pure
+  `translate/2`; the credential Need (a failure is the attested no-send
+  `credentials_unavailable`); exactly one `call/2`; `decode/2` or
+  `classify_failure/1`; the interface's own checks of the completion (tool
+  proposals against their declared schemas, structured output against the
+  requested schema, usage and provenance); the volatile sink; the envelope. The
+  Adapter never retries.
 
   The completed envelope carries only the response id, a digest of the typed
   outcome and a process-local seal; content, tool arguments, credentials, image
-  bytes and raw provider bodies never enter EffectIntent state. Failure details are fixed
-  atoms.
+  bytes, staged text bytes, HMAC keys, and raw provider bodies never enter
+  EffectIntent state. Failure details are fixed atoms.
   """
   alias Elzoo.AiModel.{Provenance, Usage}
   alias Elzoo.AiText.{Config, Outcome, Prepare, Request, Schema, Sink}
@@ -40,8 +41,10 @@ defmodule Elzoo.AiText.Adapter do
     with %{context: %Config{} = c, key: key, attempt_id: attempt_id} <- req,
          {:ok, b} <- Prepare.load_binding(c.binding, __MODULE__),
          true <- b.digest == req.binding,
+         true <- Prepare.valid_reference_config?(c, b),
          true <- is_binary(req.arguments),
-         {:ok, request, _} <- Request.decode(req.arguments, c.max_request_bytes),
+         {:ok, request, _} <-
+           Request.decode(req.arguments, c.max_request_bytes, reference_only: c.reference_only),
          {:ok, wire} <- Prepare.prepare(c, request) do
       case credential(c) do
         {:ok, secret} ->
@@ -52,8 +55,8 @@ defmodule Elzoo.AiText.Adapter do
           finish(c, key, attempt_id, {:failure, :credentials_unavailable, %{}})
       end
     else
-      # The image parts could not be resolved: no credential was read and no
-      # byte reached transport.
+      # The image or staged text parts could not be resolved: no credential was
+      # read and no byte reached transport.
       {:error, {:resolve, _}} ->
         finish(req.context, req.key, req.attempt_id, {:failure, :input_unavailable, %{}})
 

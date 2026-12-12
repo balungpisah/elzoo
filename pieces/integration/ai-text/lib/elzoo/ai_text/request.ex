@@ -11,19 +11,29 @@ defmodule Elzoo.AiText.Request do
     [{"id", "name", "arguments": object}]` (earlier proposals echoed back), or
     `{"role": "tool_result", "tool_use_id": id, "text": string, "is_error"?:
     boolean}`. A user message may instead be `{"role": "user", "parts":
-    parts}` (Contract amendment 2): 1..64 parts, each `{"type": "text", "text":
-    string}` or `{"type": "image", "artifact": {"id": artifact_id, "version":
-    1..2^31-1}, "media_type": "image/png" | "image/jpeg" | "image/webp" |
-    "image/gif"}`, at least one an image, at most 8 image parts in the request
-    (a ninth is `:too_large`). An `artifact_id` is 1..64 bytes of letters,
-    digits and `-_.`, never `.` or `..`. A part of another type, `"parts"` on
-    another role, an `"image"` or `"document"` member, and a media type outside
-    the set are `:unsupported_feature`; `"text"` with `"parts"`, text parts
-    only, more than 64 parts or a part with a missing or extra member are
-    `:invalid_request`. Normalized, a part is `%{type: :text, text: t}` or
-    `%{type: :image, artifact_id: id, version: v, media_type: m}` and the
-    message `%{role: :user, parts: parts}`. The request holds references only;
-    `Elzoo.AiText.check/2` resolves them.
+    parts}`: 1..64 parts, each `{"type": "text", "text": string}`, `{"type":
+    "image", "artifact": {"id": artifact_id, "version": 1..2^31-1},
+    "media_type": "image/png" | "image/jpeg" | "image/webp" | "image/gif"}`
+    (Contract amendment 2), or `{"type": "text_ref", "staging": {"id": ref_id,
+    "hmac_sha256": lowercase_hex64, "max_bytes": 1..4096}}`, at least one an
+    image or `text_ref`, at most 8 image parts and at most 8 `text_ref` parts
+    in the request (a ninth is `:too_large`). An `artifact_id` is 1..64 bytes
+    of letters, digits and `-_.`, never `.` or `..`; a staging `ref_id` is
+    1..128 bytes of `[A-Za-z0-9._:-]`, never `.`, `..`, or containing `..`. A
+    part of another type, `"parts"` on another role, an `"image"` or
+    `"document"` member, and a media type outside the set are
+    `:unsupported_feature`; `"text"` with `"parts"`, text parts only (when
+    `reference_only: false`), more than 64 parts or a part with a missing or
+    extra member are `:invalid_request`. Normalized, a part is
+    `%{type: :text, text: t}`, `%{type: :image, artifact_id: id, version: v,
+    media_type: m}`, or `%{type: :text_ref, id: id, hmac_sha256: hex64,
+    max_bytes: max_bytes}` and the message `%{role: :user, parts: parts}`. The
+    request holds references only; `Elzoo.AiText.check/2` resolves them.
+
+    When decoded or validated with `reference_only: true`, any inline user
+    text, inline user `text` part, `assistant` message, or `tool_result`
+    message is refused `:inline_text_forbidden`, and the sum of `:system`
+    message bytes across the request must be at most `4,096` (`:too_large`).
   - `"tools"` (optional): up to 64 `{"name", "description", "input_schema"}`.
     A tool with a `"type"` member (a provider-executed tool) is refused
     `:unsupported_feature`.
@@ -39,10 +49,10 @@ defmodule Elzoo.AiText.Request do
     ["tools" | "system" | {"message": index}]}`.
   - `"provider_options"` (optional): an object, validated by the provider.
 
-  `decode/2` refuses duplicate keys, unknown members, invalid UTF-8 and
-  payloads over the byte bound, and returns the normalized request (atom keys)
-  and the canonical encoding (sorted keys, no whitespace), which is the
-  EffectIntent argument bytes. Errors are fixed atoms; nothing is echoed.
+  `decode/2` and `decode/3` refuse duplicate keys, unknown members, invalid
+  UTF-8 and payloads over the byte bound, and return the normalized request
+  (atom keys) and the canonical encoding (sorted keys, no whitespace), which is
+  the EffectIntent argument bytes. Errors are fixed atoms; nothing is echoed.
   """
   @max_bytes 65_536
   @top ~w(version model messages tools tool_choice output_schema max_output_tokens stop_sequences sampling reasoning cache_hint provider_options)
@@ -52,37 +62,126 @@ defmodule Elzoo.AiText.Request do
   @media_types ~w(image/png image/jpeg image/webp image/gif)
   @max_parts 64
   @max_images 8
+  @max_text_refs 8
+  @max_text_ref_bytes 4_096
+  @max_reference_only_system_bytes 4_096
   @max_version 2_147_483_647
+  @text_ref_id ~r/\A[A-Za-z0-9._:-]{1,128}\z/
+  @hex64 ~r/\A[0-9a-f]{64}\z/
 
   def max_bytes, do: @max_bytes
+  def max_text_refs, do: @max_text_refs
+  def max_text_ref_bytes, do: @max_text_ref_bytes
+  def max_reference_only_system_bytes, do: @max_reference_only_system_bytes
 
-  @doc "Decodes and normalizes payload bytes; `{:ok, request, canonical}` or `{:error, reason}`."
-  def decode(bytes, max \\ @max_bytes)
+  @doc """
+  Decodes and normalizes payload bytes; `{:ok, request, canonical}` or
+  `{:error, reason}`. Accepts `decode(bytes)`, `decode(bytes, max_bytes)`,
+  `decode(bytes, opts)` (keyword list with `:reference_only`), or
+  `decode(bytes, max_bytes, opts)`.
+  """
+  def decode(bytes, max_or_opts \\ @max_bytes)
 
-  def decode(bytes, max) when is_binary(bytes) and is_integer(max) do
-    cond do
-      byte_size(bytes) > max ->
-        {:error, :too_large}
+  def decode(bytes, opts) when is_list(opts), do: decode(bytes, @max_bytes, opts)
+  def decode(bytes, max), do: decode(bytes, max, [])
 
-      not String.valid?(bytes) ->
-        {:error, :invalid_request}
+  def decode(bytes, max, opts) when is_binary(bytes) and is_integer(max) and is_list(opts) do
+    with {:ok, reference_only} <- decode_opts(opts) do
+      cond do
+        byte_size(bytes) > max ->
+          {:error, :too_large}
 
-      true ->
-        with {:ok, ordered} <- json(bytes),
-             {:ok, value} <- plain(ordered),
-             {:ok, request} <- normalize(value) do
-          canonical = canonical(value)
+        not String.valid?(bytes) ->
+          {:error, :invalid_request}
 
-          if byte_size(canonical) > max,
-            do: {:error, :too_large},
-            else: {:ok, request, canonical}
-        end
+        true ->
+          with {:ok, ordered} <- json(bytes),
+               {:ok, value} <- plain(ordered),
+               {:ok, request} <- normalize(value, reference_only),
+               :ok <- if(reference_only, do: validate_reference_only(request), else: :ok) do
+            canonical = canonical(value)
+
+            if byte_size(canonical) > max,
+              do: {:error, :too_large},
+              else: {:ok, request, canonical}
+          end
+      end
     end
   rescue
     _ -> {:error, :invalid_request}
   end
 
-  def decode(_, _), do: {:error, :invalid_request}
+  def decode(_, _, _), do: {:error, :invalid_request}
+
+  @doc """
+  Enforces the `reference_only: true` request profile on a decoded request:
+  refuses any inline user text, inline user `text` part, `assistant` message,
+  or `tool_result` message with `{:error, :inline_text_forbidden}`, and bounds
+  total `:system` prompt bytes across all `:system` messages to `4,096` bytes
+  (`{:error, :too_large}`).
+  """
+  def validate_reference_only(%{messages: messages}) when is_list(messages) and messages != [] do
+    with :ok <- check_no_inline_text(messages) do
+      check_system_bytes(messages)
+    end
+  end
+
+  def validate_reference_only(_), do: {:error, :invalid_request}
+
+  defp check_no_inline_text(messages) do
+    Enum.reduce_while(messages, :ok, fn
+      %{role: :user, text: _}, :ok ->
+        {:halt, {:error, :inline_text_forbidden}}
+
+      %{role: :assistant}, :ok ->
+        {:halt, {:error, :inline_text_forbidden}}
+
+      %{role: :tool_result}, :ok ->
+        {:halt, {:error, :inline_text_forbidden}}
+
+      %{role: :system, text: text} = m, :ok when map_size(m) == 2 and is_binary(text) ->
+        {:cont, :ok}
+
+      %{role: :user, parts: parts} = m, :ok
+      when map_size(m) == 2 and is_list(parts) and parts != [] ->
+        cond do
+          Enum.any?(parts, &match?(%{type: :text}, &1)) ->
+            {:halt, {:error, :inline_text_forbidden}}
+
+          Enum.all?(parts, &match?(%{type: t} when t in [:text_ref, :image], &1)) ->
+            {:cont, :ok}
+
+          true ->
+            {:halt, {:error, :invalid_request}}
+        end
+
+      _, :ok ->
+        {:halt, {:error, :invalid_request}}
+    end)
+  end
+
+  defp check_system_bytes(messages) do
+    total =
+      Enum.reduce(messages, 0, fn
+        %{role: :system, text: text}, acc -> acc + byte_size(text)
+        _, acc -> acc
+      end)
+
+    if total <= @max_reference_only_system_bytes, do: :ok, else: {:error, :too_large}
+  end
+
+  defp decode_opts(opts) do
+    with true <- Keyword.keyword?(opts),
+         keys = Keyword.keys(opts),
+         true <- length(Enum.uniq(keys)) == length(keys),
+         true <- Enum.all?(keys, &(&1 == :reference_only)),
+         reference_only = Keyword.get(opts, :reference_only, false),
+         true <- is_boolean(reference_only) do
+      {:ok, reference_only}
+    else
+      _ -> {:error, :invalid_request}
+    end
+  end
 
   defp json(bytes) do
     case Jason.decode(bytes, objects: :ordered_objects) do
@@ -135,21 +234,22 @@ defmodule Elzoo.AiText.Request do
   def canonical(list) when is_list(list), do: "[" <> Enum.map_join(list, ",", &canonical/1) <> "]"
   def canonical(v), do: Jason.encode!(v)
 
-  defp normalize(%{} = v) do
+  defp normalize(%{} = v, reference_only) do
     cond do
       not Enum.all?(Map.keys(v), &(&1 in @top)) -> {:error, :invalid_request}
       not Enum.all?(@required, &Map.has_key?(v, &1)) -> {:error, :invalid_request}
       v["version"] != 1 -> {:error, :invalid_request}
       not text?(v["model"], 256) -> {:error, :invalid_request}
-      true -> build(v)
+      true -> build(v, reference_only)
     end
   end
 
-  defp normalize(_), do: {:error, :invalid_request}
+  defp normalize(_, _), do: {:error, :invalid_request}
 
-  defp build(v) do
-    with {:ok, messages} <- messages(v["messages"]),
+  defp build(v, reference_only) do
+    with {:ok, messages} <- messages(v["messages"], reference_only),
          :ok <- image_count(messages),
+         :ok <- text_ref_count(messages),
          {:ok, tools} <- tools(Map.get(v, "tools", [])),
          {:ok, choice} <- tool_choice(Map.get(v, "tool_choice")),
          {:ok, output} <- object_or_nil(Map.get(v, "output_schema")),
@@ -179,13 +279,13 @@ defmodule Elzoo.AiText.Request do
     end
   end
 
-  defp messages(list) when is_list(list) and length(list) in 1..256 do
-    collect(list, &message/1)
+  defp messages(list, reference_only) when is_list(list) and length(list) in 1..256 do
+    collect(list, &message(&1, reference_only))
   end
 
-  defp messages(_), do: {:error, :invalid_request}
+  defp messages(_, _), do: {:error, :invalid_request}
 
-  defp message(%{} = m) do
+  defp message(%{} = m, reference_only) do
     cond do
       Enum.any?(@unsupported_members, &Map.has_key?(m, &1)) ->
         {:error, :unsupported_feature}
@@ -194,7 +294,7 @@ defmodule Elzoo.AiText.Request do
         {:error, :unsupported_feature}
 
       Map.has_key?(m, "parts") ->
-        parts_message(m)
+        parts_message(m, reference_only)
 
       m["role"] in ["system", "user"] and keys?(m, ~w(role text)) and text_body?(m["text"]) ->
         {:ok, %{role: String.to_existing_atom(m["role"]), text: m["text"]}}
@@ -224,14 +324,22 @@ defmodule Elzoo.AiText.Request do
     end
   end
 
-  defp message(_), do: {:error, :invalid_request}
+  defp message(_, _), do: {:error, :invalid_request}
 
-  defp parts_message(m) do
+  defp parts_message(m, reference_only) do
     with true <- keys?(m, ~w(role parts)),
          list when is_list(list) and length(list) in 1..@max_parts <- m["parts"],
-         {:ok, parts} <- collect(list, &part/1),
-         true <- Enum.any?(parts, &(&1.type == :image)) do
-      {:ok, %{role: :user, parts: parts}}
+         {:ok, parts} <- collect(list, &part/1) do
+      cond do
+        reference_only and Enum.any?(parts, &(&1.type == :text)) ->
+          {:error, :inline_text_forbidden}
+
+        Enum.any?(parts, &(&1.type in [:image, :text_ref])) ->
+          {:ok, %{role: :user, parts: parts}}
+
+        true ->
+          {:error, :invalid_request}
+      end
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :invalid_request}
@@ -257,6 +365,19 @@ defmodule Elzoo.AiText.Request do
     end
   end
 
+  defp part(%{"type" => "text_ref"} = p) do
+    with true <- keys?(p, ~w(type staging)),
+         %{"id" => id, "hmac_sha256" => hmac, "max_bytes" => max_bytes} = s
+         when map_size(s) == 3 <- p["staging"],
+         true <- text_ref_id?(id),
+         true <- hex64?(hmac),
+         true <- is_integer(max_bytes) and max_bytes in 1..@max_text_ref_bytes do
+      {:ok, %{type: :text_ref, id: id, hmac_sha256: hmac, max_bytes: max_bytes}}
+    else
+      _ -> {:error, :invalid_request}
+    end
+  end
+
   defp part(%{"type" => t}) when is_binary(t), do: {:error, :unsupported_feature}
   defp part(_), do: {:error, :invalid_request}
 
@@ -269,10 +390,26 @@ defmodule Elzoo.AiText.Request do
     if n <= @max_images, do: :ok, else: {:error, :too_large}
   end
 
+  defp text_ref_count(messages) do
+    n =
+      messages
+      |> Enum.flat_map(&Map.get(&1, :parts, []))
+      |> Enum.count(&(&1.type == :text_ref))
+
+    if n <= @max_text_refs, do: :ok, else: {:error, :too_large}
+  end
+
   defp artifact_id?(id),
     do:
       is_binary(id) and byte_size(id) in 1..64 and Regex.match?(~r/\A[A-Za-z0-9._-]+\z/, id) and
         id not in [".", ".."]
+
+  defp text_ref_id?(id),
+    do:
+      is_binary(id) and byte_size(id) in 1..128 and Regex.match?(@text_ref_id, id) and
+        id not in [".", ".."] and not String.contains?(id, "..")
+
+  defp hex64?(v), do: is_binary(v) and byte_size(v) == 64 and Regex.match?(@hex64, v)
 
   defp echoed_call(%{"id" => id, "name" => name, "arguments" => args} = c)
        when map_size(c) == 3 and is_map(args) do

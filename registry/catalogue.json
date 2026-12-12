@@ -555,7 +555,7 @@
     },
     {
       "id": "integration/ai-text",
-      "summary": "Provider-neutral text-model interface: request, outcomes, provider behaviour and options slot, core/effect admission, delivery/effect-intent call path with bounded retries, conformance kit",
+      "summary": "Provider-neutral text-model interface: request (with optional reference_only profile and keyed-HMAC staged_texts text_ref mode), outcomes, provider behaviour and options slot, core/effect admission, delivery/effect-intent call path with bounded retries, conformance kit",
       "disposition": "adapt",
       "phase": "P4",
       "status": "ready",
