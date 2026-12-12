@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+mod Elzoo.ProvenanceGate
+  type PgProvenance = PgHumanEntered | PgComputedFromHuman | PgSystemRecorded | PgAiExtractedHumanConfirmed | PgAiInferred
+  type PgEpistemic = PgReported | PgObserved | PgVerified | PgDisputed | PgCorrected
+  type PgGateKind = PgDeterministicRule | PgAdvisoryFlag
+  type PgGateReason = PgAiClearForbidden()
+  type PgGateDecision = PgGateAllowed | PgGateRefused(PgGateReason)
+  type PgVerifiedOccupancy = PgDirectHeld | PgWitnessedHeld
+  type PgConfirmMode = PgDirectConfirm(Bool, Bool) | PgWitnessedConfirm(Bool, Bool)
+  type PgConfirmReason = PgWitnessRequired | PgUnverifiedActor | PgInvalidWitness
+  type PgConfirmDecision = PgAllowed(PgVerifiedOccupancy, PgProvenance) | PgRefused(PgConfirmReason)
+
+  @total true
+  @reducible
+  fn check_gate(kind: PgGateKind, source: PgProvenance) -> PgGateDecision =
+    match kind
+      PgAdvisoryFlag() -> PgGateAllowed()
+      PgDeterministicRule() ->
+        match source
+          PgHumanEntered() -> PgGateAllowed()
+          PgComputedFromHuman() -> PgGateAllowed()
+          PgSystemRecorded() -> PgGateAllowed()
+          PgAiExtractedHumanConfirmed() -> PgGateRefused(PgAiClearForbidden())
+          PgAiInferred() -> PgGateRefused(PgAiClearForbidden())
+
+  @total true
+  @reducible
+  fn confirm_mode_decision(mode: PgConfirmMode) -> PgConfirmDecision =
+    match mode
+      PgDirectConfirm(verified, required) ->
+        pickup
+          required -> PgRefused(PgWitnessRequired())
+          verified -> PgAllowed(PgDirectHeld(), PgHumanEntered())
+          else -> PgRefused(PgUnverifiedActor())
+      PgWitnessedConfirm(authorized, distinct) ->
+        pickup
+          authorized and distinct -> PgAllowed(PgWitnessedHeld(), PgHumanEntered())
+          else -> PgRefused(PgInvalidWitness())
+
+  @total true
+  @reducible
+  fn resolve_slot_provenance(source: PgProvenance) -> PgProvenance =
+    match source
+      PgAiInferred() -> PgAiExtractedHumanConfirmed()
+      _ -> source
+
+  @total true
+  @reducible
+  fn ai_never_clears_deterministic_rule() -> Equivalent(List(PgGateDecision), [check_gate(PgDeterministicRule(), PgAiInferred()), check_gate(PgDeterministicRule(), PgAiExtractedHumanConfirmed())], [PgGateRefused(PgAiClearForbidden()), PgGateRefused(PgAiClearForbidden())]) =
+    reflexive([PgGateRefused(PgAiClearForbidden()), PgGateRefused(PgAiClearForbidden())])
+
+  @total true
+  @reducible
+  fn witness_required_refuses_direct_confirm(verified: Bool) -> Equivalent(PgConfirmDecision, confirm_mode_decision(PgDirectConfirm(verified, True())), PgRefused(PgWitnessRequired())) =
+    match verified
+      True() -> reflexive(PgRefused(PgWitnessRequired()))
+      False() -> reflexive(PgRefused(PgWitnessRequired()))
+
+  @total true
+  @reducible
+  fn manual_slot_preserves_human_entered() -> Equivalent(PgProvenance, resolve_slot_provenance(PgHumanEntered()), PgHumanEntered()) =
+    reflexive(PgHumanEntered())
+end

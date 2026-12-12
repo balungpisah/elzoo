@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "id": "workflow/provenance-gate",
+  "status": "ready",
+  "coverage": "subset",
+  "license": "Apache-2.0",
+  "kind": "owned",
+  "providers": [
+    "cure",
+    "elixir",
+    "otp"
+  ],
+  "dependencies": [],
+  "applications": [],
+  "contract": "AI-sourced values may raise advisory flags but cannot clear deterministic rules. Direct or witnessed confirmation records a human decision while preserving manual slot edits. Epistemic tags form a closed set of five.",
+  "limits": [
+    "No authentication, storage, principal lookup or external effects.",
+    "Slot keys are opaque. Call resolution only after confirmation."
+  ],
+  "files": [
+    "cure/elzoo/provenance_gate.cure",
+    "examples/provenance_gate.exs",
+    "lib/elzoo/provenance_gate.ex",
+    "test/elzoo/provenance_gate_test.exs"
+  ],
+  "grounding": [
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/provenance_gate.cure",
+      "symbol": "ai_never_clears_deterministic_rule",
+      "claim": "Both AI provenance constructors are refused at a deterministic gate."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/provenance_gate.cure",
+      "symbol": "witness_required_refuses_direct_confirm",
+      "claim": "Direct confirmation requires a witness when flagged, regardless of actor verification."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/provenance_gate.cure",
+      "symbol": "manual_slot_preserves_human_entered",
+      "claim": "Resolving a human-entered slot leaves it human-entered."
+    },
+    {
+      "kind": "type",
+      "file": "cure/elzoo/provenance_gate.cure",
+      "claim": "Pinned Cure 0.40.0 checks closed input and result types and totality with fatal warnings."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/provenance_gate_test.exs",
+      "claim": "All gate and mode combinations, mixed edits, invalid inputs and closed epistemic tags. Includes trust closure, negative compilation and a compiler-free runtime probe."
+    },
+    {
+      "kind": "assumption",
+      "claim": "The caller authenticates principals, supplies witness and provenance facts truthfully and controls when slots are confirmed."
+    }
+  ],
+  "operations": {
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure decisions emit no observations."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "All facts are explicit inputs."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No process or operational controls."
+    }
+  }
+}

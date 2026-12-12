@@ -2,6 +2,14 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "workflow/provenance-gate",
+      "summary": "Check clearance, witnessed assent and mixed slot provenance",
+      "disposition": "own",
+      "phase": "demand-led",
+      "status": "ready",
+      "manifest": "pieces/workflow/provenance-gate/piece.json"
+    },
+    {
       "id": "runtime/bounded-call",
       "summary": "Run one function in another process under a time bound, never linked to the caller",
       "disposition": "own",
