@@ -286,7 +286,7 @@ defmodule Elzoo.AiAudioTest do
   test "production source is transport-independent" do
     # A copied consumer shares lib with its entire dependency closure.
     root = Path.expand("../../lib/elzoo", __DIR__)
-    files = Path.wildcard(Path.join(root, "ai_audio/**/*.ex"))
+    files = Path.wildcard(Path.expand("../../lib/elzoo/ai_audio/**/*.ex", __DIR__))
     assert Path.join(root, "ai_audio/adapter.ex") in files
 
     for file <- [Path.join(root, "ai_audio.ex") | files] do
