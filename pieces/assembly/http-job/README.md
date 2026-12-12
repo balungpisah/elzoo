@@ -178,9 +178,9 @@ Tests run real PostgreSQL/Oban and loopback Req; finite cases include success,
 forged receipts, timeout/lost ack, duplicate/concurrent/rescued wakes, quarantine,
 preflight, expiry, cancellation, recovery, bounds and source mutations. Cure
 checks declaration/action types and owned-source audits; no new quantified
-external-effect or no-I/O proof is claimed. Maintained Req/Finch comparison is
-recorded in docs/work/ELZ-011-focused-probes.md and the initial proposal (catalogue
-research; not required by copied consumers). Pinned provider behavior and
+external-effect or no-I/O proof is claimed. A maintained Req/Finch comparison was
+made during catalogue research; it is not part of this Piece's source and
+copied consumers do not need it. Pinned provider behavior and
 truthful host/provider assertions are separate from tests.
 
 The observer runs only through a bounded job-caller task with fixed event,

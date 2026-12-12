@@ -107,7 +107,48 @@ execution without reading code. The added Need is the `telemetry` library
   another process. A handler that fails is detached by `telemetry` and does
   not change a result.
 
-See [ELZ-010](../../../docs/work/ELZ-010.md) for the Contract, result tables, scenarios and limits.
+## Results
+
+Written from `lib/elzoo/durable_job.ex`, `lib/elzoo/durable_job/run.ex` and
+`lib/elzoo/durable_job/submitter.ex` and their tests. Every entry point first
+returns `{:error, :not_started}` when no Assembly runs for the queue (or its
+owner is dead) and `{:error, :caller_transaction}` when the configured Repo is
+in a transaction in the calling process; `cancel/3` checks `requested_by`
+before both. The guard results of [Boundary and limits](#boundary-and-limits)
+(`{:error, :unmigrated}`, `{:error, :damaged}`, `{:error, :unavailable}`)
+apply wherever the Submitter is asked (`submit`, and `cancel` and `status` of
+a Run that was not accepted yet).
+
+| Call | Results |
+| --- | --- |
+| `submit(queue, job_key, input, policy, deadline_ms)` | `{:error, {:invalid, :job_key \| :input \| :max_attempts \| :backoff \| :deadline_ms}}` (first failing field; `:deadline_ms` here when it is not an integer); `{:ok, %{phase: :submitted}}` when the `requested` record and its `jobs` outbox item commit; `{:duplicate, status}` for a stored key with the same request, `status` being what `status/2` returns; `{:error, :job_key_conflict}` for a stored key with another request; `{:error, {:invalid, :deadline_ms}}` for a key that is not stored and a deadline not later than the clock (nothing stored); `{:error, {:rejected, reason}}` for a Store refusal; `{:error, :contended}` after three conflicting rounds; `{:error, :unavailable}` when no Submitter receives the call; `{:indeterminate, info}` when the call exits or the append is indeterminate |
+| `cancel(queue, job_key, requested_by)` | `{:error, {:invalid, :requested_by}}` unless `requested_by` is 1..200 bytes of UTF-8 without NUL; `{:ok, :cancelled}` when the `cancelled` record commits (the Oban job is then cancelled best-effort); `{:error, :not_found}` for a key that was never submitted; `{:error, {:terminal, phase}}`; `{:error, :damaged}` for a damaged Run stream; `{:error, :unavailable}` when the Run Writer cannot start or the task supervisor is gone; `{:error, {:rejected, reason}}`; `{:error, :contended}` after three conflicting rounds; `{:indeterminate, info}` when the start or the result of the cancel task times out or exits, or the write is indeterminate |
+| `status(queue, job_key)` | `{:ok, %{phase, attempts_made, deadline_ms, result, stalled}}`, with `phase: :submitted`, `attempts_made: 0`, `deadline_ms: nil`, `result: nil` and `stalled: false` for a stored key whose Run is not accepted yet; `{:error, :not_found}`; `{:error, :damaged}`; `{:error, :unavailable}` for a failed Store read |
+
+Worker execution results (Oban return values):
+
+| Situation | Result |
+| --- | --- |
+| Run stream damaged | `{:cancel, :damaged}` |
+| Run Writer cannot start or its call exits; Run not accepted yet; a stale start (`:yield_stale`); no begin after a start (`:no_change`); a write that is neither committed nor conflicting; three conflicting rounds | `{:snooze, snooze}` |
+| Run already terminal | `{:cancel, phase}` |
+| Start decided `:record_expired` / `:record_exhausted` and recorded | `{:cancel, :expired}` / `{:cancel, :exhausted}` |
+| Another job bound to the Run (`:yield_duplicate`) | `{:cancel, :duplicate_job}` |
+| `attempt_started` committed; the handler ran once and its result was recorded as `succeeded` / `attempt_failed` / `exhausted` / `failed` / `expired` | `:ok` / `{:error, :retry}` / `{:cancel, :exhausted}` / `{:cancel, :failed}` / `{:cancel, :expired}` |
+| The result is stale against the refolded Run (`:no_change`) | `{:cancel, phase}` when the Run is terminal, else `{:snooze, snooze}` |
+
+The handler's `{:ok, integer}` is a success, `{:error, :permanent}` a
+permanent failure, and any other value, raise, throw or exit a retryable
+failure. The decisions are those of `workflow/state-machine`'s decision table.
+
+Relay results per outbox item (`Elzoo.Jobs.Relay` acks only `:done`):
+`:done` when the `accepted` record commits and the Oban job is persisted, when
+an accepted Run's job is persisted again, when the Run starts with `cancelled`,
+or when it is terminal; `{:skip, :malformed}` for a payload without a valid job
+key; `{:skip, :foreign_run}` when the Run was accepted from another submission;
+`{:skip, :indeterminate}`, `{:skip, :contended}`, `{:skip, {:rejected, reason}}`,
+`{:skip, :damaged}`, `{:skip, :unavailable}`, `{:skip, :unique_lock_held}` and
+`{:skip, {:insert, reason}}` otherwise.
 
 ## Changes
 

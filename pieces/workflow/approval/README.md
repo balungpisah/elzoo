@@ -22,7 +22,11 @@ Interface deltas against #38 are listed in the
 [authorization README](../../domain/authorization/README.md#interface-deltas-vs-38)
 (D1–D11, D17) and below (D12–D16, D18).
 
-## Preflight acknowledgments (docs/plans/preflight.md)
+## Preflight acknowledgments
+
+The three B24 decisions (named in the
+[authorization README](../../domain/authorization/README.md#preflight-acknowledgments))
+are part of this Contract; each row states how this Piece holds it:
 
 | Decision | How this Contract holds it |
 | --- | --- |
