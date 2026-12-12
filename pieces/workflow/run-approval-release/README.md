@@ -69,6 +69,9 @@ The five immutable outcomes remain `completed`, `failed`, `cancelled`,
 The retained dispatch route records its exact action-to-intent binding, commits
 approval before admission and never resends/rearms a reserved intent. Unknown
 effects remain separate from terminal Run outcomes, including late settlement.
+A settled effect keeps its first evidence reference: that reference again is
+duplicate, another one for the same Attempt and intent key is
+`{:refused, :effect_conflict}`, also on a terminal Run and before the revision check.
 An intent retains all five identity fields, canonical arguments, binding
 reference/digest and deadline. Changed bindings cannot replace a recorded key.
 `effect_result` applies only to these existing Run-bound effects, not external
@@ -220,8 +223,10 @@ authority cases must fail before restoration. Repair groups
 add finite cases; the Store fault seam gives only an indeterminate write, so a write
 that fails with an error is made by a temporary change of the log table shape. Two
 temporary mutations (the stored evidence condition and the kept deaths) fail their
-groups, then are restored. These finite scenarios are tests,
-not universal no-send/durability/cancellation proofs or production monitoring.
+groups, then are restored. The case `settled effect evidence is immutable` matches
+the one of `workflow/run`; removing the `:effect_conflict` classification fails it.
+These finite scenarios are tests, not universal no-send/durability/cancellation
+proofs or production monitoring.
 Approval owns its unchanged pure laws; no new law is claimed here.
 
 Group `lease_renewal` (ELZ-422) adds thirteen finite cases: writes after a
@@ -298,3 +303,14 @@ case at the claim; both are restored.
   `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
   replacing raw ETF. **To move:** initialize new Run streams and write evidence rows
   with `Elzoo.EffectIntent.Model.binary/1`.
+- **2026-12-13 (breaking):** `effect_result` for an effect that is already settled
+  with another `evidence_ref` (same `attempt_id` and `intent_key`) now returns
+  `{:refused, :effect_conflict}` before the revision check, also on a terminal Run.
+  Before, a second valid reference replaced the first and was committed. The same
+  reference stays `{:unchanged, :duplicate, revision}`; an unsettled effect,
+  including one of a terminal Run, still settles late; a different intent key
+  still returns `{:refused, :effect_evidence}`. `workflow/run` changes the same
+  way. No event, fold or stored format changes, and replay of a stream that
+  already holds a replaced reference keeps the last one. **To move:** treat
+  `:effect_conflict` as a reconciliation finding (two settlement records for one
+  effect), not as a retryable error; read the kept reference through `status/2`.

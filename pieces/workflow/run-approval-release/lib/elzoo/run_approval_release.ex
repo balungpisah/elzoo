@@ -317,6 +317,12 @@ defmodule Elzoo.RunApprovalRelease do
       when attempt == c.attempt_id and key == c.intent_key and ref != nil and ref == c.evidence_ref ->
         {:unchanged, :duplicate}
 
+      # A settled effect keeps its first evidence reference, also on a terminal
+      # Run; only an unsettled effect may still be settled late.
+      %{attempt_id: attempt, key: key, evidence_ref: ref}
+      when attempt == c.attempt_id and key == c.intent_key and ref != nil ->
+        {:refused, :effect_conflict}
+
       nil ->
         if classify_attempt(run.current_attempt, c.attempt_id) == :stale,
           do: {:unchanged, :stale},
