@@ -1218,6 +1218,27 @@ defmodule Elzoo.JobsTest do
     end
   end
 
+  test "a changeset inserting a terminal job bypasses the ledger: plain Oban.insert", ctx do
+    o = oban(ctx, JobsTerminalInsert)
+    {:ok, done_id} = Jobs.enqueue(o, Jobs.changeset("q", "term", 3))
+
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+      [done_id],
+      log: false
+    )
+
+    TestRepo.query!("DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1", [done_id], log: false)
+
+    terminal =
+      Worker.new(%{"v" => 1, "queue" => "q", "job_key" => "term"}, queue: "q")
+      |> Ecto.Changeset.put_change(:state, "completed")
+
+    assert {:ok, id} = Jobs.enqueue(o, terminal)
+    assert id != done_id
+    assert Jobs.states(o, "q", "term") == {:ok, [{done_id, "completed"}, {id, "completed"}]}
+  end
+
   defp oban_ids(ctx) do
     %{rows: rows} =
       TestRepo.query!("SELECT id FROM #{ctx.prefix}.oban_jobs ORDER BY id", [], log: false)

@@ -23,7 +23,7 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
 
 ## Evidence and operations
 
-- `test/elzoo/jobs_test.exs`: unique changesets, the persisted-id rule under a held lock, durable completion facts surviving Oban row deletion after terminal transition while vanished non-terminal rows stay `:absent`, enqueue of a pruned terminal key answering the completed id without an insert attempt until `prune_completions/2`, a completion committed and pruned between the ledger lookup and the insert (directly and inside a caller's transaction that still commits), worker dispatch/exit trapping/version refusal, a real Oban execution, `query/state/states/cancel` reaching only this Piece's worker in its Oban queue (`foreign_job_is_not_reached`, `own_job_is_reached`), relay batched ack/skip/dead-letter/backoff/telemetry/in-page continuation, a `{:dead_letter, reason}` item staying pending without a sink, the full-page limit and option validation (including `dead_letter_reasons` without a sink), and `unregister/1` of an unknown queue.
+- `test/elzoo/jobs_test.exs`: unique changesets, the persisted-id rule under a held lock, durable completion facts surviving Oban row deletion after terminal transition while vanished non-terminal rows stay `:absent`, enqueue of a pruned terminal key answering the completed id without an insert attempt until `prune_completions/2`, a completion committed and pruned between the ledger lookup and the insert (directly and inside a caller's transaction that still commits), a changeset inserting a terminal job bypassing the ledger, worker dispatch/exit trapping/version refusal, a real Oban execution, `query/state/states/cancel` reaching only this Piece's worker in its Oban queue (`foreign_job_is_not_reached`, `own_job_is_reached`), relay batched ack/skip/dead-letter/backoff/telemetry/in-page continuation, a `{:dead_letter, reason}` item staying pending without a sink, the full-page limit and option validation (including `dead_letter_reasons` without a sink), and `unregister/1` of an unknown queue.
 
 - telemetry: **supported** — Oban job and plugin events plus bounded Relay events `[:elzoo, :jobs, :relay, :pass]` and `[:elzoo, :jobs, :relay, :dead_letter]`.
 - config: **supported** — Construction-time Relay store, stream, handle, limit, `interval_ms`, `max_backoff_ms`, `dead_letter`, and `dead_letter_reasons`; per-insert queue, key and provider budget; no hot change.
@@ -31,7 +31,7 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
 
 ## Changes
 
-- **2026-12-13**: Three changed replies.
+- **2026-12-13 (breaking)**: Three changed replies.
   1. `enqueue/2` of a `changeset/4` key whose finished job Oban already
      pruned now answers `{:ok, completed_id}` from `elzoo_job_completions`
      and inserts nothing; before, it inserted and ran a second job of the key.

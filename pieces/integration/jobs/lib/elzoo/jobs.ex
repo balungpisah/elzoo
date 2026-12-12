@@ -76,12 +76,16 @@ defmodule Elzoo.Jobs do
   defp reply({:error, reason}), do: {:error, reason}
 
   # Only changesets whose completion facts the migration's trigger records
-  # (this worker, args queue equal to the job queue, binary job_key) are
-  # deduplicated against the ledger; any other changeset is a plain Oban.insert.
+  # (this worker, args queue equal to the job queue, binary job_key) and that
+  # insert a non-terminal job are deduplicated against the ledger; any other
+  # changeset is a plain Oban.insert. A terminal insert would itself record a
+  # completion that settle_insert/4 does not remove.
   defp ledger_key(%Ecto.Changeset{valid?: true} = changeset) do
     queue = Ecto.Changeset.get_field(changeset, :queue)
 
-    with @worker <- Ecto.Changeset.get_field(changeset, :worker),
+    with state when state in ["available", "scheduled"] <-
+           Ecto.Changeset.get_field(changeset, :state),
+         @worker <- Ecto.Changeset.get_field(changeset, :worker),
          %{"queue" => ^queue, "job_key" => job_key} when is_binary(queue) and is_binary(job_key) <-
            Ecto.Changeset.get_field(changeset, :args) do
       {queue, job_key}
@@ -99,28 +103,29 @@ defmodule Elzoo.Jobs do
   defp enqueue_once(conf, oban, changeset, queue, job_key) do
     nested? = Oban.Repo.in_transaction?(conf)
 
-    {:ok, result} =
-      Oban.Repo.transaction(
-        conf,
-        fn ->
-          case completion_by_key(conf, queue, job_key) do
-            {id, _state} ->
-              {:ok, id}
+    Oban.Repo.transaction(
+      conf,
+      fn ->
+        case completion_by_key(conf, queue, job_key) do
+          {id, _state} ->
+            {:ok, id}
 
-            nil ->
-              case Oban.insert(oban, changeset, retry: false) do
-                {:ok, %Oban.Job{id: id, conflict?: false}} when is_integer(id) ->
-                  settle_insert(conf, queue, job_key, id)
+          nil ->
+            case Oban.insert(oban, changeset, retry: false) do
+              {:ok, %Oban.Job{id: id, conflict?: false}} when is_integer(id) ->
+                settle_insert(conf, queue, job_key, id)
 
-                other ->
-                  reply(other)
-              end
-          end
-        end,
-        if(nested?, do: [retry: false], else: [])
-      )
-
-    result
+              other ->
+                reply(other)
+            end
+        end
+      end,
+      if(nested?, do: [retry: false], else: [])
+    )
+    |> case do
+      {:ok, result} -> result
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   # A terminal fact of another job of this key committed after the first lookup
