@@ -1,8 +1,8 @@
 # assembly/request-route-retry
 
 Apache-2.0. An opt-in, ready subset composing existing Pieces without changing
-their Contracts. The exact implementation Contract and S1–S22 scenario table
-are in `docs/work/ELZ-008.md` in the source repository.
+their Contracts. This README is the implementation Contract; the finite
+scenarios are the cases of `test/elzoo/request_route_retry_test.exs`.
 
 ## Owned versus reused
 

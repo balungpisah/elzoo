@@ -324,9 +324,9 @@ anonymous mutation; an effect-intent owner then stays read-only.
 - config: **supported** — `carbonite_prefix` and `excluded_columns` at migration time; attribution per binding; retention rule per call; no hot reconfiguration.
 - control: **not_applicable** — no process or lifecycle is shipped; the consumer owns the Repo, migrations and any deletion.
 
-See [ELZ-055](../../../docs/work/ELZ-055.md) for the provider comparison (Carbonite adopted;
-`ash_paper_trail` 0.8.1 exercised and not fit for this caller), the probes and the Contract
-amendment. Proofs: none. Tests, upstream contracts and Needs are distinct; finite tests over the
+Provider choice: Carbonite was adopted; `ash_paper_trail` 0.8.1 was exercised during catalogue
+research and not adopted for this caller. That comparison is not part of this Piece's source.
+Proofs: none. Tests, upstream contracts and Needs are distinct; finite tests over the
 listed scenarios do not establish universal behavior.
 
 ## Changes

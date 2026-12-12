@@ -23,9 +23,10 @@ provider or durable storage.
 - C3 refund approval and C1 invitation challenge generality with different
   rules, expiry and settlement; they share this mechanism, not its policy.
 
-## Preflight acknowledgments (docs/plans/preflight.md)
+## Preflight acknowledgments
 
-The B24 decisions are binding. This Contract adopts them without change:
+The three B24 decisions are part of this Contract; each row names the decision
+and how this Piece holds it:
 
 | Decision | How this Contract holds it |
 | --- | --- |
