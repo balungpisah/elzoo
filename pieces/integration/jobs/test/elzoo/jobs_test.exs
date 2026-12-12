@@ -1239,6 +1239,73 @@ defmodule Elzoo.JobsTest do
     assert Jobs.states(o, "q", "term") == {:ok, [{done_id, "completed"}, {id, "completed"}]}
   end
 
+  test "Oban.Notifiers.Postgres with a prefix over 51 bytes refuses enqueue before any query; 51 bytes or insert_trigger: false enqueue" do
+    repo_env = Application.get_env(:elzoo, TestRepo)
+    # The notifier's own LISTEN connection reads the Repo config.
+    Application.put_env(:elzoo, TestRepo, Keyword.put(repo_env || [], :url, TestHelper.url!()))
+
+    on_exit(fn ->
+      if repo_env,
+        do: Application.put_env(:elzoo, TestRepo, repo_env),
+        else: Application.delete_env(:elzoo, TestRepo)
+    end)
+
+    long = notifier_schema!(52)
+    edge = notifier_schema!(51)
+
+    pg_oban = fn name, prefix, opts ->
+      start_supervised!(
+        {Oban,
+         TestHelper.oban_opts(name, prefix, [])
+         |> Keyword.merge([notifier: Oban.Notifiers.Postgres, peer: false] ++ opts)},
+        id: name
+      ) && name
+    end
+
+    o = pg_oban.(JobsLongChannel, long, [])
+    count = fn prefix -> TestRepo.query!("SELECT count(*) FROM #{prefix}.oban_jobs").rows end
+
+    for cs <- [Jobs.changeset("q", "long", 3), ForeignWorker.new(%{}, queue: "q")] do
+      assert Jobs.enqueue(o, cs) == {:error, :notifier_channel_too_long}
+    end
+
+    # A caller's transaction around the refused enqueue stays usable and commits.
+    assert {:ok, [[1]]} =
+             TestRepo.transaction(fn ->
+               assert Jobs.enqueue(o, Jobs.changeset("q", "long", 3)) ==
+                        {:error, :notifier_channel_too_long}
+
+               TestRepo.query!("SELECT 1").rows
+             end)
+
+    assert count.(long) == [[0]]
+
+    # Boundary: 51 bytes fits the 63-byte channel; without insert_trigger no notify is sent.
+    o51 = pg_oban.(JobsEdgeChannel, edge, [])
+    quiet = pg_oban.(JobsLongQuiet, long, insert_trigger: false)
+
+    for {oban, prefix} <- [{o51, edge}, {quiet, long}] do
+      assert {:ok, {{:ok, id}, [[1]]}} =
+               TestRepo.transaction(fn ->
+                 {Jobs.enqueue(oban, Jobs.changeset("q", "fits", 3)),
+                  TestRepo.query!("SELECT 1").rows}
+               end)
+
+      assert Jobs.state(oban, "q", "fits") == {:ok, {id, "available"}}
+      assert {:ok, _} = Jobs.enqueue(oban, ForeignWorker.new(%{}, queue: "q"))
+      assert count.(prefix) == [[2]]
+    end
+  end
+
+  defp notifier_schema!(bytes) do
+    hex = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+    prefix = binary_part("elzoo_jobs_" <> hex, 0, bytes)
+    TestRepo.query!("CREATE SCHEMA #{prefix}", [], log: false)
+    on_exit(fn -> TestHelper.drop!(prefix) end)
+    :ok = Ecto.Migrator.up(TestRepo, 1, Elzoo.Jobs.TestMigration, prefix: prefix, log: false)
+    prefix
+  end
+
   defp oban_ids(ctx) do
     %{rows: rows} =
       TestRepo.query!("SELECT id FROM #{ctx.prefix}.oban_jobs ORDER BY id", [], log: false)

@@ -16,6 +16,7 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
 
 - `enqueue/2` returns `{:ok, id}` only for a persisted job (new or `conflict?: true` with an id); `conflict?: true, id: nil` (unique advisory lock held by an uncommitted inserter) is `{:retry, :unique_lock_held}`.
 - Oban's uniqueness sees only `oban_jobs` rows. For a changeset of `Elzoo.Jobs.Worker` whose args carry the job's binary `queue` and a binary `job_key` (every `changeset/4`), `enqueue/2` also consults `elzoo_job_completions` in the same transaction as the insert, under Oban's unique advisory lock: a terminal fact of the key answers `{:ok, completed_id}` (the newest fact) and inserts nothing, without taking the lock, so such a key never answers `{:retry, :unique_lock_held}`; a fact committed between that lookup and the insert is found by a second lookup after the insert, and the new row is deleted in the same transaction (a delete, not a rollback, so a caller's surrounding transaction commits). Uniqueness after pruning lasts only while `elzoo_job_completions` keeps the row: after `prune_completions/2` removed it, or without `Elzoo.Jobs.Migration`, a pruned key is inserted again. A row deleted before any terminal state leaves no fact and is inserted again. The checks rely on READ COMMITTED (each statement sees the latest committed facts).
+- With `Oban.Notifiers.Postgres` and `insert_trigger: true` (Oban's defaults for a Postgres repo), `enqueue/2` refuses an Oban prefix over 51 bytes with `{:error, :notifier_channel_too_long}` before any query, for every changeset: Oban sends `pg_notify("<prefix>.oban_insert", ...)` on the inserting connection, a channel over PostgreSQL's 63-byte identifier limit errors there, and that error would abort the enqueue transaction (rolling back the insert) or the caller's surrounding transaction. Use a prefix of at most 51 bytes, `Oban.Notifiers.PG`, or `insert_trigger: false`; `Elzoo.Jobs.Migration` still accepts prefixes up to 63 bytes for those setups.
 - A snooze consumes no Oban attempt (Oban 2.24.2 Basic engine), so an exit escaping the runner and a job whose queue has no registered runner snooze 5 s without bound: `max_attempts` never ends such a job. The caller owns the deadline (for example its Run deadline) and can watch Oban's `meta["snoozed"]` count.
 - The Relay acks an item only when `handle` returns `:done`, or after the `dead_letter` sink returned `:ok` for `{:dead_letter, reason}` / a listed `dead_letter_reasons` skip. Without a sink a `{:dead_letter, reason}` item stays pending as `{:skip, {:dead_letter, :no_dead_letter_sink}}`, and a non-empty `dead_letter_reasons` without a sink is refused at start (`{:error, :invalid_options}`). Unhandled `{:skip, reason}`, a failing sink (or a raise) leaves the item pending, backs off exponentially up to `max_backoff_ms`, and the pass continues with the next item of the page. `Elzoo.Outbox.pending/3` returns the oldest `limit` items without an offset, so a full page of permanently skipped non-dead-lettered items blocks later items (stated limit). Delivery is at-least-once; no exactly-once delivery is claimed.
 - Oban uniqueness is an advisory lock plus query, not a constraint; Lifeline rescue is time-based and can re-run live jobs (upstream).
@@ -23,7 +24,7 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
 
 ## Evidence and operations
 
-- `test/elzoo/jobs_test.exs`: unique changesets, the persisted-id rule under a held lock, durable completion facts surviving Oban row deletion after terminal transition while vanished non-terminal rows stay `:absent`, enqueue of a pruned terminal key answering the completed id without an insert attempt until `prune_completions/2`, a completion committed and pruned between the ledger lookup and the insert (directly and inside a caller's transaction that still commits), a changeset inserting a terminal job bypassing the ledger, worker dispatch/exit trapping/version refusal, a real Oban execution, `query/state/states/cancel` reaching only this Piece's worker in its Oban queue (`foreign_job_is_not_reached`, `own_job_is_reached`), relay batched ack/skip/dead-letter/backoff/telemetry/in-page continuation, a `{:dead_letter, reason}` item staying pending without a sink, the full-page limit and option validation (including `dead_letter_reasons` without a sink), and `unregister/1` of an unknown queue.
+- `test/elzoo/jobs_test.exs`: unique changesets, the persisted-id rule under a held lock, durable completion facts surviving Oban row deletion after terminal transition while vanished non-terminal rows stay `:absent`, enqueue of a pruned terminal key answering the completed id without an insert attempt until `prune_completions/2`, a completion committed and pruned between the ledger lookup and the insert (directly and inside a caller's transaction that still commits), a changeset inserting a terminal job bypassing the ledger, `Oban.Notifiers.Postgres` with a 52-byte prefix refusing `enqueue/2` with no row and a caller's transaction still usable while a 51-byte prefix or `insert_trigger: false` enqueues, worker dispatch/exit trapping/version refusal, a real Oban execution, `query/state/states/cancel` reaching only this Piece's worker in its Oban queue (`foreign_job_is_not_reached`, `own_job_is_reached`), relay batched ack/skip/dead-letter/backoff/telemetry/in-page continuation, a `{:dead_letter, reason}` item staying pending without a sink, the full-page limit and option validation (including `dead_letter_reasons` without a sink), and `unregister/1` of an unknown queue.
 
 - telemetry: **supported** — Oban job and plugin events plus bounded Relay events `[:elzoo, :jobs, :relay, :pass]` and `[:elzoo, :jobs, :relay, :dead_letter]`.
 - config: **supported** — Construction-time Relay store, stream, handle, limit, `interval_ms`, `max_backoff_ms`, `dead_letter`, and `dead_letter_reasons`; per-insert queue, key and provider budget; no hot change.
@@ -31,7 +32,7 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
 
 ## Changes
 
-- **2026-12-13 (breaking)**: Three changed replies.
+- **2026-12-13 (breaking)**: Three changed replies and one refused setup.
   1. `enqueue/2` of a `changeset/4` key whose finished job Oban already
      pruned now answers `{:ok, completed_id}` from `elzoo_job_completions`
      and inserts nothing; before, it inserted and ran a second job of the key.
@@ -43,6 +44,11 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
      a non-empty `dead_letter_reasons` without a sink is refused at start with
      `{:error, :invalid_options}` (before, those items were acked and lost).
   3. `unregister/1` of a queue without a runner returns `:ok` (was `false`).
+  4. With `Oban.Notifiers.Postgres`, `insert_trigger: true` and an Oban
+     prefix over 51 bytes, `enqueue/2` answers
+     `{:error, :notifier_channel_too_long}` and touches no row; before, the
+     failing `pg_notify` aborted a caller's transaction (and, inside
+     `enqueue/2`'s own transaction, would roll back the insert).
   `Elzoo.Jobs.Migration` now derives the worker name its trigger and backfill
   match from `Elzoo.Jobs.Worker`, so a renamed copy records completions.
   How to move: to run a pruned key again, use a new `job_key` or remove its
@@ -52,6 +58,8 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
   installed the trigger with the old name reruns
   `Elzoo.Jobs.Migration.install_completions/1` in a new migration (it replaces
   the trigger function and backfills terminal rows still in `oban_jobs`).
+  With the Postgres notifier, shorten the Oban prefix to at most 51 bytes,
+  switch to `Oban.Notifiers.PG`, or set `insert_trigger: false`.
 
 - **2026-12-10**: Added `Elzoo.Jobs.Migration` (`elzoo_job_completions` table
   and atomic `AFTER INSERT OR UPDATE OF state ON oban_jobs` trigger) plus

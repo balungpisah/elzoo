@@ -57,11 +57,23 @@ defmodule Elzoo.Jobs do
   the insert is found by a second lookup after the insert, which then deletes
   the new row in the same transaction (not a rollback, so a caller's
   surrounding transaction is never aborted).
+
+  With `Oban.Notifiers.Postgres` and `insert_trigger: true`, a prefix longer
+  than 51 bytes is refused with `{:error, :notifier_channel_too_long}` before
+  any query: Oban's insert notification channel `"<prefix>.oban_insert"` would
+  exceed PostgreSQL's 63-byte identifier limit, and the failing `pg_notify` on
+  the inserting connection aborts the enqueue transaction or the caller's.
   """
   def enqueue(oban, changeset) do
-    case ledger_key(changeset) do
-      {queue, job_key} -> enqueue_once(Oban.config(oban), oban, changeset, queue, job_key)
-      nil -> reply(Oban.insert(oban, changeset))
+    conf = Oban.config(oban)
+
+    if notifier_channel_too_long?(conf) do
+      {:error, :notifier_channel_too_long}
+    else
+      case ledger_key(changeset) do
+        {queue, job_key} -> enqueue_once(conf, oban, changeset, queue, job_key)
+        nil -> reply(Oban.insert(oban, changeset))
+      end
     end
   rescue
     exception -> {:error, {:exception, exception.__struct__}}
@@ -70,6 +82,18 @@ defmodule Elzoo.Jobs do
   end
 
   @worker Oban.Worker.to_string(Elzoo.Jobs.Worker)
+
+  # Oban.Notifiers.Postgres sends pg_notify("<prefix>.oban_insert", ...) on the
+  # inserting connection; PostgreSQL limits channel names to 63 bytes.
+  defp notifier_channel_too_long?(%Oban.Config{
+         notifier: {Oban.Notifiers.Postgres, _},
+         insert_trigger: true,
+         prefix: prefix
+       })
+       when is_binary(prefix),
+       do: byte_size(prefix) + byte_size(".oban_insert") > 63
+
+  defp notifier_channel_too_long?(_conf), do: false
 
   defp reply({:ok, %Oban.Job{id: id}}) when is_integer(id), do: {:ok, id}
   defp reply({:ok, %Oban.Job{id: nil}}), do: {:retry, :unique_lock_held}
