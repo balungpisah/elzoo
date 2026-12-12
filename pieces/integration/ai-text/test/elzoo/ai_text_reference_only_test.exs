@@ -120,8 +120,11 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     c
   end
 
-  defp admit(c, req, ref),
-    do: AiText.admission(c, Conformance.declaration(req, ref, 10_000))
+  defp staged_declaration(req, ref) do
+    Map.put(Conformance.declaration(req, ref, 10_000), "operation", "generate_staged")
+  end
+
+  defp admit(c, req, ref), do: AiText.admission(c, staged_declaration(req, ref))
 
   defp start_owner(c, admission, ctx) do
     memory =
@@ -319,7 +322,7 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
     part = text_ref_part("ref-bypass", hmac_hex(key, raw))
     req = ref_request([part])
     {:ok, decoded, canonical} = Request.decode(Jason.encode!(req), reference_only: true)
-    decl = Conformance.declaration(req, "bypass-1", 10_000)
+    decl = staged_declaration(req, "bypass-1")
 
     cred_need = fn ->
       send(parent, :credential_read)
@@ -384,6 +387,34 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
 
     refute_received :credential_read
     refute_received :provider_called
+  end
+
+  test "replayed generate admission rejects staged text before lookup even with a configured Need" do
+    parent = self()
+    key = :crypto.strong_rand_bytes(32)
+
+    staged = fn %{id: id}, _ ->
+      send(parent, :staged_lookup)
+      {:ok, %{id: id, raw_bytes: "available", hmac_key: key, source: "input"}}
+    end
+
+    req = ref_request([text_ref_part("transient", hmac_hex(key, "available"))])
+    decl = Conformance.declaration(req, "replay", 10_000)
+    assert decl["operation"] == "generate"
+
+    for config <- [
+          ref_config(staged_texts: staged),
+          ref_config(reference_only: false, binding: Elzoo.AiText.TestBinding, staged_texts: staged)
+        ] do
+      for deadline <- [10_000, 20_000] do
+        assert {:error, {:refused, :unsupported_feature}} =
+                 AiText.admission(config, put_in(decl, ["command", "deadline_unix_ms"], deadline))
+      end
+
+      refute_received :staged_lookup
+      assert {:ok, _} = admit(config, req, "opt-in")
+      assert_received :staged_lookup
+    end
   end
 
   ## 3. Refusal tests under reference_only: true & system prompt cap

@@ -12,6 +12,7 @@ defmodule Elzoo.AiText do
 
   @capability "integration/ai-text"
   @operation "generate"
+  @staged_operation "generate_staged"
   @schema_id "elzoo/ai-text-request"
   @max_bigint 9_223_372_036_854_775_807
   @options [
@@ -167,7 +168,8 @@ defmodule Elzoo.AiText do
 
   @doc """
   Admits a `core/effect` declaration: untrusted classification, capability
-  `integration/ai-text`, operation `generate`, command schema
+  `integration/ai-text`, operation `generate` (use `generate_staged` for requests
+  containing staged text), command schema
   `elzoo/ai-text-request` version 1, explicit `idempotency_key` (the logical
   request reference) and `deadline_unix_ms`, payload the request JSON. Returns
   `{:ok, %{key, identity, arguments, deadline}}` for the host to start
@@ -183,7 +185,7 @@ defmodule Elzoo.AiText do
     with {:ok, _} <- Elzoo.Effect.validate(declaration),
          "untrusted" <- declaration["classification"],
          @capability <- declaration["capability_id"],
-         @operation <- declaration["operation"],
+         op when op in [@operation, @staged_operation] <- declaration["operation"],
          command = declaration["command"],
          @schema_id <- command["schema_id"],
          1 <- command["schema_version"],
@@ -197,6 +199,7 @@ defmodule Elzoo.AiText do
          {:ok, _} <- Elzoo.EffectIntent.Binding.recovery_deadline(deadline, b.recovery_grace_ms) do
       with {:ok, request, canonical} <-
              Request.decode(payload, c.max_request_bytes, reference_only: c.reference_only),
+           :ok <- check_operation(op, request),
            {:ok, _wire} <- check(c, request) do
         identity = [c.tenant, b.provider_account, b.id, b.operation, ref]
 
@@ -229,6 +232,17 @@ defmodule Elzoo.AiText do
   end
 
   def admission(_, _), do: {:error, :declaration}
+
+  # Legacy callers may replay admission to rebuild facts after committing an
+  # allow decision. A volatile lookup cannot be replayed that way.
+  defp check_operation(op, request) do
+    staged? =
+      Enum.any?(request.messages, fn message ->
+        Enum.any?(Map.get(message, :parts, []), &(&1.type == :text_ref))
+      end)
+
+    if staged? == (op == @staged_operation), do: :ok, else: {:error, :unsupported_feature}
+  end
 
   @doc """
   The neutral checks shared by admission and the Adapter: model allowlist,

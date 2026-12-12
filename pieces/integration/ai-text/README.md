@@ -29,7 +29,7 @@ consumer copies the interface plus only the providers it uses. Apache-2.0.
    redacted `host_scope` (see "Reference-only mode and staged text
    references"). Fixed for its lifetime; no hot reconfiguration.
 2. `Elzoo.AiText.admission/2` takes a `core/effect` declaration (untrusted,
-   capability `integration/ai-text`, operation `generate`, command schema
+   capability `integration/ai-text`, operation `generate` or `generate_staged`, command schema
    `elzoo/ai-text-request` version 1, explicit idempotency key and deadline; the
    payload is the request JSON described in `Elzoo.AiText.Request`). Every
    locally decided refusal (`invalid_request`, `unsupported_feature`,
@@ -271,6 +271,14 @@ result, because no provider supplies a replay-safe ground.
   2-arity `staged_texts` Need when `reference_only: true` (and allows `nil` or
   a 2-arity function when `reference_only: false`), and keeps `staged_texts`
   and `host_scope` redacted from `Inspect`.
+- **Opt in at the effect boundary.** Use operation `generate_staged` exactly
+  when a request contains `text_ref` parts. A mismatch returns a local
+  `:unsupported_feature` refusal before any lookup. The effect operation selects
+  admission behavior, while the compiled binding operation selects intent identity.
+  Keep the successful admission arguments for dispatch. Never repeat admission
+  to reconstruct facts after committing an allow decision, since staging can
+  expire. Existing callers that replay `generate` admission, including
+  `assembly/run-host`, cannot opt in implicitly through configuration.
 - **`text_ref` user part schema (`Elzoo.AiText.Request`):** inside a `"user"`
   message's `"parts"` list, a part may be `{"type": "text_ref", "staging":
   {"id": ref_id, "hmac_sha256": lowercase_hex64, "max_bytes": 1..4096}}` where
@@ -448,7 +456,7 @@ refuses it.
     `host_scope: nil` defaults outside `@enforce_keys` on `Elzoo.AiText.Config`
     so existing `struct!/2` callers (such as `Elzoo.AiBatch.text_config/1`)
     stay source- and behavior-compatible.
-  - Added `"text_ref"` user parts (`%{"type" => "text_ref", "staging" => %{"id"
+  - Added the `generate_staged` effect operation for `"text_ref"` user parts (`%{"type" => "text_ref", "staging" => %{"id"
     => id, "hmac_sha256" => hex64, "max_bytes" => 1..4096}}`, capped at 8 per
     request), `Request.decode/2,3` `reference_only` option, and
     `Request.validate_reference_only/1` refusing inline user, assistant, and
