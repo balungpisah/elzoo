@@ -1612,6 +1612,27 @@ defmodule Elzoo.DurableUnitTest do
     assert Process.alive?(recovered)
   end
 
+  test "a quarantined ID recovered from a checkpoint still answers its rejection", ctx do
+    opts = Keyword.merge(ctx.opts, store: ctx.raw, on_transition_failure: :quarantine)
+    unit = start(opts)
+    assert {:ok, :applied} = DurableUnit.step(unit, "ok-1", {1, 5, false})
+    assert {:error, :durable_unit_transition_failed} = DurableUnit.step(unit, "bad-1", :raise)
+    assert {:committed, 4} = DurableUnit.checkpoint(unit)
+    GenServer.stop(unit)
+
+    assert {:ok, checkpoint} = Memory.latest_checkpoint(ctx.raw, "unit", 1)
+    assert [{"ok-1", _, :applied}, {"bad-1", _, :rejected}] = decode(checkpoint.model).completed
+
+    # Prune the covered prefix, so recovery can only come from the checkpoint.
+    assert {:committed, 4} = Memory.retain(ctx.raw, "unit", 0, 4, :crypto.strong_rand_bytes(16))
+    recovered = start(opts)
+    assert DurableUnit.snapshot(recovered) == 7
+    assert {:error, :durable_unit_transition_failed} = DurableUnit.step(recovered, "bad-1", :raise)
+    assert {:error, :input_id_conflict} = DurableUnit.step(recovered, "bad-1", {1, 1, false})
+    assert {:ok, :duplicate} = DurableUnit.step(recovered, "ok-1", {1, 5, false})
+    assert Process.alive?(recovered)
+  end
+
   test "checkpoint_every takes automatic periodic checkpoints and invalid options are rejected",
        ctx do
     assert {:error, :invalid_options} =

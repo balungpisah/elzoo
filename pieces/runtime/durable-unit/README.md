@@ -181,7 +181,8 @@ start and after an append) and the ELZ-501 scenarios (the call limit of
 and invalid limits), and the ELZ-517 scenarios (start_returns_before_recovery,
 stop_during_recovery, input_during_recovery_waits and
 recovery_failure_is_the_units_exit). It also covers quarantine (a retried
-rejected ID answers its rejection across restart and appends nothing), legacy
+rejected ID answers its rejection across restart, also when recovered from a
+checkpoint, and appends nothing), legacy
 `{id, digest}` checkpoint entries, and `checkpoint_every` (quarantined inputs
 do not count, a refused automatic checkpoint, an indeterminate one). Piece-local
 instrumented fixtures place failures; production has no test hooks. The DU6
