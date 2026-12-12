@@ -29,6 +29,7 @@ defmodule Elzoo.AiAudio.Mp4 do
       table["stsd"]
 
     true = size == 36 + byte_size(rest) and sample_rate == rate
+    ^rate = aac_rate(boxes(rest)["esds"])
     <<0::32, count::32, deltas::binary>> = table["stts"]
     {samples, ^length} = sum_times(deltas, count, 0, 0)
     <<0::32, 1::32, 1::32, ^samples::32, 1::32>> = table["stsc"]
@@ -50,6 +51,29 @@ defmodule Elzoo.AiAudio.Mp4 do
 
     true = total == byte_size(root["mdat"])
     {ticks, units}
+  end
+
+  # MPEG-4 Systems descriptors have a one-to-four byte expandable length.
+  # Accept AAC-LC with 1024 sample frames, no core dependency or active SBR.
+  @rates {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
+  defp aac_rate(<<0::32, 3, es::binary>>) do
+    {<<_id::16, 0::3, _priority::5, 4, config::binary>>, <<>>} = descriptor(es)
+    {<<0x40, 0x15, _buffer_and_rates::88, 5, asc::binary>>, <<6, sl::binary>>} = descriptor(config)
+    {<<2>>, <<>>} = descriptor(sl)
+    {<<2::5, index::4, channels::4, 0::3, extension::binary>>, <<>>} = descriptor(asc)
+    true = channels in [1, 2] and extension in [<<>>, <<0x56, 0xE5, 0>>]
+    elem(@rates, index)
+  end
+
+  defp descriptor(bytes), do: descriptor(bytes, 0, 0)
+
+  defp descriptor(<<1::1, n::7, tail::binary>>, acc, i) when i < 3,
+    do: descriptor(tail, acc * 128 + n, i + 1)
+
+  defp descriptor(<<0::1, n::7, tail::binary>>, acc, _) do
+    length = acc * 128 + n
+    <<data::binary-size(^length), rest::binary>> = tail
+    {data, rest}
   end
 
   defp media_offset(<<_::32, "mdat", _::binary>>, offset), do: offset + 8

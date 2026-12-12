@@ -37,6 +37,8 @@ defmodule Elzoo.AiAudioDurationTest do
           {"audio/wav", wave(0)},
           {"audio/wav", replace(wave(1), "fmt ", 12, <<5::32>>)},
           {"audio/ogg", replace(ogg(), "OggS", 6, <<0::64>>) |> replace("OpusHead", 10, <<1, 1>>)},
+          {"audio/mp4", replace(m4a(), <<0x11, 0x88, 0x56, 0xE5, 0>>, 0, <<0x15>>)},
+          {"audio/mp4", replace(m4a(), "esds", 0, "free")},
           {"audio/mp4", replace(m4a(), "mvhd", 20, <<0::32>>)},
           {"audio/mp4", replace(m4a(), "mdhd", 20, <<2::32>>)},
           {"audio/mp4", replace(m4a(), "stts", 16, <<0::32>>)},
@@ -45,6 +47,13 @@ defmodule Elzoo.AiAudioDurationTest do
           {"audio/webm", replace(webm(), <<0x44, 0x89, 0x88>>, 3, <<50.0::float-64>>)}
         ] do
       assert {:error, :unverifiable_duration} == measure(mime, bad, 1, 120)
+    end
+  end
+
+  test "reject impossible Opus packet lengths before trusting their frame counts" do
+    for packet <- [<<0xF2, 0xFF, 0xFE>>, <<0xF3, 0x82, 0xFF>>, <<0xF3, 2, 1>>, <<0xF3, 0x42, 255>>] do
+      bytes = :binary.replace(webm(), <<0xF8, 0xFF, 0xFE>>, packet, [:global])
+      assert {:error, :unverifiable_duration} == measure("audio/webm", bytes, 1, 120)
     end
   end
 

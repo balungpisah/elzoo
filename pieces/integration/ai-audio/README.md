@@ -36,7 +36,7 @@ Delivery can be lost. Reconcile uncertain dispatches outside the adapter.
 ## Limits and evidence
 
 Accept up to 25,000,000 bytes. Require PCM RIFF, single-stream Ogg Opus
-without continuation pages, single-track single-chunk unfragmented AAC MP4
+without continuation pages, single-track single-chunk unfragmented AAC-LC MP4
 with optional priming edit, or sized WebM with a declared duration and one
 unlaced Opus track. Reject unsupported or inconsistent timing. This checks
 container and packet timing, without decoding the bitstream or estimating

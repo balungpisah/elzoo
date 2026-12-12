@@ -196,9 +196,28 @@ defmodule Elzoo.AiAudioTest do
     log = :erlang.term_to_binary({status, :sys.get_state(memory), :sys.get_state(host)})
 
     for canary <- [raw, ctx.stage.hmac_key, ctx.secret, "transcript-canary"],
-        do: refute(:binary.match(log, canary) != :nomatch)
+        do: assert(:nomatch == :binary.match(log, canary))
 
     refute inspect(ctx.c) =~ ctx.secret
+  end
+
+  test "completion contains only opaque fields bound to the attempt", ctx do
+    {:ok, a} = admit(ctx.c, reference(ctx.stage))
+    envelope = dispatch(ctx.c, a)
+    request = %{context: ctx.c, key: a.key, attempt_id: "attempt"}
+    assert :ok == Adapter.validate_result(envelope, request)
+    assert :ok == Adapter.authenticate(envelope, request)
+    assert :error == Adapter.authenticate(envelope, %{request | key: "other"})
+    forged = put_in(envelope, ["value", "response_id"], "forged")
+    assert :error == Adapter.authenticate(forged, request)
+    value = envelope["value"]
+    assert Enum.sort(Map.keys(value)) == ~w(outcome_digest response_id seal)
+
+    for canary <- [ctx.stage.raw_bytes, ctx.stage.hmac_key, ctx.secret, "transcript-canary"] do
+      assert :nomatch == :binary.match(:erlang.term_to_binary(envelope), canary)
+    end
+
+    assert value["response_id"] =~ ~r/\A[0-9a-f]{32}\z/
   end
 
   test "revoked or changed content attests no-send and permits rearm", ctx do

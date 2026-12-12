@@ -51,23 +51,45 @@ defmodule Elzoo.AiAudio.Ogg do
 
     count =
       case code do
-        0 ->
+        0 when byte_size(body) <= 1275 ->
           1
 
-        1 when rem(byte_size(body), 2) == 0 ->
-          2
+        1 ->
+          cbr(body, 2)
 
-        2 when byte_size(body) > 0 ->
-          2
+        2 ->
+          vbr(body, 2, 0)
 
         3 ->
-          <<_::2, n::6, _::binary>> = body
-          n
+          <<variable::1, padded::1, n::6, data::binary>> = body
+          true = n in 1..48
+          frames = if padded == 1, do: unpad(data, 0), else: data
+          if variable == 1, do: vbr(frames, n, 0), else: cbr(frames, n)
       end
 
-    true = count > 0 and frame * count <= 5760
+    true = frame * count <= 5760
     frame * count
   end
+
+  # Validate the complete frame layout before trusting the TOC. A zero
+  # length frame represents discontinuous transmission.
+  defp cbr(bytes, n) when rem(byte_size(bytes), n) == 0 and byte_size(bytes) <= n * 1275, do: n
+
+  defp unpad(<<255, tail::binary>>, acc), do: unpad(tail, acc + 254)
+
+  defp unpad(<<n, data::binary>>, acc) do
+    size = byte_size(data) - acc - n
+    true = size >= 0
+    binary_part(data, 0, size)
+  end
+
+  defp vbr(data, 1, used) when (byte_size(data) - used) in 0..1275, do: 1
+
+  defp vbr(<<n, tail::binary>>, count, used) when count > 1 and n < 252,
+    do: 1 + vbr(tail, count - 1, used + n)
+
+  defp vbr(<<n, m, tail::binary>>, count, used) when count > 1 and n >= 252,
+    do: 1 + vbr(tail, count - 1, used + n + 4 * m)
 
   defp page(
          <<"OggS", 0, flags, granule::little-64, serial::little-32, seq::little-32,

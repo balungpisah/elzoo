@@ -14,7 +14,7 @@ defmodule Elzoo.AiAudio.Sink do
   @message_tag __MODULE__ |> Module.split() |> Enum.drop(-1) |> Module.concat()
 
   @doc "A sink that sends `{Elzoo.AiAudio, key, delivery}` to `pid`."
-  def to_pid(pid) when is_pid(pid) do
+  def to_pid(pid) when is_pid(pid) and node(pid) == node() do
     fn key, delivery ->
       send(pid, {@message_tag, key, delivery})
       :ok
