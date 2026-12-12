@@ -101,6 +101,9 @@ defmodule Elzoo.AiAudio.OpenAI do
         url: wire.url,
         form_multipart: wire.fields,
         headers: [{"authorization", "Bearer " <> token}, {"accept", "application/json"}],
+        # The parent deadline also bounds pool checkout. Finch raises a
+        # generic exception on its own checkout timeout, losing the cause.
+        finch: [pool_timeout: :infinity],
         receive_timeout: timeout,
         retry: false,
         max_retries: 0,
@@ -123,6 +126,9 @@ defmodule Elzoo.AiAudio.OpenAI do
 
         {:ok, %Exchange{status: status, body: body}}
 
+      {:error, %Req.HTTPError{reason: :timeout}} ->
+        {:transport, :timeout}
+
       {:error, %Req.TransportError{reason: :timeout}} ->
         {:transport, :timeout}
 
@@ -130,6 +136,7 @@ defmodule Elzoo.AiAudio.OpenAI do
         {:transport, :other}
     end
   catch
+    :exit, {:timeout, _} -> {:transport, :timeout}
     _, _ -> {:transport, :other}
   end
 

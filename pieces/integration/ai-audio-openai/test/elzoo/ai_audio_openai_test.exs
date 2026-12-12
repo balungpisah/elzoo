@@ -205,6 +205,13 @@ defmodule Elzoo.AiAudioOpenAITest do
       capture_log(fn ->
         for {plug, expected} <- [
               {fn _ -> raise detail end, :other},
+              {fn _ -> exit({:timeout, detail}) end, :timeout},
+              {fn conn ->
+                 Plug.Conn.put_private(conn, :req_test_exception, %Req.HTTPError{
+                   protocol: :http2,
+                   reason: :timeout
+                 })
+               end, :timeout},
               {&Req.Test.transport_error(&1, :closed), :other},
               {&Req.Test.transport_error(&1, :timeout), :timeout}
             ] do
@@ -227,7 +234,7 @@ defmodule Elzoo.AiAudioOpenAITest do
   end
 
   test "shared conformance through admission, credential Need, bounded provider and sink", ctx do
-    for id <- Map.keys(Conformance.scenarios()) do
+    for id <- Map.keys(Conformance.scenarios()) ++ [:blocked] do
       parent = self()
       raw = ctx.input.raw_bytes
       key = :crypto.strong_rand_bytes(32)
@@ -244,11 +251,24 @@ defmodule Elzoo.AiAudioOpenAITest do
         send(parent, :request)
 
         case id do
-          :success -> Req.Test.json(conn, %{text: "transcript-canary"})
-          :throttled -> Plug.Conn.send_resp(conn, 429, "limited")
-          :authentication_failed -> Plug.Conn.send_resp(conn, 401, "private")
-          :timeout -> Req.Test.transport_error(conn, :timeout)
-          :malformed_response -> Plug.Conn.send_resp(conn, 200, "bad")
+          :success ->
+            Req.Test.json(conn, %{text: "transcript-canary"})
+
+          :throttled ->
+            Plug.Conn.send_resp(conn, 429, "limited")
+
+          :authentication_failed ->
+            Plug.Conn.send_resp(conn, 401, "private")
+
+          :timeout ->
+            Req.Test.transport_error(conn, :timeout)
+
+          :blocked ->
+            send(parent, {:blocked, self()})
+            Process.sleep(:infinity)
+
+          :malformed_response ->
+            Plug.Conn.send_resp(conn, 200, "bad")
         end
       end
 
@@ -257,6 +277,7 @@ defmodule Elzoo.AiAudioOpenAITest do
           binding: Bound,
           provider: OpenAI,
           provider_config: Map.put(ctx.config, :plug, plug),
+          total_timeout_ms: if(id == :blocked, do: 500, else: 10000),
           tenant: "tenant",
           host_scope: :scope,
           credentials: fn ->
@@ -288,7 +309,14 @@ defmodule Elzoo.AiAudioOpenAITest do
       refute_received :credential
       refute_received :request
       assert_received {AiAudio, _, delivery}
-      assert :ok == Conformance.check(id, delivery, 1)
+
+      if id == :blocked do
+        assert_received {:blocked, pid}
+        refute Process.alive?(pid)
+        assert :ok == Conformance.check(:timeout, delivery, 1)
+      else
+        assert :ok == Conformance.check(id, delivery, 1)
+      end
 
       for value <- [ctx.opts.credential, ctx.samples, "transcript-canary"],
           do: assert(:nomatch == :binary.match(:erlang.term_to_binary(result), value))

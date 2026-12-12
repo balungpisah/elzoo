@@ -16,7 +16,7 @@ a destination from the caller or put credentials in the configuration.
 The audio Piece verifies staging and duration before invoking the credential
 Need. This provider sends one multipart POST to `/v1/audio/transcriptions`.
 The request uses the pinned Req steps with retries and redirects disabled.
-The receive timeout bounds one wait. The parent bounds the complete exchange.
+The receive timeout bounds one wait. The parent bounds the complete exchange, including connection pool checkout.
 On success the decoder hands text to the parent for volatile delivery only.
 Whole reported seconds become audio usage. Missing, fractional and token-only
 usage leave the integer seconds counter unknown. No usage is inferred from
