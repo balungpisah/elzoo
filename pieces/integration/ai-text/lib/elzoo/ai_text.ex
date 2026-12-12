@@ -12,6 +12,7 @@ defmodule Elzoo.AiText do
 
   @capability "integration/ai-text"
   @operation "generate"
+  @staged_operation "generate_staged"
   @schema_id "elzoo/ai-text-request"
   @max_bigint 9_223_372_036_854_775_807
   @options [
@@ -28,7 +29,10 @@ defmodule Elzoo.AiText do
     :call_supervisor,
     :sink,
     :artifacts,
-    :image_bounds
+    :image_bounds,
+    :reference_only,
+    :staged_texts,
+    :host_scope
   ]
   @default_image_bounds %{max_image_bytes: 5_242_880, max_total_image_bytes: 20_971_520}
 
@@ -72,10 +76,20 @@ defmodule Elzoo.AiText do
   max_total_image_bytes: 1..41,943,040}` (default 5,242,880 and 20,971,520).
   Without `artifacts`, a request with image parts is refused
   `:unsupported_feature`.
+
+  Reference-only mode and staged text references: optional `reference_only`
+  (boolean, default `false`; must match the compile-time `reference_only`
+  setting of `binding`), optional `staged_texts` (a two-arity Need given
+  `(%{id: ref_id, tenant: tenant}, host_scope)` returning
+  `{:ok, %{id: ^ref_id, raw_bytes: raw, hmac_key: <<_::256>>, source: src}}`;
+  required when `reference_only: true`, optional when `reference_only: false`),
+  and optional `host_scope` (host-opaque scope term passed to `staged_texts`,
+  default `nil`, redacted from `Inspect`). Without `staged_texts`, a request
+  with `text_ref` parts is refused `:unsupported_feature`.
   """
   def configure(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),
-         {:ok, _} <- Binding.load(opts[:binding]),
+         {:ok, b} <- Binding.load(opts[:binding]),
          true <- Outcome.verify(),
          true <- Elzoo.AiModel.text?(opts[:tenant], 256),
          provider when is_atom(provider) <- opts[:provider],
@@ -96,7 +110,15 @@ defmodule Elzoo.AiText do
          true <- call_supervisor?(call_supervisor),
          true <- opts[:artifacts] == nil or is_function(opts[:artifacts], 1),
          bounds = Keyword.get(opts, :image_bounds, @default_image_bounds),
-         true <- image_bounds?(bounds) do
+         true <- image_bounds?(bounds),
+         reference_only = Keyword.get(opts, :reference_only, false),
+         true <- is_boolean(reference_only),
+         true <- Binding.reference_only?(b) == reference_only,
+         staged_texts = Keyword.get(opts, :staged_texts),
+         true <-
+           (reference_only and is_function(staged_texts, 2)) or
+             (not reference_only and (staged_texts == nil or is_function(staged_texts, 2))),
+         host_scope = Keyword.get(opts, :host_scope) do
       {:ok,
        %Config{
          binding: opts[:binding],
@@ -113,7 +135,10 @@ defmodule Elzoo.AiText do
          sink: opts[:sink],
          seal_key: :crypto.strong_rand_bytes(32),
          artifacts: opts[:artifacts],
-         image_bounds: bounds
+         image_bounds: bounds,
+         reference_only: reference_only,
+         staged_texts: staged_texts,
+         host_scope: host_scope
        }}
     else
       _ -> {:error, :configuration}
@@ -143,22 +168,24 @@ defmodule Elzoo.AiText do
 
   @doc """
   Admits a `core/effect` declaration: untrusted classification, capability
-  `integration/ai-text`, operation `generate`, command schema
+  `integration/ai-text`, operation `generate` (use `generate_staged` for requests
+  containing staged text), command schema
   `elzoo/ai-text-request` version 1, explicit `idempotency_key` (the logical
   request reference) and `deadline_unix_ms`, payload the request JSON. Returns
   `{:ok, %{key, identity, arguments, deadline}}` for the host to start
   `Elzoo.EffectIntent` with `adapter_context: config`, `{:error, {:refused,
   reason}}` for a locally decided refusal (`:invalid_request`,
-  `:unsupported_feature`, `:too_large`, `:input_unavailable`), or `{:error,
-  :declaration}`. It never creates an intent, reads the credential or calls the
-  provider's transport; for a request with image parts it calls the artifact
-  Need once per image part (see `check/2`).
+  `:unsupported_feature`, `:too_large`, `:input_unavailable`,
+  `:inline_text_forbidden`), or `{:error, :declaration}`. It never creates an
+  intent, reads the credential or calls the provider's transport; for a request
+  with image or `text_ref` parts it calls the respective Need once per part
+  (see `check/2`).
   """
   def admission(%Config{} = c, declaration) do
     with {:ok, _} <- Elzoo.Effect.validate(declaration),
          "untrusted" <- declaration["classification"],
          @capability <- declaration["capability_id"],
-         @operation <- declaration["operation"],
+         op when op in [@operation, @staged_operation] <- declaration["operation"],
          command = declaration["command"],
          @schema_id <- command["schema_id"],
          1 <- command["schema_version"],
@@ -168,8 +195,11 @@ defmodule Elzoo.AiText do
            command["deadline_unix_ms"],
          payload when is_binary(payload) <- command["payload"],
          {:ok, b} <- Binding.load(c.binding),
+         true <- Prepare.valid_reference_config?(c, b),
          {:ok, _} <- Elzoo.EffectIntent.Binding.recovery_deadline(deadline, b.recovery_grace_ms) do
-      with {:ok, request, canonical} <- Request.decode(payload, c.max_request_bytes),
+      with {:ok, request, canonical} <-
+             Request.decode(payload, c.max_request_bytes, reference_only: c.reference_only),
+           :ok <- check_operation(op, request),
            {:ok, _wire} <- check(c, request) do
         identity = [c.tenant, b.provider_account, b.id, b.operation, ref]
 
@@ -182,7 +212,13 @@ defmodule Elzoo.AiText do
          }}
       else
         {:error, reason}
-        when reason in [:invalid_request, :unsupported_feature, :too_large, :input_unavailable] ->
+        when reason in [
+               :invalid_request,
+               :unsupported_feature,
+               :too_large,
+               :input_unavailable,
+               :inline_text_forbidden
+             ] ->
           {:error, {:refused, reason}}
 
         _ ->
@@ -197,24 +233,45 @@ defmodule Elzoo.AiText do
 
   def admission(_, _), do: {:error, :declaration}
 
+  # Legacy callers may replay admission to rebuild facts after committing an
+  # allow decision. A volatile lookup cannot be replayed that way.
+  defp check_operation(op, request) do
+    staged? =
+      Enum.any?(request.messages, fn message ->
+        Enum.any?(Map.get(message, :parts, []), &(&1.type == :text_ref))
+      end)
+
+    if staged? == (op == @staged_operation), do: :ok, else: {:error, :unsupported_feature}
+  end
+
   @doc """
   The neutral checks shared by admission and the Adapter: model allowlist,
   output cap, cache-hint tenant equality, declared features and reasoning
-  levels, declared and valid provider options, compilable schemas; then the
-  resolution of each image part through the artifact Need; then the provider's
-  pure `translate/2`. Returns `{:ok, wire}` or `{:error, reason}`.
+  levels, declared and valid provider options, compilable schemas, and
+  `reference_only: true` request rules; then the resolution of each image and
+  `text_ref` part through the artifact and `staged_texts` Needs; then the
+  provider's pure `translate/2`. Returns `{:ok, wire}` or `{:error, reason}`.
 
-  Resolution (Contract amendment 2) calls the Need once per image part, in
-  order, and accepts an answer `{:ok, %{record: record, bytes: bytes}}` whose
-  record names the referenced `artifact_id` and `version`, whose `size_bytes`
-  equals `byte_size(bytes)` and whose `sha256` equals the lowercase hex SHA-256
-  of `<<hash_format::8, bytes>>`; a record `media_type` other than the part's,
-  or an image of zero bytes, is `:invalid_request` (decided after the hash);
-  an image over `max_image_bytes`, or images together over
-  `max_total_image_bytes`, is `:too_large` (checked before the hash); any other
-  failure (an error, a raise, another shape, a mismatch) is
-  `:input_unavailable`. The provider then
-  gets each image part as `%{type: :image, media_type: m, bytes: bytes}`.
+  Image resolution (Contract amendment 2) calls the artifact Need once per
+  image part, in order, and accepts an answer `{:ok, %{record: record, bytes:
+  bytes}}` whose record names the referenced `artifact_id` and `version`, whose
+  `size_bytes` equals `byte_size(bytes)` and whose `sha256` equals the
+  lowercase hex SHA-256 of `<<hash_format::8, bytes>>`; a record `media_type`
+  other than the part's, or an image of zero bytes, is `:invalid_request`
+  (decided after the hash); an image over `max_image_bytes`, or images together
+  over `max_total_image_bytes`, is `:too_large` (checked before the hash); any
+  other failure (an error, a raise, another shape, a mismatch) is
+  `:input_unavailable`. The provider then gets each image part as
+  `%{type: :image, media_type: m, bytes: bytes}`.
+
+  Staged text resolution calls `staged_texts.(%{id: ref_id, tenant: tenant},
+  host_scope)` once per `text_ref` part, in order, checks `byte_size(raw) <=
+  min(max_bytes, 4_096)` before computing the keyed HMAC, verifies constant-time
+  `HMAC-SHA-256(hmac_key, raw_bytes)` against the part's `hmac_sha256`, checks
+  non-empty valid UTF-8, wraps `raw_bytes` through `Elzoo.UntrustedContent`
+  (`<= 4,608` rendered bytes), collapses text-only user `parts` into
+  `%{role: :user, text: ...}`, and bounds total resolved text bytes to
+  `max_request_bytes`.
   """
   def check(%Config{} = c, request), do: Prepare.check(c, request)
 
