@@ -206,9 +206,9 @@ Dataset disposition (G5, disposed by recorded decision, not verified):
 
 ex_money 6.3.0 and Decimal 3.2.0 were compared on construction from untrusted
 strings, allocation residuals, 0- and 3-exponent currencies and an
-`integration/sql` round trip (`docs/work/ELZ-031-sql-probe.md`). Decimal was
-selected: ex_money does not distinguish malformed from unknown codes, accepts
-sub-minor-unit strings, has no ratio allocation, and persists equal values as
+`integration/sql` round trip during catalogue research (that probe is not part
+of this Piece's source). Decimal was selected: ex_money does not distinguish
+malformed from unknown codes, accepts sub-minor-unit strings, has no ratio allocation, and persists equal values as
 different bytes. ex_money remains a reasonable choice for formatting or
 exchange rates, which are out of scope. AshMoney applies only where an Ash
 resource owns the amount.

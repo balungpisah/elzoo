@@ -198,9 +198,6 @@ stamp (clock regression) refuses every operation except `seize`.
 - control: **supported** — `seize/5` and `release/3` with applied, refused,
   failed and unknown results; authority external; no pause or drain.
 
-See [ELZ-028](../../../docs/work/ELZ-028.md) for the Contract reading, the
-review history, the ownership decision and the scenario plan.
-
 ## Changes
 
 - **2026-12-10 (breaking):** Ambiguous completion refusal, hot-path schema check removal, multi-key sweep receipts, and wrapped-Store composition:
