@@ -18,7 +18,7 @@ defmodule Elzoo.RunResource do
     GenServer.call(pid, {:command, command})
   catch
     :exit, {:noproc, _} -> {:error, :unavailable}
-    :exit, _ -> {:unknown, %{command_id: Map.get(command, :id)}}
+    :exit, _ -> {:unknown, %{command_id: if(is_map(command), do: Map.get(command, :id))}}
   end
 
   def read(pid, after_seq) do

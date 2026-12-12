@@ -2078,4 +2078,12 @@ defmodule Elzoo.RunResourceTest do
     assert_receive {:DOWN, ^ref, :process, _, :normal}, 1_000
     assert_receive {:provider_call, _, _}, 1_000
   end
+
+  test "unknown_reply_keeps_any_command_shape" do
+    # A call that exits other than :noproc is unknown; only a map command has an id.
+    lost = fn -> spawn(fn -> receive(do: ({:"$gen_call", _, _} -> exit(:lost))) end) end
+    assert {:unknown, %{command_id: nil}} = RunResource.command(lost.(), :not_a_map)
+    assert {:unknown, %{command_id: nil}} = RunResource.command(lost.(), ["action", "id"])
+    assert {:unknown, %{command_id: "kept"}} = RunResource.command(lost.(), %{id: "kept"})
+  end
 end

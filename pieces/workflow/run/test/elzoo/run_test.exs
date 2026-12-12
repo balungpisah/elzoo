@@ -616,6 +616,57 @@ defmodule Elzoo.RunTest do
     assert snapshot(restart(c, p)).effects["action"].classification == :settled
   end
 
+  test "Reserved/send windows: settled effect evidence is immutable, also on a terminal Run", c do
+    p = owner(c)
+    create(p, c)
+    {key, ctx} = request(p)
+    approve(p, key)
+    assert {:ok, _, %{classification: :dispatched}} = dispatch(p, key, ctx)
+    assert_receive {:send_started, task, req}
+
+    settled = %{
+      run_id: "run",
+      attempt_id: "attempt-1",
+      action_id: "action",
+      intent_key: req.key,
+      classification: :settled
+    }
+
+    first = committed_evidence(c, settled)
+    other = committed_evidence(c, settled)
+
+    result = fn p, ref, fields ->
+      command(
+        p,
+        :effect_result,
+        Map.merge(
+          %{attempt_id: "attempt-1", action_id: "action", intent_key: req.key, evidence_ref: ref},
+          fields
+        )
+      )
+    end
+
+    assert {:ok, _, %{classification: :settled, evidence_ref: ^first}} = result.(p, first, %{})
+    revision = snapshot(p).revision
+    # A second, equally valid reference never replaces the first; the refusal
+    # precedes the revision check, as a conflicting completion does.
+    assert {:refused, :effect_conflict} = result.(p, other, %{})
+    assert {:refused, :effect_conflict} = result.(p, other, %{expected_revision: 0})
+    assert {:unchanged, :duplicate, ^revision} = result.(p, first, %{})
+    assert {:refused, :effect_evidence} = result.(p, other, %{intent_key: "other-intent"})
+    assert {:ok, %{revision: ^revision}} = Store.read(c.store, :head, ["runs"])
+
+    assert {:ok, _, :cancelled} = command(p, :cancel, %{attempt_id: "attempt-1"})
+    assert {:refused, :effect_conflict} = result.(p, other, %{})
+    assert {:unchanged, :duplicate, _} = result.(p, first, %{})
+    p = restart(c, p)
+    assert {:refused, :effect_conflict} = result.(p, other, %{})
+    assert snapshot(p).effects["action"].evidence_ref == first
+    assert snapshot(p).outcome == :cancelled
+    send(task, :send)
+    assert_receive {:physical_send, ^req}
+  end
+
   test "Reserved/send windows: sent before outcome retention stays unknown after time expiry", c do
     p = owner(c)
     create(p, c)

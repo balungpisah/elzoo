@@ -61,7 +61,8 @@ pending in closing; no replacement identity is invented.
 
 Results distinguish `{:ok, %{seq: seq, disposition: :accepted | :queued |
 :applied | :late}}`, `{:refused, reason}`, `{:error, reason}` and
-`{:unknown, %{command_id: id}}`. Acceptance/dispatch is not provider completion.
+`{:unknown, %{command_id: id}}` (`id` is nil for a command that is not a map).
+Acceptance/dispatch is not provider completion.
 Exact committed repeats return their original receipt; changed contents/time
 under a tagged action/event/observation/dispatch/control key are `:id_conflict`.
 Pre-admission refusals are not committed. A post-decision read-only refusal

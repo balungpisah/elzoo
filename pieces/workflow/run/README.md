@@ -129,9 +129,17 @@ host/provider reconciliation supplies an authenticated committed evidence map
 correlating `run_id`, originating `attempt_id`, `action_id`, `intent_key` and
 `classification: :settled`. Run retains its reference before acknowledgement.
 This late evidence may settle the effect, never reopen a terminal Run or settle
-a current wait. Unknown effects remain separately visible after cancellation or
-time expiry. A delayed old task can still send after cancel, refusal or death:
-no-new-dispatch is not no-send. There is no release/intent/transport transaction.
+a current wait. A settled effect keeps its first evidence reference: that
+reference again is `{:unchanged, :duplicate, revision}`, and another one for the
+same Attempt and intent key is `{:refused, :effect_conflict}`, also on a terminal
+Run and before the revision check. Unknown effects remain separately visible
+after cancellation or time expiry. `effect_result` settles any bound unsettled
+effect of its Attempt, whatever its dispatch classification (`waiting_approval`,
+`dispatched`, `unknown`, `reconciliation_required` or `not_sent`): `not_sent`
+is not a no-send certificate, and committed provider evidence decides. A
+delayed old task can still send after
+cancel, refusal or death: no-new-dispatch is not no-send. There is no
+release/intent/transport transaction.
 
 ## Named evidence
 
@@ -147,7 +155,10 @@ mutation that bypasses the release barrier, then restored. Repair groups
 indeterminate write, so a write that fails with an error is made by a temporary
 change of the log table shape. Two temporary production mutations (the stored
 evidence condition and the kept deaths) fail their groups, then are restored.
-These are finite tests, not universal proofs; no new Cure law is claimed.
+The case `settled effect evidence is immutable` settles an effect, then offers a
+second valid reference before and after cancellation and a restart; a temporary
+mutation that removes the `:effect_conflict` classification fails it, then is
+restored. These are finite tests, not universal proofs; no new Cure law is claimed.
 
 ## Operations, Needs and limits
 
@@ -182,3 +193,14 @@ untrusted payloads must not be used as commands or stored authentication evidenc
   `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
   replacing raw ETF. **To move:** initialize new Run streams and write evidence rows
   with `Elzoo.EffectIntent.Model.binary/1`.
+- **2026-12-13 (breaking):** `effect_result` for an effect that is already settled
+  with another `evidence_ref` (same `attempt_id` and `intent_key`) now returns
+  `{:refused, :effect_conflict}` before the revision check, also on a terminal Run.
+  Before, a second valid reference replaced the first and was committed. The same
+  reference stays `{:unchanged, :duplicate, revision}`; an unsettled effect,
+  including one of a terminal Run, still settles late; a different intent key
+  still returns `{:refused, :effect_evidence}`. No event, fold or stored
+  format changes, and replay of a stream that already holds a replaced reference
+  keeps the last one. **To move:** treat `:effect_conflict` as a reconciliation
+  finding (two settlement records for one effect), not as a retryable error; read
+  the kept reference through `status/2`.
