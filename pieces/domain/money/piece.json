@@ -140,7 +140,7 @@
       "kind": "upstream",
       "provider": "decimal",
       "reference": "https://hexdocs.pm/decimal/3.2.0/Decimal.html",
-      "claim": "Relies on the Decimal 3.2.0 struct fields (sign, coef, exp), Decimal.new/3 exact construction and the rounding-mode names; Decimal arithmetic rounds to the process context and is not used for conversion. G3 comparison with ex_money 6.3.0 is recorded in docs/work/ELZ-031-sql-probe.md; ex_money behaviour is compared, not proved."
+      "claim": "Relies on the Decimal 3.2.0 struct fields (sign, coef, exp), Decimal.new/3 exact construction and the rounding-mode names; Decimal arithmetic rounds to the process context and is not used for conversion. G3 comparison with ex_money 6.3.0 was made during catalogue research and is not part of the Piece source; ex_money behaviour is compared, not proved."
     },
     {
       "kind": "upstream",

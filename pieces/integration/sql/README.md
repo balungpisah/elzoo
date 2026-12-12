@@ -41,10 +41,31 @@ Read path: `head`, `latest_checkpoint`, `read_checkpoint`, `pending`, `read_ack`
 - config: **supported** — Consumer Repo module and optional SQL prefix; no global Repo/config shipped.
 - control: **not_applicable** — Consumer owns Repo lifecycle; no separate Elzoo database control process.
 
-See [ELZ-009](../../../docs/work/ELZ-009.md) for the binding result tables,
-operator reconciliation paths, selected laws, provider comparisons and limits.
 Proofs, finite tests, local monitored observations, upstream contracts and
 consumer assumptions are distinct; no disk durability or exactly-once claim.
+
+## Results
+
+`Elzoo.DurableLog.Postgres` implements the Store of `state/event-log`: its
+results are the tables in the `## Results` section of that Piece's README,
+classified by `Store.write/4` and `Store.read/3` as described there, and in-doubt
+writes are reconciled as described there. Written from
+`lib/elzoo/durable_log/postgres.ex` and its tests, this table lists only where
+PostgreSQL answers differently from or in addition to Memory.
+
+| Case | Result |
+| --- | --- |
+| Any callback while the calling process has an open transaction on the Repo (after the static, I/O-free checks) | writes `{:rejected, :caller_transaction}`, reads `{:error, :caller_transaction}`; no statement is sent |
+| `capabilities/1` | always `%{append_visibility: :atomic}`: no staged tail is ever read |
+| `append/5` | as Memory, with the head CAS and the lookup-key check run inside one transaction under the head-row lock; a unique-index violation during the write (a row written past the Store) is `{:conflict, %{expected: expected, observed: :unknown}}`; without `LookupMigration` a keyed append is `{:rejected, :lookup_unsupported}` |
+| `put_checkpoint/2` | an invalid checkpoint is `{:indeterminate, info}`, cause `:malformed_reply`, with no statement; `checkpoint_beyond_tail` and `checkpoint_below_low_water` are decided under the head-row lock; a checkpoint already stored for (stream, sequence, fold version) is `{:conflict, %{expected: sequence, observed: :unknown}}` from the unique index |
+| `retain/5` | additionally `{:rejected, :invalid_retention_range}` for an invalid stream or `through - expected` above `max_retain_records/0` (10,000), before any statement |
+| `ack/3` | locks only the outbox row; absent or not pending is `{:conflict, %{expected: sequence, observed: :unknown}}`; a stored item that fails validation rolls back and is `{:indeterminate, info}`, cause `:unavailable`; `ack_batch/2` is exported, so `Elzoo.Outbox.ack_batch/2` uses it |
+| `repair_torn_tail/5` | always `{:rejected, :torn_repair_unsupported}`; `read_maintenance(store, stream, :repair_torn_tail)` is always `{:ok, :absent}` |
+| A write transaction that fails otherwise, or a Postgrex or DBConnection error | `{:indeterminate, info}`, cause `:unavailable`; a timeout exit `:timeout`, another exit `:exit`, another raise `:exception` |
+| A read whose statement or connection fails | `{:error, :unavailable}` |
+| `lookup/3` without `LookupMigration` | `{:error, :lookup_unsupported}` |
+| `read_with_prefix_identity/4` without `PrefixIdentityMigration` | `{:error, :prefix_identity_unsupported}`; a partly installed identity is `{:error, :malformed}` |
 
 ## Optional prefix identity
 

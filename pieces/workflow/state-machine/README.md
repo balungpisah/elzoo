@@ -38,5 +38,52 @@ compiled decision runs without Cure.Compiler.
 - config: **not_applicable** — No settings; decisions are supplied data.
 - control: **not_applicable** — No process or lifecycle.
 
-See [ELZ-010](../../../docs/work/ELZ-010.md) for the decision table and the
-evidence boundary. Proofs, finite tests and upstream contracts are distinct.
+Proofs, finite tests and upstream contracts are distinct.
+
+## Decision table
+
+Written from `cure/elzoo/job_run.cure` and `lib/elzoo/job_run.ex`; the
+640-row comparison in `test/elzoo/job_run_test.exs` (8 phases, 8 inputs, 2
+expiry values, 5 retry decisions) checks `step/4` against an independent
+copy of it.
+
+`start_input/4` (`{:error, :invalid_start}` unless all four are non-negative
+integers): `bound_job == 0` is `:start`; `bound_job != job` is
+`:duplicate_start`; `job_attempt >= recorded_oban_attempt` is `:start`; else
+`:stale_start`.
+
+`result_input/3` (`{:error, :invalid_result}` unless `completed?` is a
+boolean, `attempt >= 1` and `last_attempt >= 0`): `last_attempt == 0` or
+`attempt != last_attempt` is `:stale_completed` / `:stale_failed`; `attempt ==
+last_attempt` is `:current_completed` / `:current_failed`.
+
+`retry_decision/3`: `{:ok, :retry}` after 0 attempts; otherwise
+`Elzoo.RetryTimeout.decide/3`; `{:error, :invalid_class}` for a class other
+than `:retryable` or `:permanent`.
+
+`step(phase, input, expired?, retry)` returns `{:ok, {next_phase, action}}`; a
+blank cell matches every value.
+
+| Phase | Input | `expired?` | `retry` | Next phase, action |
+| --- | --- | --- | --- | --- |
+| `succeeded`, `failed`, `exhausted`, `expired`, `cancelled` | | | | same phase, `:no_change` |
+| `requested`, `waiting` | `:cancel` | | | `cancelled`, `:record_cancel` |
+| `requested`, `waiting` | `:start` | `true` | | `expired`, `:record_expired` |
+| `requested`, `waiting` | `:start` | `false` | | `active`, `:begin_attempt` |
+| `requested`, `waiting` | `:duplicate_start` | | | same phase, `:yield_duplicate` |
+| `requested`, `waiting` | `:stale_start` | | | same phase, `:yield_stale` |
+| `requested`, `waiting` | `:current_completed`, `:current_failed`, `:stale_completed`, `:stale_failed` | | | same phase, `:no_change` |
+| `active` | `:cancel` | | | `cancelled`, `:record_cancel` |
+| `active` | `:current_completed` | `true` | | `expired`, `:record_expired` |
+| `active` | `:current_completed` | `false` | | `succeeded`, `:record_success` |
+| `active` | `:current_failed` | `true` | | `expired`, `:record_expired` |
+| `active` | `:current_failed` | `false` | `:retry` | `waiting`, `:schedule_retry` |
+| `active` | `:current_failed` | `false` | `:exhausted` | `exhausted`, `:record_exhausted` |
+| `active` | `:current_failed` | `false` | `:permanent`, `:settle`, `:unresolved` | `failed`, `:record_failure` |
+| `active` | `:stale_completed`, `:stale_failed` | | | `active`, `:no_change` |
+| `active` | `:duplicate_start` | | | `active`, `:yield_duplicate` |
+| `active` | `:stale_start` | | | `active`, `:yield_stale` |
+| `active` | `:start` | `true` | | `expired`, `:record_expired` |
+| `active` | `:start` | `false` | `:retry` | `active`, `:begin_attempt` |
+| `active` | `:start` | `false` | `:exhausted` | `exhausted`, `:record_exhausted` |
+| `active` | `:start` | `false` | `:permanent`, `:settle`, `:unresolved` | `active`, `:no_change` |

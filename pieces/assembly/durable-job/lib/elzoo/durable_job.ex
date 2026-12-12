@@ -2,7 +2,7 @@
 defmodule Elzoo.DurableJob do
   @moduledoc """
   `assembly/durable-job`: the tally job flow over the ELZ-009 Store and Oban
-  2.24.2. See docs/work/ELZ-010.md for the Contract, result tables and limits.
+  2.24.2. The Piece README holds the Contract, result tables and limits.
 
   `start_link/1` starts, for one queue, a Task.Supervisor, the Submitter and the
   Relay, and registers the worker runner for the queue on this node. Entry
