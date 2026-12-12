@@ -283,6 +283,10 @@ put, oldest first. Two concurrent calls may put one record twice, which the stor
 
 - Writes check shape and bounds (`:invalid`), then `repo.in_transaction?()` (`:in_transaction`),
   both before any query.
+- Shape includes the binding: every call, the Adapter's reads and writes and `verify/1` check
+  its repo and prefix again against the rules of `new/1`, so a binding that `new/1` did not build
+  (for example a struct updated with another prefix) is `:invalid` and its prefix never reaches
+  SQL.
 - They then run in `Elzoo.TenantIsolation.transact/3`, whose first query refuses any isolation
   level but read committed (`:isolation`). Every statement passes `log: false`.
 - A refusal commits nothing. A database, Repo or clock failure is `:unavailable` and says nothing
@@ -338,6 +342,15 @@ above. The effect-intent owners run on the volatile Memory Store, acknowledged w
 proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads are PostgreSQL's.
 
 ## Changes
+
+- **2026-12-13 (breaking):** every call checks the binding's repo and prefix again, as
+  `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
+  binding that `new/1` did not build, with a prefix outside `^[a-z_][a-z0-9_]{0,62}$` or a
+  repo of `nil`, `true`, `false` or a non-atom, is now `{:error, :invalid}` from every call
+  and from `verify/1`, before any query and before `register/3`'s egress check (before, its
+  prefix reached the SQL text, a bad repo was `:unavailable` and `verify/1` could raise). The
+  Adapter's reads and writes through such a binding are refused the same way, so its try is a
+  not-sent failure. How to move: build every binding with `new/1` and never update its fields.
 
 - ELZ-509: the POST runs through `runtime/bounded-call`, so a trapping caller keeps no
   `{:EXIT, pid, :normal}` and a killed POST no longer kills a non-trapping caller. Breaking: a

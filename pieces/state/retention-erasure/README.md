@@ -90,8 +90,9 @@ Returns `:ok` or `{:error, :unavailable | :bypass_role | :not_enabled | :not_for
 
 ## API
 
-Both constructors take exact keys `repo:`, `prefix:` and `kek:` (an arity-1 Need called as
-`kek.(:current)` or `kek.(version)`) and return an opaque vault whose `Inspect` is
+Both constructors take exact keys `repo:` (a module atom other than `nil`, `true` and
+`false`), `prefix:` and `kek:` (an arity-1 Need called as `kek.(:current)` or
+`kek.(version)`) and return an opaque vault whose `Inspect` is
 `#Elzoo.RetentionErasure<redacted>`, or raise the fixed `ArgumentError`:
 
 - `Elzoo.RetentionErasure.vault(repo: repo, prefix: prefix, kek: kek)` constructs a **legacy
@@ -177,6 +178,9 @@ on `(tenant, ...)`:
 
 Order of refusals: handle mode and input shape (`:malformed`), then `repo.in_transaction?()`
 (`:in_transaction`), both before any query or Need call, so the Piece keeps its own lock order.
+The handle is part of the shape: every call checks its repo and prefix again against the
+constructors' rules, so a handle that `vault/1` or `scoped_vault/1` did not build (for example a
+struct updated with another prefix) is `:malformed` and its prefix never reaches SQL.
 Both `tenant` and `subject` follow the `domain/principal` / `state/tenant-isolation` /
 `integration/encryption` text rule: 1..128 bytes of valid UTF-8 without a C0 or C1 control
 character (U+0000–U+001F, U+007F–U+009F). `plaintext` is a binary of 0..65,536 bytes. A Repo,
@@ -264,7 +268,10 @@ role verification) behind fail-closed target guards, in random schemas dropped a
    or `:in_transaction`.
 6. Shape and bounds: subjects of 0 and 129 bytes, invalid UTF-8, NUL, DEL, U+001F and U+0085;
    a 65,537-byte plaintext; malformed refs, all before any query (on a Repo that was never
-   started); every call inside `repo.transact/2`; an unreachable Repo; bad prefixes and options.
+   started); a vault whose prefix (the bare name, an injected tail, other values) or repo
+   (`nil`, `true`, `false`, a string) was replaced after `vault/1` is `:malformed` for all
+   four calls with no query and no Need call; every call inside `repo.transact/2`; an
+   unreachable Repo; bad prefixes and options, `repo: nil`, `true` and `false` included.
 7. Secrecy: no plaintext, subject, subject key or KEK byte in results, raised messages,
    `Inspect` or a debug-level logging Repo's captured log, which also holds no vault table name
    and no `BEGIN`, `COMMIT` or `ROLLBACK` of the Piece.
@@ -301,8 +308,9 @@ role verification) behind fail-closed target guards, in random schemas dropped a
    reader (`:floor_changed`), superuser `:bypass_role`, missing schema `USAGE` / unstarted /
    unreachable Repo (`:unavailable`), and invalid arguments (`ArgumentError`).
 6. Cross-mode refusal (`vault/1` vs `scoped_vault/1` -> `:malformed` before `in_transaction?()`
-   or KEK calls), malformed `tenant` / `subject` / `plaintext` / `ref`, and `scoped_vault/1`
-   option validation.
+   or KEK calls), malformed `tenant` / `subject` / `plaintext` / `ref`, `scoped_vault/1`
+   option validation, and a scoped vault whose prefix or repo was replaced after
+   `scoped_vault/1` (`:malformed` for all four calls with no query and no Need call).
 7. Caller-owned `AppRepo.transaction` refusal (`:in_transaction`), `REPEATABLE READ` refusal on
    `put/4` and `erase/3` while `fetch/3` and `status/3` succeed, KEK rotation (`v1` -> `v2`) and
    KEK faults, `Inspect` redaction, and `AppLogRepo` debug-log secrecy (zero tenant, subject,
@@ -315,6 +323,15 @@ Finite scenarios, not proofs; row locks, `ON CONFLICT`, forced RLS, and transact
 PostgreSQL's, AES-GCM is OTP's via `integration/encryption`. No Cure law is selected.
 
 ## Changes
+
+- **2026-12-13 (breaking):** every call checks the handle's repo and prefix again, as
+  `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
+  handle that `vault/1` or `scoped_vault/1` did not build, with a prefix other than the quoted
+  schema they make or a repo of `nil`, `true`, `false` or a non-atom, is now
+  `{:error, :malformed}` before any query or Need call (before, its prefix reached the SQL text,
+  or a bad repo was `:unavailable`). `vault/1` now raises the fixed `ArgumentError` for
+  `repo: nil`, `true` or `false`, as `scoped_vault/1` already did. **To move:** build every
+  vault with `vault/1` or `scoped_vault/1` from a Repo module and never update its fields.
 
 - **2026-12-11 (additive):** Format-2 tenant-scoped RLS vault mode (Proposal Issue #1617):
   - Added `"state/tenant-isolation"` dependency in `piece.json`.

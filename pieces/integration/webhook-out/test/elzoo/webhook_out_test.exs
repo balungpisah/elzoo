@@ -1228,6 +1228,50 @@ defmodule Elzoo.WebhookOutTest do
       assert {:error, :isolation} = status(iso, String.duplicate("a", 64))
       assert Harness.truth(ctx.prefix, "elzoo_webhook_endpoints") == []
     end
+
+    test "a binding whose repo or prefix did not come from new/1 is :invalid before any query",
+         %{ctx: ctx, b: b} do
+      assert {:ok, :applied} = register(b, endpoint("e1"))
+      before = Harness.truth(ctx.prefix, "elzoo_webhook_endpoints")
+      p = ctx.prefix
+      test = self()
+      handler = "elz362-forged-#{System.unique_integer()}"
+
+      :telemetry.attach(
+        handler,
+        [:elzoo_wo_app, :query],
+        fn _, _, meta, _ ->
+          if self() == test, do: send(test, {:query, meta.query})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      t = %{delivery_id: String.duplicate("a", 64), try: 1}
+
+      # The binding keeps the bare schema name that t/2 quotes; a quoted name and an injected
+      # statement tail are refused like any other value.
+      forged =
+        for(
+          prefix <- [~s|"#{p}"|, ~s|#{p}"; DROP SCHEMA "#{p}" CASCADE; --|, "Bad", "", nil, :atom],
+          do: %{b | prefix: prefix}
+        ) ++ for(repo <- [nil, true, false, "AppRepo"], do: %{b | repo: repo})
+
+      for f <- forged do
+        assert {:error, :invalid} = register(f, endpoint("e2"))
+        assert {:error, :invalid} = enqueue(f, "evt-1", %{"a" => 1})
+        assert {:error, :invalid} = claim(f)
+        assert {:error, :invalid} = record(f, t, 1, :unknown)
+        assert {:error, :invalid} = WebhookOut.file_dead_letters(f, "T1", %{limit: 1})
+        assert {:error, :invalid} = status(f, t)
+        assert {:error, :invalid} = WebhookOut.verify(f)
+        # The Adapter's reads and writes go through run/3.
+        assert {:error, :invalid} = WebhookOut.run(f, "T1", fn -> {:ok, :ran} end)
+      end
+
+      refute_received {:query, _}
+      assert Harness.truth(ctx.prefix, "elzoo_webhook_endpoints") == before
+    end
   end
 
   defp flush do
