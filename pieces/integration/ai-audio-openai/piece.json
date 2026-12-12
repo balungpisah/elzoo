@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "integration/ai-audio-openai",
+  "status": "ready",
+  "coverage": "subset",
+  "license": "Apache-2.0",
+  "kind": "adapter",
+  "providers": [
+    "req",
+    "jason",
+    "plug",
+    "elixir",
+    "otp"
+  ],
+  "dependencies": [
+    "integration/ai-audio"
+  ],
+  "applications": [],
+  "contract": "Elzoo.AiAudio.Provider for POST /v1/audio/transcriptions with an injected bearer credential, fixed model, optional language and JSON format. No HTTP retries or redirects. Bounded response collection, fixed failure tags, redacted wire and exchange inspection and volatile JSON transcript decoding.",
+  "limits": [
+    "Synthetic Plug evidence only. Provider behavior, availability, billing and retention remain external.",
+    "The parent audio Piece owns staging, duration admission, total timeout and delivery. No streaming, diarization, text or subtitle response formats."
+  ],
+  "files": [
+    "examples/provider.exs",
+    "lib/elzoo/ai_audio/open_ai.ex",
+    "test/elzoo/ai_audio_openai_test.exs"
+  ],
+  "grounding": [
+    {
+      "kind": "test",
+      "file": "test/elzoo/ai_audio_openai_test.exs",
+      "claim": "Shared transcription conformance and in-process multipart exchanges cover status, timeout, retry, redirect, malformed and oversized body, inspection and log boundaries."
+    },
+    {
+      "kind": "assumption",
+      "claim": "Host supplies the intended HTTPS origin, supported model and bearer credential, keeps transport instrumentation private and confines Plug injection to synthetic tests. The upstream JSON and status conventions apply."
+    }
+  ],
+  "operations": {
+    "telemetry": {
+      "status": "planned",
+      "contract": "No Piece events. Host controls library instrumentation. Future aggregate outcomes only."
+    },
+    "config": {
+      "status": "supported",
+      "contract": "Construction-time origin and model, optional language and response format. Parent supplies timeout and ephemeral credential.",
+      "evidence": [
+        "test/elzoo/ai_audio_openai_test.exs"
+      ]
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "One exchange inside the parent call bound. Intent owner controls dispatch."
+    }
+  }
+}

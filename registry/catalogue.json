@@ -2,6 +2,14 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "integration/ai-audio-openai",
+      "summary": "OpenAI Audio Transcriptions provider with one bounded multipart exchange.",
+      "disposition": "adapt",
+      "phase": "demand-led",
+      "status": "ready",
+      "manifest": "pieces/integration/ai-audio-openai/piece.json"
+    },
+    {
       "id": "integration/ai-audio",
       "summary": "Reference-only speech transcription with local duration checks and volatile delivery.",
       "disposition": "adapt",
