@@ -1930,7 +1930,6 @@ defmodule Elzoo.RunApprovalReleaseTest do
     end
   end
 
-  # Renews at least once, then until it receives :stop.
   # This variant is a hand-kept copy of Elzoo.Run (see Source provenance), so a
   # fix in one owner can miss the other. The differential gives both owners the
   # same histories of the commands they share, each on its own schema, and
@@ -1971,13 +1970,22 @@ defmodule Elzoo.RunApprovalReleaseTest do
       step = &differential_command(&1, &2, &3, &4, shared)
       conflict = {:refused, :effect_conflict}
 
+      # The directed history dispatches for real (the clock is before the intent
+      # deadline): the send starts, a repeated dispatch finds the reservation, the
+      # send is driven, and only then does committed evidence settle the effect.
+      dispatched = &match?({:ok, _, %{classification: :dispatched}}, &1)
+      reserved = &match?({:ok, _, %{classification: :unknown, reason: :reserved}}, &1)
+      settled = &match?({:ok, _, %{classification: :settled}}, &1)
+
       directed = [
         {nil, :current, step.(:create, "run", "attempt-1", 0)},
         {nil, :current, step.(:begin_attempt, "run", "attempt-1", 0)},
         {nil, :current, step.(:approval_request, "run", "attempt-1", 0)},
         {nil, :current, step.(:approval_evidence, "run", "attempt-1", 0)},
-        {nil, :current, step.(:dispatch_approved, "run", "attempt-1", 0)},
-        {nil, :current, step.(:effect_result, "run", "attempt-1", 0)},
+        {dispatched, :current, step.(:dispatch_approved, "run", "attempt-1", 0)},
+        {reserved, :current, step.(:dispatch_approved, "run", "attempt-1", 0)},
+        :send,
+        {settled, :current, step.(:effect_result, "run", "attempt-1", 0)},
         {conflict, :current, step.(:effect_result, "run", "attempt-1", 1)},
         {conflict, :zero, step.(:effect_result, "run", "attempt-1", 1)},
         {nil, :current, step.(:cancel, "run", "attempt-1", 0)},
@@ -1987,7 +1995,7 @@ defmodule Elzoo.RunApprovalReleaseTest do
         {conflict, :current, step.(:effect_result, "run", "attempt-1", 1)}
       ]
 
-      differential(c, old_module, tasks, intent_key, directed, "directed")
+      differential(c, old_module, tasks, intent_key, directed, "directed", 2_000)
 
       prefix = [
         {nil, :current, step.(:create, "run", "attempt-1", 0)},
@@ -2004,11 +2012,13 @@ defmodule Elzoo.RunApprovalReleaseTest do
             differential_random(st, shared)
           end)
 
-        differential(c, old_module, tasks, intent_key, prefix ++ history, "seed #{seed}")
+        # The random histories dispatch at the intent deadline: not_sent, no send.
+        differential(c, old_module, tasks, intent_key, prefix ++ history, "seed #{seed}", 10_000)
       end
     end
   end
 
+  # Renews at least once, then until it receives :stop.
   defp renew_until_stopped(p, renewals) do
     renewals = [Run.renew(p, @ttl) | renewals]
 
@@ -2206,8 +2216,8 @@ defmodule Elzoo.RunApprovalReleaseTest do
 
   defp assert_refusal(reason, result), do: assert(result == {:refused, reason})
 
-  defp differential(c, old_module, tasks, intent_key, history, label) do
-    envs = Enum.map([old_module, Run], &differential_env(c, &1, tasks, intent_key))
+  defp differential(c, old_module, tasks, intent_key, history, label, now) do
+    envs = Enum.map([old_module, Run], &differential_env(c, &1, tasks, intent_key, now))
 
     history
     |> Enum.with_index()
@@ -2216,7 +2226,7 @@ defmodule Elzoo.RunApprovalReleaseTest do
     end)
   end
 
-  defp differential_env(c, module, tasks, intent_key) do
+  defp differential_env(c, module, tasks, intent_key, now) do
     prefix = "run_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     schema = Postgres.identifier(prefix)
     SQL.query!(c.repo, "CREATE SCHEMA #{schema}", [], log: false)
@@ -2237,7 +2247,7 @@ defmodule Elzoo.RunApprovalReleaseTest do
       "binding" => [
         binding: binding_module,
         store: store.(Elzoo.EffectIntent.Model.fold(binding), Elzoo.EffectIntent.Model.limits()),
-        clock: fn -> 10_000 end,
+        clock: fn -> now end,
         host:
           {Elzoo.EffectIntent.StoreHost, %{store: host_store, authorize: fn _, _ -> :fresh end}},
         task_supervisor: tasks,
@@ -2285,6 +2295,18 @@ defmodule Elzoo.RunApprovalReleaseTest do
     end)
   end
 
+  # Each owner started one send that waits for :send; drive both to their end.
+  defp differential_step(envs, :send, label) do
+    for _ <- envs do
+      assert_receive {:send_started, task, req}, 5_000, "#{label}: no send started"
+      send(task, :send)
+      assert_receive {:physical_send, ^req}, 5_000
+    end
+
+    refute_receive {:send_started, _, _}, 0
+    envs
+  end
+
   defp differential_step([first | _] = envs, {expected, revision, command}, label) do
     command =
       command
@@ -2293,19 +2315,26 @@ defmodule Elzoo.RunApprovalReleaseTest do
 
     [reply | _] = replies = Enum.map(envs, &apply(&1.module, :command, [&1.pid, command]))
     assert Enum.uniq(replies) == [reply], "#{label}: #{inspect(command)} -> #{inspect(replies)}"
-    if expected, do: assert(reply == expected, "#{label}: #{inspect(reply)}")
 
-    for run <- ["run", "child"] do
-      views = Enum.map(envs, &differential_view(apply(&1.module, :status, [&1.pid, run])))
-      assert Enum.uniq(views) == [hd(views)], "#{label}: status of #{run} differs"
+    cond do
+      is_function(expected, 1) -> assert(expected.(reply), "#{label}: #{inspect(reply)}")
+      expected -> assert(reply == expected, "#{label}: #{inspect(reply)}")
+      true -> :ok
     end
 
-    revision =
-      case reply do
-        {:ok, revision, _} -> revision
-        {:unchanged, _, revision} -> revision
-        _ -> first.revision
+    views =
+      for run <- ["run", "child"] do
+        views = Enum.map(envs, &differential_view(apply(&1.module, :status, [&1.pid, run])))
+        assert Enum.uniq(views) == [hd(views)], "#{label}: status of #{run} differs"
+        hd(views)
       end
+
+    # The held revision as status reports it (equal for every Run of the owner).
+    revision =
+      Enum.find_value(views, first.revision, fn
+        {:ok, %{revision: revision}} -> revision
+        _ -> nil
+      end)
 
     Enum.map(envs, &%{&1 | revision: revision})
   end
