@@ -133,7 +133,11 @@ a current wait. A settled effect keeps its first evidence reference: that
 reference again is `{:unchanged, :duplicate, revision}`, and another one for the
 same Attempt and intent key is `{:refused, :effect_conflict}`, also on a terminal
 Run and before the revision check. Unknown effects remain separately visible
-after cancellation or time expiry. A delayed old task can still send after
+after cancellation or time expiry. `effect_result` settles any bound unsettled
+effect of its Attempt, whatever its dispatch classification (`waiting_approval`,
+`dispatched`, `unknown`, `reconciliation_required` or `not_sent`): `not_sent`
+is not a no-send certificate, and committed provider evidence decides. A
+delayed old task can still send after
 cancel, refusal or death: no-new-dispatch is not no-send. There is no
 release/intent/transport transaction.
 
