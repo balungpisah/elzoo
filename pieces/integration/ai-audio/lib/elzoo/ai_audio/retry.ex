@@ -8,7 +8,7 @@ defmodule Elzoo.AiAudio.Retry do
   because the intent owner is the dispatch authority.
 
   `next(policy, attempts_made, result, opts)` takes the outcome of the latest
-  attempt (`:completed` or a failure tag) and returns:
+  attempt (`:completed`, a failure tag or a public refusal reason) and returns:
 
   - `{:retry, delay_ms}`: only for a retryable **attested no-send** result
     (`credentials_unavailable`, `input_unavailable`); the host then issues `:rearm` and `:dispatch`
@@ -43,6 +43,9 @@ defmodule Elzoo.AiAudio.Retry do
          "value_schema_id" => "elzoo/ai-audio-completion",
          "value_schema_version" => 1
        })}
+
+  defp envelope(:invalid_request), do: envelope(:provider_invalid_request)
+  defp envelope(:too_large), do: envelope(:provider_too_large)
 
   defp envelope(tag) do
     case Outcome.delivery(tag) do

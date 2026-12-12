@@ -38,8 +38,10 @@ Delivery can be lost. Reconcile uncertain dispatches outside the adapter.
 Accept up to 25,000,000 bytes. Require PCM RIFF, single-stream Ogg Opus
 without continuation pages, single-track single-chunk unfragmented AAC-LC MP4
 with optional priming edit, or sized WebM with a declared duration and one
-unlaced Opus track. Reject unsupported or inconsistent timing. This checks
-container and packet timing, without decoding the bitstream or estimating
+unlaced Opus track. Reject unsupported or inconsistent timing.
+For WebM, validate the declared end within one timestamp tick and bill playable
+samples after removing codec delay and final discard padding.
+Container and packet timing is checked without decoding audio or estimating
 duration from bitrate. No streaming, synthesis or spend ledger.
 
 Cure 0.40.0 type-checks the finite outcome table. Tests exercise the binding

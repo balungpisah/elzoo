@@ -270,6 +270,18 @@ defmodule Elzoo.AiAudioTest do
         do: assert({:stop, :unresolved} = Retry.next(policy, 1, tag))
   end
 
+  test "sink refusal reasons decide permanent stops", ctx do
+    {:ok, policy} = Elzoo.RetryTimeout.policy(max_attempts: 3, base_backoff_ms: 10)
+
+    for tag <- [:provider_invalid_request, :provider_too_large] do
+      c = %{ctx.c | provider_config: {self(), tag}}
+      {:ok, a} = admit(c, reference(ctx.stage))
+      assert {:error, ^tag, _} = dispatch(c, a)
+      assert_received {AiAudio, _, {:outcome, _, {:refused, reason, _}}}
+      assert {:stop, :permanent} == Retry.next(policy, 1, reason)
+    end
+  end
+
   test "shared provider scenarios verify delivery and attempt count", ctx do
     for id <- Map.keys(Conformance.scenarios()) do
       c = %{ctx.c | provider_config: {self(), id}}

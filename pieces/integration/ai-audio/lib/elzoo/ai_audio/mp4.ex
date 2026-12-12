@@ -28,7 +28,9 @@ defmodule Elzoo.AiAudio.Mp4 do
       0::16, rest::binary>> =
       table["stsd"]
 
-    true = size == 36 + byte_size(rest) and sample_rate == rate
+    true = size == 36 + byte_size(rest)
+    # The legacy unsigned 16.16 field uses zero at rates above 65535 Hz.
+    true = sample_rate == rate or (rate > 65535 and sample_rate == 0)
     ^rate = aac_rate(boxes(rest)["esds"])
     <<0::32, count::32, deltas::binary>> = table["stts"]
     {samples, ^length} = sum_times(deltas, count, 0, 0)

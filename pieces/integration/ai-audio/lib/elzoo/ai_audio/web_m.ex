@@ -44,13 +44,15 @@ defmodule Elzoo.AiAudio.WebM do
           end)
       end
 
-    true = samples > skip and n * scale > last * d
+    true = samples > skip and n * scale >= last * d
     actual = frame * @ns + (last - padding) * 48000
     excess = n * scale * 48000 - actual * d
-    true = excess >= 0 and excess < scale * 48000 * d
-    true = (samples - skip) * @ns > padding * 48000
-    true = n * scale * 48000 >= ((samples - skip) * @ns - padding * 48000) * d
-    {n * scale, d * @ns}
+    # Info.Duration can round the packet end in either direction.
+    # Bill only playable samples after CodecDelay and DiscardPadding.
+    true = abs(excess) < scale * 48000 * d
+    discarded = div(padding * 48000 + div(@ns, 2), @ns)
+    true = abs(discarded * @ns - padding * 48000) <= 48000
+    {samples - skip - discarded, 48000}
   end
 
   defp unpack({0xA3, packet}), do: {packet, 0}

@@ -34,14 +34,26 @@ defmodule Elzoo.AiAudio.Duration do
        when size == byte_size(chunks) + 4 do
     %{fmt: fmt, data: bytes} = chunks(chunks, %{}, 0)
 
-    <<1::little-16, channels::little-16, rate::little-32, bytes_per_sec::little-32,
+    <<tag::little-16, channels::little-16, rate::little-32, bytes_per_sec::little-32,
       align::little-16, bits::little-16, extra::binary>> = fmt
 
-    true = extra in [<<>>, <<0, 0>>] and channels in 1..8 and bits in [8, 16, 24, 32]
+    true = pcm?(tag, extra, bits) and channels in 1..8 and bits in [8, 16, 24, 32]
     true = rate in 1..384_000 and align * 8 == bits * channels and bytes_per_sec == rate * align
     true = rem(bytes, align) == 0
     {bytes, bytes_per_sec}
   end
+
+  defp pcm?(1, extra, _), do: extra in [<<>>, <<0, 0>>]
+  # WAVE_FORMAT_EXTENSIBLE with KSDATAFORMAT_SUBTYPE_PCM.
+  defp pcm?(
+         0xFFFE,
+         <<22::little-16, valid::little-16, _mask::32, 1::little-32, 0::16, 16::little-16,
+           0x800000AA00389B71::64>>,
+         bits
+       ),
+       do: valid in 1..bits
+
+  defp pcm?(_, _, _), do: false
 
   defp chunks(<<>>, acc, _), do: acc
 
