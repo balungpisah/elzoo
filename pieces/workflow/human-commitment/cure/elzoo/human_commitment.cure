@@ -1,0 +1,430 @@
+# SPDX-License-Identifier: Apache-2.0
+mod Elzoo.HumanCommitment
+  use Elzoo.ProvenanceGate
+
+  type HcPhase = HcDraft | HcInvited | HcClaimed | HcScaledDown | HcBackupActive | HcCompleted | HcCancelled
+  type HcCutoff = HcCutoffPending | HcCutoffClaimed | HcCutoffScaledDown | HcCutoffUndeliveredAlerted
+  type HcOccupancy = HcUnoccupied | HcDirectHeld | HcWitnessedHeld
+  type HcFallback = HcNoFallback | HcUnclaimedAtCutoff | HcUndeliveredAtCutoff | HcLateWithdrawal | HcLateMaterialShift | HcEventNightUnfilled
+
+  rec HcCore
+    phase: HcPhase
+    delivered: Bool
+    cutoff: HcCutoff
+    steward: HcOccupancy
+    backup: HcOccupancy
+    fallback: HcFallback
+
+  rec HcState
+    core: HcCore
+    material_rev: Int
+    card_rev: Int
+    disputed: Bool
+
+  type HcCommand = HcOpenInvite(Bool) | HcRecordDeliveryQuorum | HcClaimSteward(Elzoo.ProvenanceGate.PgConfirmMode, Bool, Bool) | HcClaimBackup(Elzoo.ProvenanceGate.PgConfirmMode, Bool) | HcWithdrawSteward(Bool) | HcPromoteBackupToSteward(Elzoo.ProvenanceGate.PgConfirmMode, Bool, Bool) | HcWithdrawBackup(Bool) | HcCutoffTick(Bool) | HcT24FinalizeTick(Bool) | HcMaterialShift(Bool, Bool) | HcReportStewardNoShow(Bool, Bool) | HcReportActiveBackupNoShow(Bool, Bool) | HcRaiseDispute | HcCompleteHandoff(Bool) | HcCancelHandoff(Bool)
+  type HcReason = HcTerminalPhase | HcStaleRevision | HcInvalidPhase | HcUnauthorized | HcMissingOfflineNotice | HcBackupAlreadyHeld | HcBackupMissing | HcRoleConflict | HcNotCurrentBackup | HcNotLateWithdrawal | HcCutoffAlreadySettled | HcNotAwaitingFinalization | HcTooEarly | HcEventWindowClosed | HcConfirmation(Elzoo.ProvenanceGate.PgConfirmReason)
+  type HcEffect = HcPublishCard | HcAlertFallback | HcNotifyOfflineHolders | HcReopenInvitePrompt | HcAlertMaintainerUndelivered | HcRepromptNewRevision | HcNotifyNeutralDispute
+  type HcPlan = HcQuiet | HcAlert | HcDispute | HcPublish | HcReopen | HcOffline | HcFallbackAlert | HcShiftEarly | HcShiftLate
+  type HcDecision = HcRefused(HcReason) | HcAccepted(HcCore, HcPlan)
+  type HcRole = HcSteward | HcBackup | HcPromotion
+
+  rec HcEdition
+    material_rev: Int
+    card_rev: Int
+    disputed: Bool
+    effects: List(HcEffect)
+
+  @total true
+  @reducible
+  fn core(p: HcPhase, q: Bool, c: HcCutoff, st: HcOccupancy, b: HcOccupancy, f: HcFallback) -> HcCore =
+    HcCore{phase: p, delivered: q, cutoff: c, steward: st, backup: b, fallback: f}
+
+  @total true
+  @reducible
+  fn edition(m: Int, c: Int, d: Bool, effects: List(HcEffect)) -> HcEdition =
+    HcEdition{material_rev: m, card_rev: c, disputed: d, effects: effects}
+
+  # Every accepted plan updates the counters and emits its effects together.
+  @total true
+  @reducible
+  fn publish(plan: HcPlan, m: Int, c: Int, d: Bool) -> HcEdition =
+    match plan
+      HcQuiet() -> edition(m, c, d, [])
+      HcAlert() -> edition(m, c, d, [HcAlertMaintainerUndelivered()])
+      HcDispute() -> edition(m, c, True(), [HcNotifyNeutralDispute()])
+      HcPublish() -> edition(m, c + 1, d, [HcPublishCard()])
+      HcReopen() -> edition(m, c + 1, d, [HcPublishCard(), HcReopenInvitePrompt()])
+      HcOffline() -> edition(m, c + 1, d, [HcPublishCard(), HcNotifyOfflineHolders()])
+      HcFallbackAlert() -> edition(m, c + 1, d, [HcPublishCard(), HcAlertFallback()])
+      HcShiftEarly() -> edition(m + 1, c + 1, d, [HcPublishCard(), HcRepromptNewRevision()])
+      HcShiftLate() -> edition(m + 1, c + 1, d, [HcPublishCard(), HcAlertFallback()])
+
+  @total true
+  @reducible
+  fn is_pending(c: HcCutoff) -> Bool =
+    match c
+      HcCutoffPending() -> True()
+      _ -> False()
+
+  @total true
+  @reducible
+  fn vacant(o: HcOccupancy) -> Bool =
+    match o
+      HcUnoccupied() -> True()
+      _ -> False()
+
+  @total true
+  @reducible
+  fn backup_change(s: HcCore, b: HcOccupancy) -> HcDecision =
+    match s.phase
+      HcClaimed() -> HcAccepted(core(s.phase, s.delivered, s.cutoff, s.steward, b, s.fallback), HcPublish())
+      _ -> HcAccepted(core(s.phase, s.delivered, s.cutoff, s.steward, b, s.fallback), HcQuiet())
+
+  @total true
+  @reducible
+  fn occupy(o: Elzoo.ProvenanceGate.PgVerifiedOccupancy) -> HcOccupancy =
+    match o
+      PgDirectHeld() -> HcDirectHeld()
+      PgWitnessedHeld() -> HcWitnessedHeld()
+
+  @total true
+  @reducible
+  fn reclaim(s: HcCore, o: HcOccupancy, b: HcOccupancy, notice: Bool) -> HcDecision =
+    pickup
+      notice -> HcAccepted(core(HcClaimed(), s.delivered, s.cutoff, o, b, HcNoFallback()), HcOffline())
+      else -> HcRefused(HcMissingOfflineNotice())
+
+  @total true
+  @reducible
+  fn assign(s: HcCore, role: HcRole, assent: Elzoo.ProvenanceGate.PgConfirmDecision, eligible: Bool, notice: Bool) -> HcDecision =
+    match assent
+      PgRefused(r) -> HcRefused(HcConfirmation(r))
+      PgAllowed(o, _) ->
+        match role
+          HcPromotion() ->
+            pickup
+              eligible -> reclaim(s, occupy(o), HcUnoccupied(), notice)
+              else -> HcRefused(HcNotCurrentBackup())
+          HcSteward() ->
+            pickup
+              not eligible -> HcRefused(HcRoleConflict())
+              is_pending(s.cutoff) -> HcAccepted(core(HcClaimed(), s.delivered, s.cutoff, occupy(o), s.backup, HcNoFallback()), HcPublish())
+              else -> reclaim(s, occupy(o), s.backup, notice)
+          HcBackup() ->
+            pickup
+              eligible -> backup_change(s, occupy(o))
+              else -> HcRefused(HcRoleConflict())
+
+  @total true
+  @reducible
+  fn scale(s: HcCore, c: HcCutoff, f: HcFallback) -> HcDecision =
+    HcAccepted(core(HcScaledDown(), s.delivered, c, HcUnoccupied(), s.backup, f), HcFallbackAlert())
+
+  @total true
+  @reducible
+  fn cutoff(s: HcCore, c: HcCutoff, due: Bool) -> HcDecision =
+    pickup
+      not is_pending(c) -> HcRefused(HcCutoffAlreadySettled())
+      not due -> HcRefused(HcTooEarly())
+      else ->
+        match s.phase
+          HcClaimed() -> HcAccepted(core(HcClaimed(), s.delivered, HcCutoffClaimed(), s.steward, s.backup, HcNoFallback()), HcQuiet())
+          _ ->
+            pickup
+              s.delivered -> scale(s, HcCutoffScaledDown(), HcUnclaimedAtCutoff())
+              else -> HcAccepted(core(HcInvited(), False(), HcCutoffUndeliveredAlerted(), s.steward, s.backup, HcNoFallback()), HcAlert())
+
+  @total true
+  @reducible
+  fn finalize(s: HcCore, due: Bool) -> HcDecision =
+    match s.cutoff
+      HcCutoffUndeliveredAlerted() ->
+        pickup
+          due -> scale(s, HcCutoffScaledDown(), HcUndeliveredAtCutoff())
+          else -> HcRefused(HcTooEarly())
+      _ -> HcRefused(HcNotAwaitingFinalization())
+
+  @total true
+  @reducible
+  fn shift(late: Bool) -> HcDecision =
+    pickup
+      late -> HcAccepted(core(HcScaledDown(), False(), HcCutoffScaledDown(), HcUnoccupied(), HcUnoccupied(), HcLateMaterialShift()), HcShiftLate())
+      else -> HcAccepted(core(HcInvited(), False(), HcCutoffPending(), HcUnoccupied(), HcUnoccupied(), HcNoFallback()), HcShiftEarly())
+
+  @total true
+  @reducible
+  fn withdraw(s: HcCore, allowed: Bool) -> HcDecision =
+    pickup
+      not allowed -> HcRefused(HcUnauthorized())
+      else ->
+        match s.phase
+          HcBackupActive() -> scale(s, s.cutoff, HcEventNightUnfilled())
+          _ ->
+            pickup
+              is_pending(s.cutoff) -> HcAccepted(core(HcInvited(), s.delivered, s.cutoff, HcUnoccupied(), s.backup, HcNoFallback()), HcReopen())
+              else -> scale(s, s.cutoff, HcLateWithdrawal())
+
+  @total true
+  @reducible
+  fn absent(s: HcCore, allowed: Bool, window: Bool) -> HcDecision =
+    pickup
+      not allowed -> HcRefused(HcUnauthorized())
+      not window -> HcRefused(HcEventWindowClosed())
+      vacant(s.backup) -> scale(s, s.cutoff, HcEventNightUnfilled())
+      else -> HcAccepted(core(HcBackupActive(), s.delivered, s.cutoff, s.backup, HcUnoccupied(), HcNoFallback()), HcPublish())
+
+  @total true
+  @reducible
+  fn change_phase(s: HcCore, p: HcPhase, plan: HcPlan) -> HcDecision =
+    HcAccepted(core(p, s.delivered, s.cutoff, s.steward, s.backup, s.fallback), plan)
+
+  @total true
+  @reducible
+  fn action(s: HcCore, cmd: HcCommand) -> HcDecision =
+    match cmd
+      HcOpenInvite(allowed) ->
+        pickup
+          allowed -> HcAccepted(core(HcInvited(), False(), HcCutoffPending(), HcUnoccupied(), HcUnoccupied(), HcNoFallback()), HcPublish())
+          else -> HcRefused(HcUnauthorized())
+      HcRecordDeliveryQuorum() ->
+        pickup
+          is_pending(s.cutoff) -> HcAccepted(core(s.phase, True(), s.cutoff, s.steward, s.backup, s.fallback), HcQuiet())
+          else -> HcAccepted(s, HcQuiet())
+      HcClaimSteward(mode, distinct, notice) -> assign(s, HcSteward(), confirm_mode_decision(mode), distinct, notice)
+      HcClaimBackup(mode, distinct) ->
+        pickup
+          vacant(s.backup) -> assign(s, HcBackup(), confirm_mode_decision(mode), distinct, False())
+          else -> HcRefused(HcBackupAlreadyHeld())
+      HcWithdrawSteward(allowed) -> withdraw(s, allowed)
+      HcPromoteBackupToSteward(mode, current, notice) ->
+        match s.fallback
+          HcLateWithdrawal() ->
+            pickup
+              vacant(s.backup) -> HcRefused(HcBackupMissing())
+              else -> assign(s, HcPromotion(), confirm_mode_decision(mode), current, notice)
+          _ -> HcRefused(HcNotLateWithdrawal())
+      HcWithdrawBackup(allowed) ->
+        pickup
+          vacant(s.backup) -> HcRefused(HcBackupMissing())
+          allowed -> backup_change(s, HcUnoccupied())
+          else -> HcRefused(HcUnauthorized())
+      HcCutoffTick(due) -> cutoff(s, s.cutoff, due)
+      HcT24FinalizeTick(due) -> finalize(s, due)
+      HcMaterialShift(allowed, late) ->
+        pickup
+          allowed -> shift(late)
+          else -> HcRefused(HcUnauthorized())
+      HcReportStewardNoShow(allowed, window) -> absent(s, allowed, window)
+      HcReportActiveBackupNoShow(allowed, window) -> absent(s, allowed, window)
+      HcRaiseDispute() -> HcAccepted(s, HcDispute())
+      HcCompleteHandoff(started) ->
+        pickup
+          started -> change_phase(s, HcCompleted(), HcQuiet())
+          else -> HcRefused(HcTooEarly())
+      HcCancelHandoff(allowed) ->
+        pickup
+          allowed -> change_phase(s, HcCancelled(), HcPublish())
+          else -> HcRefused(HcUnauthorized())
+
+  @total true
+  @reducible
+  fn phase_allowed(p: HcPhase, c: HcCutoff, cmd: HcCommand) -> Bool =
+    match cmd
+      HcOpenInvite(_) ->
+        match p
+          HcDraft() -> True()
+          _ -> False()
+      HcRecordDeliveryQuorum() ->
+        match p
+          HcInvited() -> True()
+          HcClaimed() -> True()
+          _ -> False()
+      HcClaimSteward(_, _, _) ->
+        match p
+          HcInvited() -> True()
+          HcScaledDown() -> not is_pending(c)
+          _ -> False()
+      HcClaimBackup(_, _) ->
+        match p
+          HcInvited() -> True()
+          HcClaimed() -> True()
+          HcScaledDown() -> True()
+          _ -> False()
+      HcWithdrawSteward(_) ->
+        match p
+          HcClaimed() -> True()
+          HcBackupActive() -> True()
+          _ -> False()
+      HcPromoteBackupToSteward(_, _, _) ->
+        match p
+          HcScaledDown() -> True()
+          _ -> False()
+      HcWithdrawBackup(_) ->
+        match p
+          HcInvited() -> True()
+          HcClaimed() -> True()
+          HcScaledDown() -> True()
+          _ -> False()
+      HcCutoffTick(_) ->
+        match p
+          HcInvited() -> True()
+          HcClaimed() -> True()
+          _ -> False()
+      HcT24FinalizeTick(_) ->
+        match p
+          HcInvited() -> True()
+          _ -> False()
+      HcMaterialShift(_, _) ->
+        match p
+          HcInvited() -> True()
+          HcClaimed() -> True()
+          HcScaledDown() -> True()
+          HcBackupActive() -> True()
+          _ -> False()
+      HcReportStewardNoShow(_, _) ->
+        match p
+          HcClaimed() -> True()
+          _ -> False()
+      HcReportActiveBackupNoShow(_, _) ->
+        match p
+          HcBackupActive() -> True()
+          _ -> False()
+      HcRaiseDispute() ->
+        match p
+          HcInvited() -> True()
+          HcClaimed() -> True()
+          HcScaledDown() -> True()
+          HcBackupActive() -> True()
+          _ -> False()
+      HcCompleteHandoff(_) ->
+        match p
+          HcClaimed() -> True()
+          HcScaledDown() -> True()
+          HcBackupActive() -> True()
+          _ -> False()
+      HcCancelHandoff(_) ->
+        match p
+          HcDraft() -> True()
+          HcInvited() -> True()
+          HcClaimed() -> True()
+          HcScaledDown() -> True()
+          HcBackupActive() -> True()
+          _ -> False()
+
+  @total true
+  @reducible
+  fn terminal(p: HcPhase) -> Bool =
+    match p
+      HcCompleted() -> True()
+      HcCancelled() -> True()
+      _ -> False()
+
+  @total true
+  @reducible
+  fn guard(done: Bool, fresh: Bool, s: HcCore, cmd: HcCommand) -> HcDecision =
+    pickup
+      done -> HcRefused(HcTerminalPhase())
+      not fresh -> HcRefused(HcStaleRevision())
+      not phase_allowed(s.phase, s.cutoff, cmd) -> HcRefused(HcInvalidPhase())
+      else -> action(s, cmd)
+
+  @total true
+  @reducible
+  fn decide(s: HcState, cmd: HcCommand, fresh: Bool) -> HcDecision =
+    guard(terminal(s.core.phase), fresh, s.core, cmd)
+
+  # Each prefix guard precedes phase applicability and all supplied facts.
+  @total true
+  @reducible
+  fn terminal_and_stale_refuse_first(s: HcCore, cmd: HcCommand, fresh: Bool) -> Equivalent(List(HcDecision), [guard(True(), fresh, s, cmd), guard(False(), False(), s, cmd)], [HcRefused(HcTerminalPhase()), HcRefused(HcStaleRevision())]) =
+    reflexive([HcRefused(HcTerminalPhase()), HcRefused(HcStaleRevision())])
+
+  # All three role commands go through this one assignment boundary.
+  @total true
+  @reducible
+  fn no_unattested_role_assignment(s: HcCore, role: HcRole, r: Elzoo.ProvenanceGate.PgConfirmReason, eligible: Bool, notice: Bool) -> Equivalent(HcDecision, assign(s, role, PgRefused(r), eligible, notice), HcRefused(HcConfirmation(r))) =
+    reflexive(HcRefused(HcConfirmation(r)))
+
+  @total true
+  @reducible
+  fn cutoff_settles_at_most_once(s: HcCore, due: Bool) -> Equivalent(List(HcDecision), [cutoff(s, HcCutoffClaimed(), due), cutoff(s, HcCutoffUndeliveredAlerted(), due), cutoff(s, HcCutoffScaledDown(), due)], [HcRefused(HcCutoffAlreadySettled()), HcRefused(HcCutoffAlreadySettled()), HcRefused(HcCutoffAlreadySettled())]) =
+    reflexive([HcRefused(HcCutoffAlreadySettled()), HcRefused(HcCutoffAlreadySettled()), HcRefused(HcCutoffAlreadySettled())])
+
+  @total true
+  @reducible
+  fn state_of(s: HcCore, m: Int, c: Int, d: Bool) -> HcState =
+    HcState{core: s, material_rev: m, card_rev: c, disputed: d}
+
+  @total true
+  @reducible
+  fn at_cutoff(b: HcOccupancy) -> HcDecision =
+    decide(state_of(core(HcInvited(), False(), HcCutoffPending(), HcUnoccupied(), b, HcNoFallback()), 1, 1, False()), HcCutoffTick(True()), True())
+
+  @total true
+  @reducible
+  fn then_t24(first: HcDecision) -> HcDecision =
+    match first
+      HcAccepted(s, _) -> decide(state_of(s, 1, 1, False()), HcT24FinalizeTick(True()), True())
+      HcRefused(r) -> HcRefused(r)
+
+  @total true
+  @reducible
+  fn undelivered_cutoff_alerts_then_t24_exits(b: HcOccupancy) -> Equivalent(List(HcDecision), [at_cutoff(b), then_t24(at_cutoff(b))], [HcAccepted(core(HcInvited(), False(), HcCutoffUndeliveredAlerted(), HcUnoccupied(), b, HcNoFallback()), HcAlert()), HcAccepted(core(HcScaledDown(), False(), HcCutoffScaledDown(), HcUnoccupied(), b, HcUndeliveredAtCutoff()), HcFallbackAlert())]) =
+    reflexive([HcAccepted(core(HcInvited(), False(), HcCutoffUndeliveredAlerted(), HcUnoccupied(), b, HcNoFallback()), HcAlert()), HcAccepted(core(HcScaledDown(), False(), HcCutoffScaledDown(), HcUnoccupied(), b, HcUndeliveredAtCutoff()), HcFallbackAlert())])
+
+  @total true
+  @reducible
+  fn post_cutoff_reclaim_requires_offline_notice(s: HcCore, o: HcOccupancy, b: HcOccupancy) -> Equivalent(HcDecision, reclaim(s, o, b, False()), HcRefused(HcMissingOfflineNotice())) =
+    reflexive(HcRefused(HcMissingOfflineNotice()))
+
+  @total true
+  @reducible
+  fn reset_fields(result: HcDecision) -> List(Bool) =
+    match result
+      HcAccepted(s, _) -> [vacant(s.steward), vacant(s.backup), s.delivered]
+      HcRefused(_) -> []
+
+  @total true
+  @reducible
+  fn accepted_material_shift_resets_claims(late: Bool) -> Equivalent(List(Bool), reset_fields(shift(late)), [True(), True(), False()]) =
+    match late
+      True() -> reflexive([True(), True(), False()])
+      False() -> reflexive([True(), True(), False()])
+
+  @total true
+  @reducible
+  fn revision_for(c: Int, effects: List(HcEffect)) -> Int =
+    match effects
+      [] -> c
+      [effect | rest] ->
+        match effect
+          HcPublishCard() -> c + 1
+          _ -> revision_for(c, rest)
+
+  @total true
+  @reducible
+  fn emitted(e: HcEdition) -> List(HcEffect) = e.effects
+
+  @total true
+  @reducible
+  fn card_revision(e: HcEdition) -> Int = e.card_rev
+
+  @total true
+  @reducible
+  fn card_rev_increments_iff_publish_card(plan: HcPlan, m: Int, c: Int, d: Bool) -> Equivalent(Int, card_revision(publish(plan, m, c, d)), revision_for(c, emitted(publish(plan, m, c, d)))) =
+    match plan
+      HcQuiet() -> reflexive(c)
+      HcAlert() -> reflexive(c)
+      HcDispute() -> reflexive(c)
+      HcPublish() -> reflexive(c + 1)
+      HcReopen() -> reflexive(c + 1)
+      HcOffline() -> reflexive(c + 1)
+      HcFallbackAlert() -> reflexive(c + 1)
+      HcShiftEarly() -> reflexive(c + 1)
+      HcShiftLate() -> reflexive(c + 1)
+
+  @total true
+  @reducible
+  fn dispute_non_interference(s: HcCore, m: Int, c: Int, cmd: HcCommand, fresh: Bool) -> Equivalent(HcDecision, decide(state_of(s, m, c, True()), cmd, fresh), decide(state_of(s, m, c, False()), cmd, fresh)) =
+    reflexive(decide(state_of(s, m, c, False()), cmd, fresh))
+end

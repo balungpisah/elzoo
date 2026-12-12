@@ -2,6 +2,14 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "workflow/human-commitment",
+      "summary": "Decide open-roster handoffs with witnessed claims, cutoff and fallback",
+      "disposition": "own",
+      "phase": "demand-led",
+      "status": "ready",
+      "manifest": "pieces/workflow/human-commitment/piece.json"
+    },
+    {
       "id": "workflow/provenance-gate",
       "summary": "Check clearance, witnessed assent and mixed slot provenance",
       "disposition": "own",

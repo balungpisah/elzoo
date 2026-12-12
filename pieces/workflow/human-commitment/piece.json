@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "id": "workflow/human-commitment",
+  "status": "ready",
+  "coverage": "subset",
+  "license": "Apache-2.0",
+  "kind": "owned",
+  "providers": [
+    "cure",
+    "elixir",
+    "otp"
+  ],
+  "dependencies": [
+    "workflow/provenance-gate"
+  ],
+  "applications": [],
+  "contract": "Pure seven-phase, fifteen-command commitment Operator over supplied facts. Guards terminal, stale and invalid phase before command checks. Settles cutoff once per material revision, requires fresh assent and offline notice for recovery, and advances card revision with publication.",
+  "limits": [
+    "State must originate from initial/0 and accepted transitions. The host binds identities, verifies facts and processes due timers in order.",
+    "Effects are symbolic. No scheduling, persistence, dispatch or authentication."
+  ],
+  "files": [
+    "cure/elzoo/human_commitment.cure",
+    "examples/human_commitment.exs",
+    "lib/elzoo/human_commitment.ex",
+    "test/elzoo/human_commitment_oracle_test.exs",
+    "test/elzoo/human_commitment_test.exs"
+  ],
+  "grounding": [
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "terminal_and_stale_refuse_first",
+      "claim": "The common guard rejects terminal input regardless of freshness, and stale nonterminal input before phase or command checks."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "no_unattested_role_assignment",
+      "claim": "For all three assignment roles a rejected confirmation cannot yield an assignment through the shared assign decision."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "cutoff_settles_at_most_once",
+      "claim": "Every nonpending cutoff decision blocks the cutoff settlement function, even on a due tick."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "undelivered_cutoff_alerts_then_t24_exits",
+      "claim": "Given a fresh invited pending handoff without quorum, the due cutoff selects the alert plan and a fresh due finalizer selects undelivered fallback for any backup."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "post_cutoff_reclaim_requires_offline_notice",
+      "claim": "The shared post-cutoff reclaim decision refuses absent offline notice for every occupancy."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "accepted_material_shift_resets_claims",
+      "claim": "Both material shift branches clear both roles and reset delivery."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "card_rev_increments_iff_publish_card",
+      "claim": "For every accepted plan the new card revision equals the old revision plus one exactly when its effects include PublishCard, otherwise the old revision."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/human_commitment.cure",
+      "symbol": "dispute_non_interference",
+      "claim": "Changing only the dispute flag leaves the core decision and selected plan unchanged for every command and freshness value."
+    },
+    {
+      "kind": "type",
+      "file": "cure/elzoo/human_commitment.cure",
+      "claim": "Pinned Cure 0.40.0 checks closed input and result types and totality with fatal warnings."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/human_commitment_test.exs",
+      "claim": "Edition trace through witnessed promotion and event-night closeout, invalid inputs and compile controls. Includes trust closure, negative compilation and a compiler-free runtime probe."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/human_commitment_oracle_test.exs",
+      "claim": "Breadth-first comparison against independent Elixir transitions for 587 reachable abstract states and 216 command/fact combinations per state. Includes ordered effects, counters, guard precedence and refusals. Absolute counter values are projected away after checking each step."
+    },
+    {
+      "kind": "assumption",
+      "claim": "Hosts serialize updates, supply truthful clock, identity, eligibility, delivery and revision facts, and publish only matching editions."
+    }
+  ],
+  "operations": {
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure decisions emit no observations."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "All facts are explicit inputs."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No process or operational controls."
+    }
+  }
+}
