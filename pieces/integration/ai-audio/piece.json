@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "id": "integration/ai-audio",
+  "status": "ready",
+  "coverage": "subset",
+  "license": "Apache-2.0",
+  "kind": "adapter",
+  "providers": [
+    "cure",
+    "jason",
+    "elixir",
+    "otp"
+  ],
+  "dependencies": [
+    "integration/ai-model",
+    "core/effect",
+    "delivery/effect-intent",
+    "delivery/retry-timeout",
+    "runtime/bounded-call"
+  ],
+  "applications": [
+    "crypto"
+  ],
+  "contract": "Admit canonical five-field references up to 512 bytes. Verify scoped staged audio by keyed HMAC-SHA-256 and check duration and reservation before intent and again before credentials. One bounded provider call per dispatch, typed audio_seconds usage, volatile transcript sink and sealed opaque completion. Only attested input or credential unavailability can retry automatically.",
+  "limits": [
+    "Single stream PCM WAV, Opus Ogg, unfragmented AAC MP4 or sized Opus WebM up to 25 MB and 120 seconds. Header validation cannot certify decodability or provider billing.",
+    "No streaming, synthesis, content retention, pricing, replay or recovery delivery."
+  ],
+  "files": [
+    "cure/elzoo/ai_audio_outcome.cure",
+    "examples/reference.exs",
+    "lib/elzoo/ai_audio.ex",
+    "lib/elzoo/ai_audio/adapter.ex",
+    "lib/elzoo/ai_audio/binding.ex",
+    "lib/elzoo/ai_audio/config.ex",
+    "lib/elzoo/ai_audio/conformance.ex",
+    "lib/elzoo/ai_audio/duration.ex",
+    "lib/elzoo/ai_audio/mp4.ex",
+    "lib/elzoo/ai_audio/ogg.ex",
+    "lib/elzoo/ai_audio/outcome.ex",
+    "lib/elzoo/ai_audio/prepare.ex",
+    "lib/elzoo/ai_audio/provider.ex",
+    "lib/elzoo/ai_audio/request.ex",
+    "lib/elzoo/ai_audio/retry.ex",
+    "lib/elzoo/ai_audio/sink.ex",
+    "lib/elzoo/ai_audio/web_m.ex",
+    "test/elzoo/ai_audio_duration_test.exs",
+    "test/elzoo/ai_audio_test.exs",
+    "test/support/ai_audio_test_helper.exs"
+  ],
+  "grounding": [
+    {
+      "kind": "type",
+      "file": "cure/elzoo/ai_audio_outcome.cure",
+      "claim": "Pinned Cure checks finite failure classification and delivery triples."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/ai_audio_test.exs",
+      "claim": "Admission and dispatch integrity, no-send, bounded execution, retry decisions, volatile delivery and durable canary checks."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/ai_audio_duration_test.exs",
+      "claim": "Synthetic containers, invalid timing, truncation and exact ceiling and reservation comparisons."
+    },
+    {
+      "kind": "assumption",
+      "claim": "Host enforces staging authorization, key isolation, expiry and volatile sink handling. Providers implement a single exchange with truthful usage and status. The bounded-call stop contract applies."
+    }
+  ],
+  "operations": {
+    "telemetry": {
+      "status": "planned",
+      "contract": "No Piece events. Future aggregate counters only."
+    },
+    "config": {
+      "status": "supported",
+      "contract": "Construction-time binding, provider, tenant, scope, Needs, billing unit, sink and timeout bounds.",
+      "evidence": [
+        "test/elzoo/ai_audio_test.exs"
+      ]
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "EffectIntent owns dispatch and rearm."
+    }
+  }
+}

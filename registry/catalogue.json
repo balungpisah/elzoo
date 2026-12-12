@@ -2,6 +2,14 @@
   "schema_version": 1,
   "entries": [
     {
+      "id": "integration/ai-audio",
+      "summary": "Reference-only speech transcription with local duration checks and volatile delivery.",
+      "disposition": "adapt",
+      "phase": "demand-led",
+      "status": "ready",
+      "manifest": "pieces/integration/ai-audio/piece.json"
+    },
+    {
       "id": "workflow/human-commitment",
       "summary": "Decide open-roster handoffs with witnessed claims, cutoff and fallback",
       "disposition": "own",

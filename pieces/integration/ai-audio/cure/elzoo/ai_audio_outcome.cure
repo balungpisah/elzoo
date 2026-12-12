@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: Apache-2.0
+mod Elzoo.AiAudioOutcome
+  # The exact finite mapping from an audio-call failure tag to its Contract
+  # outcome and its delivery result (core/envelope outcome, dispatch and
+  # error class), consumed by the delivery/effect-intent Binding descriptor.
+  # A tag is either decided by the interface (credentials, staged audio,
+  # adapter fault) or
+  # chosen by a provider's classify_failure from the provider's documented
+  # status or the transport result.
+  type AudioTag = TagCredentialsUnavailable | TagInputUnavailable | TagProviderInvalidRequest | TagProviderTooLarge | TagAuthenticationFailed | TagPermissionDenied | TagNotFound | TagThrottled | TagOverloaded | TagProviderError | TagProviderTimeout | TagTimeout | TagTransport | TagMalformedResponse | TagAdapterError
+
+  type AudioClass = ClassRefused | ClassUnknown
+
+  type AudioReason = ReasonCredentialsUnavailable | ReasonInputUnavailable | ReasonInvalidRequest | ReasonTooLarge | ReasonAuthenticationFailed | ReasonPermissionDenied | ReasonNotFound | ReasonThrottled | ReasonOverloaded | ReasonTimeout | ReasonTransport | ReasonMalformedResponse | ReasonProviderError
+
+  type DeliveryOutcome = OutRejected | OutFailed | OutUnknown | OutTimedOut
+
+  type DeliveryDispatch = DispatchNot | DispatchDone | DispatchUnknown
+
+  type DeliveryErrorClass = ErrorPermanent | ErrorRetryable | ErrorUnavailable | ErrorUnclassified
+
+  # Refused: attested not sent (credentials, staged audio), or rejected by the provider
+  # before work by its documented status. Unknown: may have been processed.
+  @total true
+  fn class(tag: AudioTag) -> AudioClass =
+    match tag
+      TagCredentialsUnavailable() -> ClassRefused()
+      TagInputUnavailable() -> ClassRefused()
+      TagProviderInvalidRequest() -> ClassRefused()
+      TagProviderTooLarge() -> ClassRefused()
+      TagAuthenticationFailed() -> ClassRefused()
+      TagPermissionDenied() -> ClassRefused()
+      TagNotFound() -> ClassRefused()
+      TagThrottled() -> ClassRefused()
+      TagOverloaded() -> ClassRefused()
+      TagProviderError() -> ClassUnknown()
+      TagProviderTimeout() -> ClassUnknown()
+      TagTimeout() -> ClassUnknown()
+      TagTransport() -> ClassUnknown()
+      TagMalformedResponse() -> ClassUnknown()
+      TagAdapterError() -> ClassUnknown()
+
+  @total true
+  fn reason(tag: AudioTag) -> AudioReason =
+    match tag
+      TagCredentialsUnavailable() -> ReasonCredentialsUnavailable()
+      TagInputUnavailable() -> ReasonInputUnavailable()
+      TagProviderInvalidRequest() -> ReasonInvalidRequest()
+      TagProviderTooLarge() -> ReasonTooLarge()
+      TagAuthenticationFailed() -> ReasonAuthenticationFailed()
+      TagPermissionDenied() -> ReasonPermissionDenied()
+      TagNotFound() -> ReasonNotFound()
+      TagThrottled() -> ReasonThrottled()
+      TagOverloaded() -> ReasonOverloaded()
+      TagProviderError() -> ReasonProviderError()
+      TagProviderTimeout() -> ReasonTimeout()
+      TagTimeout() -> ReasonTimeout()
+      TagTransport() -> ReasonTransport()
+      TagMalformedResponse() -> ReasonMalformedResponse()
+      TagAdapterError() -> ReasonProviderError()
+
+  # Contract amendment 1: throttled and overloaded reached transport, so they
+  # are failed/dispatched/retryable and carry no no-send attestation.
+  @total true
+  fn outcome(tag: AudioTag) -> DeliveryOutcome =
+    match tag
+      TagCredentialsUnavailable() -> OutTimedOut()
+      TagInputUnavailable() -> OutTimedOut()
+      TagProviderTimeout() -> OutTimedOut()
+      TagTimeout() -> OutTimedOut()
+      TagProviderError() -> OutUnknown()
+      TagTransport() -> OutUnknown()
+      TagMalformedResponse() -> OutUnknown()
+      TagAdapterError() -> OutUnknown()
+      _ -> OutFailed()
+
+  @total true
+  fn dispatch(tag: AudioTag) -> DeliveryDispatch =
+    match tag
+      TagCredentialsUnavailable() -> DispatchNot()
+      TagInputUnavailable() -> DispatchNot()
+      TagProviderTimeout() -> DispatchUnknown()
+      TagTimeout() -> DispatchUnknown()
+      TagTransport() -> DispatchUnknown()
+      TagAdapterError() -> DispatchUnknown()
+      _ -> DispatchDone()
+
+  @total true
+  fn error_class(tag: AudioTag) -> DeliveryErrorClass =
+    match tag
+      TagCredentialsUnavailable() -> ErrorUnavailable()
+      TagInputUnavailable() -> ErrorUnavailable()
+      TagThrottled() -> ErrorRetryable()
+      TagOverloaded() -> ErrorRetryable()
+      TagProviderInvalidRequest() -> ErrorPermanent()
+      TagProviderTooLarge() -> ErrorPermanent()
+      TagAuthenticationFailed() -> ErrorPermanent()
+      TagPermissionDenied() -> ErrorPermanent()
+      TagNotFound() -> ErrorPermanent()
+      _ -> ErrorUnclassified()
+
+  # Only a failure before any request byte reached transport is attested:
+  # the credential Need or the audio resolution failed.
+  @total true
+  fn no_send(tag: AudioTag) -> Bool =
+    match tag
+      TagCredentialsUnavailable() -> True()
+      TagInputUnavailable() -> True()
+      _ -> False()
+end
