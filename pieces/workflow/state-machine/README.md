@@ -48,21 +48,25 @@ expiry values, 5 retry decisions) checks `step/4` against an independent
 copy of it.
 
 `start_input/4` (`{:error, :invalid_start}` unless all four are non-negative
-integers): `bound_job == 0` is `:start`; `bound_job != job` is
-`:duplicate_start`; `job_attempt >= recorded_oban_attempt` is `:start`; else
-`:stale_start`.
+integers), else `{:ok, tag}`: `bound_job == 0` gives `:start`; `bound_job !=
+job` gives `:duplicate_start`; `job_attempt >= recorded_oban_attempt` gives
+`:start`; else `:stale_start`.
 
 `result_input/3` (`{:error, :invalid_result}` unless `completed?` is a
-boolean, `attempt >= 1` and `last_attempt >= 0`): `last_attempt == 0` or
-`attempt != last_attempt` is `:stale_completed` / `:stale_failed`; `attempt ==
-last_attempt` is `:current_completed` / `:current_failed`.
+boolean, `attempt >= 1` and `last_attempt >= 0`), else `{:ok, tag}`:
+`last_attempt == 0` or `attempt != last_attempt` gives `:stale_completed` /
+`:stale_failed`; `attempt == last_attempt` gives `:current_completed` /
+`:current_failed`.
 
 `retry_decision/3`: `{:ok, :retry}` after 0 attempts; otherwise
 `Elzoo.RetryTimeout.decide/3`; `{:error, :invalid_class}` for a class other
 than `:retryable` or `:permanent`.
 
-`step(phase, input, expired?, retry)` returns `{:ok, {next_phase, action}}`; a
-blank cell matches every value.
+`step(phase, input, expired?, retry)` returns `{:error, :invalid_phase}`,
+`{:error, :invalid_input}`, `{:error, :invalid_expired}` or
+`{:error, :invalid_retry}` for the first argument outside its domain, else
+`{:ok, {next_phase, action}}` from the table below; a blank cell matches every
+value.
 
 | Phase | Input | `expired?` | `retry` | Next phase, action |
 | --- | --- | --- | --- | --- |

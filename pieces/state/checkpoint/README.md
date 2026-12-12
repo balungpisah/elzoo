@@ -37,7 +37,7 @@ classified as in the `## Results` section of `state/event-log`.
 
 | Call | Results |
 | --- | --- |
-| `take({store, state, limits}, stream, version, encode)` | `{:error, :encode_failure}` when `encode` (or building the checkpoint) raises, throws or exits; `{:error, :malformed}` for a checkpoint that fails `valid?/1`; `{:rejected, :checkpoint_too_large}` when its canonical bytes + 32 exceed `limits.max_checkpoint_bytes`, nothing sent; else the `put_checkpoint` write result: `{:committed, sequence}`, `{:conflict, %{expected: sequence, observed: sequence}}` (a checkpoint is already stored for that stream, sequence and fold version), `{:rejected, :checkpoint_beyond_tail \| :checkpoint_below_low_water \| reason}` or `{:indeterminate, info}` |
+| `take({store, state, limits}, stream, version, encode)` | `{:error, :encode_failure}` when `encode` (or building the checkpoint) raises, throws or exits; `{:error, :malformed}` for a checkpoint that fails `valid?/1`; `{:rejected, :checkpoint_too_large}` when its canonical bytes + 32 exceed `limits.max_checkpoint_bytes`, nothing sent; else the `put_checkpoint` write result: `{:committed, sequence}`, `{:conflict, %{expected: sequence, observed: sequence \| :unknown}}` (a checkpoint is already stored for that stream, sequence and fold version; Memory reports the sequence, the `integration/sql` Store `:unknown` from its unique index), `{:rejected, :checkpoint_beyond_tail \| :checkpoint_below_low_water \| reason}` or `{:indeterminate, info}` |
 | `take(writer_pid, stream, version, encode)`, `take/5` with a timeout | `Elzoo.DurableLog.Writer.checkpoint/5`: `{:rejected, :checkpoint_not_configured}`, `{:rejected, :invalid_stream}`, or the reply of the Writer's `take` on its own replay state (an indeterminate reply stops the Writer) |
 | `recover(store, stream, fold, version, decode)` | the `DurableLog.replay/3` state from the seed (or from sequence 1 without one) over the tail read in 1,000-row pages; the seed state itself, with `tail: :intact` and no tail read, when the seed cursor carries terminal damage (`:corrupt` or `:truncated`); `{:error, reason}` for a failed head, checkpoint or tail read, among them `{:error, {:pruned, low_water}}` for a pruned stream without a usable checkpoint; `{:error, :unavailable}` after 10,000 full tail pages |
 
@@ -47,8 +47,8 @@ Seed selection in `recover/5`:
 | --- | --- |
 | `:none` or `:absent`, or a sequence above the head revision | none: replay from sequence 1 |
 | valid, same stream and fold version, and `decode.(model)` returns `{:ok, model}` | that checkpoint's model, cursor and `seen` |
-| not usable, with an integer sequence | the next earlier stored checkpoint of the fold version at or above `low_water` that is usable, probed through `previous_checkpoint/5` when the Store exports it, else one `read_checkpoint` per sequence; none: no seed |
-| not usable, without an integer sequence | none |
+| not usable, but a map whose `sequence` is an integer in 0..9,223,372,036,854,775,807 | the next earlier stored checkpoint of the fold version at or above `low_water` that is usable, probed through `previous_checkpoint/5` when the Store exports it, else one `read_checkpoint` per sequence; none: no seed |
+| not usable otherwise (not a map, or no such `sequence`) | none |
 
 A decode that raises or returns anything but `{:ok, model}` makes a checkpoint
 unusable; it is never repaired or deleted by recovery.

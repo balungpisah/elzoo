@@ -77,15 +77,26 @@ proves that nothing was written; resolve it as in
 
 ### Memory write operations
 
-Each row is checked in order; the first that holds decides.
+These are the results of the public `Elzoo.DurableLog.Memory` callbacks, after
+`Store.classify_write/2`: a Store reply `{:error, :malformed}` from the Memory
+process reaches the caller as `{:indeterminate, info}` with cause
+`:malformed_reply`. `retain/5` and `repair_torn_tail/5` build their receipt
+with `Codec.receipt` before they call the Memory process, so a `stream`,
+`nonce` or `staged_nonce` that is not a binary, or an `expected` or `through`
+that is not an integer, is `{:indeterminate, info}` with cause
+`:malformed_reply` before any other check, with nothing sent. Each row is
+checked in order; the first that holds decides.
 
 | Operation | Result |
 | --- | --- |
-| `append(store, stream, expected, records, items)` | `preflight/3` refusal (below); head revision other than `expected`, a sequence already stored or a nonce of an aborted batch: `{:conflict, %{expected: expected, observed: head_revision}}`; records or items that do not form one valid batch with one nonce, or an item key already stored: `{:rejected, :invalid_outbox_item}`; a lookup key that a committed, unpruned record of the stream holds: `{:rejected, :duplicate_lookup_key}`; else `{:committed, expected + length(records)}` |
-| `put_checkpoint(store, checkpoint)` | invalid checkpoint: `{:error, :malformed}` (classified `:malformed_reply`); encoded size + 32 over `max_checkpoint_bytes`: `{:rejected, :checkpoint_too_large}`; sequence above the head revision: `{:rejected, :checkpoint_beyond_tail}`; below `low_water`: `{:rejected, :checkpoint_below_low_water}`; a checkpoint already stored for (stream, sequence, fold version): `{:conflict, %{expected: seq, observed: seq}}`; else `{:committed, seq}` |
-| `retain(store, stream, expected, through, nonce)` | `expected` or `through` not a revision, `expected >= through`, `through` above the head revision, or an invalid nonce: `{:rejected, :invalid_retention_range}`; `expected` other than `low_water`: `{:conflict, %{expected: expected, observed: low_water}}`; no valid, undamaged checkpoint of the stream at or above `through`: `{:rejected, :retention_beyond_checkpoint}`; a pending outbox item at or below `through`: `{:rejected, :retention_beyond_pending_outbox}`; else `{:committed, through}` (deletions in [Boundary and limits](#boundary-and-limits)) |
-| `ack(store, id, nonce)` | id not an outbox key, or an invalid nonce: `{:rejected, :invalid_outbox_item}`; item absent or already acked: `{:conflict, %{expected: sequence, observed: :unknown}}`; pending item that fails validation: `{:error, :malformed}` (classified `:malformed_reply`); else `{:committed, sequence}` |
-| `repair_torn_tail(store, stream, expected, staged_nonce, nonce)` | Store not in `:staged_uncommitted_tail` visibility: `{:rejected, :torn_repair_unsupported}`; head revision other than `expected`: `{:conflict, %{expected: expected, observed: head_revision}}`; no fenced staged tail with `staged_nonce`: `{:rejected, :unfenced_tail}`; invalid nonce: `{:error, :malformed}`; else `{:committed, expected}` |
+| `append(store, stream, expected, records, items)` | `preflight/3` refusal (below; a record or item that is not a map is `:unknown_kind` or `:invalid_outbox_item`); a record map from which the request cannot be built (no `nonce`, or canonical bytes that raise): `{:indeterminate, info}`, cause `:malformed_reply`, nothing sent; head revision other than `expected`, a sequence already stored or a nonce of an aborted batch: `{:conflict, %{expected: expected, observed: head_revision}}`; records or items that do not form one valid batch with one nonce, or an item key already stored: `{:rejected, :invalid_outbox_item}`; a lookup key that a committed, unpruned record of the stream holds: `{:rejected, :duplicate_lookup_key}`; else `{:committed, expected + length(records)}` |
+| `put_checkpoint(store, checkpoint)` | a checkpoint that fails `Codec.checkpoint_valid?/1`: `{:indeterminate, info}`, cause `:malformed_reply`, nothing sent; encoded size + 32 over `max_checkpoint_bytes`: `{:rejected, :checkpoint_too_large}`; sequence above the head revision: `{:rejected, :checkpoint_beyond_tail}`; below `low_water`: `{:rejected, :checkpoint_below_low_water}`; a checkpoint already stored for (stream, sequence, fold version): `{:conflict, %{expected: seq, observed: seq}}`; else `{:committed, seq}` |
+| `retain(store, stream, expected, through, nonce)` | receipt not buildable: `{:indeterminate, info}`, cause `:malformed_reply`; `expected` or `through` outside 0..9,223,372,036,854,775,807, `expected >= through`, `through` above the head revision, or a nonce that is not 16 bytes: `{:rejected, :invalid_retention_range}`; `expected` other than `low_water`: `{:conflict, %{expected: expected, observed: low_water}}`; no valid, undamaged checkpoint of the stream at or above `through`: `{:rejected, :retention_beyond_checkpoint}`; a pending outbox item at or below `through`: `{:rejected, :retention_beyond_pending_outbox}`; else `{:committed, through}` (deletions in [Boundary and limits](#boundary-and-limits)) |
+| `ack(store, id, nonce)` | id not an outbox key, or a nonce that is not 16 bytes: `{:rejected, :invalid_outbox_item}`, nothing sent; item absent or already acked: `{:conflict, %{expected: sequence, observed: :unknown}}`; a stored pending item that fails validation: `{:indeterminate, info}`, cause `:malformed_reply`; else `{:committed, sequence}` |
+| `repair_torn_tail(store, stream, expected, staged_nonce, nonce)` | receipt not buildable: `{:indeterminate, info}`, cause `:malformed_reply`; Store not in `:staged_uncommitted_tail` visibility: `{:rejected, :torn_repair_unsupported}`; head revision other than `expected`: `{:conflict, %{expected: expected, observed: head_revision}}`; no fenced staged tail with `staged_nonce` (a call from the Writer that owns the Store fences a matching staged tail first): `{:rejected, :unfenced_tail}`; a nonce that is not 16 bytes: `{:indeterminate, info}`, cause `:malformed_reply`; else `{:committed, expected}` |
+
+A timeout of the call to the Memory process is `{:indeterminate, info}` with
+cause `:timeout`, another exit cause `:exit`.
 
 ### Reads through `Store.read/3`
 
@@ -109,7 +120,7 @@ with `l <= r`. Memory's `read` and `read_at` at or below `low_water` return
 | `confirm_checkpoint/2`, `confirm_ack/2` | `{:committed, sequence}`; `:superseded` (stored with another nonce); `{:unknown, :unfenced}` (absent, or the item still pending); `{:unknown, :mismatch}`; `{:unknown, :malformed}`; `{:unknown, reason}` for a read error |
 | `confirm_retention/2`, `confirm_repair/2` | `{:committed, target}` when the stored receipt equals the request (and, for retention, `low_water` equals its target); else `{:unknown, :unfenced}`; `{:unknown, reason}` for a read error |
 | `Writer.start_link/1` | `{:ok, pid}`; init stops with `:invalid_fold`, `:invalid_checkpoint`, `:invalid_start`, `{:storage, :unfenced}` (a `:reconcile` request not confirmed), `{:replay_damaged, diagnostics}`, `{:storage, reason}` or, when the repair of a torn tail is indeterminate, `{:shutdown, {:indeterminate_write, info}}` |
-| `Writer.append/4` | `{:committed, revision}`; `{:conflict, observed}` (the Writer reloads; damage after the reload stops it); `{:rejected, reason}` (preflight, `:lookup_unsupported`, or the Store's); `{:indeterminate, info}`, after which the Writer stops with `{:shutdown, {:indeterminate_write, info}}` |
+| `Writer.append/4` | `{:committed, revision}` (when the local replay of the committed records finds damage, the Writer replies and then stops with `{:shutdown, {:replay_damaged, diagnostics}}`); `{:conflict, observed}` (the Writer reloads; when the reload fails or finds damage, it replies and then stops with `{:shutdown, reason}`); `{:rejected, reason}` (preflight, `:lookup_unsupported`, or the Store's); `{:indeterminate, info}`, after which the Writer stops with `{:shutdown, {:indeterminate_write, info}}` |
 | `Writer.query/3` | `fun.(model)`; `{:error, :query_failed}`; `{:error, :invalid_query}` |
 | `Writer.checkpoint/5` | `{:rejected, :checkpoint_not_configured}`; `{:rejected, :invalid_stream}`; otherwise the hook's `take` reply (an indeterminate reply stops the Writer) |
 
