@@ -18,7 +18,8 @@ before (opt-in).
 Select `state/audit-log` with `mix elzoo.take`; the dependency-closed copy is owned by the
 consuming application, without Elzoo.Application. See
 [consuming](../../../docs/consuming.md). Piece dependencies: `integration/sql` (the Store it
-wraps) and `delivery/effect-intent` (the first audited caller, exercised by the tests).
+wraps), `delivery/effect-intent` (the first audited caller, exercised by the tests) and
+`state/event-log` (the durable-log Store behaviour it implements).
 Providers: `carbonite` 0.17.0 (Apache-2.0), `ecto_sql`, `postgrex`, `jason`, `elixir`, `otp`;
 exact versions, source lists and claim-level grounding are in [piece.json](piece.json).
 No Cure source; nothing here needs the Cure compiler.

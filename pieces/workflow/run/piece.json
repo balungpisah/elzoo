@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "kind": "owned",
   "providers": ["elixir", "otp"],
-  "dependencies": ["workflow/approval", "state/lease", "state/event-log", "delivery/effect-intent", "integration/sql"],
+  "dependencies": ["workflow/approval", "state/lease", "state/event-log", "delivery/effect-intent", "integration/sql", "domain/authorization"],
   "applications": ["crypto"],
   "contract": "Serialized guarded-Store Run/execution-Attempt lifecycle with five immutable terminal outcomes, correlated durable completion, reciprocal child settlement, targeted cancellation, persisted ready Approval transitions and release-before-intent restart barriers; reserved effects never resent and unknown settlement remains separate from Run outcome; a settled effect keeps its first evidence reference, and effect_result settles any bound unsettled effect, whatever its dispatch classification.",
   "limits": [

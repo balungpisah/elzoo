@@ -24,7 +24,8 @@
     "otp"
   ],
   "dependencies": [
-    "integration/ai-embedding"
+    "integration/ai-embedding",
+    "integration/ai-model"
   ],
   "install_configuration": [
     {
