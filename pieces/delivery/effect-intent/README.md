@@ -218,7 +218,7 @@ read-only restart, host-grant mismatch, delayed sends, all result pairs,
 contradiction orders, saturation and schema/revision controls. Source-copy tests
 run original and renamed modules/record tags in a separate VM; the aggregate
 consumer also runs the exported tests. Dependency closure includes core/envelope,
-state/checkpoint and integration/sql (thus event-log/outbox); ELZ-006 failure
+state/checkpoint, integration/sql and state/event-log (thus outbox); ELZ-006 failure
 semantics are consumed without importing its retry Runner.
 
 The pinned cure, elixir and otp providers (registry/providers.json),

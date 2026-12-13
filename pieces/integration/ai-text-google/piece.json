@@ -24,7 +24,8 @@
     "otp"
   ],
   "dependencies": [
-    "integration/ai-text"
+    "integration/ai-text",
+    "integration/ai-model"
   ],
   "install_configuration": [
     {
