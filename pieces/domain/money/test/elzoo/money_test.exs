@@ -550,10 +550,13 @@ defmodule Elzoo.MoneyTest do
       for forged <- [float_numeric, float_minor_unit, float_both] do
         assert M.member(Elzoo.Money.Registry.default(), forged) ==
                  {:error, {:forged_currency, forged}}
+
         assert M.current_status(forged) == {:error, {:forged_currency, forged}}
         assert M.from_minor_units(forged, 100) == {:error, {:forged_currency, forged}}
         assert M.from_decimal_string(forged, "1.00") == {:error, {:forged_currency, forged}}
-        assert M.from_decimal(forged, Decimal.new("1.00"), :down) == {:error, {:forged_currency, forged}}
+
+        assert M.from_decimal(forged, Decimal.new("1.00"), :down) ==
+                 {:error, {:forged_currency, forged}}
 
         forged_amount = %Amount{currency: forged, minor_units: 100}
 
