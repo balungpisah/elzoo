@@ -4,9 +4,36 @@ defmodule Elzoo.Export do
   alias Elzoo.Registry
 
   def plan!(registry, ids, destination) do
+    destination = validate_destination!(registry.root, destination)
+    do_plan!(registry, ids, destination, provenance(registry.root))
+  end
+
+  # Internal seam used by test/install_configuration_test.exs to avoid spawning
+  # hundreds of identical git status checks when looping Export.plan! over all
+  # ready Pieces in a single test.
+  @doc false
+  def plan!(registry, ids, destination, opts) when is_list(opts) do
+    destination = validate_destination!(registry.root, destination)
+
+    prov =
+      case Keyword.fetch(opts, :provenance) do
+        {:ok, {rev, dirty}} when (is_binary(rev) or is_nil(rev)) and is_boolean(dirty) ->
+          {rev, dirty}
+
+        :error ->
+          provenance(registry.root)
+
+        {:ok, other} ->
+          raise ArgumentError, "invalid provenance option: #{inspect(other)}"
+      end
+
+    do_plan!(registry, ids, destination, prov)
+  end
+
+  defp validate_destination!(root, destination) do
     destination = Path.expand(destination)
 
-    if inside?(destination, registry.root),
+    if inside?(destination, root),
       do: raise(ArgumentError, "destination must be outside the Elzoo checkout: #{destination}")
 
     case File.lstat(destination) do
@@ -17,6 +44,10 @@ defmodule Elzoo.Export do
     unless File.regular?(Path.join(destination, "mix.exs")),
       do: raise(ArgumentError, "destination must contain mix.exs; it is never edited automatically")
 
+    destination
+  end
+
+  defp do_plan!(registry, ids, destination, {revision, dirty}) do
     pieces = Registry.select!(registry, ids)
     provider_ids = pieces |> Enum.flat_map(& &1["providers"]) |> Enum.uniq() |> Enum.sort()
     providers = Map.take(registry.providers, provider_ids)
@@ -54,7 +85,6 @@ defmodule Elzoo.Export do
       end)
 
     hashes = Map.new(files, fn {path, bytes} -> {path, sha256(bytes)} end)
-    {revision, dirty} = provenance(registry.root)
 
     receipt_providers =
       Map.new(providers, fn {id, provider} ->
@@ -94,7 +124,7 @@ defmodule Elzoo.Export do
       )
 
     check_path_prefixes!(files)
-    Enum.each(files, fn {path, bytes} -> preflight!(destination, path, bytes) end)
+    preflight_all!(destination, files)
 
     %{
       destination: destination,
@@ -112,7 +142,7 @@ defmodule Elzoo.Export do
     # Recheck every path before writing any file. Exclusive creates also avoid
     # replacing a file created after preflight. This is not a multi-file filesystem
     # transaction: do not run concurrent writers against the destination.
-    Enum.each(plan.files, fn {path, bytes} -> preflight!(plan.destination, path, bytes) end)
+    preflight_all!(plan.destination, plan.files)
 
     Enum.each(Enum.sort(plan.files), fn {relative, bytes} ->
       path = Path.join(plan.destination, relative)
@@ -203,29 +233,36 @@ defmodule Elzoo.Export do
     end
   end
 
-  defp preflight!(destination, relative, bytes) do
-    Registry.relative!(relative)
-
+  defp preflight_all!(destination, files) do
     case File.lstat(destination) do
       {:ok, %{type: :directory}} -> :ok
       _ -> raise ArgumentError, "destination must remain a real directory: #{destination}"
     end
 
-    parts = Path.split(relative)
+    Enum.each(files, fn {path, bytes} -> preflight!(destination, path, bytes) end)
+  end
 
-    Enum.reduce(Enum.with_index(parts), destination, fn {part, index}, base ->
+  defp preflight!(destination, relative, bytes) do
+    Registry.relative!(relative)
+
+    parts = Path.split(relative)
+    last_index = length(parts) - 1
+
+    Enum.reduce_while(Enum.with_index(parts), destination, fn {part, index}, base ->
       path = Path.join(base, part)
 
       case File.lstat(path) do
         {:error, :enoent} ->
-          :ok
+          {:halt, :ok}
 
-        {:ok, %{type: :directory}} when index < length(parts) - 1 ->
-          :ok
+        {:ok, %{type: :directory}} when index < last_index ->
+          {:cont, path}
 
-        {:ok, %{type: :regular}} when index == length(parts) - 1 ->
+        {:ok, %{type: :regular}} when index == last_index ->
           unless File.read!(path) == bytes,
             do: raise(ArgumentError, "refusing to overwrite modified/conflicting file: #{path}")
+
+          {:halt, :ok}
 
         {:ok, %{type: :symlink}} ->
           raise ArgumentError, "refusing destination symlink: #{path}"
@@ -236,8 +273,6 @@ defmodule Elzoo.Export do
         {:error, reason} ->
           raise ArgumentError, "cannot inspect #{path}: #{reason}"
       end
-
-      path
     end)
   end
 
@@ -407,14 +442,30 @@ defmodule Elzoo.Export do
 
   # A revision is recorded only when the root is itself the top level of a Git work tree. A root
   # without Git, or one placed inside an unrelated repository, records no revision.
-  defp provenance(root) do
-    with {top, 0} <- git(root, ["rev-parse", "--show-toplevel"]),
-         true <- same_directory?(String.trim_trailing(top, "\n"), root),
-         {sha, 0} <- git(root, ["rev-parse", "HEAD"]),
+  @doc false
+  def provenance(root) do
+    with {output, 0} <- git(root, ["rev-parse", "--show-toplevel", "HEAD"]),
+         {top, sha} <- split_rev_parse(output),
+         true <- same_directory?(top, root),
          {status, 0} <- git(root, ["status", "--porcelain"]) do
-      {String.trim(sha), String.trim(status) != ""}
+      {sha, String.trim(status) != ""}
     else
       _ -> {nil, true}
+    end
+  end
+
+  defp split_rev_parse(output) do
+    trimmed = String.trim_trailing(output, "\n")
+
+    case :binary.matches(trimmed, "\n") do
+      [] ->
+        :error
+
+      matches ->
+        {pos, 1} = List.last(matches)
+        top = binary_part(trimmed, 0, pos)
+        sha = trimmed |> binary_part(pos + 1, byte_size(trimmed) - pos - 1) |> String.trim()
+        if top != "" and sha != "", do: {top, sha}, else: :error
     end
   end
 
