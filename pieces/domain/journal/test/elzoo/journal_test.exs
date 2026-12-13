@@ -397,13 +397,13 @@ defmodule Elzoo.JournalTest do
       v = Registry.latest(default)
 
       # Forged checked values: the struct with a closure that Registry did not make, alone and
-      # with the registry keys that journal/1's key-shape check reads.
+      # merged into the default's registry keys.
       forged = [
         %Registry.Checked{read: fn -> default end},
         Map.merge(default, %{__struct__: Registry.Checked, read: fn -> default end})
       ]
 
-      # Each raw map has the versions list and snapshots map that journal/1 checks per call.
+      # Raw maps with the registry keys that Registry.valid?/1 refuses.
       for registry <-
             [
               %{versions: ["bogus"], snapshots: %{}},
@@ -478,6 +478,37 @@ defmodule Elzoo.JournalTest do
 
       assert units(j, "wallet") == 100
       assert reverse(j, "undo", "sale") == {:ok, :applied}
+    end
+
+    test "after a registry code upgrade a journal value holding the earlier default is invalid",
+         %{j: j, p: p} do
+      open!(j, "a", eur(), true)
+      open!(j, "b", eur(), true)
+      assert {:ok, :applied} = post(j, "op", eur(), [{"a", 1}, {"b", -1}])
+
+      # new/1 under an earlier code revision kept that revision's compiled default. A test cannot
+      # reload Elzoo.Money.Registry, so the struct gets a valid default-shaped registry that such
+      # a revision compiles from an earlier extract: new/1 itself never stores it.
+      earlier = Registry.build!([Harness.derived("2026-06-01", [], [])])
+      assert Registry.valid?(earlier)
+      refute earlier === Registry.default()
+      old = %{j | registry: earlier}
+
+      refused(p, :invalid, fn -> post(old, "op-2", eur(), [{"a", 1}, {"b", -1}]) end)
+      refused(p, :invalid, fn -> reverse(old, "undo", "op") end)
+
+      refused(p, :invalid, fn ->
+        Journal.open_account(old, "T1", %{account_id: "c", currency: eur(), allow_negative: true})
+      end)
+
+      assert Journal.balance(old, "T1", "a") == {:error, :invalid}
+      assert history(old, "a") == {:error, :invalid}
+
+      # An equal copy of the current default passes; the value new/1 builds again works.
+      copy = :erlang.binary_to_term(:erlang.term_to_binary(Registry.default()))
+      assert copy === Registry.default()
+      assert units(%{j | registry: copy}, "a") == 1
+      assert units(Journal.new(repo: AppRepo, prefix: p), "a") == 1
     end
 
     test "the default, a raw custom registry and its checked value give the same results",
