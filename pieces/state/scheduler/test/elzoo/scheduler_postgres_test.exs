@@ -261,11 +261,17 @@ defmodule Elzoo.SchedulerPostgresTest do
           if meta.job.args["job_key"] == "1:#{minute(1)}:#{id}" do
             :telemetry.detach(handler)
 
+            # The insert commits with enqueue/2's transaction, after this
+            # event: the competing delete/reap runs from its own process
+            # (connection), as a concurrent caller would.
             result =
-              case action do
-                :delete -> Scheduler.delete(s, id)
-                :reap -> Scheduler.reap(s, now: minute(2))
-              end
+              Task.async(fn ->
+                case action do
+                  :delete -> Scheduler.delete(s, id)
+                  :reap -> Scheduler.reap(s, now: minute(2))
+                end
+              end)
+              |> Task.await(30_000)
 
             send(parent, {:raced, action, result})
           end
