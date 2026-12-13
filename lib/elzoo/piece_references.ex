@@ -36,14 +36,27 @@ defmodule Elzoo.PieceReferences do
           into: %{},
           do: {id, closure(registry, id, app_dependencies)}
 
-    violations =
+    beam_violations =
       for {module, {beam, owners}} <- beams,
           id <- owners,
-          uses = Map.get(cure_uses, Atom.to_string(module), []),
           violation <-
             ownership_violations(id, module, owners) ++
-              references(beam, id, module, uses, beams, closures[id], applications, platform),
+              references(beam, id, module, beams, closures[id], applications, platform),
           do: violation
+
+    # Cure writes one BEAM per source file, named after its first module, and
+    # erases type-only imports. So the `use` imports of the source count for
+    # the Piece that owns the file, whatever BEAMs exist.
+    use_violations =
+      for {id, imports} <- cure_uses,
+          {kinds, _otp, _packages} <- List.wrap(closures[id]),
+          {importer, source} <- imports,
+          target = String.to_atom("Cure." <> source),
+          owners = cure_owners(target, beams, cure_modules),
+          kind = module_kind(owners, kinds),
+          do: message(id, String.to_atom("Cure." <> importer), target, kind)
+
+    violations = beam_violations ++ use_violations
 
     case Enum.sort(Enum.uniq(violations)) do
       [] ->
@@ -77,17 +90,25 @@ defmodule Elzoo.PieceReferences do
 
   defp index_cure(path, id, index) do
     Enum.reduce(cure_modules!(path), index, fn {name, used}, {sources, cure_modules, uses} ->
-      module = "Cure." <> name
+      imports = for source <- used, do: {name, source}
 
-      {sources, Map.update(cure_modules, module, [id], &[id | &1]),
-       Map.update(uses, module, used, &(used ++ &1))}
+      {sources, Map.update(cure_modules, "Cure." <> name, [id], &[id | &1]),
+       Map.update(uses, id, imports, &(&1 ++ imports))}
     end)
+  end
+
+  # A Cure module may have no BEAM of its own (a later module of a file), so
+  # its owners come from the source index; other targets from their BEAM.
+  defp cure_owners(target, beams, cure_modules) do
+    case beams[target] do
+      {_, owners} -> owners
+      nil -> cure_modules[Atom.to_string(target)]
+    end
   end
 
   # Parse with the pinned Cure parser, so that comments and string literals do
   # not count and every `use` form does (`public use`, `use M.{...}`, `use M
-  # as A`). Cure erases type-only imports from the BEAM, so each `use` counts
-  # as a reference of the module that declares it.
+  # as A`).
   defp cure_modules!(path) do
     with {:ok, tokens} <- Cure.Compiler.Lexer.tokenize(File.read!(path), emit_events: false),
          {:ok, ast} <- Cure.Compiler.Parser.parse(tokens, emit_events: false),
@@ -158,17 +179,15 @@ defmodule Elzoo.PieceReferences do
     end
   end
 
-  defp references(beam, id, module, uses, beams, {ids, otp, packages}, applications, platform) do
+  defp references(beam, id, module, beams, {ids, otp, packages}, applications, platform) do
     {:ok, {^module, chunks}} =
       :beam_lib.chunks(beam, [:atoms, :literals, :attributes, :imports], [:allow_missing_chunks])
 
     referenced_atoms =
       term_atoms([chunks[:atoms], chunks[:literals], chunks[:attributes]], MapSet.new())
 
-    used_modules = for use <- uses, into: MapSet.new(), do: String.to_atom("Cure." <> use)
-
     module_violations =
-      for target <- MapSet.union(referenced_atoms, used_modules),
+      for target <- referenced_atoms,
           {_, owners} <- List.wrap(beams[target]),
           kind = module_kind(owners, ids),
           do: message(id, module, target, kind)
