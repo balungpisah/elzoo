@@ -412,4 +412,11 @@ defmodule Elzoo.TypedDecisionTest do
                 "action_id" => "route-1:call:1"
               }}
   end
+
+  test "improper answer members and improper request messages are refused as :invalid_spec" do
+    assert TypedDecision.new(spec(%{answer: {:set, ["red" | "green"]}})) == {:error, :invalid_spec}
+
+    bad_req = Map.put(@request, "messages", [%{"role" => "user", "text" => "hi"} | :tail])
+    assert TypedDecision.new(spec(%{request: bad_req})) == {:error, :invalid_spec}
+  end
 end

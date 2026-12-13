@@ -425,7 +425,11 @@ defmodule Elzoo.DependencyGraph do
       Enum.sort(Map.keys(graph)) != @graph_keys ->
         {:error, {:invalid, []}}
 
-      key = Enum.find(@graph_keys, &(not is_list(Map.fetch!(graph, &1)))) ->
+      key =
+          Enum.find(@graph_keys, fn k ->
+            val = Map.fetch!(graph, k)
+            not is_list(val) or List.improper?(val)
+          end) ->
         {:error, {:invalid, [key]}}
 
       true ->

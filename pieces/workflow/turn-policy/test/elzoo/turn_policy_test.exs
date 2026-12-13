@@ -1661,4 +1661,16 @@ defmodule Elzoo.TurnPolicyTest do
              "t/1/3/post"
            ]
   end
+
+  test "restart_carry/1 refuses improper notes list and forged struct carry as :malformed" do
+    assert Elzoo.TurnPolicy.restart_carry(%{
+             "link" => 1,
+             "carry" => %{"queue" => [], "notes" => [%{"code" => "x"} | :tail]}
+           }) == {:error, :malformed}
+
+    assert Elzoo.TurnPolicy.restart_carry(%{
+             "link" => 1,
+             "carry" => %{:__struct__ => URI, "queue" => [], "notes" => []}
+           }) == {:error, :malformed}
+  end
 end

@@ -76,7 +76,8 @@ defmodule Elzoo.BotRunLifecycle do
          } = state,
          expected_tag
        )
-       when map_size(state) == 6 and is_map(waits) and is_map(actions) and tag == expected_tag do
+       when map_size(state) == 6 and is_map(waits) and not is_struct(waits) and is_map(actions) and
+              tag == expected_tag do
     Map.has_key?(@phases, phase) and time?(deadline) and
       (is_nil(pause) or time?(pause)) and (phase != :paused or time?(pause)) and
       if(phase == :terminal, do: Run.outcome?(outcome), else: is_nil(outcome)) and
@@ -98,12 +99,15 @@ defmodule Elzoo.BotRunLifecycle do
 
   defp wait_shape?(wait, _, _), do: map_size(wait) == 3
 
-  defp context?(%{
-         current_attempt: current,
-         originating_attempt: origin,
-         budget_exhausted: empty,
-         budget_rule: rule
-       }) do
+  defp context?(
+         %{
+           current_attempt: current,
+           originating_attempt: origin,
+           budget_exhausted: empty,
+           budget_rule: rule
+         } = context
+       )
+       when not is_struct(context) do
     text?(current) and (is_nil(origin) or text?(origin)) and is_boolean(empty) and
       rule in [:pause, :finish]
   end

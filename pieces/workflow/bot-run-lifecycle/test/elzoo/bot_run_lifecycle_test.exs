@@ -432,4 +432,14 @@ defmodule Elzoo.BotRunLifecycleTest do
     {result, _} = Code.eval_file(Path.expand("../../examples/bot_run_lifecycle.exs", __DIR__))
     assert result == %{phase: :waiting, waits: ["tool-b"], run_deadline: 150}
   end
+
+  test "struct waits and struct context are refused as :invalid_shape without raising" do
+    assert BotRunLifecycle.step(%{state() | waits: %URI{}}, continue(), context()) ==
+             {:error, :invalid_shape}
+
+    forged_context = Map.put(context(), :__struct__, URI)
+
+    assert BotRunLifecycle.step(state(), answer("person"), forged_context) ==
+             {:error, :invalid_shape}
+  end
 end

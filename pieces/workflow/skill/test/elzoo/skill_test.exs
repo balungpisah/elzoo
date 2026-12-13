@@ -2154,5 +2154,10 @@ defmodule Elzoo.SkillTest do
 
       assert byte_size(hex) == 64
     end
+
+    test "struct files operand is refused as :invalid_input without raising" do
+      assert Skill.read("alpha", "1", [], %URI{}) == {:error, :invalid_input}
+      assert Skill.read("alpha", "1", [], 1..3) == {:error, :invalid_input}
+    end
   end
 end
