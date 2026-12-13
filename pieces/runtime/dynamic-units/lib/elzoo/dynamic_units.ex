@@ -272,6 +272,7 @@ defmodule Elzoo.DynamicUnits do
     case locate(state, identity) do
       {{:live, pid}, state} -> {{:ok, pid}, state}
       {:absent, state} -> {:not_found, state}
+      {:unavailable, state} -> {{:error, :unavailable}, state}
       {_, state} -> {{:error, :busy}, state}
     end
   end
@@ -294,6 +295,9 @@ defmodule Elzoo.DynamicUnits do
       {:absent, state} ->
         {:noreply, begin_start(state, identity, from, :start)}
 
+      {:unavailable, state} ->
+        {{:error, :unavailable}, state}
+
       {_, state} ->
         {{:error, :busy}, state}
     end
@@ -305,6 +309,7 @@ defmodule Elzoo.DynamicUnits do
     case locate(state, identity) do
       {{:live, pid}, state} -> {:noreply, send_route(state, identity, pid, from, message)}
       {:absent, state} -> {:noreply, begin_start(state, identity, from, {:route, message})}
+      {:unavailable, state} -> {{:error, :unavailable}, state}
       # Starting, reconciling or uncertain: refuse before any send.
       {_, state} -> {{:error, :busy}, state}
     end
@@ -955,6 +960,9 @@ defmodule Elzoo.DynamicUnits do
       {:absent, state} ->
         {:ok, state}
 
+      {:unavailable, state} ->
+        {{:error, :unavailable}, state}
+
       {:starting, state} ->
         stop_starting(state, identity, state.entries[identity], from)
 
@@ -973,6 +981,7 @@ defmodule Elzoo.DynamicUnits do
             # that its absence also stopped the replacement.
             case locate(state, identity) do
               {:absent, state} -> {:ok, state}
+              {:unavailable, state} -> {{:error, :unavailable}, state}
               {_, state} -> {{:error, :busy}, state}
             end
         end
@@ -1026,27 +1035,37 @@ defmodule Elzoo.DynamicUnits do
         # disappeared.
         state = announced(state, identity, entry.generation)
 
-        entry = state.entries[identity]
-
-        case entry && decide(state, identity, entry, children) do
-          nil ->
-            {:absent, state}
-
-          {:live, pid} ->
-            {{:live, pid}, state}
-
-          :absent when entry.phase == :reconciling ->
-            {:absent, drop(state, identity, {:error, :start_failed})}
-
-          :absent ->
-            {:absent, drop(state, identity)}
-
-          :busy when entry.phase in [:starting, :settling] ->
-            {entry.phase, state}
-
-          :busy ->
-            {:busy, state}
+        if available?(state) do
+          located(state, identity, children)
+        else
+          # A drained announcement found the infrastructure lost and cleared the entries: a
+          # missing entry is then no confirmed absence, and nothing may start.
+          {:unavailable, mark_unavailable(state)}
         end
+    end
+  end
+
+  defp located(state, identity, children) do
+    entry = state.entries[identity]
+
+    case entry && decide(state, identity, entry, children) do
+      nil ->
+        {:absent, state}
+
+      {:live, pid} ->
+        {{:live, pid}, state}
+
+      :absent when entry.phase == :reconciling ->
+        {:absent, drop(state, identity, {:error, :start_failed})}
+
+      :absent ->
+        {:absent, drop(state, identity)}
+
+      :busy when entry.phase in [:starting, :settling] ->
+        {entry.phase, state}
+
+      :busy ->
+        {:busy, state}
     end
   end
 

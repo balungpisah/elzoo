@@ -2847,4 +2847,48 @@ defmodule Elzoo.DynamicUnitsTest do
       assert Process.alive?(d)
     end
   end
+
+  # A call reads the supervisor and then drains the restart announcements of its identity. If
+  # the Registry is lost meanwhile, the drain makes the directory unavailable, and the call
+  # answers {:error, :unavailable}: a stop never reads the cleared entry as a confirmed
+  # absence, and a start, find or route starts nothing. The supervisor is suspended while the
+  # call waits for its children, so the announcement and the loss come before the reply.
+  for call <- [:stop, :start, :find, :route] do
+    test "infrastructure_loss_answers_every_waiting_call: #{call} during a drained announcement",
+         ctx do
+      p = pool(Map.put(ctx, :observer, self()), RegistryA, max_children: 3)
+      d = p.directory
+      {:ok, _unit} = DynamicUnits.start(d, "x")
+      generation = :sys.get_state(d).entries["x"].generation
+      other = spawn(fn -> receive do: (:stop -> :ok) end)
+      :erlang.suspend_process(p.supervisor)
+
+      try do
+        fun =
+          case unquote(call) do
+            :stop -> fn -> DynamicUnits.stop(d, "x") end
+            :start -> fn -> DynamicUnits.start(d, "x") end
+            :find -> fn -> DynamicUnits.find(d, "x") end
+            :route -> fn -> DynamicUnits.route(d, "x", {:durable_unit_input, "in", 1}) end
+          end
+
+        timed_call(unquote(call), fun)
+
+        eventually(fn ->
+          {:messages, queued} = Process.info(p.supervisor, :messages)
+          Enum.any?(queued, &match?({:"$gen_call", {^d, _}, :which_children}, &1))
+        end)
+
+        send(d, {:unit_started, "x", generation, other})
+        :ok = stop_supervised!(RegistryA)
+      after
+        :erlang.resume_process(p.supervisor)
+      end
+
+      assert {{:error, :unavailable}, _ms} = answer(unquote(call), 2_000)
+      assert Process.alive?(d)
+      assert :sys.get_state(d).available == false
+      send(other, :stop)
+    end
+  end
 end
