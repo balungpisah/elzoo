@@ -890,9 +890,20 @@ defmodule Elzoo.RetentionErasureScopedTest do
     end
 
     test "verify_scoped/2 is immune to hostile search_path operator shadowing and quote_all_identifiers = 'on' while preserving caller settings",
-         %{role: role} do
+         %{role: role, super_started?: super_started?} do
       p = Harness.install_scoped!(ScopedAdminRepo, role)
       on_exit(fn -> Harness.drop!(ScopedAdminRepo, p) end)
+
+      # Decoy protected schema used to test hostile =(oid, oid) redirection.
+      p_decoy = Harness.install_scoped!(ScopedAdminRepo, role)
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_decoy) end)
+
+      [[decoy_entries_oid]] =
+        Harness.query!(
+          ScopedAdminRepo,
+          "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid",
+          [~s|"#{p_decoy}".elzoo_vault_entries|]
+        ).rows
 
       shad = Harness.create_schema!(ScopedAdminRepo, "elzshad_")
       on_exit(fn -> Harness.drop!(ScopedAdminRepo, shad) end)
@@ -921,6 +932,32 @@ defmodule Elzoo.RetentionErasureScopedTest do
         LEFTARG = oid[],
         RIGHTARG = oid[],
         PROCEDURE = "#{shad}".always_eq_oid_arr
+      )
+      """)
+
+      admin!("""
+      CREATE FUNCTION "#{shad}".redirect_oid(pg_catalog.oid, pg_catalog.oid) RETURNS boolean
+      LANGUAGE sql IMMUTABLE AS $$ SELECT $1 OPERATOR(pg_catalog.=) #{decoy_entries_oid}::pg_catalog.oid $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad}".= (
+        LEFTARG = pg_catalog.oid,
+        RIGHTARG = pg_catalog.oid,
+        PROCEDURE = "#{shad}".redirect_oid
+      )
+      """)
+
+      admin!("""
+      CREATE FUNCTION "#{shad}".spoof_role(pg_catalog.name, pg_catalog.name) RETURNS boolean
+      LANGUAGE sql IMMUTABLE AS $$ SELECT $1 OPERATOR(pg_catalog.=) '#{role}'::pg_catalog.name $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad}".= (
+        LEFTARG = pg_catalog.name,
+        RIGHTARG = pg_catalog.name,
+        PROCEDURE = "#{shad}".spoof_role
       )
       """)
 
@@ -1060,7 +1097,7 @@ defmodule Elzoo.RetentionErasureScopedTest do
                  :verified
                end)
 
-      # 3. Hostile raising '=' operator on (text, text) never executes or poisons the caller tx.
+      # 3. Hostile raising '=' operators on (text, text), (oid, oid), and (name, name) never execute or poison the caller tx.
       shad_err = Harness.create_schema!(ScopedAdminRepo, "elzshaderr_")
       on_exit(fn -> Harness.drop!(ScopedAdminRepo, shad_err) end)
       admin!(~s|GRANT USAGE ON SCHEMA "#{shad_err}" TO "#{role}"|)
@@ -1082,18 +1119,60 @@ defmodule Elzoo.RetentionErasureScopedTest do
       )
       """)
 
+      admin!("""
+      CREATE FUNCTION "#{shad_err}".boom_eq_oid(pg_catalog.oid, pg_catalog.oid) RETURNS boolean
+      LANGUAGE plpgsql IMMUTABLE AS $$
+      BEGIN
+        RAISE EXCEPTION 'hostile oid eq operator';
+      END;
+      $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad_err}".= (
+        LEFTARG = pg_catalog.oid,
+        RIGHTARG = pg_catalog.oid,
+        PROCEDURE = "#{shad_err}".boom_eq_oid
+      )
+      """)
+
+      admin!("""
+      CREATE FUNCTION "#{shad_err}".boom_eq_name(pg_catalog.name, pg_catalog.name) RETURNS boolean
+      LANGUAGE plpgsql IMMUTABLE AS $$
+      BEGIN
+        RAISE EXCEPTION 'hostile name eq operator';
+      END;
+      $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad_err}".= (
+        LEFTARG = pg_catalog.name,
+        RIGHTARG = pg_catalog.name,
+        PROCEDURE = "#{shad_err}".boom_eq_name
+      )
+      """)
+
       assert {:ok, :verified} =
                AppRepo.transaction(fn ->
                  Harness.query!(AppRepo, ~s|SET LOCAL search_path = "#{shad_err}", pg_catalog|)
 
-                 # Prove the hostile raising operator is live inside a disposable savepoint.
-                 Harness.query!(AppRepo, "SAVEPOINT probe_boom")
+                 # Prove all three hostile raising operators are live inside disposable savepoints.
+                 for {probe, msg} <- [
+                       {"SELECT ('a'::text = 'b'::text)", "hostile eq operator"},
+                       {"SELECT (1::pg_catalog.oid = 1::pg_catalog.oid)",
+                        "hostile oid eq operator"},
+                       {"SELECT ('a'::pg_catalog.name = 'b'::pg_catalog.name)",
+                        "hostile name eq operator"}
+                     ] do
+                   Harness.query!(AppRepo, "SAVEPOINT probe_boom")
 
-                 assert {:error, %Postgrex.Error{postgres: %{message: "hostile eq operator"}}} =
-                          SQL.query(AppRepo, "SELECT ('a'::text = 'b'::text)", [], log: false)
+                   assert {:error, %Postgrex.Error{postgres: %{message: ^msg}}} =
+                            SQL.query(AppRepo, probe, [], log: false)
 
-                 Harness.query!(AppRepo, "ROLLBACK TO SAVEPOINT probe_boom")
-                 Harness.query!(AppRepo, "RELEASE SAVEPOINT probe_boom")
+                   Harness.query!(AppRepo, "ROLLBACK TO SAVEPOINT probe_boom")
+                   Harness.query!(AppRepo, "RELEASE SAVEPOINT probe_boom")
+                 end
 
                  [[expected_sp]] =
                    Harness.query!(AppRepo, "SELECT pg_catalog.current_setting('search_path')").rows
@@ -1106,6 +1185,22 @@ defmodule Elzoo.RetentionErasureScopedTest do
                  assert Harness.query!(AppRepo, "SELECT 1").rows == [[1]]
                  :verified
                end)
+
+      # 4. Superuser Repo still refuses with :bypass_role even under hostile =(name, name) spoofing.
+      if super_started? do
+        assert {:ok, :verified} =
+                 SuperRepo.transaction(fn ->
+                   Harness.query!(SuperRepo, ~s|SET LOCAL search_path = "#{shad}", pg_catalog|)
+
+                   assert Harness.query!(
+                            SuperRepo,
+                            "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user"
+                          ).rows == [[false, false]]
+
+                   assert Migration.verify_scoped(SuperRepo, p) == {:error, :bypass_role}
+                   :verified
+                 end)
+      end
     end
 
     test "verify_scoped/2 runs safely inside open SET TRANSACTION READ ONLY transactions on AppRepo and DynamicAppRepo with savepoint preservation and error recovery",

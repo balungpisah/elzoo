@@ -17,7 +17,7 @@ defmodule Elzoo.TenantIsolation do
   alias Elzoo.TenantIsolation.Migration
 
   @max_spaces 1024
-  @set "SELECT pg_catalog.set_config('elzoo.tenant_id', $1::text, true), pg_catalog.set_config('elzoo.space_ids', $2::text[]::text, true)"
+  @set "SELECT pg_catalog.set_config('elzoo.tenant_id', $1::pg_catalog.text, true), pg_catalog.set_config('elzoo.space_ids', $2::pg_catalog.text[]::pg_catalog.text, true)"
   @clear "SELECT pg_catalog.set_config('elzoo.tenant_id', '', true), pg_catalog.set_config('elzoo.space_ids', '', true)"
 
   @doc """
@@ -197,25 +197,37 @@ defmodule Elzoo.TenantIsolation do
   defp floor_decision(_), do: {:error, :floor_missing}
 
   # Read-only catalog verification inside a rolled-back transaction (or savepoint when already in
-  # a caller's transaction). Resolves `to_regclass($1)` under the caller's search_path first so
-  # unqualified table names work, then pins `SET LOCAL search_path = pg_catalog` and
-  # `SET LOCAL quote_all_identifiers = 'off'` so `pg_get_expr` deparses deterministically without
-  # creating any temporary table (safe on read-only standbys and `SET TRANSACTION READ ONLY`).
+  # a caller's transaction). Resolves only `pg_catalog.to_regclass($1)::pg_catalog.oid` under the
+  # caller's search_path (no operators or unqualified types) so unqualified table names work, then
+  # immediately pins `SET LOCAL search_path = pg_catalog, pg_temp` and
+  # `SET LOCAL quote_all_identifiers = 'off'` so `pg_catalog` stays ahead of both user schemas and
+  # any pre-existing `pg_temp` schema and `pg_get_expr` deparses deterministically without creating
+  # any temporary table (safe on read-only standbys and `SET TRANSACTION READ ONLY`).
   defp read_facts(repo, policy) do
     run = fn ->
-      with {:ok, %{rows: [[superuser, bypassrls]]}} <-
+      with {:ok, %{rows: [[table_oid]]}} <-
              query(
                repo,
-               "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user"
-             ),
-           {:ok, %{rows: table_rows}} <-
-             query(
-               repo,
-               "SELECT c.oid, c.relkind::text FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass($1)",
+               "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid",
                [policy.table]
              ),
-           {:ok, _} <- query(repo, "SET LOCAL search_path = pg_catalog"),
+           {:ok, _} <- query(repo, "SET LOCAL search_path = pg_catalog, pg_temp"),
            {:ok, _} <- query(repo, "SET LOCAL quote_all_identifiers = 'off'"),
+           {:ok, %{rows: [[superuser, bypassrls]]}} <-
+             query(
+               repo,
+               "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) current_user"
+             ),
+           {:ok, %{rows: table_rows}} <-
+             (if is_nil(table_oid) do
+                {:ok, %{rows: []}}
+              else
+                query(
+                  repo,
+                  "SELECT c.oid, c.relkind::pg_catalog.text FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) $1",
+                  [table_oid]
+                )
+              end),
            {:ok, readers_ok, prefix_ident} <- reader_facts(repo, policy.prefix),
            {:ok, primary, partitions} <- tree_facts(repo, policy, prefix_ident, table_rows) do
         {:ok,
@@ -462,8 +474,8 @@ defmodule Elzoo.TenantIsolation do
   defp tree_facts(_repo, _policy, _prefix_ident, _other),
     do: {:ok, %{table: nil, floor: nil, expected: nil}, []}
 
-  # Canonical PostgreSQL 19 `pg_get_expr` representation under `search_path = pg_catalog` and
-  # `quote_all_identifiers = 'off'`, eliminating `CREATE TEMPORARY TABLE` so verification runs on
+  # Canonical PostgreSQL 19 `pg_get_expr` representation under `search_path = pg_catalog, pg_temp`
+  # and `quote_all_identifiers = 'off'`, eliminating `CREATE TEMPORARY TABLE` so verification runs on
   # read-only standbys. Supports `text`, `character varying`, `character` (`bpchar`), and
   # arbitrary-depth domains over those base types.
   defp expected_floor(nil, _policy, _cols), do: nil

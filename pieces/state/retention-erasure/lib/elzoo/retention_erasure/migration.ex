@@ -16,7 +16,7 @@ defmodule Elzoo.RetentionErasure.Migration do
   `verify_scoped/2` runs `Elzoo.TenantIsolation.verify/3` across all three tenant-scoped vault
   tables in `prefix` and verifies that each table retains the permissive `elzoo_tenant_allow`
   (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`) policy in a read-only catalog inspection
-  (safe inside open and `SET TRANSACTION READ ONLY` transactions, with `search_path = pg_catalog`
+  (safe inside open and `SET TRANSACTION READ ONLY` transactions, with `search_path = pg_catalog, pg_temp`
   and `quote_all_identifiers = 'off'` pinned locally).
 
   The prefix must match `^[a-z_][a-z0-9_]{0,62}$` and is quoted; anything else raises
@@ -155,7 +155,7 @@ defmodule Elzoo.RetentionErasure.Migration do
   the permissive `elzoo_tenant_allow` (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`)
   policy so key and entry deletion cannot be silently hidden by a narrowed permissive policy.
   Catalog inspection runs inside a rolled-back read-only transaction (or savepoint when already
-  in a caller transaction) with `search_path = pg_catalog` and `quote_all_identifiers = 'off'`
+  in a caller transaction) with `search_path = pg_catalog, pg_temp` and `quote_all_identifiers = 'off'`
   pinned locally.
 
   Raises `ArgumentError` with a fixed message if `repo` is not a module atom or `prefix` is
@@ -196,7 +196,7 @@ defmodule Elzoo.RetentionErasure.Migration do
 
   defp check_allow_policy(repo, prefix, table) do
     run = fn ->
-      with {:ok, _} <- query(repo, "SET LOCAL search_path = pg_catalog"),
+      with {:ok, _} <- query(repo, "SET LOCAL search_path = pg_catalog, pg_temp"),
            {:ok, _} <- query(repo, "SET LOCAL quote_all_identifiers = 'off'"),
            {:ok, %{rows: rows}} <-
              query(

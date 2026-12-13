@@ -83,7 +83,7 @@ and verifies that each table retains the permissive `elzoo_tenant_allow` (`FOR A
 USING (true) WITH CHECK (true)`) policy so key and entry deletion cannot be silently hidden by
 a narrowed permissive policy. Catalog inspection executes inside a rolled-back read-only
 transaction (or savepoint when already in a caller transaction, safe inside `SET TRANSACTION
-READ ONLY`) with `search_path = pg_catalog` and `quote_all_identifiers = 'off'` pinned locally.
+READ ONLY`) with `search_path = pg_catalog, pg_temp` and `quote_all_identifiers = 'off'` pinned locally.
 Returns `:ok` or `{:error, :unavailable | :bypass_role | :not_enabled | :not_forced |
 :floor_missing | :floor_changed}` (raising the fixed `ArgumentError` on an invalid `repo` or
 `prefix`).

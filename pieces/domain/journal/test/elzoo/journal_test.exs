@@ -147,7 +147,7 @@ defmodule Elzoo.JournalTest do
   # rollback alone after a refusal. Every statement between them is the function's own.
   defp own([
          "begin",
-         "SELECT pg_catalog.set_config('elzoo.tenant_id', $1::text, true)" <> _ | rest
+         "SELECT pg_catalog.set_config('elzoo.tenant_id', $1::pg_catalog.text, true)" <> _ | rest
        ]) do
     case Enum.reverse(rest) do
       ["commit", "SELECT pg_catalog.set_config('elzoo.tenant_id', '', true)" <> _ | own] ->
