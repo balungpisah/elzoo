@@ -306,12 +306,16 @@ takes its own sample). A halted engine answers every control with its stored hal
 (`{:error, reason}`, the `reconciliation` of `status/1`) before it checks the control,
 with no write.
 Run allocation/start coordination stays with the host. No reset, rearm, retry,
-generic router or child-Run action exists. `status/1` exposes committed phase,
-charge count, occurrence classifications/joins and reconciliation, not payloads,
-credentials, raw consent or opaque work references.
+generic router or child-Run action exists. `status/1` returns `{:ok, map}`
+exposing committed phase, charge count, occurrence classifications/joins and
+reconciliation (not payloads, credentials, raw consent or opaque work
+references), or `{:error, :unavailable}` when the Unit is down and durable
+recovery fails (without crashing or halting the engine).
 
 `deadlines(engine)` returns `{:ok, %{phase: phase, run_deadline: ms,
-pause_deadline: ms | nil}}`, read from the same committed state as `status/1`,
+pause_deadline: ms | nil}}` (or `{:error, :unavailable}` when the Unit is down
+and durable recovery fails, without crashing or halting the engine), read from
+the same committed state as `status/1`,
 which shows neither deadline. `phase` is the `phase` that `status/1` gives at that
 point (`:active`, `:waiting`, `:paused` or `:terminal`). `run_deadline` is the
 committed Run deadline in Unix milliseconds: the `run_deadline` start option until
@@ -1344,9 +1348,13 @@ scans/drains before external intake; no incoming result, wake or outbox silently
 reopens a halted engine. Repeated rejection stops again. A state read never
 halts the engine for a dead Unit: when the Unit is gone — already stopped, or
 stopped between the liveness check and the read — the engine answers the last
-committed durable state, the same recovery read a restarted Unit replays, and
+committed durable state, the same recovery read a restarted Unit replays (or
+`{:error, :unavailable}` from `status/1` and `deadlines/1` when that recovery
+read fails, without crashing or halting the engine), and
 the next `current/1` performs the replacement recovery; only an uncertain
-write, or a failed reconciliation of an internal record that the Unit refused
+write, an outbox item whose payload cannot be decoded (`:storage_unknown`) or
+whose state read fails (`:ack_unknown`) during `ack/2`, or a failed
+reconciliation of an internal record that the Unit refused
 (below), ends in the `delivery_unknown`, `ownership_unknown` or storage halts.
 Unknown append/timeout,
 uncertain stop/start or ownership conflict require write confirmation and
@@ -1365,9 +1373,12 @@ the admission of a settled occurrence when an outcome recorded for it is sent
 again, and the read of the winner when the Unit's completed-ID check refuses an
 internal record with `:input_id_conflict` (before any append). A read that fails
 (`{:error, :unavailable}`, `{:error, :malformed}`, which is also the Store's
-answer to a gap reply, or `{:error, {:pruned, low_water}}`) or a page whose head
-has `low_water` above zero cannot show the whole history, and the lookup gives
-no answer. For the first two lookups, `input/4` and `control/4` (pause, continue
+answer to a gap reply, or `{:error, {:pruned, low_water}}`), a page whose head
+has `low_water` above zero, a scan that reaches the 10,000-page cap (1,000 rows
+per page) or receives a non-advancing page, or an `"input"` row whose payload
+cannot be decoded as `{1, {binary_id, map_record}}` cannot show the whole
+history, and the lookup gives no answer (`{:error, :unavailable}`). For the first
+two lookups, `input/4` and `control/4` (pause, continue
 and cancel alike, never `:invalid_control` or `:cancel_unknown`) return
 `{:error, :unavailable}`: the failed call adds no new record for the submitted
 ID (an earlier record of the same ID, such as a recorded outcome sent again, stays as it was), the engine
@@ -3234,3 +3245,17 @@ fail). Listed finite scenarios, not a proof.
   regenerate any frozen record snapshots, and treat `:resource_dispatch_unknown` with a
   `:reconcile` slot as an uncertain dispatch requiring reconciliation rather than a
   zero-cost refusal.
+- **2026-12-13:** Hardened Coordinator decoding, scan bounds, and recovery reads:
+  - `status/1` and `deadlines/1` now return `{:error, :unavailable}` (without
+    crashing or halting the engine) when the Unit is down and
+    `Elzoo.Checkpoint.recover/5` fails (previously the engine process crashed).
+  - Unkeyed journal scans in `find_input_scan/5` are now bounded to 10,000 pages
+    of 1,000 rows (matching `Elzoo.Checkpoint`), require strict sequence
+    progress (`last >= from`), and fail closed with `{:error, :unavailable}` on
+    undecodable or malformed `"input"` payloads (both keyed and scan paths)
+    instead of crashing or looping.
+  - `ack/2` now halts cleanly with `:storage_unknown` on an undecodable or
+    malformed `%Elzoo.Outbox.Item{}` payload (and `:ack_unknown` if reading
+    state fails) instead of crashing the engine process.
+  - **To move:** match `{:error, :unavailable}` from `status/1` and
+    `deadlines/1` and send the call again.

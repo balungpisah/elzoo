@@ -69,6 +69,19 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
     {:ok, corrupted, %{head | low_water: 0}}
   end
 
+  defp reply(:false_input_record, {:ok, rows, head}) do
+    corrupted =
+      Enum.map(rows, fn
+        %{kind: "input"} = row ->
+          %{row | payload: :erlang.term_to_binary({1, {"wake-false_input_record", false}})}
+
+        row ->
+          row
+      end)
+
+    {:ok, corrupted, %{head | low_water: 0}}
+  end
+
   defp reply(:non_advancing_page, {:ok, _rows, head}) do
     row = %{
       kind: "input",
@@ -1937,7 +1950,12 @@ defmodule Elzoo.RunEngineReadFailureTest do
       {engine, store} = start_faulty(c)
       assert {:ok, :applied} = send_input(engine)
 
-      for fault <- [:corrupt_input_payload, :bad_input_shape, :non_advancing_page] do
+      for fault <- [
+            :corrupt_input_payload,
+            :bad_input_shape,
+            :false_input_record,
+            :non_advancing_page
+          ] do
         id = "wake-#{fault}"
         ReadFaultStore.fail_next_scan(store, fault)
         assert {:error, :unavailable} = RunEngine.input(engine, id, wake(), verified())

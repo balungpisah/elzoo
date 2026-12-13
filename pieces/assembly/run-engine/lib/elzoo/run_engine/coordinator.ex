@@ -1437,6 +1437,7 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp keeps_keys?({module, _}),
     do: Code.ensure_loaded?(module) and function_exported?(module, :lookup, 3)
 
+  # Matches Elzoo.Checkpoint's @max_tail_pages (pieces/state/checkpoint/lib/elzoo/checkpoint.ex).
   @max_tail_pages 10_000
 
   defp find_input_scan(store, stream, id, from, page \\ 0)
@@ -1489,8 +1490,11 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp decode_input_payload(payload) when is_binary(payload) do
     case :erlang.binary_to_term(payload, [:safe]) do
-      {1, {input_id, record}} -> {:ok, input_id, record}
-      _ -> :error
+      {1, {input_id, record}} when is_binary(input_id) and is_map(record) ->
+        {:ok, input_id, record}
+
+      _ ->
+        :error
     end
   rescue
     ArgumentError -> :error
