@@ -603,6 +603,8 @@ defmodule Elzoo.RetentionErasureTest do
       assert length(TestKek.calls(kek)) == calls
       assert RE.fetch(v, ref) == {:ok, "x"}
       assert RE.status(v, "N") == {:ok, :absent}
+      # The observer sees the queries of a valid call.
+      assert_received {:query, _}
     end
 
     test "boundary subjects and plaintexts that pass", %{v: v} do

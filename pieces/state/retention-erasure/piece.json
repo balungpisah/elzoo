@@ -38,12 +38,12 @@
     {
       "kind": "test",
       "file": "test/elzoo/retention_erasure_test.exs",
-      "claim": "A legacy vault updated after vault/1 with another prefix (the unquoted schema name, which is valid SQL, an injected statement tail, other quoted or empty names, nil, an atom) or another repo (nil, true, false, a string) is :malformed for put/3, fetch/2, erase/2 and status/2 with no query on the Repo's query telemetry and no KEK Need call, and the stored entry still opens; vault/1 raises the fixed ArgumentError for repo nil, true and false. Negative control: without the per-call check the forged calls are not :malformed and queries are observed."
+      "claim": "A legacy vault updated after vault/1 with another prefix (the unquoted schema name, which is valid SQL, an injected statement tail, other quoted or empty names, nil, an atom) or another repo (nil, true, false, a string) is :malformed for put/3, fetch/2, erase/2 and status/2 with no query on the Repo's query telemetry and no KEK Need call, and the stored entry still opens, while the same observer sees the queries of the valid calls that follow; vault/1 raises the fixed ArgumentError for repo nil, true and false. Negative controls: an observer on another event fails the test; without the per-call check the forged calls are not :malformed and queries are observed."
     },
     {
       "kind": "test",
       "file": "test/elzoo/retention_erasure_scoped_test.exs",
-      "claim": "A scoped vault updated after scoped_vault/1 with the same forged prefixes and repos is :malformed for put/4, fetch/3, erase/3 and status/3 with no query on the application Repo's query telemetry and no KEK Need call, and the stored entry still opens. Negative control: without the per-call check the forged calls are not :malformed and queries are observed."
+      "claim": "A scoped vault updated after scoped_vault/1 with the same forged prefixes and repos is :malformed for put/4, fetch/3, erase/3 and status/3 with no query on the application Repo's query telemetry and no KEK Need call, and the stored entry still opens, while the same observer sees the queries of the valid calls that follow. Negative controls: an observer on another event fails the test; without the per-call check the forged calls are not :malformed and queries are observed."
     },
     {
       "kind": "upstream",

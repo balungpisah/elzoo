@@ -804,7 +804,8 @@ defmodule Elzoo.WebhookOut do
         table
       )
 
-    ~s("#{b.prefix}".#{name})
+    # The quoting rule of new/1 again at the SQL sink, behind the per-call check of outside/1.
+    Migration.prefix!(b.prefix) <> "." <> name
   end
 
   # ---------------------------------------------------------------- shapes

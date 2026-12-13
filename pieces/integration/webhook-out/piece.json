@@ -46,7 +46,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/webhook_out_test.exs",
-      "claim": "A binding updated after new/1 with another prefix (a quoted name, an injected statement tail, an uppercase or empty name, nil, an atom) or another repo (nil, true, false, a string) is :invalid for register/3, enqueue/3, claim_due/3, record/3, file_dead_letters/3, status/3, verify/1 and run/3 (the Adapter's path) with no query on the application Repo's query telemetry, and the registered endpoint is unchanged. Negative control: without the per-call check the forged calls are not :invalid and queries are observed."
+      "claim": "A binding updated after new/1 with another prefix (a quoted name, an injected statement tail, an uppercase or empty name, nil, an atom) or another repo (nil, true, false, a string) is :invalid for register/3, enqueue/3, claim_due/3, record/3, file_dead_letters/3, status/3, verify/1 and run/3 (the Adapter's path) with no query on the application Repo's query telemetry, and the registered endpoint is unchanged; the SQL table name builder quotes the prefix by new/1's rule again and raises ArgumentError for each forged prefix. Negative controls: without the per-call check the forged calls are not :invalid and queries are observed; with raw interpolation in the table name builder nothing raises."
     },
     {
       "kind": "upstream",

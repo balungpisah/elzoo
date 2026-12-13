@@ -1271,6 +1271,14 @@ defmodule Elzoo.WebhookOutTest do
 
       refute_received {:query, _}
       assert Harness.truth(ctx.prefix, "elzoo_webhook_endpoints") == before
+
+      # The SQL sink quotes by new/1's rule again: an internal call that skipped outside/1
+      # raises before any SQL text is built.
+      assert WebhookOut.t(b, :deliveries) == ~s("#{p}".elzoo_webhook_deliveries)
+
+      for f <- forged,
+          f.prefix != p,
+          do: assert_raise(ArgumentError, fn -> WebhookOut.t(f, :deliveries) end)
     end
   end
 

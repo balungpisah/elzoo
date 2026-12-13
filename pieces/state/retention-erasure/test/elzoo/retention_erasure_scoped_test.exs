@@ -1458,6 +1458,8 @@ defmodule Elzoo.RetentionErasureScopedTest do
       assert length(TestKek.calls(kek)) == calls
       assert RE.fetch(v, "tenant-a", ref) == {:ok, "x"}
       assert RE.status(v, "tenant-a", "N") == {:ok, :absent}
+      # The observer sees the queries of a valid call.
+      assert_received {:query, _}
     end
   end
 
