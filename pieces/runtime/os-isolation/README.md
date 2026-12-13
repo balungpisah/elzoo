@@ -39,8 +39,9 @@ the consumer has not configured erlexec's `root`/`user` environment, the
 provider is started with `root: true, user: provider_user` (default
 `"nobody"`), so the port program and every child run as that unprivileged
 user; when `SHELL` is unset it is set to `/bin/sh` for the VM, because the
-port program requires it. Declare the dependency as `{:erlexec, "== 2.6.8",
-runtime: false, system_env: [{"REBUILD_ERLEXEC", "1"}]}` so it builds from the
+port program requires it. Declare the dependency as `{:erlexec, "== <pinned version>",
+runtime: false, system_env: [{"REBUILD_ERLEXEC", "1"}]}` (the generated install
+guide `.elzoo/install/<key>.md` gives the exact line) so it builds from the
 locked Hex source (avoiding incompatible precompiled Linux binaries) and is not
 started before the Piece can configure it, or start and configure erlexec
 yourself: a consumer that already configured or started erlexec keeps its

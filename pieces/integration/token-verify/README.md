@@ -135,7 +135,7 @@ Needs run synchronously; the host bounds them.
 
 Limits: no JWKS fetch or rotation, single-use `jti`, ES256, JWE or OIDC
 ceremony; key-ID lookup timing is not constant (only the digest comparison
-is); jose behaviour is an upstream contract pinned at 1.11.13. Telemetry and
+is); jose behaviour is an upstream contract of the pinned jose provider. Telemetry and
 Control are not applicable; Config is the two construction-time configs.
 
 Dependencies: `domain/principal` and `integration/secrets`; providers jose,

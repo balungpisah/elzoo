@@ -169,8 +169,7 @@ failed/dispatched/retryable and not redispatched by default.
 - **Upstream contracts.** OpenAI embeddings API as documented (named, not
   proved), including the unit length of its embeddings (the interface verifies
   the norm instead of assuming it); `req_llm` translation and
-  provider-callback API (Hex checksum
-  `1c4b19608aa982de5ea396cc6de3d3738e72480182ba11c184e028a4af305edb`); `llm_db`
+  provider-callback API; `llm_db`
   model metadata; Req response and error steps and
   `Req.Request.halt/2`.
 - Telemetry `planned`: no Elzoo event; because every response is halted, the

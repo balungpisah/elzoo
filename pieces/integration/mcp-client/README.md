@@ -219,9 +219,9 @@ escaped forms) are not detected. Evidence limit: T32 enumerates literals only fr
 - Every `tools/list`: `retry_policy: false, http_stream_retry: :safe_only`.
 - Every `tools/call`: the same plus `max_mrtr_rounds: 0`, never `retry_safe`, sent
   through `ExMCP.Client.make_request/5`. **Upstream risk:** `make_request/5` is
-  `@doc false` at 1.8.2; it is used because `ExMCP.Client.call_tool/4` resends
+  `@doc false` in the pinned `ex_mcp`; it is used because `ExMCP.Client.call_tool/4` resends
   `tools/call` after a `-32020` header-mismatch error and no option disables that.
-  `ex_mcp` is pinned exactly (`== 1.8.2`), and drift tests (exactly one `tools/call`
+  `ex_mcp` is pinned exactly (`registry/providers.json`), and drift tests (exactly one `tools/call`
   for `-32020`, a killed connection, a 503, a stall, `input_required` and a refused
   401/403; a broken request-owned stream under `:safe_only`) fail loudly on an upgrade
   that changes this.
@@ -291,7 +291,7 @@ mode: the addresses are as fresh as the host's check, and a reconnect needs new 
 egress policy; no run-time change of a configured endpoint. The ex_mcp facts it
 relies on (`TargetPolicy.resolve/2` with `:dns_resolver`, Mint never following a
 redirect on the `BoundedClient` path) are pinned observations of `@moduledoc false`
-code at 1.8.2, held by drift tests.
+code at the `ex_mcp` pin, held by drift tests.
 
 ## Changes
 

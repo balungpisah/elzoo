@@ -290,7 +290,7 @@ operands and fixed bounds.
 ## Evidence
 
 ELZ-601 keeps the existing reader interface and all scan assertions. The
-parser pin is a maintained BSD-2-Clause copy of v0.10.0; the upstream API
+parser pin is a maintained BSD-2-Clause copy of an upstream yamerl release; the upstream API
 documentation grounds its unchanged interface. The modified scalar recognition
 and token readiness logic are checked against stock by the ELZ-601 differential
 and latency tests, not inherited as an upstream performance guarantee. See the

@@ -35,8 +35,9 @@ request's `:json` option, is not documented ("intermediate maps ... are not
 contracts by themselves"). It is guarded by a drift test that compares item
 `params` and headers for a fixed corpus with the pinned snapshot
 `test/fixtures/anthropic/req-llm-1.30.0-item-bodies.json` and fails on any change.
-The root `mix.exs` pins `{:req_llm, "== 1.32.0"}` (matching `mix.lock`), and the
-drift test guards future lock updates.
+The root `mix.exs` pins `{:req_llm, "== <pinned version>"}` (the version in
+`registry/providers.json`, matching `mix.lock`), and the drift test guards future
+lock updates.
 
 **Batch-global headers.** `anthropic-version` is always the pin. The outer
 `anthropic-beta` is the sorted union of the items' values, each of which must be
@@ -141,9 +142,7 @@ invariant holds regardless: only the injected key is sent.
   shape.
 - **Upstream contracts.** Anthropic Message Batches semantics, limits, windows (24
   hours), retention (29 days), billing of result types and ordering as documented
-  (named, not proved); `req_llm` callbacks (Hex inner checksum
-  `0d4244902c0fc6cf5ee06cde102ccf4a7cdc05cf6fa50444fed001f45919c639`); Req
-  options and `into:` streaming.
+  (named, not proved); `req_llm` callbacks; Req options and `into:` streaming.
 - Telemetry `planned`; Config `supported` (construction only); Control
   `not_applicable`.
 

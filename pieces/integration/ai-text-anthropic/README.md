@@ -258,8 +258,7 @@ interface's documentation for how a caller retries with its own ground).
   observes a socket that the interface's deadline itself closed.
 - **Upstream contracts.** Anthropic Messages API, prompt caching, errors and
   versioning semantics as documented (named, not proved); `req_llm`
-  translation and provider-callback API (Hex checksum
-  `1c4b19608aa982de5ea396cc6de3d3738e72480182ba11c184e028a4af305edb`);
+  translation and provider-callback API;
   `llm_db` model metadata; Req response and error steps and
   `Req.Request.halt/2`.
 - **Observations of the pinned version** (probe transcripts in the task work
