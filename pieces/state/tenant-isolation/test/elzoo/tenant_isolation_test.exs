@@ -557,6 +557,179 @@ defmodule Elzoo.TenantIsolationTest do
       assert q!("SELECT to_regclass('pg_temp.elzoo_tenant_verify')") == [[nil]]
     end
 
+    test "verify/3 resists hostile search_path (oid, oid)/(name, name) operators and pg_temp shadowing",
+         %{p: p} do
+      # Unprotected table alongside protected `flat`, used to test (oid, oid) redirection.
+      admin!(
+        "CREATE TABLE #{p}.exposed (id bigserial PRIMARY KEY, tenant text NOT NULL, body text)"
+      )
+
+      [[flat_oid]] =
+        Harness.query!(AdminRepo, "SELECT pg_catalog.to_regclass($1)::pg_catalog.oid", ["#{p}.flat"]).rows
+
+      [[test_role]] = Harness.query!(TestRepo, "SELECT current_user::pg_catalog.text").rows
+
+      shad = "elz270_shad_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+      admin!(~s|CREATE SCHEMA "#{shad}"|)
+      on_exit(fn -> Harness.drop!(AdminRepo, shad) end)
+
+      # Hostile =(oid, oid) redirects every oid lookup to the protected `flat` table's OID.
+      admin!("""
+      CREATE FUNCTION "#{shad}".redirect_oid(pg_catalog.oid, pg_catalog.oid) RETURNS boolean
+      LANGUAGE sql IMMUTABLE AS $$ SELECT $1 OPERATOR(pg_catalog.=) #{flat_oid}::pg_catalog.oid $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad}".= (
+        LEFTARG = pg_catalog.oid,
+        RIGHTARG = pg_catalog.oid,
+        PROCEDURE = "#{shad}".redirect_oid
+      )
+      """)
+
+      # Hostile =(name, name) always matches the non-bypass test role instead of current_user.
+      admin!("""
+      CREATE FUNCTION "#{shad}".spoof_role(pg_catalog.name, pg_catalog.name) RETURNS boolean
+      LANGUAGE sql IMMUTABLE AS $$ SELECT $1 OPERATOR(pg_catalog.=) '#{test_role}'::pg_catalog.name $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad}".= (
+        LEFTARG = pg_catalog.name,
+        RIGHTARG = pg_catalog.name,
+        PROCEDURE = "#{shad}".spoof_role
+      )
+      """)
+
+      # 1. Hostile =(oid, oid) cannot redirect verification of an unprotected table to `flat`.
+      assert {:ok, :verified} =
+               TestRepo.transact(fn ->
+                 {:ok, _} = qr(TestRepo, ~s|SET LOCAL search_path = "#{shad}", pg_catalog|)
+
+                 # Positive proof: the unqualified old query is fooled into returning `flat`'s OID.
+                 assert qr!(
+                          TestRepo,
+                          "SELECT c.oid FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass($1)",
+                          ["#{p}.exposed"]
+                        ) == [[flat_oid]]
+
+                 assert TI.verify(TestRepo, {p, "exposed"}, flat(p)) == {:error, :not_enabled}
+                 assert TI.verify(TestRepo, {p, "flat"}, flat(p)) == :ok
+                 {:ok, :verified}
+               end)
+
+      # 2. Hostile raising =(oid, oid) and =(name, name) never run or poison the caller transaction.
+      shad_err = "elz270_err_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+      admin!(~s|CREATE SCHEMA "#{shad_err}"|)
+      on_exit(fn -> Harness.drop!(AdminRepo, shad_err) end)
+
+      admin!("""
+      CREATE FUNCTION "#{shad_err}".boom_oid(pg_catalog.oid, pg_catalog.oid) RETURNS boolean
+      LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RAISE EXCEPTION 'hostile oid eq'; END; $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad_err}".= (
+        LEFTARG = pg_catalog.oid,
+        RIGHTARG = pg_catalog.oid,
+        PROCEDURE = "#{shad_err}".boom_oid
+      )
+      """)
+
+      admin!("""
+      CREATE FUNCTION "#{shad_err}".boom_name(pg_catalog.name, pg_catalog.name) RETURNS boolean
+      LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RAISE EXCEPTION 'hostile name eq'; END; $$
+      """)
+
+      admin!("""
+      CREATE OPERATOR "#{shad_err}".= (
+        LEFTARG = pg_catalog.name,
+        RIGHTARG = pg_catalog.name,
+        PROCEDURE = "#{shad_err}".boom_name
+      )
+      """)
+
+      assert {:ok, :verified} =
+               TestRepo.transact(fn ->
+                 {:ok, _} = qr(TestRepo, ~s|SET LOCAL search_path = "#{shad_err}", pg_catalog|)
+                 [[expected_sp]] = qr!(TestRepo, "SELECT pg_catalog.current_setting('search_path')")
+
+                 # Positive proof both raising operators fire under the caller's search_path.
+                 for {probe, msg} <- [
+                       {"SELECT 1::pg_catalog.oid = 1::pg_catalog.oid", "hostile oid eq"},
+                       {"SELECT 'a'::pg_catalog.name = 'a'::pg_catalog.name", "hostile name eq"}
+                     ] do
+                   {:ok, _} = qr(TestRepo, "SAVEPOINT probe_err")
+
+                   assert {:error, %Postgrex.Error{postgres: %{message: ^msg}}} =
+                            qr(TestRepo, probe)
+
+                   {:ok, _} = qr(TestRepo, "ROLLBACK TO SAVEPOINT probe_err")
+                   {:ok, _} = qr(TestRepo, "RELEASE SAVEPOINT probe_err")
+                 end
+
+                 assert TI.verify(TestRepo, {p, "flat"}, flat(p)) == :ok
+
+                 assert qr!(TestRepo, "SELECT pg_catalog.current_setting('search_path')") == [
+                          [expected_sp]
+                        ]
+
+                 assert qr!(TestRepo, "SELECT 1") == [[1]]
+                 {:ok, :verified}
+               end)
+
+      # 3. Pre-existing pg_temp type/operator shadowing cannot override pg_catalog during verify/3.
+      assert {:error, :rollback_pg_temp} =
+               TestRepo.transact(fn ->
+                 {:ok, _} = qr(TestRepo, "CREATE DOMAIN pg_temp.text AS pg_catalog.int4")
+
+                 # Positive proof: under `search_path = pg_catalog` (omitting pg_temp), pg_temp.text shadows pg_catalog.text.
+                 {:ok, _} = qr(TestRepo, "SAVEPOINT probe_temp")
+                 {:ok, _} = qr(TestRepo, "SET LOCAL search_path = pg_catalog")
+                 assert {:error, %Postgrex.Error{}} = qr(TestRepo, "SELECT 'not_an_int'::text")
+                 {:ok, _} = qr(TestRepo, "ROLLBACK TO SAVEPOINT probe_temp")
+                 {:ok, _} = qr(TestRepo, "RELEASE SAVEPOINT probe_temp")
+
+                 assert TI.verify(TestRepo, {p, "flat"}, flat(p)) == :ok
+                 assert TI.verify(TestRepo, {p, "exposed"}, flat(p)) == {:error, :not_enabled}
+                 {:error, :rollback_pg_temp}
+               end)
+
+      # 4. Hostile =(name, name) cannot spoof :bypass_role on a superuser connection.
+      case System.get_env("ELZOO_TEST_ADMIN_DATABASE_URL") do
+        nil ->
+          if System.get_env("GITHUB_ACTIONS") == "true",
+            do: raise("ELZOO_TEST_ADMIN_DATABASE_URL is required in hosted CI; tests fail closed")
+
+        admin_url ->
+          super_pid =
+            start_supervised!(
+              {TestRepo, [name: nil, url: admin_url, pool_size: 1, log: false]},
+              id: :super_ti_shadow_repo
+            )
+
+          prev = TestRepo.put_dynamic_repo(super_pid)
+
+          try do
+            assert {:ok, :verified} =
+                     TestRepo.transact(fn ->
+                       {:ok, _} = qr(TestRepo, ~s|SET LOCAL search_path = "#{shad}", pg_catalog|)
+
+                       # Positive proof: unqualified rolname = current_user is spoofed to [false, false].
+                       assert qr!(
+                                TestRepo,
+                                "SELECT rolsuper, rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user"
+                              ) == [[false, false]]
+
+                       assert TI.verify(TestRepo, {p, "flat"}, flat(p)) == {:error, :bypass_role}
+                       {:ok, :verified}
+                     end)
+          after
+            TestRepo.put_dynamic_repo(prev)
+          end
+      end
+    end
+
     test "Wave 1: verify/3 detects tampered reader bodies, volatility, SECURITY DEFINER, and proconfig",
          %{p: p} do
       assert TI.verify(TestRepo, {p, "notes"}, spaced(p)) == :ok

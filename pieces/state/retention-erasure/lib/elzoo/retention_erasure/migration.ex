@@ -196,7 +196,7 @@ defmodule Elzoo.RetentionErasure.Migration do
 
   defp check_allow_policy(repo, prefix, table) do
     run = fn ->
-      with {:ok, _} <- query(repo, "SET LOCAL search_path = pg_catalog"),
+      with {:ok, _} <- query(repo, "SET LOCAL search_path = pg_catalog, pg_temp"),
            {:ok, _} <- query(repo, "SET LOCAL quote_all_identifiers = 'off'"),
            {:ok, %{rows: rows}} <-
              query(
