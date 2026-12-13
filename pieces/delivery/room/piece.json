@@ -47,12 +47,12 @@
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash/2",
-      "claim": "OTP 29.1.2 crypto:hash(sha256, Data) computes the chain hash of the Run and Unit IDs."
+      "claim": "OTP crypto:hash(sha256, Data) computes the chain hash of the Run and Unit IDs."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/GenServer.html#call/3",
+      "reference": "https://hexdocs.pm/elixir/GenServer.html#call/3",
       "claim": "Pinned Elixir GenServer.call/3 exits when the call ends by its limit or the server dies; the room catches that exit of an engine call."
     },
     {

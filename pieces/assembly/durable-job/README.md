@@ -1,6 +1,6 @@
 # assembly/durable-job
 
-Durable tally job flow over the ELZ-009 Store and Oban 2.24.2: `Elzoo.DurableJob.submit/5`, `cancel/3`, `status/2`, an ELZ-010-owned Submitter per queue, the Relay and the worker shell. One exemplar of durable attempts over a pure computation; not a workflow engine.
+Durable tally job flow over the ELZ-009 Store and Oban: `Elzoo.DurableJob.submit/5`, `cancel/3`, `status/2`, an ELZ-010-owned Submitter per queue, the Relay and the worker shell. One exemplar of durable attempts over a pure computation; not a workflow engine.
 
 ## Copy and providers
 
@@ -59,7 +59,7 @@ key appends nothing.
 
 ## Evidence and operations
 
-- `test/elzoo/durable_job_test.exs`: listed scenarios DJ1–DJ8, DJ10–DJ17, DJ19–DJ22 and DJ12b on Memory and a disposable PostgreSQL with Oban 2.24.2.
+- `test/elzoo/durable_job_test.exs`: listed scenarios DJ1–DJ8, DJ10–DJ17, DJ19–DJ22 and DJ12b on Memory and a disposable PostgreSQL with Oban.
 - `test/elzoo/durable_job_restart_test.exs`: DJ9, SIGKILL of a separate OS process mid-attempt and Lifeline resume at attempt 2.
 - `test/elzoo/durable_job_lookup_test.exs`: ELZ-455 (#1125) listed scenarios: a Submitter start over a 20,000-key Memory queue reads the head, the last record and one lookup and no record page; the Submitter's Writer state has equal size at 100 and 20,000 keys and stays constant across submits, and the medians of 15 known?, duplicate and new submits at 20,000 keys stay within 4x (+2 ms) of those at 100 keys; two Submitters racing one key on Memory and PostgreSQL give one record and one duplicate; a record failing validation or naming another key is :damaged; on PostgreSQL, unkeyed pre-task records and a Store without LookupMigration are :unmigrated, a backfill over a stream holding one key twice fails whole, and after LookupBackfill old keys are duplicates or conflicts and new keys append.
 
@@ -90,8 +90,8 @@ Evolution note: observation added through `runtime/telemetry` (ELZ-052,
 [#108](https://github.com/balungpisah/elzoo/issues/108)); inputs, outputs,
 state, delivery and failure guarantees are unchanged; **no Contract change**,
 so the Piece ID is kept. Reason: operators need consistent observations of job
-execution without reading code. The added Need is the `telemetry` library
-(1.4.2), already loaded by Oban.
+execution without reading code. The added Need is the `telemetry` library,
+already loaded by Oban.
 
 - `[:elzoo, :job, :start | :stop | :exception]` with `operation: :perform`
   around `Elzoo.DurableJob.perform/2` (worker execution) and

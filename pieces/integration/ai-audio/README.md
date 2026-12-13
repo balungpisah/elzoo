@@ -44,7 +44,7 @@ samples after removing codec delay and final discard padding.
 Container and packet timing is checked without decoding audio or estimating
 duration from bitrate. No streaming, synthesis or spend ledger.
 
-Cure 0.40.0 type-checks the finite outcome table. Tests exercise the binding
+Cure type-checks the finite outcome table. Tests exercise the binding
 and host boundary with synthetic data. No proof or runtime monitor is claimed.
-Upstream contracts include OTP 29.2 crypto MAC and constant-time comparison,
-Elixir 1.20.5 bit syntax and Jason 1.4.5 ordered JSON decoding.
+Upstream contracts include OTP crypto MAC and constant-time comparison,
+Elixir bit syntax and Jason ordered JSON decoding.

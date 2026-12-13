@@ -29,14 +29,14 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/String.html#valid?/2",
-      "claim": "Relies on pinned Elixir 1.20.4 String.valid?/1, binary pattern matching and try/catch of errors, throws and exits."
+      "reference": "https://hexdocs.pm/elixir/String.html#valid?/2",
+      "claim": "Relies on pinned Elixir String.valid?/1, binary pattern matching and try/catch of errors, throws and exits."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/stdlib/binary.html#match/3",
-      "claim": "Relies on OTP 29.1.2 binary:match/3 returning the leftmost match of a compiled pattern list and, of several matches at that position, the longest; the known-value selection depends on it. Also binary:matches/2 and binary:replace/4."
+      "claim": "Relies on OTP binary:match/3 returning the leftmost match of a compiled pattern list and, of several matches at that position, the longest; the known-value selection depends on it. Also binary:matches/2 and binary:replace/4."
     },
     {
       "kind": "assumption",

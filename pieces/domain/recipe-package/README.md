@@ -19,7 +19,7 @@ Identity is `recipe-package-v1:sha256:<64 lowercase hex>`, the SHA-256 of canoni
 UTF-8 JSON of all fields except `identity`. Object keys sort recursively in
 ascending **UTF-8 byte order** (Elixir binary order), not RFC 8785's UTF-16 order.
 List order is preserved; there is no insignificant whitespace. Format v1 pins
-Jason 1.4.5 scalar encoding, including its number and string escaping behavior.
+Jason scalar encoding, including its number and string escaping behavior.
 Integers must fit signed 64 bits and floats must be finite. The BEAM cannot
 represent IEEE NaN/infinity as ordinary float terms. Every declaration, schema,
 rule, permission, tool, skill version and body participates; renaming or changing

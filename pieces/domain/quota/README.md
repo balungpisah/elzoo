@@ -19,7 +19,7 @@ See [consuming](../../../docs/consuming.md). Piece dependencies: `state/tenant-i
 `integration/ai-model` (the unit set, `Elzoo.AiModel.Usage.units/0` and `ttls/0`).
 `domain/entitlement` is declared only so that the copied consumer can run the tests, which
 build resolutions with `Elzoo.Entitlement.resolve/3`; the library code does not call it.
-Providers: `ecto_sql` 3.14.0 and `postgrex` 0.23.0, `cure` (the per-unit counter decisions),
+Providers: `ecto_sql` and `postgrex`, `cure` (the per-unit counter decisions),
 `elixir` and OTP `crypto` (SHA-256); the tests also use `telemetry`. Exact versions and
 claim-level grounding are in [piece.json](piece.json).
 

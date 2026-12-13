@@ -21,7 +21,7 @@ Select `domain/plan` with `mix elzoo.take`; the copy is owned by the consuming a
 floor and `transact/3`), `domain/money` (the fee, stored as its `Elzoo.Money.Codec` bytes) and
 `domain/entitlement` (the consumer of the grant shape; the tests resolve the returned grants
 with `Elzoo.Entitlement.resolve/3`, and the library code does not call it). Providers:
-`ecto_sql` 3.14.0 and `postgrex` 0.23.0, `cure` (the period rule), `elixir` and OTP (`:calendar`
+`ecto_sql` and `postgrex`, `cure` (the period rule), `elixir` and OTP (`:calendar`
 for the UTC civil date of a time); the tests also use `telemetry`. Exact versions and
 claim-level grounding are in [piece.json](piece.json).
 

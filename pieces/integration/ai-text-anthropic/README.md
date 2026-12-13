@@ -2,7 +2,7 @@
 
 The Anthropic Messages API provider of `integration/ai-text`
 (`Elzoo.AiText.Anthropic`, implementing `Elzoo.AiText.Provider`), through
-`req_llm` 1.31 (Apache-2.0; adopted, not copied; no gateway process). Apache-2.0.
+`req_llm` (Apache-2.0; adopted, not copied; no gateway process). Apache-2.0.
 
 ## What the Piece owns and what it adopts
 
@@ -92,7 +92,7 @@ environment or a `.env` file.
   other set or TTL is refused `unsupported_feature`, more than four breakpoints
   `invalid_request`, all before any request. A message breakpoint names the
   `i`-th non-system message; an index past them is `invalid_request`.
-  `req_llm` 1.31.0 applies the position to its wire list, in which each run of
+  `req_llm` applies the position to its wire list, in which each run of
   consecutive tool results is one message whose last block it marks. So the
   named message is sent at its own wire index and marked exactly: a message that
   is not a tool result, or the last tool result of its run (its `tool_result`
@@ -126,7 +126,7 @@ conformance-kit scenario as recorded before this change.
 Refusals, all before any byte is sent:
 
 - A model whose `llm_db` input modalities lack `:image` is refused
-  `unsupported_feature`. In `llm_db` 2026.11.0, 6 of the 20 Anthropic records
+  `unsupported_feature`. In `llm_db`, 6 of the 20 Anthropic records
   hold no modalities at all (for example `claude-3-5-haiku-20241022`); they count
   as lacking `:image`. `claude-sonnet-4-5` holds `[:text, :image, :pdf]`. The
   refusal follows `llm_db`'s metadata, not Anthropic's model support: the Vision
@@ -257,10 +257,9 @@ interface's documentation for how a caller retries with its own ground).
   ending the process of a direct call closes its connection. No test here
   observes a socket that the interface's deadline itself closed.
 - **Upstream contracts.** Anthropic Messages API, prompt caching, errors and
-  versioning semantics as documented (named, not proved); `req_llm` 1.30.0
-  translation and provider-callback API (Hex checksum
-  `1c4b19608aa982de5ea396cc6de3d3738e72480182ba11c184e028a4af305edb`);
-  `llm_db` 2026.11.0 model metadata; Req 0.7.5 response and error steps and
+  versioning semantics as documented (named, not proved); `req_llm`
+  translation and provider-callback API;
+  `llm_db` model metadata; Req response and error steps and
   `Req.Request.halt/2`.
 - **Observations of the pinned version** (probe transcripts in the task work
   record and the pinned source): `req_llm` adds `anthropic-beta` headers for tools

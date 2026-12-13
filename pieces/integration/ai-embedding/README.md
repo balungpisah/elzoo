@@ -283,7 +283,7 @@ no stub server and no process.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `integration/ai-model` and `runtime/bounded-call`
   Contracts (its properties P1 to P9, with P6a, P6b, P8b and P8c, E-1 and E-2,
-  and its Limits); Jason; Cure, Elixir 1.20.5 and OTP 29.1.3 (`:crypto` HMAC).
+  and its Limits); Jason; Cure, Elixir and OTP (`:crypto` HMAC).
 - Telemetry `planned` (no Elzoo event). Config `supported` at construction only.
   Control `not_applicable`: dispatch, rearm and expiry are the EffectIntent
   owner's Control; a deadline cannot erase a dispatched call.

@@ -156,7 +156,7 @@ measured.
   (pinned addresses, target refusal of a non-public answer, the redirect and
   TargetPolicy drift tests). This Piece cannot reach a loopback server through
   egress-policy, by design; a successful public connect is not exercised.
-- Upstream: `ex_mcp` 1.8.1 at its exact pin and the ready `integration/mcp-client`,
+- Upstream: `ex_mcp` at its exact pin and the ready `integration/mcp-client`,
   `integration/egress-policy` and `integration/secrets` Contracts, used unchanged.
 - Assumptions: the host Needs above; the ready client's named assumptions (a 401 or
   403 means that nothing ran).

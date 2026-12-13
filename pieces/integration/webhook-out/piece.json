@@ -21,7 +21,7 @@
   "limits": [
     "The state/tenant-isolation limits apply; the consumer Repo's query telemetry receives every parameter, including payloads, URLs and Secrets references.",
     "READ COMMITTED, the trusted clock, the transport Need's address pinning, the tenant policy and the host's fallback reading of an intent with no observation are host Needs.",
-    "Req 0.7.5 with connect_options: [hostname: h] starts one Finch instance per distinct hostname and never stops it; endpoint hosts are tenant-supplied, so the host's transport Need must pool or bound its connections itself.",
+    "Req with connect_options: [hostname: h] starts one Finch instance per distinct hostname and never stops it; endpoint hosts are tenant-supplied, so the host's transport Need must pool or bound its connections itself.",
     "A delivered event is delivered at least once to a dedup endpoint and at most once to another; a receiver that does not deduplicate by webhook-id may see one event twice only if it was registered as deduplicating.",
     "A webhook-id (the tenant's event_id) is unique only within one tenant: a receiver that serves several tenants scopes its deduplication by endpoint or secret.",
     "Event payloads are kept with no expiry or purge in this version; a timestamp is the sender's clock.",
@@ -51,43 +51,43 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/sql-select.html#SQL-FOR-UPDATE-SHARE",
-      "claim": "PostgreSQL 16 SELECT ... FOR UPDATE SKIP LOCKED, INSERT ... ON CONFLICT DO NOTHING waiting for a concurrent inserter, row locks, COLLATE \"C\" byte order, row-level security and transaction_isolation are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE",
+      "claim": "PostgreSQL 16 SELECT ... FOR UPDATE SKIP LOCKED, INSERT ... ON CONFLICT DO NOTHING waiting for a concurrent inserter, row locks, COLLATE \"C\" byte order, row-level security and transaction_isolation are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2, in_transaction?/0, Ecto.Adapters.SQL.query!/4 with log: false, migration execute/1 and the query telemetry event are upstream behavior."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2, in_transaction?/0, Ecto.Adapters.SQL.query!/4 with log: false, migration execute/1 and the query telemetry event are upstream behavior."
     },
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
-      "claim": "Req 0.7.5 with retry: false and redirect: false makes one request and returns a 3xx without following it; Req.merge/2 replaces connect_options as a whole; the :plug option runs a function plug in process with no socket; a TransportError reason :timeout is a receive timeout."
+      "reference": "https://hexdocs.pm/req/Req.html",
+      "claim": "Req with retry: false and redirect: false makes one request and returns a 3xx without following it; Req.merge/2 replaces connect_options as a whole; the :plug option runs a function plug in process with no socket; a TransportError reason :timeout is a receive timeout."
     },
     {
       "kind": "upstream",
       "provider": "plug",
-      "reference": "https://hexdocs.pm/plug/1.20.3/",
+      "reference": "https://hexdocs.pm/plug/",
       "claim": "The tests' receiver is a Plug.Conn function plug run by Req.Test; Req.Test.raw_body/1 returns the request body bytes."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Pinned Jason encodes an ordered object without white space for the canonical payload, argument and delivery ID bytes."
     },
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/1.4.2/telemetry.html",
+      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
       "claim": "The tests attach to the Repos' query events to hold one claim inside its transaction and to observe that no query runs inside a caller's transaction."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern, Regex anchors and Base.decode64/2."
     },
     {
@@ -98,7 +98,7 @@
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
-      "claim": "OTP 29.1.2 :crypto.mac/4 HMAC-SHA-256, :crypto.hash/2 SHA-256, :crypto.hash_equals/2, :rand.uniform/1 and process semantics."
+      "claim": "OTP :crypto.mac/4 HMAC-SHA-256, :crypto.hash/2 SHA-256, :crypto.hash_equals/2, :rand.uniform/1 and process semantics."
     },
     {
       "kind": "assumption",

@@ -72,37 +72,37 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/19/explicit-locking.html",
-      "claim": "PostgreSQL 19 pg_advisory_xact_lock(bigint) waits for and holds a transaction-level lock released at commit or rollback, pg_locks shows a waiting lock as ungranted, a READ COMMITTED statement sees one snapshot of the rows committed before it starts (catalog rows included), DELETE ... RETURNING in a data-modifying CTE, LATERAL subqueries, row-level security with 42501 and table privileges, and the table lock modes (LOCK TABLE ... IN ACCESS EXCLUSIVE MODE and ALTER TABLE ... NO FORCE / FORCE ROW LEVEL SECURITY conflict with every lock; the SHARE ROW EXCLUSIVE lock of ALTER TABLE ... DISABLE TRIGGER and the ACCESS EXCLUSIVE lock of DROP TRIGGER conflict with the ROW EXCLUSIVE lock of a write; a waiting request queues later conflicting requests behind it, and the deadlock detector may reorder such soft waits instead of aborting) are upstream server contracts reached through Postgrex 0.23.0."
+      "reference": "https://www.postgresql.org/docs/current/explicit-locking.html",
+      "claim": "PostgreSQL 19 pg_advisory_xact_lock(bigint) waits for and holds a transaction-level lock released at commit or rollback, pg_locks shows a waiting lock as ungranted, a READ COMMITTED statement sees one snapshot of the rows committed before it starts (catalog rows included), DELETE ... RETURNING in a data-modifying CTE, LATERAL subqueries, row-level security with 42501 and table privileges, and the table lock modes (LOCK TABLE ... IN ACCESS EXCLUSIVE MODE and ALTER TABLE ... NO FORCE / FORCE ROW LEVEL SECURITY conflict with every lock; the SHARE ROW EXCLUSIVE lock of ALTER TABLE ... DISABLE TRIGGER and the ACCESS EXCLUSIVE lock of DROP TRIGGER conflict with the ROW EXCLUSIVE lock of a write; a waiting request queues later conflicting requests behind it, and the deadlock detector may reorder such soft waits instead of aborting) are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/19/trigger-definition.html",
-      "claim": "PostgreSQL 19 row triggers AFTER INSERT OR DELETE fire for each row of INSERT, COPY FROM and DELETE, queued to the end of the statement so that each sees every row the statement changed, and roll back with it; ALTER TABLE ... DISABLE, ENABLE, ENABLE REPLICA and ENABLE ALWAYS TRIGGER set pg_trigger.tgenabled to D, O, R and A, and an O trigger does not fire while session_replication_role is replica, which only a superuser or a role granted that setting may set; a SECURITY INVOKER plpgsql function with SET search_path runs as the caller with that path. These are upstream server contracts reached through Postgrex 0.23.0."
+      "reference": "https://www.postgresql.org/docs/current/trigger-definition.html",
+      "claim": "PostgreSQL 19 row triggers AFTER INSERT OR DELETE fire for each row of INSERT, COPY FROM and DELETE, queued to the end of the statement so that each sees every row the statement changed, and roll back with it; ALTER TABLE ... DISABLE, ENABLE, ENABLE REPLICA and ENABLE ALWAYS TRIGGER set pg_trigger.tgenabled to D, O, R and A, and an O trigger does not fire while session_replication_role is replica, which only a superuser or a role granted that setting may set; a SECURITY INVOKER plpgsql function with SET search_path runs as the caller with that path. These are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false migration execute/1 commands, strings and zero-arity callbacks alike, queued during up/0 and run in order on the migration's connection after it returns, and a migration's repo/0 whose in_transaction?/0 is false under @disable_ddl_transaction are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false migration execute/1 commands, strings and zero-arity callbacks alike, queued during up/0 and run in order on the migration's connection after it returns, and a migration's repo/0 whose in_transaction?/0 is false under @disable_ddl_transaction are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned Cure compiler, kernel and audit for the selected laws and the compiled decisions."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash/2",
-      "claim": "OTP 29.2 crypto:hash(sha256, Data) computes the proposal digest, the lock key and the candidate content hash."
+      "claim": "OTP crypto:hash(sha256, Data) computes the proposal digest, the lock key and the candidate content hash."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.5/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern and Regex anchors for the text and reason rules."
     },
     {

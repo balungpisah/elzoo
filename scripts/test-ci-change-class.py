@@ -673,7 +673,9 @@ REVIEWED = {
     ("lib/elzoo/export.ex", '{".elzoo/docs/consuming.md", "docs/consuming.md"}'):
         "READ: the export copies it into every bundle; docs/consuming.md is not in the allowlist (READ_BY_CODE)",
     ("lib/elzoo/export.ex", '{".elzoo/#{piece["directory"]}/README.md", "#{piece["directory"]}/README.md"},'): PIECE_README,
-    ("lib/elzoo/registry.ex", 'source!(root, "#{directory}/README.md")'): PIECE_README,
+    ("lib/elzoo/registry.ex", 'readme = source!(root, "#{directory}/README.md")'): PIECE_README,
+    ("lib/elzoo/registry.ex", '"#{rule} in #{id} README.md line #{line}: #{inspect(binary_part(text, start, length))}; name the provider, its version lives in registry/providers.json"'):
+        "text of the version-free guard's error message (a Piece README line), not a read",
     ("lib/elzoo/registry.ex", '"| [#{entry["id"]}](#{entry["directory"]}/README.md) | ready (subset) | #{entry["kind"]} | #{providers} | #{evidence} | #{operations} | #{cell(entry["contract"])} |"'): PIECE_README,
     ("lib/elzoo/registry.ex", "guarantees beyond the declared Contract. See docs/operational-contracts.md."): "text of a message, not a read",
     ("test/check_selection_test.exs", 'for relative <- ["piece.json", "README.md", "test/new_test.exs", "lib/deleted.ex"] do'):
@@ -686,6 +688,16 @@ REVIEWED = {
     ("test/check_selection_test.exs", '@readme "README.md"'): PIECE_README + " (prose-only selection fixture)",
     ("test/registry_test.exs", '{&put_in(&1, ["operations", "config", "evidence"], ["README.md"]),'):
         PIECE_README + " (manifest fixture)",
+    ("test/registry_test.exs", '{"README.md line 3", :readme}'):
+        "label of a synthetic Piece README in the version-free guard test, not a read",
+    ("test/registry_test.exs", '"see https://www.postgresql.org/docs/16/explicit-locking.html", "postgresql.org/docs/16/"},'):
+        "external PostgreSQL documentation URL planted as a guard test fixture, not a repository path",
+    ("test/registry_test.exs", '"https://www.postgresql.org/docs/current/explicit-locking.html",'):
+        "external PostgreSQL documentation URL in a guard test fixture, not a repository path",
+    ("test/registry_test.exs", 'assert error.message =~ ~s(provider version in core/sample README.md line 28: "Oban 2.24.2")'):
+        "expected text of the guard's error message for a synthetic Piece README, not a read",
+    ("test/registry_test.exs", '~r/provider version in integration\\/json README.md line \\d+: "Jason 1.4.5"/,'):
+        "expected text of the guard's error message for a Piece README in a fixture copy, not a read",
     ("spikes/ash_foundation/test/elz010_job_provider_test.exs", "# docs/work/ELZ-010.md; not a shipped adapter."): "comment",
     ("spikes/ash_foundation/test/support/elz010_job_provider.ex",
      "# ELZ-010 job-provider comparison (exploration evidence for docs/work/ELZ-010.md)."): "comment",

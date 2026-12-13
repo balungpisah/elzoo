@@ -70,32 +70,32 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/explicit-locking.html",
-      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE), deadlock detection after deadlock_timeout, READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING waiting on a concurrent uncommitted insert, row-level security and numeric(38,0) are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/explicit-locking.html",
+      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE), deadlock detection after deadlock_timeout, READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING waiting on a concurrent uncommitted insert, row-level security and numeric(38,0) are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned Cure compiler, kernel and audit for the selected laws and the compiled decisions."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir Erlang term order of atoms and tuples for the unit order, String.valid?/1, the utf8 binary pattern and integer arithmetic for the text rule and counters."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
-      "claim": "OTP 29.1.2 :crypto.hash(:sha256, iodata) computes the request digest."
+      "claim": "OTP :crypto.hash(:sha256, iodata) computes the request digest."
     },
     {
       "kind": "assumption",

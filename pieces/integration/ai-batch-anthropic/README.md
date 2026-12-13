@@ -2,7 +2,7 @@
 
 The Anthropic Message Batches provider of `integration/ai-batch`
 (`Elzoo.AiBatch.Anthropic`, implementing `Elzoo.AiBatch.Provider`): a thin own
-Adapter on the pinned Req 0.7.5, because `req_llm` 1.32.0 has no batch client.
+Adapter on the pinned Req, because `req_llm` has no batch client.
 Item bodies reuse `integration/ai-text-anthropic` so a batched item means what the
 same synchronous call means. Apache-2.0.
 
@@ -27,7 +27,7 @@ encoded map becomes `params` after removing `"stream": false` (the batch guide
 lists `stream` as unsupported in batches; any other value is refused). Nothing is
 sent while preparing; the real key is never used for a body.
 
-**API status and upstream risk.** At `req_llm` 1.32.0 `prepare_request/4` and
+**API status and upstream risk.** In the pinned `req_llm`, `prepare_request/4` and
 `encode_body/1` are documented `ReqLLM.Provider` callbacks (the README's "Advanced
 Req Plugin API" and the "Adding a provider" guide; `COMPATIBILITY.md` protects
 documented provider callbacks). The **location** of the encoded body, the
@@ -35,8 +35,9 @@ request's `:json` option, is not documented ("intermediate maps ... are not
 contracts by themselves"). It is guarded by a drift test that compares item
 `params` and headers for a fixed corpus with the pinned snapshot
 `test/fixtures/anthropic/req-llm-1.30.0-item-bodies.json` and fails on any change.
-The root `mix.exs` pins `{:req_llm, "== 1.32.0"}` (matching `mix.lock`), and the
-drift test guards future lock updates.
+The root `mix.exs` pins `{:req_llm, "== <pinned version>"}` (the version in
+`registry/providers.json`, matching `mix.lock`), and the drift test guards future
+lock updates.
 
 **Batch-global headers.** `anthropic-version` is always the pin. The outer
 `anthropic-beta` is the sorted union of the items' values, each of which must be
@@ -135,15 +136,13 @@ invariant holds regardless: only the injected key is sent.
 - **No socket case.** `provider_config/1` accepts only an `https://` base URL
   (or the test plug), so no loopback socket is reached and no test seam is
   added. The per-wait meaning of Req's `receive_timeout`, and the closing of the
-  connection when the call's process is killed, are upstream Req 0.7.5 and
+  connection when the call's process is killed, are upstream Req and
   Finch behaviour, not tested here over a socket; the socket tests of the text
   providers of the same set of tasks show them for the same Req pipeline
   shape.
 - **Upstream contracts.** Anthropic Message Batches semantics, limits, windows (24
   hours), retention (29 days), billing of result types and ordering as documented
-  (named, not proved); `req_llm` 1.32.0 callbacks (Hex inner checksum
-  `0d4244902c0fc6cf5ee06cde102ccf4a7cdc05cf6fa50444fed001f45919c639`); Req 0.7.5
-  options and `into:` streaming.
+  (named, not proved); `req_llm` callbacks; Req options and `into:` streaming.
 - Telemetry `planned`; Config `supported` (construction only); Control
   `not_applicable`.
 

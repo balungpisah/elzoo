@@ -20,7 +20,7 @@
   "applications": [
     "crypto"
   ],
-  "contract": "Oban 2.24.2 translation: unique job per (queue, job_key), also after Oban prunes a finished row while elzoo_job_completions keeps its terminal fact (enqueue answers the completed id), enqueue that reports only persisted job ids (conflict without id is {:retry, :unique_lock_held}), durable completion facts surviving Oban pruning via Elzoo.Jobs.Migration, a per-queue runner registration and an Oban worker that traps exits, maps an escaping exit to a snooze and refuses unknown args versions, and a Relay over one ELZ-009 outbox stream with batched acks, exponential backoff, dead-lettering only through a configured sink (without one the item stays pending) and bounded telemetry.",
+  "contract": "Oban translation: unique job per (queue, job_key), also after Oban prunes a finished row while elzoo_job_completions keeps its terminal fact (enqueue answers the completed id), enqueue that reports only persisted job ids (conflict without id is {:retry, :unique_lock_held}), durable completion facts surviving Oban pruning via Elzoo.Jobs.Migration, a per-queue runner registration and an Oban worker that traps exits, maps an escaping exit to a snooze and refuses unknown args versions, and a Relay over one ELZ-009 outbox stream with batched acks, exponential backoff, dead-lettering only through a configured sink (without one the item stays pending) and bounded telemetry.",
   "limits": [
     "Subset only: no general Oban wrapper, cron, Pro features, batch/workflow or cross-stream outbox discovery.",
     "Relay delivery is at-least-once; pending/3 returns the oldest page with no offset, so a full page of permanently skipped non-dead-lettered items blocks later items (stated limit).",
@@ -47,38 +47,38 @@
     {
       "kind": "upstream",
       "provider": "oban",
-      "reference": "https://hexdocs.pm/oban/2.24.2/Oban.html",
-      "claim": "Oban 2.24.2 job persistence, FOR UPDATE SKIP LOCKED claim, retry staging, unique insert (advisory lock plus query, not a constraint), snooze attempt handling, cancel_all_jobs, the insert notification (Oban.Notifiers.Postgres pg_notify on \"<prefix>.oban_insert\" from the inserting connection when insert_trigger is true) and Lifeline time-based rescue (documented to rescue live jobs) are upstream contracts."
+      "reference": "https://hexdocs.pm/oban/Oban.html",
+      "claim": "Oban job persistence, FOR UPDATE SKIP LOCKED claim, retry staging, unique insert (advisory lock plus query, not a constraint), snooze attempt handling, cancel_all_jobs, the insert notification (Oban.Notifiers.Postgres pg_notify on \"<prefix>.oban_insert\" from the inserting connection when insert_trigger is true) and Lifeline time-based rescue (documented to rescue live jobs) are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo, transaction and in_transaction?/0 semantics are upstream contracts."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo, transaction and in_transaction?/0 semantics are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/17/transaction-iso.html",
-      "claim": "PostgreSQL transaction atomicity, row locking, triggers, advisory locks, READ COMMITTED behaviour and the 63-byte identifier limit that pg_notify enforces on channel names reached through Postgrex 0.22.4 are upstream server contracts, not local proofs."
+      "reference": "https://www.postgresql.org/docs/current/transaction-iso.html",
+      "claim": "PostgreSQL transaction atomicity, row locking, triggers, advisory locks, READ COMMITTED behaviour and the 63-byte identifier limit that pg_notify enforces on channel names reached through Postgrex are upstream server contracts, not local proofs."
     },
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/1.4.2/telemetry.html",
+      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
       "claim": "Synchronous callback dispatch and handler detachment are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.5/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation, exceptions, exit trapping and BEAM execution are upstream contracts, not proved here."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
-      "claim": "OTP 29.2 GenServer, Supervisor, Task.Supervisor, links/monitors and :persistent_term semantics are upstream contracts; no exactly-once or disk durability guarantee."
+      "claim": "OTP GenServer, Supervisor, Task.Supervisor, links/monitors and :persistent_term semantics are upstream contracts; no exactly-once or disk durability guarantee."
     },
     {
       "kind": "assumption",
