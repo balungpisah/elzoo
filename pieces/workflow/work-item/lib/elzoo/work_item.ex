@@ -362,7 +362,7 @@ defmodule Elzoo.WorkItem do
   # One tenant-scoped transaction whose first query refuses anything but READ COMMITTED.
   defp writing(items, tenant, fun) do
     scoped(items, tenant, fn repo, t ->
-      case query(repo, "SELECT current_setting('transaction_isolation')", []) do
+      case query(repo, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
         {:ok, %{rows: [["read committed"]]}} -> fun.(repo, t)
         {:ok, _} -> {:error, :isolation}
         {:error, _} -> {:error, :unavailable}

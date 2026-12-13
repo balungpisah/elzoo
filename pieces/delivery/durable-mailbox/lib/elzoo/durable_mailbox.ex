@@ -213,7 +213,7 @@ defmodule Elzoo.DurableMailbox do
   # One tenant-scoped transaction whose first query refuses anything but READ COMMITTED.
   defp write(mailbox, tenant, fun) do
     scoped(mailbox, tenant, fn repo, t ->
-      case query(repo, "SELECT current_setting('transaction_isolation')", []) do
+      case query(repo, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
         {:ok, %{rows: [["read committed"]]}} -> fun.(repo, t)
         {:ok, _} -> {:error, :isolation}
         {:error, _} -> {:error, :unavailable}

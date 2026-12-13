@@ -13,7 +13,8 @@
   "dependencies": [
     "core/envelope",
     "state/checkpoint",
-    "integration/sql"
+    "integration/sql",
+    "state/event-log"
   ],
   "applications": [
     "crypto"
