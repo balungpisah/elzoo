@@ -12,7 +12,9 @@ defmodule Elzoo.Jobs.Migration do
   """
   use Ecto.Migration
 
-  @worker "Elzoo.Jobs.Worker"
+  # Derived like Elzoo.Jobs' query worker, so a consumer namespace rename of the
+  # worker module renames the name the trigger and backfill match; quoted for SQL.
+  @worker Elzoo.Jobs.Worker |> Oban.Worker.to_string() |> String.replace("'", "''")
   @prefix_pattern ~r/\A[a-z_][a-z0-9_]{0,62}\z/
 
   def up(opts \\ []) do

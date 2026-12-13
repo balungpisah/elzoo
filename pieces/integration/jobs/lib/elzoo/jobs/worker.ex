@@ -7,6 +7,11 @@ defmodule Elzoo.Jobs.Worker do
   the execution, and maps an exit escaping the runner to `{:snooze, 5}`; it
   restores the previous flag and drains stray exit messages.
   Missing runner or unknown args version are explicit results.
+
+  A snooze does not consume an Oban attempt, so `max_attempts` never ends a job
+  whose runner keeps exiting or whose queue has no registered runner: it
+  snoozes without bound. The caller owns the deadline (for example the Run
+  deadline of the runner) and can watch Oban's `meta["snoozed"]` count.
   """
   use Oban.Worker, queue: :elzoo_jobs
 
