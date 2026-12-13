@@ -2,8 +2,10 @@
 
 All CI runs on GitHub-hosted `ubuntu-24.04` runners—never self-hosted runners,
 because the repository is public. Branch protection on `main` requires both
-`check-hosted` and `gleam-hosted` to pass on an up-to-date head with all review
-conversations resolved (`enforce_admins: true`, no force pushes).
+`check-hosted` and `gleam-hosted` to pass on the pull request head with all
+review conversations resolved (`enforce_admins: true`, no force pushes). The head
+does not have to be up to date with `main` (`strict: false`): the full suite runs
+on every push to `main`, so a conflict between two merged changes shows there.
 
 ## Workflows
 

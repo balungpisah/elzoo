@@ -45,7 +45,8 @@ tracking system; `registry/catalogue.json`, per-Piece `piece.json`, and
   unrelated Piece changes.
 - **Git rules.** Never commit directly to `main`. Do not force-push shared or
   reviewed history (an author may clean up unpublished local commits before
-  sharing). When `main` moves, merge `origin/main` into your branch. Delete
+  sharing). Merge `origin/main` into your branch only to resolve a conflict or
+  to build on a change from `main`. Delete
   merged branches and remove temporary worktrees after merge. If a write is
   refused for permissions, branch protection, or policy, stop and report the
   refusal—never bypass it with another identity, token, endpoint, or merge
@@ -136,7 +137,7 @@ what passed, and any known limits.
   waiting on an absent or silent bot and do not create post-merge replay
   branches.
 - **Merge via GitHub.** Branch protection on `main` enforces the merge rules
-  server-side (`check-hosted` and `gleam-hosted` green on an up-to-date head,
+  server-side (`check-hosted` and `gleam-hosted` green on the pull request head,
   all review conversations resolved, no force pushes, enforced for admins). Once
   review is clean and checks are green, merge with `gh pr merge <PR> --merge`
   (or the GitHub UI).

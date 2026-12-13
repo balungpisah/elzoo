@@ -71,7 +71,7 @@ gh issue list --repo balungpisah/elzoo --state open
 
 Contributors and agents work on focused branches and open pull requests against
 `main`. CI runs on pushes and pull requests. `main` is protected server-side: it
-requires `check-hosted` and `gleam-hosted` to pass on an up-to-date head, all
+requires `check-hosted` and `gleam-hosted` to pass, all
 review conversations resolved, and no force pushes. See [AGENTS.md](AGENTS.md)
 for build standards, evidence groundings, and independent review.
 
