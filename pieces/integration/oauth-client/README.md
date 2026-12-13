@@ -1,7 +1,7 @@
 # integration/oauth-client
 
 A tenant's OAuth 2.0 **connections** to authorization servers that the host declares, in
-PostgreSQL 19 over a consumer-owned Ecto Repo. A connection is made by an authorization code
+PostgreSQL over a consumer-owned Ecto Repo. A connection is made by an authorization code
 grant with PKCE S256 that a tenant admin consents to once, or by a client credentials grant.
 Its access and refresh tokens are stored only as
 [`integration/encryption`](../encryption/README.md) envelopes. `access_token/3` hands out a
@@ -248,7 +248,7 @@ failure is `:unavailable` and says nothing about whether a write committed.
 
 ## Consumer Needs
 
-- PostgreSQL 19 and READ COMMITTED, the server default; the Piece checks the level but cannot set
+- PostgreSQL and READ COMMITTED, the server default; the Piece checks the level but cannot set
   it. The migration runs as the table owner; the application connects as a non-owner role
   without `BYPASSRLS` or superuser, with the grants above.
 - Without `refresh_deadline`, and for operations other than `access_token/3`, the existing

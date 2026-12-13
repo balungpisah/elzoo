@@ -34,7 +34,6 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure type checking, String/Option/Result/record erasure and structural equality; compiler soundness is not locally proved."
     },
     {

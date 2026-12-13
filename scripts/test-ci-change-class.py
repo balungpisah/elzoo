@@ -693,14 +693,34 @@ REVIEWED = {
         PIECE_README + " (manifest fixture)",
     ("test/registry_test.exs", '{"README.md line 3", :readme}'):
         "label of a synthetic Piece README in the version-free guard test, not a read",
-    ("test/registry_test.exs", '"see https://www.postgresql.org/docs/16/explicit-locking.html", "postgresql.org/docs/16/"},'):
+    ("lib/elzoo/registry.ex", '"https://www.erlang.org/docs/#{major}/"'):
+        "derived external Erlang/OTP documentation root URL, not a repository path",
+    ("lib/elzoo/registry.ex", 'do: "https://www.postgresql.org/docs/#{version}/"'):
+        "derived external PostgreSQL documentation root URL, not a repository path",
+    ("test/export_test.exs", '"https://www.postgresql.org/docs/#{ctx.registry.providers["postgresql"]["version"]}/"'):
+        "expected derived external PostgreSQL documentation root URL in receipt test, not a repository path",
+    ("test/export_test.exs", '"https://www.postgresql.org/docs/#{ctx.registry.providers["postgresql"]["version"]}/wal.html")'):
+        "expected derived external PostgreSQL documentation page URL in receipt test, not a repository path",
+    ("test/registry_test.exs", '"docs/29/apps/erts/erlang.html",'):
+        "rejected doc-root prefix in upstream page validation test, not a repository path",
+    ("test/registry_test.exs", '"https://cloud.google.com/storage/docs/interoperability and https://platform.claude.com/docs/en/api/overview",'):
+        "external non-provider documentation URLs allowed by the guard test, not a repository path",
+    ("test/registry_test.exs", '"https://www.erlang.org/docs/#{otp_major}/"'):
+        "expected derived external Erlang/OTP documentation root URL, not a repository path",
+    ("test/registry_test.exs", '"https://www.postgresql.org/docs/#{@providers["postgresql"]["version"]}/"'):
+        "expected derived external PostgreSQL documentation root URL, not a repository path",
+    ("test/registry_test.exs", '"https://www.postgresql.org/docs/#{@providers["postgresql"]["version"]}/explicit-locking.html#LOCKING-ROWS"'):
+        "expected derived external PostgreSQL documentation page URL, not a repository path",
+    ("test/registry_test.exs", '"see https://www.postgresql.org/docs/current/explicit-locking.html",'):
         "external PostgreSQL documentation URL planted as a guard test fixture, not a repository path",
-    ("test/registry_test.exs", '"https://www.postgresql.org/docs/current/explicit-locking.html",'):
-        "external PostgreSQL documentation URL in a guard test fixture, not a repository path",
-    ("test/registry_test.exs", 'assert error.message =~ ~s(provider version in core/sample README.md line 28: "Oban 2.24.2")'):
-        "expected text of the guard's error message for a synthetic Piece README, not a read",
-    ("test/registry_test.exs", '~r/provider version in integration\\/json README.md line \\d+: "Jason 1.4.5"/,'):
-        "expected text of the guard's error message for a Piece README in a fixture copy, not a read",
+    ("test/registry_test.exs", '"www.erlang.org/docs/"},'):
+        "expected external Erlang/OTP documentation URL match in guard test, not a repository path",
+    ("test/registry_test.exs", '"www.postgresql.org/docs/"},'):
+        "expected external PostgreSQL documentation URL match in guard test, not a repository path",
+    ("test/registry_test.exs", '{"provider documentation URL", "see https://www.erlang.org/docs/29/apps/erts/ here",'):
+        "external Erlang/OTP documentation URL planted as a guard test fixture, not a repository path",
+    ("test/registry_test.exs", '{"provider documentation URL", "see https://www.postgresql.org/docs/16/explicit-locking.html",'):
+        "external PostgreSQL documentation URL planted as a guard test fixture, not a repository path",
     ("spikes/ash_foundation/test/elz010_job_provider_test.exs", "# docs/work/ELZ-010.md; not a shipped adapter."): "comment",
     ("spikes/ash_foundation/test/support/elz010_job_provider.ex",
      "# ELZ-010 job-provider comparison (exploration evidence for docs/work/ELZ-010.md)."): "comment",

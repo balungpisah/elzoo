@@ -257,7 +257,9 @@ defmodule Elzoo.ExportTest do
              ~s({:lua_source, git: "#{provider["url"]}", ref: "#{provider["revision"]}", compile: false, app: false})
 
     refute plan.files[plan.instructions] =~ "depth:"
-    assert Jason.decode!(plan.files[plan.receipt])["providers"]["lua_source"] == provider
+
+    assert Jason.decode!(plan.files[plan.receipt])["providers"]["lua_source"] ==
+             Map.put(provider, "reference", Elzoo.Registry.docs_root(provider))
 
     ordinary = Elzoo.Export.plan!(ctx.registry, ["integration/json"], ctx.destination)
     refute ordinary.files[ordinary.instructions] =~ "lua_source"
@@ -303,8 +305,41 @@ defmodule Elzoo.ExportTest do
 
       assert instructions =~ ~s({:yaml_elixir, "== 2.13.0"})
       receipt = Jason.decode!(plan.files[plan.receipt])
-      assert receipt["providers"]["yamerl"] == changed.providers["yamerl"]
+
+      assert receipt["providers"]["yamerl"] ==
+               Map.put(
+                 changed.providers["yamerl"],
+                 "reference",
+                 Elzoo.Registry.docs_root(changed.providers["yamerl"])
+               )
     end
+  end
+
+  test "receipt resolves derived provider roots and upstream grounding URLs", ctx do
+    plan = Elzoo.Export.plan!(ctx.registry, ["integration/sql"], ctx.destination)
+    receipt = Jason.decode!(plan.files[plan.receipt])
+
+    assert receipt["providers"]["postgresql"]["reference"] ==
+             "https://www.postgresql.org/docs/#{ctx.registry.providers["postgresql"]["version"]}/"
+
+    assert receipt["providers"]["ecto_sql"]["reference"] ==
+             "https://hexdocs.pm/ecto_sql/#{ctx.registry.providers["ecto_sql"]["version"]}/"
+
+    sql = Enum.find(receipt["pieces"], &(&1["id"] == "integration/sql"))
+    upstreams = Enum.filter(sql["grounding"], &(&1["kind"] == "upstream"))
+    assert upstreams != []
+
+    for claim <- upstreams do
+      refute Map.has_key?(claim, "page")
+      assert String.starts_with?(claim["reference"], "https://")
+    end
+
+    assert Enum.any?(
+             upstreams,
+             &(&1["provider"] == "postgresql" and
+                 &1["reference"] ==
+                   "https://www.postgresql.org/docs/#{ctx.registry.providers["postgresql"]["version"]}/wal.html")
+           )
   end
 
   test "a conflict found late in the selection writes nothing", ctx do
@@ -508,7 +543,8 @@ defmodule Elzoo.ExportTest do
   defp selection_registry!(ctx) do
     root = Path.join(ctx.destination, "source")
 
-    for file <- ~w(mix.lock .tool-versions LICENSE NOTICE registry/providers.json) do
+    for file <-
+          ~w(mix.lock .tool-versions LICENSE NOTICE registry/providers.json .github/workflows/symbolic-check.yml) do
       File.mkdir_p!(Path.dirname(Path.join(root, file)))
       File.cp!(file, Path.join(root, file))
     end

@@ -16,7 +16,7 @@ This directory is a source bundle. See [consumption instructions](../../../docs/
 ## Grounding
 
 - **test**: The named scenarios in this ExUnit file are executable evidence, not universal proofs. `test/elzoo/stream_recipe_test.exs`
-- **upstream**: Relies on the pinned provider implementation and public contract. https://hexdocs.pm/elixir/
+- **upstream** (`elixir`): Relies on the pinned Elixir standard library.
 
 ## Limits
 

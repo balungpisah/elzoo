@@ -44,7 +44,7 @@ defmodule Elzoo.AiBatch.AnthropicTest do
   @batch_id "msgbatch_013Zva2CMHLNnXjNJJKqJ2EF"
   @job %{provider: "anthropic", provider_job_id: @batch_id, submitted_at: 1}
   @schema_file Path.expand("../fixtures/anthropic/message-batch-create.schema.json", __DIR__)
-  @drift_file Path.expand("../fixtures/anthropic/req-llm-1.30.0-item-bodies.json", __DIR__)
+  @drift_file Path.expand("../fixtures/anthropic/req-llm-item-bodies.json", __DIR__)
 
   setup do
     {:ok, schema} = Schema.build(Jason.decode!(File.read!(@schema_file)))

@@ -5,7 +5,12 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "otp", "jason", "lua_source"],
+  "providers": [
+    "elixir",
+    "otp",
+    "jason",
+    "lua_source"
+  ],
   "dependencies": [
     "assembly/run-engine",
     "workflow/agent-loop",
@@ -24,7 +29,9 @@
     "workflow/skill",
     "domain/recipe-package"
   ],
-  "applications": ["crypto"],
+  "applications": [
+    "crypto"
+  ],
   "contract": "An ExUnit helper that checks a recipe package, runs it end to end through the real Run engine and the real agent, graph and decision pattern Pieces on disposable PostgreSQL with scripted model and tool results from allowed Adapters only, tools written in Lua whose module calls are scripted, graphs that the scripted model gives, an agent's calls of the two tools of a skill source answered by the real skill Piece, so that a load reaches the agent as a declaration, a call node that starts an agent with the skill that its input names, an engine gate that the test gives, one restart of the engine, no network and a clock that does not move, and gives back the record of every step, with an explicit failure for a call that the script does not name.",
   "limits": [
     "`Elzoo.RecipeTest.run/1` is a function of the test helper `test/support/recipe_test_helper.exs`, loaded with `Code.require_file`, because it builds the host with the `.exs` helper of `assembly/run-engine`; only the Adapter, the two binding modules and the glue are compiled. The calling test module starts and stops the repository and the two Registries of that helper itself.",
@@ -70,7 +77,7 @@
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Pinned compact JSON encoding and decoding of the key and the arguments of each scripted call; sorted-key canonical text is built here from ordered objects."
     },
     {

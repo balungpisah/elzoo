@@ -62,26 +62,24 @@
     {
       "kind": "upstream",
       "provider": "swoosh",
-      "reference": "https://hexdocs.pm/swoosh/Swoosh.Adapters.SMTP.html",
+      "page": "Swoosh.Adapters.SMTP.html",
       "claim": "Swoosh email composition and SMTP adapter deliver/2 as read at the pinned version; its Mailer telemetry is deliberately not used."
     },
     {
       "kind": "upstream",
       "provider": "gen_smtp",
-      "reference": "https://hexdocs.pm/gen_smtp/",
       "claim": "gen_smtp client session/transaction error split, retries option and STARTTLS handling, and its server used as the test server; SMTP reply semantics (RFC 5321) are named, not proved."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/ssl/ssl.html",
+      "page": "apps/ssl/ssl.html",
       "claim": "OTP ssl peer and hostname verification and crypto HMAC-SHA-256."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/logger/Logger.html#put_process_level/2",
-      "claim": "Elixir Logger process level."
+      "claim": "Elixir Logger process level (Logger.put_process_level/2)."
     },
     {
       "kind": "assumption",
@@ -89,7 +87,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "A relay's 250 after DATA means it took responsibility for the message (acceptance, not delivery); the host keeps the credential and trust Needs truthful; a session-stage failure sent no envelope address or message byte (gen_smtp 1.3.0 source structure; tested scenarios only)."
+      "claim": "A relay's 250 after DATA means it took responsibility for the message (acceptance, not delivery); the host keeps the credential and trust Needs truthful; a session-stage failure sent no envelope address or message byte (gen_smtp source structure; tested scenarios only)."
     }
   ],
   "operations": {

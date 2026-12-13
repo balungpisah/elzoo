@@ -67,42 +67,39 @@
     {
       "kind": "test",
       "file": "test/elzoo/http_job_telemetry_test.exs",
-      "claim": "ELZ-052 listed scenarios on PostgreSQL, Oban 2.24.2 and loopback Req: the runner emits [:elzoo, :job, ...] and send/poll emit [:elzoo, :effect, ...] with exactly the documented keys and integer units (payload_bytes a byte count); effect stop outcomes are the translated tags for 404, 503, redirect, duplicate, invalid, pending, dropped, drip and preflight responses and poll maps to unavailable; owner-unavailable and invalid wakes; tenant and queue outside the telemetry grammar are omitted; no payload, credential, origin URL or receipt field in any event; raising, throwing and exiting handlers are detached and change no result, phase or wire count; a 200 ms handler on every event changes no result (added time reported); a runner fault emits [:elzoo, :job, :exception] (reason :raise) and an Adapter fault in send or poll emits [:elzoo, :effect, :exception] (reason :throw or :exit) with an integer duration while the public result or throw/exit is unchanged; deadline-crossing handlers at the runner start (before the owner's expiry reading) and at each effect emission point (send and poll, :start and :stop, before the result's arrival at the owner) yield exactly the outcome of a no-handler run with the injected clock advanced by the same amount, and non-crossing ones the unchanged outcome. Finite scenarios, not proofs."
+      "claim": "ELZ-052 listed scenarios on PostgreSQL, Oban and loopback Req: the runner emits [:elzoo, :job, ...] and send/poll emit [:elzoo, :effect, ...] with exactly the documented keys and integer units (payload_bytes a byte count); effect stop outcomes are the translated tags for 404, 503, redirect, duplicate, invalid, pending, dropped, drip and preflight responses and poll maps to unavailable; owner-unavailable and invalid wakes; tenant and queue outside the telemetry grammar are omitted; no payload, credential, origin URL or receipt field in any event; raising, throwing and exiting handlers are detached and change no result, phase or wire count; a 200 ms handler on every event changes no result (added time reported); a runner fault emits [:elzoo, :job, :exception] (reason :raise) and an Adapter fault in send or poll emits [:elzoo, :effect, :exception] (reason :throw or :exit) with an integer duration while the public result or throw/exit is unchanged; deadline-crossing handlers at the runner start (before the owner's expiry reading) and at each effect emission point (send and poll, :start and :stop, before the result's arrival at the owner) yield exactly the outcome of a no-handler run with the injected clock advanced by the same amount, and non-crossing ones the unchanged outcome. Finite scenarios, not proofs."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/Req.html",
+      "page": "Req.html",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "oban",
-      "reference": "https://hexdocs.pm/oban/Oban.html",
+      "page": "Oban.html",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
@@ -116,7 +113,7 @@
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
+      "page": "telemetry.html",
       "claim": "telemetry synchronous execute/3 and detach of a failing handler are upstream contracts, exercised in the listed scenarios, not proved."
     }
   ],

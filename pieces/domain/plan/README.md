@@ -1,6 +1,6 @@
 # domain/plan
 
-A tenant's subscription to one plan version in PostgreSQL 19 over a consumer-owned Ecto Repo:
+A tenant's subscription to one plan version in PostgreSQL over a consumer-owned Ecto Repo:
 a fee of one `domain/money` amount per period, periods that are UTC calendar months or years
 counted from an anchor and clamped to the month's last day, an optional trial, a renewal that
 advances exactly one period when it is due and returns that period's fee line and its
@@ -243,7 +243,7 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
 
 ## Consumer Needs
 
-- PostgreSQL 19 and READ COMMITTED, the server default. The Piece checks the level and refuses
+- PostgreSQL and READ COMMITTED, the server default. The Piece checks the level and refuses
   every write with `:isolation` under another level, but cannot set it.
 - The migration runs as the table owner; the application connects as a non-owner role without
   `BYPASSRLS` or superuser, with the grants above.
@@ -282,7 +282,7 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
   whose indices are numerals.
 - Type: the pinned Cure checks the module with a clean audit (no axioms, holes, unresolved,
   unaudited, opaque or unproven-total items).
-- Test: `test/elzoo/plan_test.exs` on a disposable PostgreSQL 19 database as the ELZ-285
+- Test: `test/elzoo/plan_test.exs` on a disposable PostgreSQL database as the ELZ-285
   application role with only the grants above (piece.json lists the scenarios and the negative
   controls).
 

@@ -81,13 +81,13 @@
     {
       "kind": "upstream",
       "provider": "ex_mcp",
-      "reference": "https://hexdocs.pm/ex_mcp/ExMCP.Client.html",
+      "page": "ExMCP.Client.html",
       "claim": "ex_mcp client, era negotiation and Streamable HTTP transport as read at the pinned version: per-operation retry options, MRTR round limit, auth-provider challenge handling, delivery_outcome/1's :not_sent classification, the @doc false make_request/5 and the @moduledoc false TargetPolicy.resolve/2 :dns_resolver answer handling and Mint-based BoundedClient; MCP 2025-11-25 and 2026-07-28 semantics are named, not proved."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP crypto HMAC-SHA-256 and SHA-256."
     },
     {

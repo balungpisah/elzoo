@@ -34,19 +34,17 @@
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
+      "page": "telemetry.html",
       "claim": "telemetry synchronous execute/3 in the calling process, attach/attach_many/detach, detach of a handler that fails and the [:telemetry, :handler, :failure] event are upstream contracts, named and exercised in the listed scenarios, not proved."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "OTP :crypto SHA-256 and erlang:monotonic_time are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir Regex, DateTime.diff and System.convert_time_unit are upstream contracts."
     }
   ],

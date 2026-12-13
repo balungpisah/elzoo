@@ -66,19 +66,18 @@
     {
       "kind": "upstream",
       "provider": "req_llm",
-      "reference": "https://hexdocs.pm/req_llm/readme.html",
+      "page": "readme.html",
       "claim": "req_llm Google provider: prepare_request(:chat) to POST /models/<id>:generateContent under https://generativelanguage.googleapis.com/v1beta, x-goog-api-key from api_key, encode_body/1 for contents (inline_data images, functionCall with a skip thoughtSignature, functionResponse), function declarations, toolConfig and maxOutputTokens; observations of the pinned version, not guarantees."
     },
     {
       "kind": "upstream",
       "provider": "llm_db",
-      "reference": "https://hexdocs.pm/llm_db/",
       "claim": "llm_db model metadata for google:gemini-3.8-flash: active, input modalities including image, tools enabled, native JSON schema output."
     },
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/Req.Request.html",
+      "page": "Req.Request.html",
       "claim": "Req response and error steps, Req.Request.halt/2, the into: collector and the :plug test transport."
     },
     {

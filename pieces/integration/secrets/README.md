@@ -105,8 +105,8 @@ secure erasure, sandbox or universal secret detection is claimed.
 
 Dependencies: no Pieces; only Elixir and OTP (Apache-2.0).
 Local source is Apache-2.0. No new package, provider SDK or Cure law is added.
-Platform contracts: [catch semantics](https://hexdocs.pm/elixir/Kernel.SpecialForms.html#try/1)
-and [system time](https://www.erlang.org/doc/apps/erts/erlang.html#system_time/1).
+Platform contracts: Elixir catch semantics
+and Erlang/OTP system time.
 Finite tests cover the declared schemas/failures, bounds, redaction traps and
 barrier-controlled expiry/rotation/revocation schedules. They do not prove
 global secrecy, host authentication or provider atomicity/revocation.

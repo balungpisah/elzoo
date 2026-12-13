@@ -43,7 +43,7 @@
     "lib/elzoo/ai_batch/anthropic.ex",
     "test/elzoo/ai_batch_anthropic_test.exs",
     "test/fixtures/anthropic/message-batch-create.schema.json",
-    "test/fixtures/anthropic/req-llm-1.30.0-item-bodies.json",
+    "test/fixtures/anthropic/req-llm-item-bodies.json",
     "test/support/ai_batch_anthropic_test_helper.exs"
   ],
   "grounding": [
@@ -55,18 +55,18 @@
     {
       "kind": "test",
       "file": "test/elzoo/ai_batch_anthropic_test.exs",
-      "claim": "Listed scenarios against in-process function-plug stubs in Anthropic's documented formats, run through the interface conformance kit: submit accepted, lost (unknown, second dispatch refused) and 400, 401, 413, 429 with retry-after, 529, 500 and malformed 2xx mapped with one request each and orphans empty; outbound create body byte-identical to the admission digest; outer beta union, refusal of other betas and recheck of staged metadata before sending; drift of item params and headers against the pinned req_llm 1.32.0 snapshot; item params equal to the synchronous body minus stream false over the fixed corpus; create-body bound at and one under its size; status sequence in_progress, canceling, ended and 401, 404, 429, 529 and malformed batches; cancel acknowledged, lost and 404; batch ids of 128, 129 and 256 bytes (the interface's bound, Elzoo.AiModel.Job.max_provider_job_id_bytes/0) created, read by status and results and cancelled with one request each, and a 257-byte id refused at cancel admission, status and results with no request and malformed in a create answer; streamed results in chunks with mixed result types out of order, absent usage fields, errored types, malformed messages, unknown and duplicate custom_id, missing item, contiguous pages, deep cursor scan limit, line limit, malformed and blank lines, a final line without newline; an invalid provider term refused on every operation before any request; redaction with ambient keys set; README Install configuration line; source audit; the kit's four deadline scenarios with deadline_options/0 (a plug that records the request and sleeps in steps of drip_interval_ms/0 for 20 s): submit unknown{timeout} with no orphans, cancel unknown{timeout}, status and results {:error, :timeout}, each with one request, within 3,000 ms and the plug's process dead (check_deadline/4 :ok). Finite scenarios, no live call, not proofs."
+      "claim": "Listed scenarios against in-process function-plug stubs in Anthropic's documented formats, run through the interface conformance kit: submit accepted, lost (unknown, second dispatch refused) and 400, 401, 413, 429 with retry-after, 529, 500 and malformed 2xx mapped with one request each and orphans empty; outbound create body byte-identical to the admission digest; outer beta union, refusal of other betas and recheck of staged metadata before sending; drift of item params and headers against the pinned req_llm snapshot; item params equal to the synchronous body minus stream false over the fixed corpus; create-body bound at and one under its size; status sequence in_progress, canceling, ended and 401, 404, 429, 529 and malformed batches; cancel acknowledged, lost and 404; batch ids of 128, 129 and 256 bytes (the interface's bound, Elzoo.AiModel.Job.max_provider_job_id_bytes/0) created, read by status and results and cancelled with one request each, and a 257-byte id refused at cancel admission, status and results with no request and malformed in a create answer; streamed results in chunks with mixed result types out of order, absent usage fields, errored types, malformed messages, unknown and duplicate custom_id, missing item, contiguous pages, deep cursor scan limit, line limit, malformed and blank lines, a final line without newline; an invalid provider term refused on every operation before any request; redaction with ambient keys set; README Install configuration line; source audit; the kit's four deadline scenarios with deadline_options/0 (a plug that records the request and sleeps in steps of drip_interval_ms/0 for 20 s): submit unknown{timeout} with no orphans, cancel unknown{timeout}, status and results {:error, :timeout}, each with one request, within 3,000 ms and the plug's process dead (check_deadline/4 :ok). Finite scenarios, no live call, not proofs."
     },
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/Req.html",
+      "page": "Req.html",
       "claim": "Req request options (retry, redirect, decode_body, compressed, into with halt) and the :plug test transport."
     },
     {
       "kind": "upstream",
       "provider": "req_llm",
-      "reference": "https://hexdocs.pm/req_llm/readme.html",
+      "page": "readme.html",
       "claim": "req_llm documented provider callbacks prepare_request/4 and encode_body/1 for Anthropic body encoding; the :json location of the encoded body is an observation of the pinned version guarded by the drift test."
     },
     {

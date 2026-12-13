@@ -44,7 +44,11 @@
     "test/elzoo/durable_log_writer_test.exs"
   ],
   "grounding": [
-    {"kind": "test", "file": "test/elzoo/durable_log_prefix_identity_test.exs", "claim": "ELZ-568 exercises legacy read compatibility, unsupported dispatch, identity and decorated-head validation, and normalized read failures."},
+    {
+      "kind": "test",
+      "file": "test/elzoo/durable_log_prefix_identity_test.exs",
+      "claim": "ELZ-568 exercises legacy read compatibility, unsupported dispatch, identity and decorated-head validation, and normalized read failures."
+    },
     {
       "kind": "proof",
       "file": "cure/elzoo/replay.cure",
@@ -114,19 +118,16 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned Cure compiler/kernel for selected equality laws and the replay ABI."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation, exceptions and BEAM execution are upstream contracts, not proved here."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "OTP GenServer, process lifecycle and crypto APIs are upstream contracts; no disk durability or exactly-once guarantee."
     },
     {

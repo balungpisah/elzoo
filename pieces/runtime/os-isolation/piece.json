@@ -5,8 +5,15 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "adapter",
-  "providers": ["elixir", "otp", "erlexec"],
-  "dependencies": ["delivery/backpressure", "core/envelope"],
+  "providers": [
+    "elixir",
+    "otp",
+    "erlexec"
+  ],
+  "dependencies": [
+    "delivery/backpressure",
+    "core/envelope"
+  ],
   "contract": "Run one OS command per request with bounded slots and queue, an absolute deadline, group-scoped termination performed by erlexec's port program, and an observed result mapped to the shared delivery result; the Adapter never signals itself.",
   "limits": [
     "Not security isolation: no sandbox, container, seccomp, path confinement or network isolation; no shell parsing; stdin is /dev/null.",
@@ -29,14 +36,46 @@
     "test/elzoo/os_process_test.exs"
   ],
   "grounding": [
-    {"kind": "test", "file": "test/elzoo/os_process_test.exs", "claim": "Named real-process scenarios (transition rows T1-T23 including T13b at-exit SIGKILL escalation, T26-T29, controls C1-C3, review findings F1-F7, R2 and R3, H6 (env.inherit names and await_ms refused before any dispatch), T32 (an Adapter killed through a test hook after an observer's registry row and before its start signal, or before the row: the run reports unknown{owner_exit} once, the slot is released and an observer without a row ends; negative control: an observer that waits only for its start signal gives no result and keeps the slot, or never ends), T33-T40 (ADR-0006 restart and queue-ownership races (a)-(f): OwnersSup restart with running and queued requests preserving FIFO order and max_concurrent, Adapter :kill preserving queued and staged requests including insert-before-delete and queue_limit: 0 staging kills, expired-then-dying-OwnersSup callback without duplicate answer, dispatch while instance supervisor is suspended, run/3 resilience across Adapter restarts with default bound and short timeout plus late-result mailbox check, linearized ETS CAS select_replace vs select_delete and failed start_child select_delete == 0 path, crash-proof recovery on foreign rows and queue_tid API isolation), self-signal after the deadline B1, T8/T10/T30, provider protocol P1, consumer priv dir) with group emptiness observed by the test's own pgrep; finite observations on one OS per run, not proofs."},
-    {"kind": "test", "file": "test/elzoo/os_process_provider_failure_test.exs", "claim": "Provider application stop (T24) and port-program SIGKILL (T25): the orphan is reported, not hidden. A restart held after its registry snapshot reports no duplicate after either retirement form and reports the abandoned run; finite observations."},
-    {"kind": "test", "file": "test/elzoo/os_process_mapping_test.exs", "claim": "Every Adapter result row validates through Elzoo.Envelope.validate_result/1 with correlation fallback and the unchanged sidecar; wait-status decoding."},
-    {"kind": "type", "file": "lib/elzoo/os_process/result.ex", "claim": "Delivery-result maps are checked by the named checker Elzoo.Envelope.validate_result/1 at construction; Elixir typespecs are documentation."},
-    {"kind": "upstream", "provider": "erlexec", "reference": "https://hexdocs.pm/erlexec/exec.html", "claim": "Relies on erlexec (built from source with REBUILD_ERLEXEC=1): group creation ({group, 0}, kill_group), wall-clock timeout with SIGTERM then SIGKILL after kill_timeout, at-exit group cleanup with SIGTERM then SIGKILL escalation after kill_timeout, linked-owner stop, finalize on port EOF, exit-status report, env clear; its masked status on stop is a pinned implementation observation, not a promise."},
-    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/", "claim": "Relies on pinned GenServer, Supervisor, DynamicSupervisor, Process.monitor and Process.send_after semantics."},
-    {"kind": "upstream", "provider": "otp", "reference": "https://www.erlang.org/doc/", "claim": "Relies on ETS ownership, link and monitor signal ordering (messages before the exit signal) and the 4_294_967_295 ms timer bound."},
-    {"kind": "assumption", "claim": "The OS delivers a group signal to every member; PID 1 reaps orphans; the provider's check-to-signal gap does not coincide with a PID wrap; a C++ toolchain builds the port program; pgrep and the POSIX sh used by the fixture behave as observed on macOS and Ubuntu."}
+    {
+      "kind": "test",
+      "file": "test/elzoo/os_process_test.exs",
+      "claim": "Named real-process scenarios (transition rows T1-T23 including T13b at-exit SIGKILL escalation, T26-T29, controls C1-C3, review findings F1-F7, R2 and R3, H6 (env.inherit names and await_ms refused before any dispatch), T32 (an Adapter killed through a test hook after an observer's registry row and before its start signal, or before the row: the run reports unknown{owner_exit} once, the slot is released and an observer without a row ends; negative control: an observer that waits only for its start signal gives no result and keeps the slot, or never ends), T33-T40 (ADR-0006 restart and queue-ownership races (a)-(f): OwnersSup restart with running and queued requests preserving FIFO order and max_concurrent, Adapter :kill preserving queued and staged requests including insert-before-delete and queue_limit: 0 staging kills, expired-then-dying-OwnersSup callback without duplicate answer, dispatch while instance supervisor is suspended, run/3 resilience across Adapter restarts with default bound and short timeout plus late-result mailbox check, linearized ETS CAS select_replace vs select_delete and failed start_child select_delete == 0 path, crash-proof recovery on foreign rows and queue_tid API isolation), self-signal after the deadline B1, T8/T10/T30, provider protocol P1, consumer priv dir) with group emptiness observed by the test's own pgrep; finite observations on one OS per run, not proofs."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/os_process_provider_failure_test.exs",
+      "claim": "Provider application stop (T24) and port-program SIGKILL (T25): the orphan is reported, not hidden. A restart held after its registry snapshot reports no duplicate after either retirement form and reports the abandoned run; finite observations."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/os_process_mapping_test.exs",
+      "claim": "Every Adapter result row validates through Elzoo.Envelope.validate_result/1 with correlation fallback and the unchanged sidecar; wait-status decoding."
+    },
+    {
+      "kind": "type",
+      "file": "lib/elzoo/os_process/result.ex",
+      "claim": "Delivery-result maps are checked by the named checker Elzoo.Envelope.validate_result/1 at construction; Elixir typespecs are documentation."
+    },
+    {
+      "kind": "upstream",
+      "provider": "erlexec",
+      "page": "exec.html",
+      "claim": "Relies on erlexec (built from source with REBUILD_ERLEXEC=1): group creation ({group, 0}, kill_group), wall-clock timeout with SIGTERM then SIGKILL after kill_timeout, at-exit group cleanup with SIGTERM then SIGKILL escalation after kill_timeout, linked-owner stop, finalize on port EOF, exit-status report, env clear; its masked status on stop is a pinned implementation observation, not a promise."
+    },
+    {
+      "kind": "upstream",
+      "provider": "elixir",
+      "claim": "Relies on pinned GenServer, Supervisor, DynamicSupervisor, Process.monitor and Process.send_after semantics."
+    },
+    {
+      "kind": "upstream",
+      "provider": "otp",
+      "claim": "Relies on ETS ownership, link and monitor signal ordering (messages before the exit signal) and the 4_294_967_295 ms timer bound."
+    },
+    {
+      "kind": "assumption",
+      "claim": "The OS delivers a group signal to every member; PID 1 reaps orphans; the provider's check-to-signal gap does not coincide with a PID wrap; a C++ toolchain builds the port program; pgrep and the POSIX sh used by the fixture behave as observed on macOS and Ubuntu."
+    }
   ],
   "operations": {
     "telemetry": {
@@ -46,12 +85,16 @@
     "config": {
       "status": "supported",
       "contract": "Construction-time max_concurrent, queue_limit, queue_timeout_ms, grace_s, observe_timeout_ms, max_output_bytes, pgrep_path, now_unix_ms, provider_user (effective user of the provider when the VM runs as root and erlexec is not configured by the consumer); per-call deadline_unix_ms or max_run_ms, cwd and environment allowlist; validated with the OTP timer bound; no hot update, a change needs a new instance.",
-      "evidence": ["test/elzoo/os_process_test.exs"]
+      "evidence": [
+        "test/elzoo/os_process_test.exs"
+      ]
     },
     "control": {
       "status": "supported",
       "contract": "cancel/2 by run ref: acceptance ({:ok, :requested}); a repeated cancel answers {:ok, :already_requested} for a running run and for one of the last 1024 queued runs settled by cancellation (it acknowledges the duplicate request); {:error, :already_exited} only after a provider exit report confirms that the leader exited (the provider can no longer stop the group); {:error, :exit_unconfirmed} when the provider closed or did not report an exit, so the Adapter cannot claim that the leader exited or rely on the provider to stop it; every other finished or foreign ref gets {:error, :unknown_run}; a queued run becomes rejected{cancelled}, a running run is stopped through the provider and reported unknown{provider_masked_stop}; no pause or drain; stopping the instance terminates running commands through the provider.",
-      "evidence": ["test/elzoo/os_process_test.exs"]
+      "evidence": [
+        "test/elzoo/os_process_test.exs"
+      ]
     }
   }
 }

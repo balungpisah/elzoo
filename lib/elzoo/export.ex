@@ -56,21 +56,28 @@ defmodule Elzoo.Export do
     hashes = Map.new(files, fn {path, bytes} -> {path, sha256(bytes)} end)
     {revision, dirty} = provenance(registry.root)
 
+    receipt_providers =
+      Map.new(providers, fn {id, provider} ->
+        {id, Map.put(provider, "reference", Registry.docs_root(provider))}
+      end)
+
+    receipt_pieces =
+      Enum.map(pieces, fn piece ->
+        piece
+        |> Map.take(
+          ~w(id kind contract license dependencies grounding limits install_configuration)
+        )
+        |> Map.update!("grounding", &resolve_grounding(registry, &1))
+      end)
+
     receipt = %{
       "schema_version" => 1,
       "origin" => "https://github.com/balungpisah/elzoo",
       "revision" => revision,
       "uncommitted_changes" => dirty,
       "requested" => Enum.sort(Enum.uniq(ids)),
-      "pieces" =>
-        Enum.map(
-          pieces,
-          &Map.take(
-            &1,
-            ~w(id kind contract license dependencies grounding limits install_configuration)
-          )
-        ),
-      "providers" => providers,
+      "pieces" => receipt_pieces,
+      "providers" => receipt_providers,
       "sha256" => hashes,
       "notice" =>
         "Evidence applies to the recorded original bytes and named scenarios. Customization requires rechecking. No automatic upgrade or proof of the consuming application."
@@ -411,6 +418,18 @@ defmodule Elzoo.Export do
     else
       _ -> false
     end
+  end
+
+  defp resolve_grounding(registry, grounding) do
+    Enum.map(grounding, fn
+      %{"kind" => "upstream"} = claim ->
+        claim
+        |> Map.delete("page")
+        |> Map.put("reference", Registry.upstream_url(registry, claim))
+
+      claim ->
+        claim
+    end)
   end
 
   defp sha256(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)

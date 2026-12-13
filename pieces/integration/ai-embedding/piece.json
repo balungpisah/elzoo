@@ -82,13 +82,12 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned compilation and nullary-sum erasure; not a local proof of the compiler."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP crypto HMAC-SHA-256 and SHA-256."
     },
     {

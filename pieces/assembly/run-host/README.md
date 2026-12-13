@@ -806,7 +806,7 @@ engine treats a renewal as a fence change, not a Run transition (ELZ-429).
 
 ## Grounding
 
-Tests (disposable PostgreSQL 19, except the Memory scenarios named below; the scripted
+Tests (disposable PostgreSQL, except the Memory scenarios named below; the scripted
 Req stub of `integration/ai-text-anthropic`, no network, stub keys only; no test loads
 the adapter's model catalog ahead of a call). The processes of a Run are found by the
 tests without the host's tracking, each class collected in the test process that
@@ -933,7 +933,7 @@ with no clock measurement.
   `provider_config` and 1-arity builder `provider_config`; slow/blocking and raising
   `:on_stream` callback isolation (provider and Run still settle `completed`);
   unconditional stream forwarder cleanup on `reap/2`, `reap/3`, lease loss, and
-  disposable PostgreSQL 19; and oversized completion (>65,536 bytes and >32 JSON
+  disposable PostgreSQL; and oversized completion (>65,536 bytes and >32 JSON
   nesting levels) still refused `too_large` (`dispatched`, no actual) after frames
   were streamed.
 - `test/elzoo/run_host_recovery_test.exs`: a same-node restart refused without a proof

@@ -1,6 +1,6 @@
 # domain/journal
 
-A balanced money journal in PostgreSQL 19 over a consumer-owned Ecto Repo. Accounts keep a
+A balanced money journal in PostgreSQL over a consumer-owned Ecto Repo. Accounts keep a
 stored balance in their own currency. An operation posts 2..64 postings in one currency whose
 sum is zero, all or nothing, under one operation identity. A reversal posts the negation of an
 earlier operation once, linked to it. An account opened with `allow_negative: false` is a
@@ -183,7 +183,7 @@ only when present, so existing digests, and the duplicates they decide, stay equ
 
 ## Consumer Needs
 
-- PostgreSQL 19 and READ COMMITTED, the server default. `transact/3` takes no isolation option
+- PostgreSQL and READ COMMITTED, the server default. `transact/3` takes no isolation option
   and runs `set_config` first, so the Piece cannot set the level: it checks it and refuses
   every write with `:isolation` under another level (for example a role or database whose
   `default_transaction_isolation` is `repeatable read`).

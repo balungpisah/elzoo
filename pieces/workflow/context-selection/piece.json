@@ -92,19 +92,18 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Pinned compiler/conversion/audit and BEAM native Int arithmetic/comparison, String/list and erased record semantics; no local soundness proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/Enum.html",
+      "page": "Enum.html",
       "claim": "Boundary maps/binaries/arbitrary-precision sums and deterministic Enum sorting and translation."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP crypto SHA-256 for candidate bytes; OTP call-count tracing is test instrumentation only."
     },
     {

@@ -12,7 +12,8 @@
     "ecto_sql",
     "postgrex",
     "elixir",
-    "otp"
+    "otp",
+    "postgresql"
   ],
   "dependencies": [
     "workflow/state-machine",
@@ -59,7 +60,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/durable_job_test.exs",
-      "claim": "Listed scenarios DJ1–DJ8, DJ10–DJ17, DJ19–DJ22 and DJ12b on Memory and a disposable PostgreSQL with Oban 2.24.2: success, duplicates, the late_identical_retry_is_duplicate, late_conflict_is_conflict, late_new_key_is_refused (a non-integer deadline never reaches the Submitter) and late_submit_reaches_submitter scenarios (a stored key is answered after its deadline, a new key is refused), relay crash/lock/foreign items, retry, exhaustion, permanent failure, deadlines, cancellation incl. before relay, restart without budget reset, rescued stale attempts, duplicate jobs, lost commit reply, damaged/version refusal, unreachable store, stalled reporting, caller-transaction refusal, stale pre-start executions, relay page limits, slow Store writes past the call timeout, bound-job status, backoff indexing, cancel with a suspended or absent task supervisor, and the stop/kill/restart registration lifecycle; finite scenarios, not proofs. The test database check (ELZ-529) is integration/sql's PostgresHarness.reachable!/1: a failed first query fails closed with what failed, \"unreachable\" only for a connection error and the quote_all_identifiers hint for a type-bootstrap failure, with no text copied from the failure (recorded manual run, not a test of its own: the message rules are tested in integration/sql's failure_message_rules). A stub Store whose every Run-stream read is a full 1,000-row page below a far head: perform/2 returns {:cancel, :replay_too_long} after exactly 10,000 reads, relay/2 {:skip, :replay_too_long} and cancel/3 {:error, :replay_too_long}, never a snooze or :unavailable. A cancel/3 whose task start times out under a suspended task supervisor returns {:indeterminate, info}; after the resume its task still records cancelled and finishes, and no start or result reply reaches the caller's mailbox; a cancel/3 whose Writer stalls past the result timeout returns {:indeterminate, info}, its task and Writer are gone, and no reply or monitor message is left."
+      "claim": "Listed scenarios DJ1–DJ8, DJ10–DJ17, DJ19–DJ22 and DJ12b on Memory and a disposable PostgreSQL with Oban: success, duplicates, the late_identical_retry_is_duplicate, late_conflict_is_conflict, late_new_key_is_refused (a non-integer deadline never reaches the Submitter) and late_submit_reaches_submitter scenarios (a stored key is answered after its deadline, a new key is refused), relay crash/lock/foreign items, retry, exhaustion, permanent failure, deadlines, cancellation incl. before relay, restart without budget reset, rescued stale attempts, duplicate jobs, lost commit reply, damaged/version refusal, unreachable store, stalled reporting, caller-transaction refusal, stale pre-start executions, relay page limits, slow Store writes past the call timeout, bound-job status, backoff indexing, cancel with a suspended or absent task supervisor, and the stop/kill/restart registration lifecycle; finite scenarios, not proofs. The test database check (ELZ-529) is integration/sql's PostgresHarness.reachable!/1: a failed first query fails closed with what failed, \"unreachable\" only for a connection error and the quote_all_identifiers hint for a type-bootstrap failure, with no text copied from the failure (recorded manual run, not a test of its own: the message rules are tested in integration/sql's failure_message_rules). A stub Store whose every Run-stream read is a full 1,000-row page below a far head: perform/2 returns {:cancel, :replay_too_long} after exactly 10,000 reads, relay/2 {:skip, :replay_too_long} and cancel/3 {:error, :replay_too_long}, never a snooze or :unavailable. A cancel/3 whose task start times out under a suspended task supervisor returns {:indeterminate, info}; after the resume its task still records cancelled and finishes, and no start or result reply reaches the caller's mailbox; a cancel/3 whose Writer stalls past the result timeout returns {:indeterminate, info}, its task and Writer are gone, and no reply or monitor message is left."
     },
     {
       "kind": "test",
@@ -69,7 +70,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/durable_job_telemetry_test.exs",
-      "claim": "ELZ-052 listed scenarios on a disposable PostgreSQL with Oban 2.24.2: Relay and worker emit [:elzoo, :job, :start | :stop] with exactly the documented keys and integer units (success, retry, permanent failure, cancelled-before-relay, malformed Relay item without request_ref); a raise inside an execution emits :exception and reaches the caller unchanged; no job key or input bytes in any event; raising, throwing and exiting handlers are detached and change no Run record, Relay result or Oban state; a 200 ms handler on every event changes no result (added time reported); a Relay pass slower than the run_once caller timeout completes unchanged; a deadline-crossing start handler yields exactly the outcome of a no-handler run with the injected clock advanced by the same amount, and a non-crossing one the unchanged outcome. Finite scenarios, not proofs."
+      "claim": "ELZ-052 listed scenarios on a disposable PostgreSQL with Oban: Relay and worker emit [:elzoo, :job, :start | :stop] with exactly the documented keys and integer units (success, retry, permanent failure, cancelled-before-relay, malformed Relay item without request_ref); a raise inside an execution emits :exception and reaches the caller unchanged; no job key or input bytes in any event; raising, throwing and exiting handlers are detached and change no Run record, Relay result or Oban state; a 200 ms handler on every event changes no result (added time reported); a Relay pass slower than the run_once caller timeout completes unchanged; a deadline-crossing start handler yields exactly the outcome of a no-handler run with the injected clock advanced by the same amount, and a non-crossing one the unchanged outcome. Finite scenarios, not proofs."
     },
     {
       "kind": "test",
@@ -84,37 +85,35 @@
     {
       "kind": "upstream",
       "provider": "oban",
-      "reference": "https://hexdocs.pm/oban/Oban.html",
+      "page": "Oban.html",
       "claim": "Oban job persistence, FOR UPDATE SKIP LOCKED claim, retry staging, unique insert (advisory lock plus query, not a constraint), snooze attempt handling, cancel_all_jobs and Lifeline time-based rescue (documented to rescue live jobs) are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Jason encoding/decoding of record payloads is an upstream contract."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "page": "Ecto.Adapters.SQL.html",
       "claim": "Ecto SQL Repo, transaction and in_transaction?/0 semantics are upstream contracts."
     },
     {
       "kind": "upstream",
-      "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/current/transaction-iso.html",
-      "claim": "PostgreSQL transaction atomicity, row locking, advisory locks and READ COMMITTED behaviour reached through Postgrex are upstream server contracts, not local proofs."
+      "provider": "postgresql",
+      "claim": "PostgreSQL transaction atomicity, row locking, advisory locks and READ COMMITTED behaviour reached through Postgrex are upstream server contracts, not local proofs.",
+      "page": "transaction-iso.html"
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation, exceptions, exit trapping and BEAM execution are upstream contracts, not proved here."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "OTP GenServer, Supervisor, Task.Supervisor, links/monitors and :persistent_term semantics are upstream contracts; no exactly-once or disk durability guarantee."
     },
     {
@@ -124,7 +123,7 @@
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
+      "page": "telemetry.html",
       "claim": "telemetry synchronous execute/3 and detach of a failing handler are upstream contracts, exercised in the listed scenarios, not proved."
     }
   ],

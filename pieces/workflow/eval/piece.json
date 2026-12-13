@@ -5,8 +5,16 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "otp", "jason"],
-  "dependencies": ["runtime/recipe-test", "state/artifact", "core/payload-schema"],
+  "providers": [
+    "elixir",
+    "otp",
+    "jason"
+  ],
+  "dependencies": [
+    "runtime/recipe-test",
+    "state/artifact",
+    "core/payload-schema"
+  ],
   "contract": "An ExUnit helper that decodes a versioned JSON dataset of scripted recipe cases (format version 1: a dataset id, an author version and 1..256 cases of input, script, restart_after and 1..16 checks of a closed, extendable set of seven kinds), refusing a malformed one at the path of its first fault with a fixed reason, reads its bytes through state/artifact with the hash verified, runs each case once through runtime/recipe-test with scripted models only over a recipe spec that the host gives, and scores each record into a report that is a plain value with the dataset and package identities and a fixed reason for each failed check; a harness error is a case error, not a crash.",
   "limits": [
     "`Elzoo.Eval.decode/1`, `load/4`, `score/2` and `run/2` are functions of the test helper `test/support/eval_helper.exs`, loaded with `Code.require_file`, because `run/2` calls `Elzoo.RecipeTest.run/1` of the `.exs` helper of `runtime/recipe-test`. No module is compiled. The calling test module starts what recipe-test needs.",
@@ -15,7 +23,10 @@
     "The final text is only that of an answered agent root (`workflow/agent-loop` finish form); a graph or decision root has none. The check set and the root members are closed in version 1; a live-model mode or a new check kind is a later in-place extension, not part of this Contract.",
     "The same dataset gives the same report: observed, not proven. Bounds cover the dataset document, not the CPU or memory of decoding or of a JSON Schema."
   ],
-  "files": ["test/support/eval_helper.exs", "test/elzoo/eval_test.exs"],
+  "files": [
+    "test/support/eval_helper.exs",
+    "test/elzoo/eval_test.exs"
+  ],
   "grounding": [
     {
       "kind": "test",
@@ -25,7 +36,7 @@
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Pinned JSON decoding with `objects: :ordered_objects` keeps every member of an object in document order, a repeated key included, so that the walk here can refuse it."
     },
     {

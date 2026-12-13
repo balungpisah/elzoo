@@ -1,6 +1,6 @@
 # domain/quota
 
-A durable tenant allowance in PostgreSQL 19 over a consumer-owned Ecto Repo. Counters are kept
+A durable tenant allowance in PostgreSQL over a consumer-owned Ecto Repo. Counters are kept
 per tenant, window and unit. The amount of a unit is derived at each reservation from the
 tenant's current `domain/entitlement` resolution and is not stored as authority. A Run
 reservation reserves all of its units or none and is idempotent by `run_id`. A settlement
@@ -207,7 +207,7 @@ decide, stay equal.
 
 ## Consumer Needs
 
-- PostgreSQL 19 and READ COMMITTED, the server default. The Piece checks the level and refuses
+- PostgreSQL and READ COMMITTED, the server default. The Piece checks the level and refuses
   every write with `:isolation` under another level, but cannot set it.
 - The migration runs as the table owner; the application connects as a non-owner role without
   `BYPASSRLS` or superuser, with the grants above.

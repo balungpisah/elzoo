@@ -41,25 +41,22 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     }
   ],

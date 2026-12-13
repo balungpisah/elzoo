@@ -1,7 +1,7 @@
 # Payment lifecycle
 
 `domain/payment-lifecycle` keeps one **payment**'s charge and its **refunds** in plain Ecto and
-Postgrex tables on PostgreSQL 19, under the `state/tenant-isolation` floor. It names no
+Postgrex tables on PostgreSQL, under the `state/tenant-isolation` floor. It names no
 provider (owner answer Q9 D). The provider is a host **provider Need**,
 `Elzoo.PaymentLifecycle.Provider`, that a later provider Piece (`integration/payments`)
 implements. Each provider call is one `delivery/effect-intent` intent. Unknown outcomes are

@@ -1,7 +1,7 @@
 # integration/text-chunking
 
 Bounded text chunking with byte offsets to a frozen source (ELZ-081). A pure Recipe over
-[`text_chunker`](https://hexdocs.pm/text_chunker/TextChunker.html) (MIT): the
+`text_chunker` (MIT): the
 caller hands over the source binary, its SHA-256 and an opaque reference; `text_chunker` chooses
 the cut points; Elzoo owns the bounds, the digest binding, the offset re-check, the dense index,
 the content digest and the error table. No I/O, no process, no storage, no embedding, no
