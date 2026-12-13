@@ -31,6 +31,12 @@ defmodule Elzoo.DeadLetterStore.QuotedRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The application role whose transactions default to REPEATABLE READ and whose search_path names
+# a schema ahead of pg_catalog (M5b); started by the test that names the schema.
+defmodule Elzoo.DeadLetterStore.ShadowIsoRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 # Never started: every call on it fails.
 defmodule Elzoo.DeadLetterStore.DownRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
@@ -135,6 +141,20 @@ defmodule Elzoo.DeadLetterStore.Harness do
     end
 
     %{role: role, race: race}
+  end
+
+  @doc "Start ShadowIsoRepo: the application role, REPEATABLE READ, search_path `shadow`, pg_catalog."
+  def start_shadow_iso!(shadow) do
+    statements = [
+      "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+      ~s(SET search_path TO "#{shadow}", pg_catalog)
+    ]
+
+    start!(Elzoo.DeadLetterStore.ShadowIsoRepo, url!(),
+      after_connect: {__MODULE__, :after_connect, [app_role!(), statements]}
+    )
+
+    Elzoo.DeadLetterStore.ShadowIsoRepo
   end
 
   defp start!(repo, url, opts) do
