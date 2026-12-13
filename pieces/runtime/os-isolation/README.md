@@ -163,8 +163,9 @@ zero-queue counter; the FIFO is Adapter policy), stages every admitted request
 in the pending-queue table before returning its internal `{:ok, ref, bounds}`
 reply (`submit/3` still returns `{:ok, ref}`) and draining in
 `{:continue, :drain}`, and dispatches to the live `OwnersSup` without calling
-`Supervisor.which_children/1`. Handoff inserts `{ref, :starting, submitter}` into the runs table before deleting `ref` from the pending-queue
-table; `Owner.init/1` atomically claims `{ref, :starting, submitter}` via
+`Supervisor.which_children/1`. Handoff inserts `{ref, :starting, submitter}`
+into the runs table before deleting `ref` from the pending-queue table;
+`Owner.init/1` atomically claims `{ref, :starting, submitter}` via
 `:ets.select_replace/2` before trapping exits or spawning, and recovery or a
 failed `start_child` linearizes against it via `:ets.select_delete/2`, so an
 in-flight dispatch never double-runs and never answers `not_dispatched`.
@@ -263,7 +264,8 @@ macOS and Ubuntu; no cross-platform or universal-cleanup claim.
     order instead of being dropped.
   - Admission stages requests in `queue_tid` before returning the Adapter's internal
     `{:ok, ref, bounds}` reply (`submit/3` still returns `{:ok, ref}`) and dispatches
-    in `{:continue, :drain}` using insert-before-delete handoff plus atomic ETS CAS (`select_replace` in `Owner.init/1` vs `select_delete` in recovery and
+    in `{:continue, :drain}` using insert-before-delete handoff plus atomic ETS CAS
+    (`select_replace` in `Owner.init/1` vs `select_delete` in recovery and
     `start_child` error cleanup), preventing double runs and false `not_dispatched`.
     A recovered `:staged` request that finds all slots temporarily occupied after a
     restart is armed with a queue timer from its admission `queue_deadline_mono` (even

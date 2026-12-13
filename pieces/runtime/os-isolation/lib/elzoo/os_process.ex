@@ -81,10 +81,13 @@ defmodule Elzoo.OsProcess do
         {__MODULE__, ^ref, result} -> {:ok, result}
       after
         bound ->
-          cancel_best_effort(sup, ref)
+          cancel_result = cancel_best_effort(sup, ref)
 
           receive do
-            {__MODULE__, ^ref, result} -> {:ok, result}
+            {__MODULE__, ^ref, result}
+            when not (cancel_result == {:ok, :requested} and
+                          result == %{status: :rejected, reason: :cancelled}) ->
+              {:ok, result}
           after
             0 -> {:error, {:no_result, ref}}
           end

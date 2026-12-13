@@ -348,63 +348,74 @@ defmodule Elzoo.OsProcess.Adapter do
   defp dispatch(state, entry) do
     mono = System.monotonic_time(:millisecond)
 
-    if entry.target != nil and mono >= entry.target do
-      :ets.delete(state.queue_tid, entry.ref)
-      notify(entry.submitter, entry.ref, Result.expired(entry.request))
-      release_slot(state)
-    else
-      remaining = if entry.target, do: entry.target - mono, else: nil
+    cond do
+      entry.target != nil and mono >= entry.target ->
+        :ets.delete(state.queue_tid, entry.ref)
+        notify(entry.submitter, entry.ref, Result.expired(entry.request))
+        release_slot(state)
 
-      # Strict insert-before-delete handoff: a kill between these two writes leaves ref in both
-      # tables (proving start_child was never called), so recovery keeps it queued. Once deleted
-      # from queue_tid, ref lives only in runs_tid and Owner.init/1 vs recovery linearize via CAS.
-      :ets.insert(state.tid, {entry.ref, :starting, entry.submitter})
-      run_hook(state, :after_starting_insert)
-      :ets.delete(state.queue_tid, entry.ref)
+      # Entries armed with a queue timer (queued entries and recovered :staged entries) must not
+      # start once their saved queue_deadline_mono has passed (e.g., while drain starts an earlier
+      # entry before handle_info can process the fired timer). Fresh timer-free :staged entries
+      # stay exempt. Execution deadline precedence above is preserved.
+      entry.timer != nil and mono >= entry.queue_deadline_mono ->
+        :ets.delete(state.queue_tid, entry.ref)
+        notify(entry.submitter, entry.ref, Result.rejected(:queue_timeout))
+        release_slot(state)
 
-      [{:__owners_sup__, dsup}] = :ets.lookup(state.tid, :__owners_sup__)
-      run_hook(state, :before_start_child)
+      true ->
+        remaining = if entry.target, do: entry.target - mono, else: nil
 
-      args = %{
-        tid: state.tid,
-        ref: entry.ref,
-        submitter: entry.submitter,
-        request: entry.request,
-        remaining_ms: remaining,
-        config: state.config
-      }
+        # Strict insert-before-delete handoff: a kill between these two writes leaves ref in both
+        # tables (proving start_child was never called), so recovery keeps it queued. Once deleted
+        # from queue_tid, ref lives only in runs_tid and Owner.init/1 vs recovery linearize via CAS.
+        :ets.insert(state.tid, {entry.ref, :starting, entry.submitter})
+        run_hook(state, :after_starting_insert)
+        :ets.delete(state.queue_tid, entry.ref)
 
-      case DynamicSupervisor.start_child(dsup, {Owner, args}) do
-        {:ok, owner} ->
-          mon = Process.monitor(owner)
+        [{:__owners_sup__, dsup}] = :ets.lookup(state.tid, :__owners_sup__)
+        run_hook(state, :before_start_child)
 
-          %{
-            state
-            | running:
-                Map.put(state.running, entry.ref, %{
-                  owner: owner,
-                  mon: mon,
-                  cancel_requested: false
-                })
-          }
+        args = %{
+          tid: state.tid,
+          ref: entry.ref,
+          submitter: entry.submitter,
+          request: entry.request,
+          remaining_ms: remaining,
+          config: state.config
+        }
 
-        other when other == :ignore or (is_tuple(other) and elem(other, 0) == :error) ->
-          case :ets.select_delete(state.tid, [
-                 {{entry.ref, :starting, entry.submitter}, [], [true]}
-               ]) do
-            1 ->
-              notify(entry.submitter, entry.ref, Result.unknown(:owner_start_failed, %{}))
-              release_slot(state)
+        case DynamicSupervisor.start_child(dsup, {Owner, args}) do
+          {:ok, owner} ->
+            mon = Process.monitor(owner)
 
-            0 ->
-              state = release_slot(state)
+            %{
+              state
+              | running:
+                  Map.put(state.running, entry.ref, %{
+                    owner: owner,
+                    mon: mon,
+                    cancel_requested: false
+                  })
+            }
 
-              case :ets.lookup(state.tid, entry.ref) do
-                [row] -> settle_owner_row(state, row)
-                [] -> state
-              end
-          end
-      end
+          other when other == :ignore or (is_tuple(other) and elem(other, 0) == :error) ->
+            case :ets.select_delete(state.tid, [
+                   {{entry.ref, :starting, entry.submitter}, [], [true]}
+                 ]) do
+              1 ->
+                notify(entry.submitter, entry.ref, Result.unknown(:owner_start_failed, %{}))
+                release_slot(state)
+
+              0 ->
+                state = release_slot(state)
+
+                case :ets.lookup(state.tid, entry.ref) do
+                  [row] -> settle_owner_row(state, row)
+                  [] -> state
+                end
+            end
+        end
     end
   end
 
@@ -619,13 +630,12 @@ defmodule Elzoo.OsProcess.Adapter do
           acc
       end)
 
-    mono = System.monotonic_time(:millisecond)
-
     queued_refs
     |> Map.values()
     |> Enum.sort_by(&elem(&1, 1))
     |> Enum.reduce(state, fn {ref, seq, mode, submitter, request, target, queue_deadline_mono},
                              acc ->
+      mono = System.monotonic_time(:millisecond)
       mon = Process.monitor(submitter)
 
       receive do

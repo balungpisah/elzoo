@@ -1539,6 +1539,73 @@ defmodule Elzoo.OsProcessTest do
     end)
 
     refute_receive {OsProcess, ^r_qt, _}, 200
+
+    # Drain must recheck queue_deadline_mono before dispatching (when recovery drain carries past
+    # queue_deadline_mono before handle_info processes the timer), preserving expired precedence.
+    dir_drain =
+      Path.join(System.tmp_dir!(), "elzoo-t34a-drain-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(dir_drain)
+    on_exit(fn -> File.rm_rf!(dir_drain) end)
+    marker_qt = Path.join(dir_drain, "must-not-run-qt")
+    marker_exp = Path.join(dir_drain, "must-not-run-exp")
+    drain_calls = :atomics.new(1, [])
+
+    sup_drain =
+      start(
+        max_concurrent: 2,
+        queue_limit: 2,
+        queue_timeout_ms: 400,
+        test_hooks: %{
+          before_drain: fn ->
+            # Calls 1 and 2 are the initial staged submits for d1 and d2; call 3 is recovery drain.
+            if :atomics.add_get(drain_calls, 1, 1) == 3, do: Process.sleep(450)
+          end
+        }
+      )
+
+    {:ok, d1} = OsProcess.submit(sup_drain, spec("sleep", ["0.08"]), max_run_ms: 5_000)
+    {:ok, d2} = OsProcess.submit(sup_drain, spec("sleep", ["0.08"]), max_run_ms: 5_000)
+    _ = os_pid_of(sup_drain, d1)
+    _ = os_pid_of(sup_drain, d2)
+
+    {:ok, d_qt} =
+      OsProcess.submit(
+        sup_drain,
+        %{executable: @sh, args: ["-c", "touch #{marker_qt}"]},
+        max_run_ms: 10_000
+      )
+
+    {:ok, d_exp} =
+      OsProcess.submit(
+        sup_drain,
+        %{executable: @sh, args: ["-c", "touch #{marker_exp}"]},
+        deadline_unix_ms: System.os_time(:millisecond) + 300
+      )
+
+    assert %{in_flight: 2, queued: 2} = OsProcess.snapshot(sup_drain)
+    adapter_drain = OsProcess.adapter(sup_drain)
+    :erlang.suspend_process(adapter_drain)
+
+    on_exit(fn ->
+      if Process.alive?(adapter_drain), do: :erlang.resume_process(adapter_drain)
+    end)
+
+    # Wait for d1 and d2 to finish and retire while Adapter is suspended; then kill Adapter well
+    # before 300ms so recover/1 restores both entries and before_drain sleeps past both deadlines.
+    assert %{status: :completed, exit_code: 0} = result(d1, 5_000)
+    assert %{status: :completed, exit_code: 0} = result(d2, 5_000)
+
+    capture_log(fn ->
+      Process.exit(adapter_drain, :kill)
+      assert %{status: :rejected, reason: :queue_timeout} = result(d_qt, 5_000)
+      assert %{status: :expired} = result(d_exp, 5_000)
+    end)
+
+    refute File.exists?(marker_qt)
+    refute File.exists?(marker_exp)
+    refute_receive {OsProcess, ^d_qt, _}, 200
+    refute_receive {OsProcess, ^d_exp, _}, 200
   end
 
   test "T34b Adapter :kill between :starting insert and queue_tid delete keeps entry queued and runs once" do
@@ -1893,6 +1960,18 @@ defmodule Elzoo.OsProcessTest do
                deadline_unix_ms: System.os_time(:millisecond) - 10,
                await_ms: 0
              )
+
+    # Queued run/3 hitting await_ms keeps the {:error, {:no_result, ref}} contract and leaves its
+    # cancellation-generated rejected{cancelled} in the caller's mailbox.
+    {:ok, blocker_ref} = OsProcess.submit(sup, spec("sleep", ["10"]), max_run_ms: 20_000)
+    _ = os_pid_of(sup, blocker_ref)
+
+    assert {:error, {:no_result, queued_ref}} =
+             OsProcess.run(sup, spec("exit", [0]), max_run_ms: 5_000, await_ms: 80)
+
+    assert %{status: :rejected, reason: :cancelled} = result(queued_ref, 2_000)
+    assert {:ok, :requested} = OsProcess.cancel(sup, blocker_ref)
+    assert %{status: :unknown} = result(blocker_ref, 5_000)
   end
 
   test "T38 Race (f) CAS: Owner held before select_replace loses to recovery select_delete, returns :ignore, spawns nothing and sends no second message" do
