@@ -90,12 +90,12 @@ defmodule Elzoo.DurableLog.Store do
   def classify_write(result, request) do
     case result do
       {:reply, {:committed, revision}} when is_integer(revision) and revision >= 0 ->
-        if revision == request.target,
+        if revision === request.target,
           do: {:committed, revision},
           else: unknown(request, :malformed_reply)
 
       {:reply, {:conflict, %{expected: expected, observed: observed} = conflict}} ->
-        if expected == request.expected and (observed == :unknown or Codec.uint?(observed)),
+        if expected === request.expected and (observed == :unknown or Codec.uint?(observed)),
           do: {:conflict, conflict},
           else: unknown(request, :malformed_reply)
 
@@ -167,7 +167,7 @@ defmodule Elzoo.DurableLog.Store do
   defp read_reply?(:lookup, {:ok, row}), do: is_map(row) or row == :absent
   defp read_reply?(:lookup, {:error, :lookup_unsupported}), do: true
 
-  defp read_reply?(:read_acks, {:ok, map}) when is_map(map),
+  defp read_reply?(:read_acks, {:ok, map}) when is_map(map) and not is_struct(map),
     do: Enum.all?(map, fn {k, v} -> is_binary(k) and (is_map(v) or v == :absent) end)
 
   defp read_reply?(op, {:ok, row})

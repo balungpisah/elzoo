@@ -323,4 +323,38 @@ defmodule Elzoo.DurableLogTest do
     assert {:unknown, :malformed} = Log.confirm(configured_store, "s", 0, nonce, [:not_a_map])
     assert {:unknown, :malformed} = Log.confirm(configured_store, "s", 0, nonce, [%{}])
   end
+
+  test "R9-20 Store.read_reply?, Store.classify_write, and Codec.fold_valid? reject structs, improper lists, and float expected" do
+    # 1. Store.read(:read_acks) with a struct map returns {:error, :malformed} without raising
+    defmodule StructAcksStore do
+      def read_acks(_store, _keys), do: {:ok, %URI{}}
+    end
+
+    assert {:error, :malformed} =
+             Elzoo.DurableLog.Store.read({StructAcksStore, %{}}, :read_acks, [["k"]])
+
+    # 2. Store.classify_write/2 requires strict === on conflict expected
+    req = %{
+      operation: :append,
+      stream: "s",
+      expected: 1,
+      target: 2,
+      nonce: <<0::128>>,
+      digest: <<0::256>>
+    }
+
+    assert {:indeterminate, %{cause: :malformed_reply}} =
+             Elzoo.DurableLog.Store.classify_write(
+               {:reply, {:conflict, %{expected: 1.0, observed: 2}}},
+               req
+             )
+
+    # 3. Codec.fold_valid?/1 rejects structs and improper lists cleanly
+    f = fold()
+    assert Elzoo.DurableLog.Codec.fold_valid?(f)
+    refute Elzoo.DurableLog.Codec.fold_valid?(%URI{})
+    refute Elzoo.DurableLog.Codec.fold_valid?(%{f | kinds: %URI{}})
+    refute Elzoo.DurableLog.Codec.fold_valid?(%{f | versions: [1 | :bad]})
+    refute Elzoo.DurableLog.Codec.fold_valid?(Map.put(f, :destinations, ["dest" | :bad]))
+  end
 end
