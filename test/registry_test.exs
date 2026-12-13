@@ -349,4 +349,179 @@ defmodule Elzoo.RegistryTest do
       assert_raise ArgumentError, expected, fn -> Elzoo.Registry.load!(root) end
     end
   end
+
+  describe "version-free grounding" do
+    setup do
+      providers =
+        @root |> Path.join("registry/providers.json") |> File.read!() |> Jason.decode!()
+
+      %{guard: Elzoo.Registry.version_guard(@root, providers["providers"])}
+    end
+
+    defp version_piece(changes \\ []) do
+      Enum.reduce(
+        changes,
+        %{
+          "id" => "core/sample",
+          "contract" => "One bounded call through the pinned Req provider.",
+          "limits" => ["No retry."],
+          "grounding" => [
+            %{"kind" => "test", "file" => "test/sample_test.exs", "claim" => "Listed scenarios."},
+            %{
+              "kind" => "upstream",
+              "provider" => "req",
+              "reference" => "https://hexdocs.pm/req/Req.html",
+              "claim" => "Req request steps."
+            }
+          ]
+        },
+        fn {path, value}, piece -> put_in(piece, path, value) end
+      )
+    end
+
+    defp version_places do
+      upstream = 1
+
+      [
+        {"piece.json grounding[1].reference", ["grounding", Access.at(upstream), "reference"]},
+        {"piece.json grounding[1].claim", ["grounding", Access.at(upstream), "claim"]},
+        {"piece.json contract", ["contract"]},
+        {"piece.json limits[0]", ["limits", Access.at(0)]},
+        {"README.md line 3", :readme}
+      ]
+    end
+
+    # Each planted value is caught by exactly one rule, so disabling that rule fails its row.
+    @planted [
+      {"versioned hexdocs.pm path", "see https://hexdocs.pm/logger/1.20.4/Logger.html here",
+       "hexdocs.pm/logger/1.20.4"},
+      {"pinned repository ref", "see https://github.com/jlouis/fuse/tree/2.5.0 here",
+       "github.com/jlouis/fuse/tree/2.5.0"},
+      {"pinned repository ref", "see https://gitlab.com/group/tool/-/blob/abcdef1234567/x.ex",
+       "gitlab.com/group/tool/-/blob/abcdef1234567"},
+      {"pinned repository ref", "see https://github.com/owner/repo/releases/tag/v1.2.3",
+       "github.com/owner/repo/releases/tag/v1.2.3"},
+      {"versioned PostgreSQL docs path",
+       "see https://www.postgresql.org/docs/16/explicit-locking.html", "postgresql.org/docs/16/"},
+      {"provider version", "reached through Postgrex 0.22.4 only", "Postgrex 0.22.4"},
+      {"provider version", "the `ecto_sql` 3.14.0 Repo", "`ecto_sql` 3.14.0"},
+      {"provider version", "Ecto SQL 3.15.0 transactions", "Ecto SQL 3.15.0"},
+      {"provider version", "DBConnection 2.10.2 raises", "DBConnection 2.10.2"},
+      {"provider version", "transport is Finch 0.24.0", "Finch 0.24.0"},
+      {"provider version", "pinned req@0.7.5 steps", "req@0.7.5"},
+      {"provider version", "on Elixir v1.20 only", "Elixir v1.20"},
+      {"provider version", "PUC Lua 5.5.1 process", "Lua 5.5.1"},
+      {"provider version", "pinned OTP29.1.2 semantics", "OTP29.1.2"},
+      {"provider revision", "compiled by Cure commit 20824806 here", "Cure commit 20824806"},
+      {"provider revision", "built by `cure` `208248063d64e621782cd26dd30698ee42850a89`",
+       "`cure` `208248063d64e621782cd26dd30698ee42850a89`"},
+      {"provider revision", "pinned to revision `7579fc9d7ed90240487251dfb69168f8e64e9294`",
+       "7579fc9d7ed90240487251dfb69168f8e64e9294"},
+      {"provider revision", "native == at 23592b0e stays neutral", "23592b0e"}
+    ]
+
+    test "every rule rejects a planted version in every checked place", %{guard: guard} do
+      for {rule, text, match} <- @planted, {place, path} <- version_places() do
+        {piece, readme} =
+          if path == :readme,
+            do: {version_piece(), "# core/sample\n\n#{text}\n\n## Changes\n\n- none\n"},
+            else: {version_piece([{path, text}]), "# core/sample\n"}
+
+        error =
+          assert_raise ArgumentError, fn ->
+            Elzoo.Registry.validate_version_free!(piece, readme, guard)
+          end
+
+        assert error.message =~ "#{rule} in core/sample #{place}: #{inspect(match)}",
+               "#{rule} at #{place} for #{inspect(text)}: #{error.message}"
+      end
+    end
+
+    test "standards, non-provider products, non-provider SHAs, other kinds and Changes pass",
+         %{guard: guard} do
+      allowed = [
+        "RFC 9110, HTTP/1.1, TLS 1.3, OAuth 2.0, JSON-RPC 2.0, MCP 2025-11-25 and OpenSSL 3.5",
+        "PostgreSQL 16 or later; measured on PostgreSQL 19.0",
+        "the pgvector PostgreSQL extension (0.8.x or later)",
+        "openai/openai-openapi commit 59f5565459caae84f43c49a738248cf2b268a70f",
+        "copied from repository baseline `2b3c3fc763eb8eef0d4d4cfbe694098ea83de217`",
+        "https://hexdocs.pm/elixir/GenServer.html and https://github.com/cure-lang/cure-lang",
+        "https://www.postgresql.org/docs/current/explicit-locking.html",
+        "https://github.com/cure-lang/cure-lang/blob/HEAD/lib/cure.ex",
+        "library: \"floki <pinned version>\"; the pinned cure, elixir and otp providers",
+        "policy version 4, schema version 1.2 and a 1,048,576-byte bound"
+      ]
+
+      for text <- allowed, path <- Enum.map(version_places(), &elem(&1, 1)) -- [:readme] do
+        assert :ok ==
+                 Elzoo.Registry.validate_version_free!(version_piece([{path, text}]), "", guard)
+      end
+
+      other_kinds =
+        version_piece([
+          {["grounding"],
+           [
+             %{"kind" => "type", "file" => "a.ex", "claim" => "Cure 0.40.0 type-checks it"},
+             %{"kind" => "test", "file" => "a_test.exs", "claim" => "at 20824806 Postgrex 0.22.4"},
+             %{"kind" => "assumption", "claim" => "https://hexdocs.pm/jason/1.4.5/Jason.html"}
+           ]}
+        ])
+
+      readme = """
+      # core/sample
+
+      #{Enum.join(allowed, "\n")}
+
+      ## Changes
+
+      - Moved from PUC Lua 5.4.9 (revision `312b9efaa1061c2c4cad08554dbc1351c3270eef`) to
+        Lua 5.5.1, Postgrex 0.23.0 and https://hexdocs.pm/jason/1.4.5/Jason.html.
+
+      ### Older
+
+      - Cure commit 20824806, OTP29.1.2.
+      """
+
+      assert :ok == Elzoo.Registry.validate_version_free!(other_kinds, readme, guard)
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Elzoo.Registry.validate_version_free!(
+            other_kinds,
+            readme <> "\n## Usage\n\nCall it on Oban 2.24.2.\n",
+            guard
+          )
+        end
+
+      assert error.message =~ ~s(provider version in core/sample README.md line 25: "Oban 2.24.2")
+    end
+
+    test "the registry loader applies the guard to manifests and READMEs" do
+      root = fixture()
+      manifest = "pieces/integration/json/piece.json"
+      readme = Path.join(root, "pieces/integration/json/README.md")
+      original = File.read!(Path.join(root, manifest))
+
+      change_json(root, manifest, fn piece ->
+        Map.update!(piece, "grounding", fn claims ->
+          Enum.map(claims, fn claim ->
+            if claim["kind"] == "upstream",
+              do: Map.put(claim, "reference", "https://hexdocs.pm/jason/1.4.5/Jason.html"),
+              else: claim
+          end)
+        end)
+      end)
+
+      assert_raise ArgumentError,
+                   ~r/versioned hexdocs.pm path in integration\/json piece.json grounding\[\d+\].reference/,
+                   fn -> Elzoo.Registry.load!(root) end
+
+      File.write!(Path.join(root, manifest), original)
+      File.write!(readme, File.read!(readme) <> "\nEncoded by Jason 1.4.5.\n")
+
+      assert_raise ArgumentError,
+                   ~r/provider version in integration\/json README.md line \d+: "Jason 1.4.5"/,
+                   fn -> Elzoo.Registry.load!(root) end
+    end
+  end
 end
