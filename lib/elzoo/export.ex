@@ -5,9 +5,8 @@ defmodule Elzoo.Export do
 
   def plan!(registry, ids, destination) do
     destination = Path.expand(destination)
-    root = registry.root |> Path.expand() |> Path.split()
 
-    if Enum.take(Path.split(destination), length(root)) == root,
+    if inside?(destination, registry.root),
       do: raise(ArgumentError, "destination must be outside the Elzoo checkout: #{destination}")
 
     case File.lstat(destination) do
@@ -84,7 +83,7 @@ defmodule Elzoo.Export do
       |> put_file!(".elzoo/receipts/#{key}.json", Jason.encode!(receipt, pretty: true) <> "\n")
       |> put_file!(
         ".elzoo/install/#{key}.md",
-        instructions(pieces, providers, has_cure, configuration)
+        instructions(pieces, providers, registry.providers, has_cure, configuration)
       )
 
     Enum.each(files, fn {path, bytes} -> preflight!(destination, path, bytes) end)
@@ -117,6 +116,43 @@ defmodule Elzoo.Export do
     end)
 
     :ok
+  end
+
+  # Containment is decided by file identity, not by path text. The walk starts at the destination
+  # (or its nearest existing parent) and steps through `..`, which the file system resolves after
+  # every symlink in the path, so it visits the real ancestors. A symlinked root, a symlink in the
+  # destination path, or another spelling on a case-insensitive file system cannot hide a
+  # directory inside the checkout.
+  defp inside?(destination, root) do
+    root = identity!(root)
+    destination |> nearest_existing() |> within?(root, nil)
+  end
+
+  defp nearest_existing(path) do
+    parent = Path.dirname(path)
+
+    case File.stat(path) do
+      {:ok, _} -> path
+      {:error, _} when parent == path -> path
+      {:error, _} -> nearest_existing(parent)
+    end
+  end
+
+  defp within?(path, root, previous) do
+    id = identity!(path)
+
+    cond do
+      id == root -> true
+      id == previous -> false
+      true -> within?(Path.join(path, ".."), root, id)
+    end
+  end
+
+  defp identity!(path) do
+    case File.stat(path) do
+      {:ok, stat} -> {stat.major_device, stat.minor_device, stat.inode}
+      {:error, reason} -> raise ArgumentError, "cannot inspect #{path}: #{reason}"
+    end
   end
 
   defp put_file!(files, path, bytes) do
@@ -229,11 +265,13 @@ defmodule Elzoo.Export do
     """
   end
 
-  defp instructions(pieces, providers, has_cure, configuration) do
+  defp instructions(pieces, providers, all_providers, has_cure, configuration) do
     dependencies =
       providers
       |> Enum.sort()
-      |> Enum.flat_map(fn {id, provider} ->
+      |> Enum.flat_map(fn {_id, provider} ->
+        runtime = if provider["runtime"] == false, do: ", runtime: false", else: ""
+
         options =
           Enum.map_join(~w(compile app override), fn option ->
             if Map.has_key?(provider, option), do: ", #{option}: #{provider[option]}", else: ""
@@ -255,8 +293,6 @@ defmodule Elzoo.Export do
 
         case provider["source"] do
           "hex" ->
-            runtime = if provider["runtime"] == false, do: ", runtime: false", else: ""
-
             [
               "{:#{provider["package"]}, \"== #{provider["version"]}\"#{runtime}#{options}#{system_env}}"
             ]
@@ -266,8 +302,6 @@ defmodule Elzoo.Export do
               if provider["compile"] == false and provider["app"] == false,
                 do: "",
                 else: ", depth: 1"
-
-            runtime = if id == "cure", do: ", runtime: false", else: ""
 
             [
               "{:#{provider["package"]}, git: #{inspect(provider["url"])}, ref: #{inspect(provider["revision"])}#{depth}#{runtime}#{options}#{system_env}}"
@@ -283,12 +317,15 @@ defmodule Elzoo.Export do
 
     compiler =
       if has_cure do
+        elixir = all_providers |> Map.fetch!("elixir") |> Map.fetch!("version")
+        otp = all_providers |> Map.fetch!("otp") |> Map.fetch!("version")
+
         """
         Add this project option in mix.exs (the copied compiler uses cure/ by default):
 
             compilers: (Mix.compilers() -- [:app]) ++ [:cure, :app]
 
-        Keep the exact Cure SHA above and Elixir 1.20.5 / OTP 29.2 for the recorded
+        Keep the exact Cure SHA above and Elixir #{elixir} / OTP #{otp} for the recorded
         proof results. Cure is an exact-revision build/test dependency; runtime: false
         excludes its automatic startup in the consuming application. The compiler
         task still starts Cure during compilation. No Elzoo runtime is required.
@@ -330,13 +367,31 @@ defmodule Elzoo.Export do
     """
   end
 
+  # A revision is recorded only when the root is itself the top level of a Git work tree. A root
+  # without Git, or one placed inside an unrelated repository, records no revision.
   defp provenance(root) do
-    with {sha, 0} <- System.cmd("git", ["-C", root, "rev-parse", "HEAD"], stderr_to_stdout: true),
-         {status, 0} <-
-           System.cmd("git", ["-C", root, "status", "--porcelain"], stderr_to_stdout: true) do
+    with {top, 0} <- git(root, ["rev-parse", "--show-toplevel"]),
+         true <- same_directory?(String.trim(top), root),
+         {sha, 0} <- git(root, ["rev-parse", "HEAD"]),
+         {status, 0} <- git(root, ["status", "--porcelain"]) do
       {String.trim(sha), String.trim(status) != ""}
     else
       _ -> {nil, true}
+    end
+  end
+
+  defp git(root, args) do
+    System.cmd("git", ["-C", root | args], stderr_to_stdout: true)
+  rescue
+    # System.cmd/3 raises when no git executable is on the PATH.
+    ErlangError -> :unavailable
+  end
+
+  defp same_directory?(left, right) do
+    with {:ok, a} <- File.stat(left), {:ok, b} <- File.stat(right) do
+      {a.major_device, a.minor_device, a.inode} == {b.major_device, b.minor_device, b.inode}
+    else
+      _ -> false
     end
   end
 
