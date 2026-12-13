@@ -177,7 +177,7 @@ defmodule Elzoo.KnowledgeIngest do
 
   defp scopes?(scopes),
     do:
-      is_list(scopes) and length(scopes) <= 16 and
+      is_list(scopes) and not List.improper?(scopes) and length(scopes) <= 16 and
         Enum.all?(
           scopes,
           &(is_binary(&1) and String.valid?(&1) and not String.contains?(&1, <<0>>))
@@ -529,12 +529,50 @@ defmodule Elzoo.KnowledgeIngest do
     _, _ -> {:error, :invalid}
   end
 
-  # The repo and prefix rules of new/1, checked again on every call: a config put together other
-  # than by new/1 is :invalid before any query.
-  defp config?(%__MODULE__{repo: repo, prefix: prefix}),
-    do: repo?(repo) and Migration.prefix?(prefix)
+  # All struct fields from new/1, checked again on every call: a forged or mutated struct
+  # is :invalid before ingest_id/4 or any database query.
+  defp config?(%__MODULE__{
+         repo: repo,
+         prefix: prefix,
+         oban: oban,
+         queue: queue,
+         search: search,
+         artifact: %Elzoo.Artifact{},
+         artifact_scopes: scopes,
+         embedding: embedding,
+         request: request,
+         intent: intent,
+         max_attempts: max,
+         limits: limits,
+         seam: seam
+       }) do
+    repo?(repo) and Migration.prefix?(prefix) and oban != nil and
+      is_binary(queue) and byte_size(queue) in 1..64 and
+      search?(search) and scopes?(scopes) and intent?(intent) and
+      is_integer(max) and max in 1..5 and limits?(limits) and
+      is_map(seam) and not is_struct(seam) and
+      case probe(embedding) do
+        {:ok, p} -> p.max_input_bytes >= 8_000 and request?(request, p, search)
+        _ -> false
+      end
+  end
 
   defp config?(_), do: false
+
+  defp limits?(
+         %{
+           max_inputs: mi,
+           max_input_bytes: mb,
+           max_request_bytes: mr,
+           receive_timeout_ms: rt
+         } = l
+       )
+       when map_size(l) == 4 do
+    is_integer(mi) and mi > 0 and is_integer(mb) and mb >= 8_000 and
+      is_integer(mr) and mr > 0 and is_integer(rt) and rt > 0
+  end
+
+  defp limits?(_), do: false
 
   defp caller?(%{tenant: tenant, actor: actor} = caller) when map_size(caller) == 2,
     do: segment?(tenant) and actor?(actor)

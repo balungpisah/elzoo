@@ -85,16 +85,26 @@ defmodule Elzoo.KnowledgeIngest.Steps do
 
   ## The deadline
 
-  # The work runs linked to this process (a node death takes it down) and is killed at the
-  # step's deadline; the runner then waits for the work's Task.Supervisor to end, so a send
-  # task never outlives its step.
+  # The work and its Task.Supervisor run linked to this process (a node death takes both down).
+  # The supervisor is owned by bounded/3 so it is always stopped synchronously and awaited before
+  # bounded/3 returns on normal completion, crash, or deadline kill — a send never outlives its step
+  # and no supervisor/result messages leak into the caller's mailbox.
+  @doc false
+  def __bounded__(c, step, fun), do: bounded(c, step, fun)
+
+  @doc false
+  def __supervised__(fun), do: supervised(fun)
+
   defp bounded(c, step, fun) do
     parent = self()
     ref = make_ref()
+    at = System.monotonic_time(:millisecond) + KI.deadline(c, step)
+    {:ok, sup} = Task.Supervisor.start_link()
+    sup_mref = Process.monitor(sup)
 
     pid =
       spawn_link(fn ->
-        Process.put(__MODULE__, {parent, ref})
+        Process.put(__MODULE__, {parent, sup})
 
         result =
           try do
@@ -110,30 +120,51 @@ defmodule Elzoo.KnowledgeIngest.Steps do
       end)
 
     mref = Process.monitor(pid)
-    await(ref, pid, mref, [], System.monotonic_time(:millisecond) + KI.deadline(c, step))
+
+    try do
+      await(ref, pid, mref, at)
+    after
+      stop_supervisor(sup, sup_mref)
+    end
   end
 
-  defp await(ref, pid, mref, sups, at) do
+  defp await(ref, pid, mref, at) do
     receive do
-      {^ref, :supervisor, sup} ->
-        await(ref, pid, mref, [Process.monitor(sup) | sups], at)
-
       {^ref, result} ->
         down(mref)
-        Enum.each(sups, &down/1)
         result
 
       {:DOWN, ^mref, :process, _, _} ->
-        Enum.each(sups, &down/1)
+        drain_result(ref)
         {:error, :exit}
     after
       max(at - System.monotonic_time(:millisecond), 0) ->
         Process.unlink(pid)
         Process.exit(pid, :kill)
         down(mref)
-        Enum.each(sups, &down/1)
+        drain_result(ref)
         {:error, :deadline}
     end
+  end
+
+  defp drain_result(ref) do
+    receive do
+      {^ref, _} -> :ok
+    after
+      0 -> :ok
+    end
+  end
+
+  defp stop_supervisor(sup, sup_mref) do
+    Process.unlink(sup)
+
+    try do
+      Supervisor.stop(sup, :shutdown)
+    catch
+      :exit, _ -> :ok
+    end
+
+    down(sup_mref)
   end
 
   defp down(mref) do
@@ -600,18 +631,11 @@ defmodule Elzoo.KnowledgeIngest.Steps do
     end
   end
 
-  # The step's own Task.Supervisor, linked to the work process and stopped before the step
-  # returns; the runner learns its pid so that a deadline kill also waits for it.
+  # Uses the Task.Supervisor owned by bounded/3 so it is always stopped synchronously before
+  # the step returns, including on a deadline kill.
   defp supervised(fun) do
-    {:ok, sup} = Task.Supervisor.start_link()
-    {parent, ref} = Process.get(__MODULE__)
-    send(parent, {ref, :supervisor, sup})
-
-    try do
-      fun.(sup)
-    after
-      Supervisor.stop(sup)
-    end
+    {_parent, sup} = Process.get(__MODULE__)
+    fun.(sup)
   end
 
   # A recovery start (no host) stays read-only and admits nothing on an empty snapshot.
