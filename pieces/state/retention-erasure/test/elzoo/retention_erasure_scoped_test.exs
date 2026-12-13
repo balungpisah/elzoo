@@ -1413,6 +1413,54 @@ defmodule Elzoo.RetentionErasureScopedTest do
         assert_raise ArgumentError, @message, fn -> RE.scoped_vault(opts) end
       end
     end
+
+    test "a scoped vault whose repo or prefix did not come from scoped_vault/1 is :malformed before any query",
+         %{p: p, v: v, kek: kek} do
+      ref = put!(v, "tenant-a", "S", "x")
+      calls = length(TestKek.calls(kek))
+      test = self()
+      handler = "elz-forged-#{System.unique_integer()}"
+
+      :telemetry.attach(
+        handler,
+        [:elzoo, :retention_erasure, :app_repo, :query],
+        fn _, _, meta, _ -> if self() == test, do: send(test, {:query, meta.query}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      # The handle keeps the quoted schema scoped_vault/1 built; the unquoted name, which would be
+      # valid SQL, and an injected statement tail are refused like any other value.
+      forged =
+        for(
+          prefix <- [
+            p,
+            ~s|"#{p}".elzoo_vault_subjects --|,
+            ~s|"#{p}"; DROP SCHEMA "#{p}" CASCADE; --|,
+            ~s|"Bad"|,
+            ~s|""|,
+            "",
+            nil,
+            :atom
+          ],
+          do: %{v | prefix: prefix}
+        ) ++ for(repo <- [nil, true, false, "AppRepo"], do: %{v | repo: repo})
+
+      for f <- forged do
+        assert RE.put(f, "tenant-a", "N", "y") == {:error, :malformed}
+        assert RE.fetch(f, "tenant-a", ref) == {:error, :malformed}
+        assert RE.erase(f, "tenant-a", "S") == {:error, :malformed}
+        assert RE.status(f, "tenant-a", "S") == {:error, :malformed}
+      end
+
+      refute_received {:query, _}
+      assert length(TestKek.calls(kek)) == calls
+      assert RE.fetch(v, "tenant-a", ref) == {:ok, "x"}
+      assert RE.status(v, "tenant-a", "N") == {:ok, :absent}
+      # The observer sees the queries of a valid call.
+      assert_received {:query, _}
+    end
   end
 
   describe "7. caller-owned transaction, isolation level, KEK Need, and secrecy" do

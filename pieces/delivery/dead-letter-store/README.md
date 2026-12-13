@@ -106,8 +106,9 @@ tenant_column: "tenant", space_column: nil)` as that role at startup.
 
 ## Interface
 
-`store = Elzoo.DeadLetterStore.new(repo: MyApp.Repo, prefix: "app")` takes exactly `repo:`
-and `prefix:`. Anything else raises the same `ArgumentError`.
+`store = Elzoo.DeadLetterStore.new(repo: MyApp.Repo, prefix: "app")` takes exactly `repo:` (a
+module atom other than `nil`, `true` and `false`) and `prefix:`. Anything else raises the same
+`ArgumentError`.
 
 | Call | Result |
 | --- | --- |
@@ -138,7 +139,10 @@ and `prefix:`. Anything else raises the same `ArgumentError`.
 ## Rules
 
 Each function checks shape (`:invalid`, then `:record` for `put/3`), then
-`repo.in_transaction?()` (`:in_transaction`), both before any query. It then runs one
+`repo.in_transaction?()` (`:in_transaction`), both before any query. Shape includes the store:
+every call checks its repo and prefix again against the rules of `new/1`, so a store that
+`new/1` did not build (for example a struct updated with another prefix) is `:invalid` and its
+prefix never reaches SQL. It then runs one
 transaction through `Elzoo.TenantIsolation.transact/3` with the scope `%{tenant: tenant}`.
 Its first query reads `current_setting('transaction_isolation')` and refuses any level other
 than `read committed` as `:isolation`. Read committed is a consumer Need that the Piece checks
@@ -188,6 +192,15 @@ is unset. These are finite scenarios, not proofs. Row security, `ON CONFLICT`, r
 read-committed re-reads are PostgreSQL's.
 
 ## Changes
+
+- 2026-12-13 (breaking): every call checks the store's repo and prefix again, as
+  `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
+  store that `new/1` did not build, with a prefix other than the quoted schema `new/1` makes or
+  a repo of `nil`, `true`, `false` or a non-atom, is now `{:error, :invalid}` before any query
+  (before, its prefix reached the SQL text, or a bad repo was `:unavailable`). `new/1` now
+  raises the fixed `ArgumentError` for `repo: nil`, `true` or `false`, which it accepted
+  before into a store whose every call was `:unavailable`. How to move: build every store with
+  `new/1` from a Repo module and never update its fields.
 
 - ELZ-490 (2026-12-02): `install/1` adds the partial index `elzoo_dead_letters_resolved`, so
   `purge/3` reads only the calling tenant's oldest resolved rows instead of scanning and

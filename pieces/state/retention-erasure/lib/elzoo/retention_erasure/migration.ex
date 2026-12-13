@@ -293,5 +293,10 @@ defmodule Elzoo.RetentionErasure.Migration do
   end
 
   @doc false
+  # True only for a value prefix!/1 returns; Elzoo.RetentionErasure checks its handle with it on
+  # every call.
+  def quoted?(quoted), do: is_binary(quoted) and quoted =~ ~r/\A"[a-z_][a-z0-9_]{0,62}"\z/
+
+  @doc false
   def message, do: @message
 end

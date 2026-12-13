@@ -33,6 +33,7 @@ defmodule Elzoo.PaymentLifecycle.Adapter do
 
   def send_effect(kind, req) do
     with %{context: %PL{} = lc, key: key, attempt: n, attempt_id: aid} <- req,
+         true <- PL.lifecycle?(lc),
          true <- is_binary(req.arguments),
          {:ok, a} <- PL.decode_arguments(req.arguments),
          true <- elem(a.operation, 0) == kind do
@@ -138,6 +139,7 @@ defmodule Elzoo.PaymentLifecycle.Adapter do
 
   def poll(kind, req) do
     with %{context: %PL{} = lc, key: key, attempt: n, attempt_id: aid} <- req,
+         true <- PL.lifecycle?(lc),
          true <- is_binary(req.arguments),
          {:ok, a} <- PL.decode_arguments(req.arguments),
          true <- elem(a.operation, 0) == kind do
