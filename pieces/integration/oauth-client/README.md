@@ -241,7 +241,8 @@ example a struct updated with another prefix) is `:invalid` and never reaches a 
 Every function except `new/1` and `verify/1` checks shape and bounds (`:invalid`), then
 `repo.in_transaction?()` (`:in_transaction`), both before any query, then runs in
 `Elzoo.TenantIsolation.transact/3` (or `/4` with the explicit timeout) with scope `%{tenant: t}`, reads
-`current_setting('transaction_isolation')` first and refuses anything but `read committed` as
+`pg_catalog.current_setting('transaction_isolation')` (schema-qualified, so a `search_path` that
+puts another schema's `current_setting` first cannot answer for it) first and refuses anything but `read committed` as
 `:isolation`. Every statement passes `log: false`. A refusal commits nothing. A database
 failure is `:unavailable` and says nothing about whether a write committed.
 

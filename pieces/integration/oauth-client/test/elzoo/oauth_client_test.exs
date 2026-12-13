@@ -7,7 +7,17 @@ defmodule Elzoo.OauthClientTest do
   alias Elzoo.EgressPolicy
   alias Elzoo.Encryption
   alias Elzoo.OauthClient, as: OC
-  alias Elzoo.OauthClientTest.{AppRepo, Harness, OwnerRepo, RepeatableRepo, Server, ShortRepo}
+
+  alias Elzoo.OauthClientTest.{
+    AppRepo,
+    Harness,
+    OwnerRepo,
+    RepeatableRepo,
+    Server,
+    ShadowRepo,
+    ShortRepo
+  }
+
   alias Elzoo.Secrets.Credential
   alias Elzoo.TenantIsolation, as: TI
 
@@ -1305,6 +1315,35 @@ defmodule Elzoo.OauthClientTest do
     assert calls(missing, q["state"]) == List.duplicate({:error, :unavailable}, 6)
     assert Harness.truth(ctx.p) == before
     assert Server.count(ctx.server) == 0
+  end
+
+  test "14c M5b: a shadow current_setting ahead of pg_catalog does not open the isolation gate",
+       ctx do
+    q = begin!(ctx.b, "s")
+    assert connect(ctx.b, "sc", "acme") == {:ok, :applied}
+    shadow = Harness.start_shadow!(ctx.role)
+
+    on_exit(fn ->
+      Harness.stop!(ShadowRepo)
+      Harness.drop!(shadow)
+    end)
+
+    # Control: on this connection a transaction is repeatable read, and an unqualified call
+    # resolves to the shadow and reads read committed.
+    {:ok, read} =
+      ShadowRepo.transaction(fn ->
+        {Harness.q!(ShadowRepo, "SELECT current_setting('transaction_isolation')"),
+         Harness.q!(ShadowRepo, "SELECT pg_catalog.current_setting('transaction_isolation')")}
+      end)
+
+    assert read == {[["read committed"]], [["repeatable read"]]}
+
+    before = Harness.truth(ctx.p)
+    served = Server.count(ctx.server)
+    sb = binding!(ctx, repo: ShadowRepo)
+    assert calls(sb, q["state"]) == List.duplicate({:error, :isolation}, 6)
+    assert Harness.truth(ctx.p) == before
+    assert Server.count(ctx.server) == served
   end
 
   test "14b a binding whose repo or prefix did not come from new/1 is :invalid before any query",

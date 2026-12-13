@@ -993,7 +993,7 @@ defmodule Elzoo.OauthClient do
   end
 
   defp isolation(b) do
-    case rows(b, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end
