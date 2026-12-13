@@ -84,13 +84,18 @@ defmodule Elzoo.DurableLog.Codec do
 
   def fold_valid?(fold),
     do:
-      is_map(fold) and is_map(Map.get(fold, :kinds)) and
+      is_map(fold) and not is_struct(fold) and
+        is_map(Map.get(fold, :kinds)) and not is_struct(Map.get(fold, :kinds)) and
         Enum.all?(fold.kinds, fn {kind, role} ->
           text?(kind) and role in [:state_bearing, :non_state_bearing]
         end) and
-        is_list(Map.get(fold, :versions)) and Enum.all?(fold.versions, &small_uint?/1) and
-        is_list(Map.get(fold, :destinations, [])) and
+        proper_list?(Map.get(fold, :versions)) and Enum.all?(fold.versions, &small_uint?/1) and
+        proper_list?(Map.get(fold, :destinations, [])) and
         Enum.all?(Map.get(fold, :destinations, []), &destination?/1)
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | tail]), do: proper_list?(tail)
+  defp proper_list?(_), do: false
 
   def checkpoint_bytes(c) do
     {applied, damaged, diagnostics} = c.cursor
@@ -171,9 +176,9 @@ defmodule Elzoo.DurableLog.Codec do
     try do
       {applied, damaged, diagnostics} = c.cursor
 
-      stream?(c.stream) and uint?(c.sequence) and c.sequence == applied and
+      stream?(c.stream) and uint?(c.sequence) and c.sequence === applied and
         small_uint?(c.fold_version) and
-        is_binary(c.model) and is_boolean(damaged) and is_list(diagnostics) and
+        is_binary(c.model) and is_boolean(damaged) and proper_list?(diagnostics) and
         Enum.all?(diagnostics, &diagnostic_valid?/1) and
         (diagnostics == [] or damaged or Enum.all?(diagnostics, &match?({_, :out_of_order}, &1))) and
         seen_valid?(c.seen, applied) and nonce?(c.nonce) and
@@ -187,9 +192,10 @@ defmodule Elzoo.DurableLog.Codec do
 
   def checkpoint_valid?(_), do: false
 
-  defp seen_valid?(seen, 0), do: seen == %{}
+  defp seen_valid?(seen, 0), do: is_map(seen) and not is_struct(seen) and seen == %{}
 
-  defp seen_valid?(seen, applied) when is_map(seen) and map_size(seen) == 1 do
+  defp seen_valid?(seen, applied)
+       when is_map(seen) and not is_struct(seen) and map_size(seen) == 1 do
     case Map.fetch(seen, applied) do
       {:ok, digest} -> is_binary(digest) and byte_size(digest) == 32
       :error -> false
@@ -223,7 +229,7 @@ defmodule Elzoo.DurableLog.Codec do
     try do
       stream?(r.stream) and uint?(r.expected) and uint?(r.target) and nonce?(r.nonce) and
         is_binary(r.extra) and
-        r == receipt(r.operation, r.stream, r.expected, r.target, r.nonce, r.extra)
+        r === receipt(r.operation, r.stream, r.expected, r.target, r.nonce, r.extra)
     rescue
       _ -> false
     end
