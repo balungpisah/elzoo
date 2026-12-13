@@ -102,8 +102,7 @@
       ]
     },
     "control": {
-      "status": "inherited",
-      "from": "delivery/retry-timeout",
+      "status": "planned",
       "contract": "OTP start/stop only, no business drain; stop leaves open operations unknown."
     }
   }

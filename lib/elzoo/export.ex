@@ -93,6 +93,7 @@ defmodule Elzoo.Export do
         instructions(pieces, providers, registry.providers, has_cure, configuration)
       )
 
+    check_path_prefixes!(files)
     Enum.each(files, fn {path, bytes} -> preflight!(destination, path, bytes) end)
 
     %{
@@ -183,6 +184,22 @@ defmodule Elzoo.Export do
       :error -> Map.put(files, path, bytes)
       {:ok, ^bytes} -> files
       {:ok, _} -> raise ArgumentError, "selected pieces disagree on target #{path}"
+    end
+  end
+
+  defp check_path_prefixes!(files) do
+    directories =
+      Enum.reduce(Map.keys(files), MapSet.new(), fn path, acc ->
+        path
+        |> Path.split()
+        |> Enum.drop(-1)
+        |> Enum.scan(fn part, parent -> parent <> "/" <> part end)
+        |> Enum.reduce(acc, &MapSet.put(&2, &1))
+      end)
+
+    case Enum.find(Enum.sort(Map.keys(files)), &MapSet.member?(directories, &1)) do
+      nil -> :ok
+      path -> raise ArgumentError, "selected pieces collide on file/directory path prefix: #{path}"
     end
   end
 

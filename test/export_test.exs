@@ -356,6 +356,55 @@ defmodule Elzoo.ExportTest do
     assert File.read!(file) == "application-owned changes"
   end
 
+  test "intra-plan file-vs-directory path prefix collisions are refused during plan!", ctx do
+    unit = ctx.registry.entries["runtime/unit"]
+
+    fake_piece = %{
+      unit
+      | "id" => "test/prefix-collision",
+        "files" => ["lib/elzoo"],
+        "directory" => "pieces/test/prefix-collision",
+        "dependencies" => ["runtime/unit"]
+    }
+
+    # Build a tiny temporary root with a regular file at pieces/test/prefix-collision/lib/elzoo
+    root =
+      Path.join(System.tmp_dir!(), "elzoo-export-prefix-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(Path.join(root, "pieces/test/prefix-collision/lib"))
+    on_exit(fn -> File.rm_rf!(root) end)
+    File.write!(Path.join(root, "pieces/test/prefix-collision/lib/elzoo"), "collision\n")
+
+    # Copy runtime/unit directory + metadata needed by plan! into root
+    unit_dst = Path.join(root, unit["directory"])
+    File.mkdir_p!(Path.dirname(unit_dst))
+    File.cp_r!(Path.join(ctx.registry.root, unit["directory"]), unit_dst)
+
+    File.write!(Path.join(root, "pieces/test/prefix-collision/README.md"), "# collision\n")
+    File.write!(Path.join(root, "pieces/test/prefix-collision/piece.json"), "{}\n")
+
+    for file <- ~w(LICENSE NOTICE) do
+      File.cp!(Path.join(ctx.registry.root, file), Path.join(root, file))
+    end
+
+    guide = Path.join(root, "docs/consuming.md")
+    File.mkdir_p!(Path.dirname(guide))
+    File.write!(guide, "# Synthetic consumer guide\n")
+
+    fake_registry = %{
+      ctx.registry
+      | root: root,
+        entries: Map.put(ctx.registry.entries, "test/prefix-collision", fake_piece)
+    }
+
+    assert_raise ArgumentError, ~r/file\/directory path prefix: lib\/elzoo/, fn ->
+      Elzoo.Export.plan!(fake_registry, ["test/prefix-collision"], ctx.destination)
+    end
+
+    refute File.exists?(Path.join(ctx.destination, ".elzoo"))
+    refute File.exists?(Path.join(ctx.destination, "lib"))
+  end
+
   test "destination symlinks and changes after planning are refused", ctx do
     outside = Path.join(ctx.destination, "outside")
     File.mkdir_p!(outside)

@@ -313,6 +313,81 @@ defmodule Elzoo.RegistryTest do
     end
   end
 
+  test "proof claims outside cure/**/*.cure and test claims outside test/**/*_test.exs are rejected" do
+    root = fixture()
+    fake_cure = Path.join(root, "pieces/core/operator/examples/fake_proof.cure")
+    File.mkdir_p!(Path.dirname(fake_cure))
+    File.write!(fake_cure, "mod Fake\n  fn bogus(x: Int) -> Equivalent(Int, 1, 2) = 999\n")
+
+    change_json(root, "pieces/core/operator/piece.json", fn piece ->
+      piece
+      |> Map.update!("files", &Enum.sort(["examples/fake_proof.cure" | &1]))
+      |> Map.update!("grounding", fn claims ->
+        [
+          %{
+            "kind" => "proof",
+            "file" => "examples/fake_proof.cure",
+            "symbol" => "bogus",
+            "claim" => "uncompiled proof outside cure/"
+          }
+          | claims
+        ]
+      end)
+    end)
+
+    assert_raise ArgumentError, ~r/proof evidence must be a compiled Cure source/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    root2 = fixture()
+    fake_txt = Path.join(root2, "pieces/core/operator/cure/fake_proof.txt")
+    File.write!(fake_txt, "mod Fake\n  fn bogus(x: Int) -> Equivalent(Int, 1, 2) = 999\n")
+
+    change_json(root2, "pieces/core/operator/piece.json", fn piece ->
+      piece
+      |> Map.update!("files", &Enum.sort(["cure/fake_proof.txt" | &1]))
+      |> Map.update!("grounding", fn claims ->
+        [
+          %{
+            "kind" => "proof",
+            "file" => "cure/fake_proof.txt",
+            "symbol" => "bogus",
+            "claim" => "non-.cure file under cure/"
+          }
+          | claims
+        ]
+      end)
+    end)
+
+    assert_raise ArgumentError, ~r/proof evidence must be a compiled Cure source/, fn ->
+      Elzoo.Registry.load!(root2)
+    end
+
+    root3 = fixture()
+    fake_test = Path.join(root3, "pieces/runtime/unit/examples/unexecuted_test.exs")
+    File.mkdir_p!(Path.dirname(fake_test))
+    File.write!(fake_test, "raise \"never runs\"\n")
+
+    change_json(root3, "pieces/runtime/unit/piece.json", fn piece ->
+      piece
+      |> Map.update!("files", &Enum.sort(["examples/unexecuted_test.exs" | &1]))
+      |> Map.update!("grounding", fn claims ->
+        [
+          %{
+            "kind" => "test",
+            "file" => "examples/unexecuted_test.exs",
+            "claim" => "unexecuted test outside test/"
+          }
+          | claims
+        ]
+      end)
+    end)
+
+    assert_raise ArgumentError, ~r/test evidence must be executable/, fn ->
+      Elzoo.Registry.load!(root3)
+    end
+  end
+
   test "cycles, provider drift and traversal are rejected" do
     root = fixture()
     manifest = "pieces/core/operator/piece.json"
@@ -393,6 +468,23 @@ defmodule Elzoo.RegistryTest do
       change_json(root, file, change)
       assert_raise ArgumentError, expected, fn -> Elzoo.Registry.load!(root) end
     end
+
+    # Inheriting an operational face from a dependency that declares that face as planned is rejected.
+    File.write!(Path.join(root, file), original)
+
+    change_json(root, "pieces/assembly/request-route-retry/piece.json", fn piece ->
+      put_in(piece, ["operations", "control"], %{
+        "status" => "inherited",
+        "from" => "delivery/retry-timeout",
+        "contract" => "OTP start/stop only, no business drain; stop leaves open operations unknown."
+      })
+    end)
+
+    assert_raise ArgumentError,
+                 ~r/unsupplied control inheritance from delivery\/retry-timeout/,
+                 fn ->
+                   Elzoo.Registry.load!(root)
+                 end
   end
 
   # Pins come from the real registry, so these tests keep working after a provider bump.
