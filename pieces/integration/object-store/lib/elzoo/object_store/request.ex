@@ -189,12 +189,23 @@ defmodule Elzoo.ObjectStore.Request do
         method: :get,
         url: "s3://#{config.bucket}",
         params: params,
-        decode_body: true
+        into: capped(list_body_cap(page_size))
       )
 
-    case resp.status do
-      200 -> listed(resp.body, page_size, base)
-      status -> Result.classify_error(base, status, body_code(resp), :list)
+    # The body is decoded only after the cap check: an oversize page is never decoded. An
+    # oversize error body keeps its prefix for body_code/1, as on the other operations.
+    cond do
+      resp.status == 200 and BoundedBody.oversize?(resp) ->
+        Result.unknown(base, :unexpected)
+
+      resp.status == 200 ->
+        listed(list_xml(resp), page_size, base)
+
+      BoundedBody.oversize?(resp) ->
+        Result.classify_error(base, resp.status, body_code(resp), :list)
+
+      true ->
+        Result.classify_error(base, resp.status, body_code(%{resp | body: list_xml(resp)}), :list)
     end
   end
 
@@ -316,6 +327,21 @@ defmodule Elzoo.ObjectStore.Request do
   defp capped(max), do: BoundedBody.collector(max, on_overflow: :keep_prefix)
 
   defp collected(resp), do: BoundedBody.body(resp) || ""
+
+  # A ListObjectsV2 page of page_size entries: each entry is under 8 KiB (a key of at most
+  # 1,024 bytes, at most 6 bytes each once XML-escaped, and the fixed fields), plus 64 KiB for
+  # the envelope.
+  defp list_body_cap(page_size), do: 65_536 + page_size * 8_192
+
+  # The list body decoded as req_s3 decodes a bucket GET: an application/xml body through
+  # ReqS3.XML.parse_s3/1; any other body stays a binary.
+  defp list_xml(resp) do
+    body = collected(resp)
+
+    if match?(["application/xml" <> _], resp.headers["content-type"]),
+      do: ReqS3.XML.parse_s3(body),
+      else: body
+  end
 
   defp body_code(%{body: %{"Error" => %{"Code" => code}}}) when is_binary(code), do: code
 

@@ -107,6 +107,47 @@ defmodule Elzoo.ObjectStoreStubTest do
     assert %{status: :unknown} = OS.list(c, "")
   end
 
+  describe "M3: a list page body is capped before it is decoded" do
+    # Default page_size 100: the cap is 65_536 + 100 * 8_192 bytes.
+    @list_cap 65_536 + 100 * 8_192
+    @xml [{"content-type", "application/xml"}]
+
+    defp list_page(keys) do
+      "<?xml version='1.0' encoding='UTF-8'?><ListBucketResult><Name>stub-bucket</Name>" <>
+        "<IsTruncated>false</IsTruncated>" <>
+        Enum.map_join(keys, "", &"<Contents><Key>#{&1}</Key></Contents>") <> "</ListBucketResult>"
+    end
+
+    test "a valid page over the cap is unknown{unexpected}, never listed" do
+      page = list_page(["p/a"])
+      [decl, rest] = String.split(page, "?>", parts: 2)
+      # Whitespace after the XML declaration: the old buffered decode listed this page.
+      body = decl <> "?>" <> String.duplicate(" ", @list_cap) <> rest
+      assert byte_size(body) > @list_cap
+      {c, _} = stub_reply(200, @xml, body)
+      assert %{status: :unknown, reason: :unexpected} = OS.list(c, "p/")
+    end
+
+    test "a page of page_size escaped 1,024-byte keys is under the cap and listed" do
+      key = String.duplicate("&quot;", 1_024)
+      body = list_page(List.duplicate(key, 100))
+      assert byte_size(body) < @list_cap
+      {c, _} = stub_reply(200, @xml, body)
+
+      assert %{status: :listed, keys: keys, truncated: false} = OS.list(c, "p/")
+      assert keys == List.duplicate(String.duplicate(~s("), 1_024), 100)
+    end
+
+    test "an error body over the cap is classified from its first bytes" do
+      body =
+        "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchBucket</Code>" <>
+          String.duplicate(" ", @list_cap) <> "</Error>"
+
+      {c, _} = stub_reply(404, @xml, body)
+      assert %{status: :refused, reason: :no_such_bucket} = OS.list(c, "p/")
+    end
+  end
+
   test "S13 a get whose bytes do not match the stored SHA-256 is unknown{integrity}" do
     {c, _} =
       stub_reply(200, [{"x-amz-checksum-sha256", Base.encode64(H.sha("expected"))}], "tampered")
