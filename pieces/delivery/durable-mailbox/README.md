@@ -44,13 +44,32 @@ each with `Elzoo.TenantIsolation.Migration.protect/2` (`tenant_column: "tenant"`
   `UNIQUE (tenant, unit_identity)`, and the link fields below (`carry` as canonical JSON text).
 - `elzoo_mailbox_messages`: `PRIMARY KEY (tenant, chain_id, message_id)`,
   `UNIQUE (tenant, chain_id, seq)`, the sender, name, schema version, `payload` as canonical
-  JSON text, the state, the link it is delivering to or was settled by, and the refusal
-  reason. A partial index on `(tenant, chain_id, seq)` over the pending and delivering
+  JSON text, the state, the link it is delivering to or was settled by, the refusal
+  reason, and `claim_seq bigint NOT NULL DEFAULT 0`, the count of the message's
+  pending-to-delivering steps. A partial index on `(tenant, chain_id, seq)` over the pending and delivering
   messages finds the oldest pending message and counts the open ones.
 
 `prefix` must match `^[a-z_][a-z0-9_]{0,62}$`; anything else raises `ArgumentError` with the
 fixed message `"invalid durable mailbox prefix"` before any DDL is queued. Nothing is reversible
 by the Piece; a `down/0` is the consumer's.
+
+A schema installed by a revision before 2026-12-13 lacks `claim_seq`. Before this revision
+serves it, run `Elzoo.DurableMailbox.Migration.add_claim_seq(prefix)` once from the `up/0` of a
+new consumer migration, as the table owner:
+
+```elixir
+defmodule MyApp.Repo.Migrations.AddMailboxClaimSeq do
+  use Ecto.Migration
+  def up, do: Elzoo.DurableMailbox.Migration.add_claim_seq("<prefix>")
+end
+```
+
+It runs `ALTER TABLE ... ADD COLUMN IF NOT EXISTS claim_seq bigint NOT NULL DEFAULT 0`, so it
+is a no-op on a table that this revision's `install/1` made (a fresh database replaying the
+consumer's migrations), and the same prefix rule applies. It is forward-only: never edit the
+earlier migration that called `install/1`. Existing rows read `claim_seq` 0, so a message
+delivering when it runs is claimed again with `claim_seq` 0 and settles with it. Without the
+step, `claim/3` and `settle/3` are `{:error, :unavailable}`.
 
 ### Grants
 
@@ -125,11 +144,13 @@ Every function takes the binding, the tenant and one request map, except `new/2`
   `%{kind: :human | :service | :agent, id}`; `address` is `{:chain, chain_id}` or
   `{:run, run_id}`; `message` is `%{message_id, name, schema_version, payload}`.
   `{:ok, :applied}` or `{:ok, :duplicate}`; the checks are under "Rules".
-- `claim(mailbox, tenant, %{chain_id})`: `{:ok, %{message: message, link_seq, run_id,
-  unit_identity}}` with the live tip's facts, `{:ok, :empty}` when no message is pending, or
+- `claim(mailbox, tenant, %{chain_id})`: `{:ok, %{message: message, link_seq, claim_seq,
+  run_id, unit_identity}}` with the live tip's facts and the message's `claim_seq`, `{:ok, :empty}` when no message is pending, or
   `{:ok, :stopped}` when the tip is stopped (nothing is claimed). `message` is
   `%{message_id, sender, name, schema_version, payload, seq}`.
-- `settle(mailbox, tenant, %{chain_id, message_id, link_seq, result})`: `result` is `:applied`
+- `settle(mailbox, tenant, %{chain_id, message_id, link_seq, claim_seq, result})`: `link_seq`
+  and `claim_seq` are those that `claim/3` returned for the delivery being settled; `result` is
+  `:applied`
   (the engine replied applied or duplicate), `:not_applied` (the host's own reading of the
   engine record shows the input absent while that Run is terminal or fenced) or
   `{:refused, reason}` (the input was not given, or is not shown to have been given, to a
@@ -174,6 +195,7 @@ starts with, kept for every link (`chain/3` returns it for the tip); `carry_kind
 | `change.ref` | 1..256 bytes under the text rule |
 | `outcome` | 1..64 bytes of `[a-z0-9_]` |
 | `link_seq`, `after_seq` | an integer 1..2^31−1 |
+| `claim_seq` | an integer 0..2^63−1 |
 | `carry`, `payload` | a JSON term of at most 65,536 bytes of canonical JSON |
 
 A **JSON term** is `nil`, a boolean, an integer, a float, a valid UTF-8 binary, a proper list
@@ -259,15 +281,20 @@ that a link of the tenant holds is `:identity_in_use` and the chain is not kept.
 `claim/3`, under the chain row lock: when a message is delivering it returns that message
 again (it is delivering to the live tip, because `rollover/3` refuses a link with a delivering
 message); else when the tip is stopped it returns `{:ok, :stopped}`; else it marks the pending
-message with the lowest sequence delivering to the tip and returns it; else `{:ok, :empty}`. So
+message with the lowest sequence delivering to the tip, adds one to its `claim_seq`, and
+returns it; else `{:ok, :empty}`. Returning the delivering message again keeps its
+`claim_seq`, which changes only on that pending-to-delivering step. So
 a message is claimed by exactly one link, and a host that crashes after `claim/3` and before the
 engine call gets the same message for the same link at its next claim.
 
-`settle/3`, under the chain row lock: a settle that repeats the recorded final result of that
-message for that link (`:applied`, or `{:refused, reason}` with the same reason) is
-`{:ok, :duplicate}`; otherwise the message must be delivering to `link_seq`, else
+`settle/3`, under the chain row lock, names one claim by `link_seq` and `claim_seq`, and both
+must be the message's. A settle that repeats the recorded final result of that message for
+that claim (`:applied`, or `{:refused, reason}` with the same reason) is `{:ok, :duplicate}`;
+otherwise the message must be delivering to `link_seq` under `claim_seq`, else
 `:not_delivering` (also for an absent message, and for a repeated `:not_applied`, after which
-the message is pending again). `:applied` marks it consumed by that link; `:not_applied` returns
+the message is pending again). So a retried settle of an earlier claim (a `:not_applied`
+whose reply was lost, then a later claim of the same message by the same link) is
+`:not_delivering` and cannot finish or return to pending the later delivery. `:applied` marks it consumed by that link; `:not_applied` returns
 it to pending with its sequence, so it is the oldest pending message again;
 `{:refused, reason}` marks it refused with the reason, a final state that `status/3` shows and
 that is never claimed again. `{:refused, :record_size}` also sets `stopped: true` on the link it
@@ -336,6 +363,17 @@ The races hold the chain row (or a table lock) in another connection until each 
 waiting in `pg_locks`. Finite scenarios, not proofs.
 
 ## Changes
+
+- 2026-12-13 (breaking): `settle/3` names the claim it answers. `claim/3` returns `claim_seq` (the
+  message's count of pending-to-delivering steps), and `settle/3` requires a `claim_seq` key
+  (an integer 0..2^63−1; without it the request is `{:error, :invalid}`) and is
+  `:not_delivering` when it is not the message's. Before, a retried `:not_applied` settle whose
+  reply was lost could return to pending a later delivery of the same message to the same link,
+  although the Rules said a retry with the same request is safe. The messages table gains
+  `claim_seq bigint NOT NULL DEFAULT 0`. Migration: run `Migration.add_claim_seq/1` once in a
+  new consumer migration on every schema that an earlier `install/1` made (see Migration),
+  then pass `claim_seq` from each `claim/3` result to its `settle/3`. A delivery in flight
+  across the upgrade is claimed again with `claim_seq` 0.
 
 - 2026-12-13 (breaking): `verify/1` checks the mailbox's repo and prefix like every other call.
   A first argument that `new/2` did not build is now `{:error, :invalid}` before any query;

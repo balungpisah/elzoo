@@ -131,7 +131,7 @@ defmodule Elzoo.DurableJob do
   @doc "Relay process of `queue` (for `Elzoo.Jobs.Relay.run_once/1`)."
   def relay_process(queue), do: name(queue, :relay)
 
-  defp name(queue, role), do: String.to_atom("Elixir.Elzoo.DurableJob.#{role}.#{queue}")
+  defp name(queue, role), do: String.to_atom("#{__MODULE__}.#{role}.#{queue}")
   # A registration whose owner is dead (brutal kill skipped terminate/2) is
   # treated as absent: nothing is sent, the result is {:error, :not_started}.
   defp config(queue) do
@@ -223,19 +223,31 @@ defmodule Elzoo.DurableJob do
   #   still run the cancel later, so {:indeterminate, info};
   # - once started, the task may have sent a write, so its exit or the result
   #   timeout is indeterminate, never a definite error.
+  # Both replies go to a process alias that is deactivated when the call
+  # returns, so a start or result that arrives after a timeout is dropped by
+  # the runtime instead of reaching the caller's mailbox; one that arrived
+  # before the deactivation is flushed.
   defp owned(cfg, job_key, fun) do
-    caller = self()
-    ref = make_ref()
+    ref = Process.alias()
 
+    try do
+      start_owned(cfg, job_key, fun, ref)
+    after
+      Process.unalias(ref)
+      flush_owned(ref)
+    end
+  end
+
+  defp start_owned(cfg, job_key, fun, ref) do
     body = fn ->
       Process.flag(:trap_exit, true)
-      send(caller, {ref, :result, fun.()})
+      send(ref, {ref, :result, fun.()})
     end
 
     {starter, monitor} =
       spawn_monitor(fn ->
         {:ok, pid} = Task.Supervisor.start_child(cfg.tasks, body)
-        send(caller, {ref, :started, pid})
+        send(ref, {ref, :started, pid})
       end)
 
     receive do
@@ -273,6 +285,14 @@ defmodule Elzoo.DurableJob do
     end
   end
 
+  defp flush_owned(ref) do
+    receive do
+      {^ref, _, _} -> flush_owned(ref)
+    after
+      0 -> :ok
+    end
+  end
+
   defp noproc?(:noproc), do: true
   defp noproc?({:noproc, _}), do: true
   defp noproc?({{:noproc, _}, _}), do: true
@@ -304,6 +324,11 @@ defmodule Elzoo.DurableJob do
       # own fun's result (for example the worker's {:error, :retry}).
       {:error, {:replay_damaged, _}} ->
         {:writer_init, :damaged}
+
+      # The Run stream outgrew the Writer's replay bound: deterministic, so
+      # never the transient :unavailable that the worker snoozes on.
+      {:error, {:storage, :replay_too_long}} ->
+        {:writer_init, :replay_too_long}
 
       {:error, _} ->
         {:writer_init, :unavailable}
@@ -643,6 +668,7 @@ defmodule Elzoo.DurableJob do
 
     case with_writer(cfg, key, &start_loop(cfg, job, &1, @rounds)) do
       {:writer_init, :damaged} -> {:cancel, :damaged}
+      {:writer_init, :replay_too_long} -> {:cancel, :replay_too_long}
       {:writer_exit, _} -> snooze
       {:writer_init, :unavailable} -> snooze
       result -> result

@@ -157,84 +157,7 @@ defmodule Elzoo.Lease.Memory do
 
   def handle_call({:sweep, keys, limit, fun, free_fun}, _from, state) do
     acc0 = %{held: [], refused: %{}, skipped_locked: [], skipped: []}
-
-    reply =
-      guarded(fn ->
-        Enum.reduce_while(Enum.sort(keys), {:claimed, acc0}, fn key, {:claimed, acc} ->
-          cond do
-            length(acc.held) >= limit ->
-              {:cont, {:claimed, %{acc | skipped: acc.skipped ++ [key]}}}
-
-            true ->
-              case head(state, key) do
-                {:ok, %{revision: 0}} ->
-                  {:cont, {:claimed, %{acc | refused: Map.put(acc.refused, key, free_fun.(key))}}}
-
-                {:ok, head} ->
-                  case Clock.sample(state.clock) do
-                    {:ok, now} ->
-                      hook(state, :after_clock, key)
-
-                      ctx = %{
-                        key: key,
-                        revision: head.revision,
-                        low_water: head.low_water,
-                        latest: latest(state, key, head),
-                        now: now
-                      }
-
-                      case fun.(ctx) do
-                        {:refuse, refusal} ->
-                          {:cont, {:claimed, %{acc | refused: Map.put(acc.refused, key, refusal)}}}
-
-                        {:write, rows, request, held} ->
-                          case append(state, key, head, rows, request, held) do
-                            %{live: _} = h ->
-                              {:cont, {:claimed, %{acc | held: acc.held ++ [h]}}}
-
-                            failure ->
-                              rest = Enum.drop_while(Enum.sort(keys), &(&1 != key)) |> tl()
-
-                              {:halt,
-                               {:partial,
-                                %{
-                                  committed: acc.held,
-                                  refused: acc.refused,
-                                  failed: {key, failure},
-                                  not_evaluated: rest
-                                }}}
-                          end
-                      end
-
-                    {:error, reason} ->
-                      rest = Enum.drop_while(Enum.sort(keys), &(&1 != key))
-
-                      {:halt,
-                       {:partial,
-                        %{
-                          committed: acc.held,
-                          refused: acc.refused,
-                          failed: {key, {:error, reason}},
-                          not_evaluated: rest
-                        }}}
-                  end
-
-                {:error, reason} ->
-                  rest = Enum.drop_while(Enum.sort(keys), &(&1 != key))
-
-                  {:halt,
-                   {:partial,
-                    %{
-                      committed: acc.held,
-                      refused: acc.refused,
-                      failed: {key, {:error, reason}},
-                      not_evaluated: rest
-                    }}}
-              end
-          end
-        end)
-      end)
-
+    reply = guarded(fn -> sweep_keys(Enum.sort(keys), state, limit, fun, free_fun, acc0) end)
     {:reply, reply, state}
   end
 
@@ -278,6 +201,84 @@ defmodule Elzoo.Lease.Memory do
       end)
 
     {:reply, reply, state}
+  end
+
+  # ── sweep ────────────────────────────────────────────────────────────
+
+  # Walks the sorted candidates once: `rest` is always the keys after `key`,
+  # so a failure reports exactly the keys it did not evaluate.
+  defp sweep_keys([], _state, _limit, _fun, _free_fun, acc), do: {:claimed, acc}
+
+  defp sweep_keys([key | rest] = keys, state, limit, fun, free_fun, acc) do
+    if length(acc.held) >= limit do
+      {:claimed, %{acc | skipped: acc.skipped ++ keys}}
+    else
+      case sweep_key(key, state, fun, free_fun) do
+        {:refused, refusal} ->
+          sweep_keys(rest, state, limit, fun, free_fun, %{
+            acc
+            | refused: Map.put(acc.refused, key, refusal)
+          })
+
+        {:held, held} ->
+          sweep_keys(rest, state, limit, fun, free_fun, %{acc | held: acc.held ++ [held]})
+
+        {:failed, failure} ->
+          {:partial,
+           %{committed: acc.held, refused: acc.refused, failed: {key, failure}, not_evaluated: rest}}
+      end
+    end
+  end
+
+  defp sweep_key(key, state, fun, free_fun) do
+    case head(state, key) do
+      {:ok, %{revision: 0}} -> {:refused, free_fun.(key)}
+      {:ok, head} -> sweep_sampled(key, head, state, fun)
+      {:error, reason} -> {:failed, {:error, reason}}
+    end
+  end
+
+  defp sweep_sampled(key, head, state, fun) do
+    case Clock.sample(state.clock) do
+      {:ok, now} ->
+        hook(state, :after_clock, key)
+
+        case sweep_latest(state, key, head) do
+          {:ok, latest} ->
+            ctx = %{
+              key: key,
+              revision: head.revision,
+              low_water: head.low_water,
+              latest: latest,
+              now: now
+            }
+
+            case fun.(ctx) do
+              {:refuse, refusal} ->
+                {:refused, refusal}
+
+              {:write, rows, request, held} ->
+                case append(state, key, head, rows, request, held) do
+                  %{live: _} = h -> {:held, h}
+                  failure -> {:failed, failure}
+                end
+            end
+
+          {:error, reason} ->
+            {:failed, {:error, reason}}
+        end
+
+      {:error, reason} ->
+        {:failed, {:error, reason}}
+    end
+  end
+
+  # A failed record read is this key's failure, so the sweep keeps the claims
+  # it already committed ({:partial, ...}) instead of losing them to guarded/1.
+  defp sweep_latest(state, key, head) do
+    {:ok, latest(state, key, head)}
+  catch
+    :throw, :unavailable -> {:error, :unavailable}
   end
 
   # ── section internals ────────────────────────────────────────────────

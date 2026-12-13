@@ -135,12 +135,14 @@ defmodule Elzoo.DurableMailboxTest do
     Map.put(claimed, :message_id, m.message_id)
   end
 
-  defp settle(mb, tenant, chain_id, message_id, link_seq, result),
+  # claim_seq 1 is a message's first claim; a re-claim after :not_applied passes its own.
+  defp settle(mb, tenant, chain_id, message_id, link_seq, result, claim_seq \\ 1),
     do:
       MB.settle(mb, tenant, %{
         chain_id: chain_id,
         message_id: message_id,
         link_seq: link_seq,
+        claim_seq: claim_seq,
         result: result
       })
 
@@ -554,8 +556,20 @@ defmodule Elzoo.DurableMailboxTest do
                chain_id: "c1",
                message_id: "m",
                link_seq: 1,
+               claim_seq: 1,
                result: {:refused, :other}
              }) == {:error, :invalid}
+
+      # claim_seq is required and is an integer 0..2^63-1.
+      for claim_seq <- [-1, Integer.pow(2, 63), "1", 1.0, nil],
+          do: assert(settle(mb, "T1", "c1", "m", 1, :applied, claim_seq) == {:error, :invalid})
+
+      assert MB.settle(mb, "T1", %{chain_id: "c1", message_id: "m", link_seq: 1, result: :applied}) ==
+               {:error, :invalid}
+
+      for claim_seq <- [0, Integer.pow(2, 63) - 1],
+          do:
+            assert(settle(mb, "T1", "c1", "m", 1, :applied, claim_seq) == {:error, :not_delivering})
     end
   end
 
@@ -657,8 +671,13 @@ defmodule Elzoo.DurableMailboxTest do
 
       first = claim!(mb, "T1", "c1")
 
-      assert %{message_id: "m-c", link_seq: 1, run_id: "c1/run-1", unit_identity: "c1/unit-1"} =
-               first
+      assert %{
+               message_id: "m-c",
+               link_seq: 1,
+               claim_seq: 1,
+               run_id: "c1/run-1",
+               unit_identity: "c1/unit-1"
+             } = first
 
       assert first.message == %{
                message_id: "m-c",
@@ -675,8 +694,8 @@ defmodule Elzoo.DurableMailboxTest do
       assert %{message_id: "m-a", message: %{seq: 2}} = claim!(mb, "T1", "c1")
       {:ok, :applied} = settle(mb, "T1", "c1", "m-a", 1, :not_applied)
       assert status(mb, "T1", "c1", "m-a") == {:ok, %{state: :pending, link_seq: nil, reason: nil}}
-      assert %{message_id: "m-a", message: %{seq: 2}} = claim!(mb, "T1", "c1")
-      {:ok, :applied} = settle(mb, "T1", "c1", "m-a", 1, :applied)
+      assert %{message_id: "m-a", claim_seq: 2, message: %{seq: 2}} = claim!(mb, "T1", "c1")
+      {:ok, :applied} = settle(mb, "T1", "c1", "m-a", 1, :applied, 2)
       assert %{message_id: "m-b", message: %{seq: 3}} = claim!(mb, "T1", "c1")
       {:ok, :applied} = settle(mb, "T1", "c1", "m-b", 1, :applied)
       assert MB.claim(mb, "T1", %{chain_id: "c1"}) == {:ok, :empty}
@@ -869,7 +888,7 @@ defmodule Elzoo.DurableMailboxTest do
       assert settle(mb, "T1", "c1", "not-applied", 1, :not_applied) == {:ok, :applied}
       assert settle(mb, "T1", "c1", "not-applied", 1, :not_applied) == {:error, :not_delivering}
       deliver.("not-applied")
-      {:ok, :applied} = settle(mb, "T1", "c1", "not-applied", 1, :applied)
+      {:ok, :applied} = settle(mb, "T1", "c1", "not-applied", 1, :applied, 2)
 
       for {id, reason} <- [
             {"unacknowledged", :unacknowledged},
@@ -1304,10 +1323,102 @@ defmodule Elzoo.DurableMailboxTest do
 
     test "install/1 refuses a bad prefix with one fixed message before any DDL" do
       for prefix <- ["Bad", "", "a-b", String.duplicate("a", 64), nil, :atom],
+          fun <- [&Migration.install/1, &Migration.add_claim_seq/1],
           do:
             assert_raise(ArgumentError, "invalid durable mailbox prefix", fn ->
-              Migration.install(prefix)
+              fun.(prefix)
             end)
+    end
+  end
+
+  describe "16 claim_seq" do
+    test "a retried settle of an earlier claim neither finishes nor resets a later claim",
+         %{mb: mb} do
+      {:ok, :applied} = MB.open(mb, "T1", opening("c1"))
+      for id <- ["m1", "m2"], do: {:ok, :applied} = MB.put(mb, "T1", mail(id))
+
+      # Claim 1 of m1 is settled :not_applied; the host lost that reply and retries later.
+      %{message_id: "m1", link_seq: 1, claim_seq: 1} = claim!(mb, "T1", "c1")
+      assert settle(mb, "T1", "c1", "m1", 1, :not_applied, 1) == {:ok, :applied}
+
+      # Claim 2 gives m1 to the same link again; giving it again keeps claim_seq 2.
+      second = claim!(mb, "T1", "c1")
+      assert %{message_id: "m1", link_seq: 1, claim_seq: 2} = second
+
+      # Every retry of claim 1 is :not_delivering and changes nothing.
+      for stale <- [:not_applied, :applied, {:refused, :unacknowledged}, {:refused, :record_size}],
+          do: assert(settle(mb, "T1", "c1", "m1", 1, stale, 1) == {:error, :not_delivering})
+
+      assert settle(mb, "T1", "c1", "m1", 1, :applied, 3) == {:error, :not_delivering}
+
+      assert status(mb, "T1", "c1", "m1") ==
+               {:ok, %{state: :delivering, link_seq: 1, reason: nil}}
+
+      refute tip(mb, "T1", "c1").stopped
+      assert claim!(mb, "T1", "c1") == second
+
+      # Claim 2 settles; a repeat of it is :duplicate, a settle of claim 1 is not.
+      assert settle(mb, "T1", "c1", "m1", 1, :applied, 2) == {:ok, :applied}
+      assert settle(mb, "T1", "c1", "m1", 1, :applied, 2) == {:ok, :duplicate}
+      assert settle(mb, "T1", "c1", "m1", 1, :applied, 1) == {:error, :not_delivering}
+      assert %{message_id: "m2", claim_seq: 1} = claim!(mb, "T1", "c1")
+      assert settle(mb, "T1", "c1", "m2", 1, {:refused, :invalid_input}) == {:ok, :applied}
+
+      assert settle(mb, "T1", "c1", "m2", 1, {:refused, :invalid_input}, 2) ==
+               {:error, :not_delivering}
+
+      assert settle(mb, "T1", "c1", "m2", 1, {:refused, :invalid_input}) == {:ok, :duplicate}
+    end
+
+    test "add_claim_seq/1 upgrades a table of the earlier revision and is a no-op after install/1",
+         %{p: p, mb: mb, role: role} do
+      migrate = fn prefix, version ->
+        :persistent_term.put({Elzoo.DurableMailbox.TestAddClaimSeq, :prefix}, prefix)
+
+        Ecto.Migrator.up(AdminRepo, version, Elzoo.DurableMailbox.TestAddClaimSeq,
+          prefix: prefix,
+          log: false
+        )
+      end
+
+      column = fn prefix ->
+        q!(
+          AdminRepo,
+          """
+          SELECT data_type, is_nullable, column_default FROM information_schema.columns
+          WHERE table_schema = $1 AND table_name = $2 AND column_name = 'claim_seq'
+          """,
+          [prefix, @messages]
+        )
+      end
+
+      # A replayed migration history: install/1 of this revision, then the step.
+      fresh = install(role)
+      assert column.(fresh) == [["bigint", "NO", "0"]]
+      assert migrate.(fresh, 2) == :ok
+      assert column.(fresh) == [["bigint", "NO", "0"]]
+
+      # The earlier revision's table, with a message already delivering to link 1.
+      Harness.query!(AdminRepo, ~s(ALTER TABLE "#{p}".#{@messages} DROP COLUMN claim_seq))
+      {:ok, :applied} = MB.open(mb, "T1", opening("c1"))
+      {:ok, :applied} = MB.put(mb, "T1", mail("m1"))
+
+      {:ok, %{num_rows: 1}} =
+        owner(p, "T1", "UPDATE $P.#{@messages} SET state = 'delivering', link_seq = 1")
+
+      assert MB.claim(mb, "T1", %{chain_id: "c1"}) == {:error, :unavailable}
+
+      assert migrate.(p, 2) == :ok
+      assert column.(p) == [["bigint", "NO", "0"]]
+      assert migrate.(p, 3) == :ok
+      assert column.(p) == [["bigint", "NO", "0"]]
+
+      # The claim made before the upgrade reads claim_seq 0 and settles with it.
+      assert %{message_id: "m1", link_seq: 1, claim_seq: 0} = claim!(mb, "T1", "c1")
+      assert settle(mb, "T1", "c1", "m1", 1, :not_applied, 0) == {:ok, :applied}
+      assert %{message_id: "m1", claim_seq: 1} = claim!(mb, "T1", "c1")
+      assert settle(mb, "T1", "c1", "m1", 1, :not_applied, 0) == {:error, :not_delivering}
+      assert settle(mb, "T1", "c1", "m1", 1, :applied, 1) == {:ok, :applied}
     end
   end
 end
