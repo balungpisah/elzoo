@@ -295,4 +295,15 @@ defmodule Elzoo.DurableLogTest do
     # Linear: about 4x for 4x the rows (sorting adds a log factor); quadratic: about 16x.
     assert large_work < 7 * small_work, "#{large_work} reductions vs #{small_work}"
   end
+
+  test "confirm/5 returns {:unknown, :malformed} on improper records, non-tuple store, or keyless elements" do
+    nonce = :crypto.strong_rand_bytes(16)
+    valid_row = row(1)
+    store_no_fold = {Elzoo.DurableLog.Memory, %{}}
+
+    assert {:unknown, :malformed} = Log.confirm(:not_a_store, "s", 0, nonce, [valid_row])
+    assert {:unknown, :malformed} = Log.confirm(store_no_fold, "s", 0, nonce, [valid_row | :tail])
+    assert {:unknown, :malformed} = Log.confirm(store_no_fold, "s", 0, nonce, [:not_a_map])
+    assert {:unknown, :malformed} = Log.confirm(store_no_fold, "s", 0, nonce, [%{}])
+  end
 end

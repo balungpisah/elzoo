@@ -7,7 +7,10 @@ defmodule Elzoo.DurableLog.Confirmation do
 
   def confirm(store, stream, expected, nonce, records) do
     cond do
-      not is_list(records) or records == [] ->
+      not match?({_, _}, store) ->
+        {:unknown, :malformed}
+
+      not is_list(records) or List.improper?(records) or records == [] ->
         {:unknown, :malformed}
 
       not Codec.uint?(expected) or not Codec.nonce?(nonce) or
@@ -15,24 +18,29 @@ defmodule Elzoo.DurableLog.Confirmation do
         {:unknown, :malformed}
 
       true ->
-        count = length(records)
-        fold = record_fold(store, records)
+        case record_fold(store, records) do
+          {:ok, fold} ->
+            count = length(records)
 
-        case read_candidate_range(store, stream, expected, count) do
-          {:error, :caller_transaction} ->
-            {:unknown, :caller_transaction}
+            case read_candidate_range(store, stream, expected, count) do
+              {:error, :caller_transaction} ->
+                {:unknown, :caller_transaction}
 
-          {:error, :unavailable} ->
-            {:unknown, :unavailable}
+              {:error, :unavailable} ->
+                {:unknown, :unavailable}
 
-          {:error, {:pruned, low_water}} ->
-            {:unknown, {:pruned, low_water}}
+              {:error, {:pruned, low_water}} ->
+                {:unknown, {:pruned, low_water}}
 
-          {:error, _} ->
+              {:error, _} ->
+                {:unknown, :malformed}
+
+              {:ok, rows, head} ->
+                confirm_rows(stream, expected, nonce, records, count, fold, rows, head)
+            end
+
+          :error ->
             {:unknown, :malformed}
-
-          {:ok, rows, head} ->
-            confirm_rows(stream, expected, nonce, records, count, fold, rows, head)
         end
     end
   end
@@ -186,12 +194,17 @@ defmodule Elzoo.DurableLog.Confirmation do
     end
   end
 
-  defp record_fold({_, opts}, records) do
-    fallback = %{
-      kinds: Map.new(records, &{&1.kind, :state_bearing}),
-      versions: Enum.map(records, & &1.schema_version)
-    }
+  defp record_fold({_, %{fold: fold}}, _records), do: {:ok, fold}
 
-    if is_map(opts), do: Map.get(opts, :fold, fallback), else: fallback
+  defp record_fold({_, _}, records) do
+    if Enum.all?(records, &match?(%{kind: _, schema_version: _}, &1)) do
+      {:ok,
+       %{
+         kinds: Map.new(records, &{&1.kind, :state_bearing}),
+         versions: Enum.map(records, & &1.schema_version)
+       }}
+    else
+      :error
+    end
   end
 end
