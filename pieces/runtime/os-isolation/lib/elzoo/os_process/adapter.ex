@@ -489,7 +489,9 @@ defmodule Elzoo.OsProcess.Adapter do
   end
 
   # An adopted observer may still wait for the start signal of the Adapter that created it:
-  # :go is sent again (an observer that already started ignores it).
+  # :go is sent again (an observer that already started ignores it). Ignoring :saturated here
+  # relies on the invariant that recovered live owners and active observers never exceed
+  # max_concurrent (each ref held one slot before restart).
   defp adopt_observer(state, ref, pid) do
     mon = Process.monitor(pid)
     send(pid, :go)
@@ -704,6 +706,8 @@ defmodule Elzoo.OsProcess.Adapter do
     if local_alive?(owner) do
       mon = Process.monitor(owner)
 
+      # Recovered live owners and active observers never exceed max_concurrent (each ref held
+      # one slot before restart), so ignoring :saturated preserves exact slot accounting.
       capacity =
         case Backpressure.admit(acc.capacity) do
           {:ok, c, _} -> c

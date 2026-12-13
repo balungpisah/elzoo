@@ -160,10 +160,10 @@ handoff rows) and a separate pending-queue table (not returned by `:tid` or
 `info/2`) — a thin `DynamicSupervisor` of owners (`Elzoo.OsProcess.OwnersSup`),
 and the Adapter GenServer. The Adapter admits (slots by `Elzoo.Backpressure`,
 zero-queue counter; the FIFO is Adapter policy), stages every admitted request
-in the pending-queue table before replying with `{:ok, ref, bounds}` and
-draining in `{:continue, :drain}`, and dispatches to the live `OwnersSup`
-without calling `Supervisor.which_children/1`. Handoff inserts `{ref, :starting,
-submitter}` into the runs table before deleting `ref` from the pending-queue
+in the pending-queue table before returning its internal `{:ok, ref, bounds}`
+reply (`submit/3` still returns `{:ok, ref}`) and draining in
+`{:continue, :drain}`, and dispatches to the live `OwnersSup` without calling
+`Supervisor.which_children/1`. Handoff inserts `{ref, :starting, submitter}` into the runs table before deleting `ref` from the pending-queue
 table; `Owner.init/1` atomically claims `{ref, :starting, submitter}` via
 `:ets.select_replace/2` before trapping exits or spawning, and recovery or a
 failed `start_child` linearizes against it via `:ets.select_delete/2`, so an
@@ -187,7 +187,10 @@ If the Adapter dies, running owners finish and reply, and the restarted Adapter
 rebuilds its slots from the runs table, settles any unclaimed `:starting`
 handoff as `unknown{owner_exit_before_registration}`, and restores pending
 requests from the pending-queue table in strict FIFO order (respecting
-`max_concurrent` while running owners or dead-owner observers still hold slots).
+`max_concurrent` while running owners or dead-owner observers still hold slots);
+the bounded in-memory history of recently cancelled queued refs (last 1024)
+resets on Adapter restart, so a repeated `cancel/2` of a pre-restart cancelled
+queued ref answers `{:error, :unknown_run}`.
 If `OwnersSup` dies, `:rest_for_one` restarts `OwnersSup` (which publishes its
 new pid) and then restarts the Adapter: running owners die and are observed as
 `unknown{owner_exit}`, while requests still waiting in the pending-queue table
@@ -258,9 +261,9 @@ macOS and Ubuntu; no cross-platform or universal-cleanup claim.
     supervisor-owned ETS table (`queue_tid`, not exposed via `:tid` or `info/2`) so
     queued and staged requests survive `OwnersSup` and Adapter restarts in strict FIFO
     order instead of being dropped.
-  - Admission stages requests in `queue_tid` before replying `{:ok, ref, bounds}` and
-    dispatches in `{:continue, :drain}` using insert-before-delete handoff plus atomic
-    ETS CAS (`select_replace` in `Owner.init/1` vs `select_delete` in recovery and
+  - Admission stages requests in `queue_tid` before returning the Adapter's internal
+    `{:ok, ref, bounds}` reply (`submit/3` still returns `{:ok, ref}`) and dispatches
+    in `{:continue, :drain}` using insert-before-delete handoff plus atomic ETS CAS (`select_replace` in `Owner.init/1` vs `select_delete` in recovery and
     `start_child` error cleanup), preventing double runs and false `not_dispatched`.
     A recovered `:staged` request that finds all slots temporarily occupied after a
     restart is armed with a queue timer from its admission `queue_deadline_mono` (even

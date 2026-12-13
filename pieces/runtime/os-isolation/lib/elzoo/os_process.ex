@@ -98,12 +98,10 @@ defmodule Elzoo.OsProcess do
       _ -> :ok
     end
   catch
-    :exit, :noproc -> :ok
-    :exit, :shutdown -> :ok
-    :exit, {:noproc, _} -> :ok
-    :exit, {:shutdown, _} -> :ok
-    :exit, {:killed, _} -> :ok
-    :exit, {:normal, _} -> :ok
+    # Best-effort cancellation during run/3 timeout: any Adapter crash or supervisor shutdown
+    # (including nested exit reasons such as {:noproc, {GenServer, :call, ...}}) must not exit
+    # the caller before checking the mailbox and returning {:error, {:no_result, ref}}.
+    :exit, _ -> :ok
   end
 
   # nil (absent), :infinity or an integer of 0..4_294_967_295 milliseconds. Options that

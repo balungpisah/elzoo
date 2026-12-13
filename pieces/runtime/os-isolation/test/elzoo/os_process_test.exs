@@ -1818,6 +1818,56 @@ defmodule Elzoo.OsProcessTest do
     assert is_reference(ref2)
     assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 5_000)
 
+    # Adapter crashes with a nested exit reason (e.g., dying OwnersSup mid-start_child) while
+    # run/3's timeout cancel is in flight: run/3 still returns {:error, {:no_result, ref}}.
+    hold_cancel = :atomics.new(1, [])
+    parent = self()
+
+    sup_nested =
+      start(
+        max_concurrent: 1,
+        queue_limit: 0,
+        queue_timeout_ms: 5_000,
+        test_hooks: %{
+          after_run: fn ->
+            if :atomics.add_get(hold_cancel, 1, 1) == 1, do: send(parent, :nested_running)
+          end
+        }
+      )
+
+    task_nested =
+      Task.async(fn ->
+        OsProcess.run(sup_nested, spec("sleep", ["30"]), max_run_ms: 20_000, await_ms: 100)
+      end)
+
+    assert_receive :nested_running, 5_000
+    nested_adapter = OsProcess.adapter(sup_nested)
+    :erlang.suspend_process(nested_adapter)
+
+    on_exit(fn ->
+      if Process.alive?(nested_adapter), do: :erlang.resume_process(nested_adapter)
+    end)
+
+    # Wait until run/3's await_ms fires and its {:cancel, ref} call sits in nested_adapter's mailbox,
+    # then exit nested_adapter with a nested {:noproc, {GenServer, :call, ...}} reason.
+    assert :ok =
+             wait_until(
+               fn ->
+                 case Process.info(nested_adapter, :message_queue_len) do
+                   {:message_queue_len, n} -> n >= 1
+                   _ -> false
+                 end
+               end,
+               2_000
+             )
+
+    capture_log(fn ->
+      Process.exit(nested_adapter, {:noproc, {GenServer, :call, [self(), :x, 0]}})
+      :erlang.resume_process(nested_adapter)
+      assert {:error, {:no_result, ref_nested}} = Task.await(task_nested, 5_000)
+      assert is_reference(ref_nested)
+    end)
+
     # Instance stopped mid-wait: cancel catches :noproc/:shutdown cleanly.
     {:ok, ephem} =
       OsProcess.start_link(
