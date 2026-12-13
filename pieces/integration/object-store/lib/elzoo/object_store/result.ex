@@ -89,7 +89,8 @@ defmodule Elzoo.ObjectStore.Result do
   with `message_id` and optional `correlation_id`, `attempt_id`, `deadline_unix_ms`. The map is
   checked by `Elzoo.Envelope.validate_result/1`. The value never carries a body or a URL.
   """
-  def to_delivery_result(%{status: status} = result, request) when is_map(request) do
+  def to_delivery_result(%{status: status} = result, request)
+      when is_map(request) and not is_struct(request) do
     with {:ok, base} <- envelope_base(request) do
       map =
         case status do
@@ -117,6 +118,8 @@ defmodule Elzoo.ObjectStore.Result do
       end
     end
   end
+
+  def to_delivery_result(%{status: _}, _), do: {:error, :missing_message_id}
 
   @doc "The `{outcome, dispatch, error_class}` triple of a refused or unknown result."
   def failure(%{status: :refused, reason: :credentials_unavailable}),

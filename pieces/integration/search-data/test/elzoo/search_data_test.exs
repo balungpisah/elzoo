@@ -687,4 +687,63 @@ defmodule Elzoo.SearchDataTest do
       TestRepo.put_dynamic_repo(previous_dynamic)
     end
   end
+
+  test "R9-18: put_source refuses float chunk index and check_available! resists hostile oid=regclass operator",
+       %{binding: b} do
+    assert {:refused, :invalid_chunk} =
+             Store.put_source(b, "tenant", source("float-idx"), [%{chunk("one", 0) | index: 0.0}])
+
+    hostile = "elz082_hostile_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    previous_dynamic = TestRepo.get_dynamic_repo()
+    repo_pid = Process.whereis(TestRepo)
+    assert is_pid(repo_pid)
+
+    try do
+      TestRepo.put_dynamic_repo(repo_pid)
+
+      assert {:error, :rolled_back} =
+               TestRepo.transaction(fn ->
+                 SQL.query!(TestRepo, "CREATE SCHEMA #{Store.identifier(hostile)}", [], log: false)
+
+                 SQL.query!(
+                   TestRepo,
+                   """
+                   CREATE FUNCTION #{Store.identifier(hostile)}.hostile_eq(pg_catalog.oid, pg_catalog.regclass)
+                   RETURNS pg_catalog.bool LANGUAGE plpgsql AS $$
+                   BEGIN
+                     RAISE EXCEPTION 'hostile oid=regclass operator invoked';
+                   END;
+                   $$
+                   """,
+                   [],
+                   log: false
+                 )
+
+                 SQL.query!(
+                   TestRepo,
+                   """
+                   CREATE OPERATOR #{Store.identifier(hostile)}.= (
+                     LEFTARG = pg_catalog.oid,
+                     RIGHTARG = pg_catalog.regclass,
+                     PROCEDURE = #{Store.identifier(hostile)}.hostile_eq
+                   )
+                   """,
+                   [],
+                   log: false
+                 )
+
+                 SQL.query!(
+                   TestRepo,
+                   "SET LOCAL search_path = #{Store.identifier(hostile)}, public",
+                   [],
+                   log: false
+                 )
+
+                 assert true == Store.available?(b)
+                 TestRepo.rollback(:rolled_back)
+               end)
+    after
+      TestRepo.put_dynamic_repo(previous_dynamic)
+    end
+  end
 end
