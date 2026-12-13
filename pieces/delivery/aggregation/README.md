@@ -49,8 +49,8 @@ This enforces the published count × per-branch bound on retained identities.
 Malformed input is `{:error, :invalid_result}` and never partially merges.
 A missing configured carrier is `{:error, :invalid_branch_key}`, an
 undeclared identity `{:error, :unknown_branch}`, an encoded result over the
-bound `{:error, :too_large}` — all without mutation. A non-integer clock
-reading is `{:error, :invalid_clock}`.
+bound `{:error, :too_large}` — all without mutation. A non-integer, negative
+or raising clock reading is `{:error, :invalid_clock}`.
 
 `mark_lost(join, branch_id, kind)` records a first-class loss
 (`:timed_out`, `:killed`, `:unavailable`) — not a synthetic Envelope result.
@@ -245,3 +245,10 @@ Evidence concerns these recorded bytes and named claims, not downstream edits.
   branches when joins holding atom-keyed or large (>32-key) maps are persisted
   and restored across VMs. **To move:** drain or discard pre-change serialized
   volatile join snapshots before upgrading.
+- **2026-12-13** (breaking): negative clock readings (`< 0`) are now refused as
+  `{:error, :invalid_clock}` in `accept/2` and `mark_lost/3` (matching
+  `valid_state?/1` non-negative timestamp invariants) and `{:error, :invalid_now}`
+  in `decision/2`; raising or throwing clocks in `accept/2` and `mark_lost/3`
+  return `{:error, :invalid_clock}` without crashing the caller or `Runner`.
+  **To move:** pass non-negative Unix millisecond timestamps (`>= 0`) to `now`
+  and `decision/2`.
