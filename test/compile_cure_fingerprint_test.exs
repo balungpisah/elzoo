@@ -175,6 +175,70 @@ defmodule Elzoo.CompileCureFingerprintTest do
     assert ctx.module.answer() == 99
   end
 
+  # A source that the dependency scan cannot order must fail the run with its path. Before
+  # the fail-closed check the scan dropped it in silence: the run compiled nothing, removed
+  # the previous BEAM as stale, wrote a new manifest and succeeded.
+  for {label, break} <- [
+        {"a lex-broken", :lex_error},
+        {"an unreadable", :unreadable},
+        {"a blank", :blank}
+      ] do
+    @tag break: break
+    test "#{label} source fails the run and keeps the previous BEAM and manifest", ctx do
+      assert compile(ctx) == :compiled
+      beam = Path.join(ctx.ebin, "#{ctx.module}.beam")
+      manifest = File.read!(ctx.manifest)
+      other = Path.join(ctx.dir, "cure/other.cure")
+      File.write!(other, "mod Elzoo.FingerprintOther\n  fn other() -> Int = 7\nend\n")
+      on_exit(fn -> purge(:"Cure.Elzoo.FingerprintOther") end)
+      apply(__MODULE__, ctx.break, [ctx.source])
+
+      error = assert_raise Mix.Error, fn -> compile_raw(ctx) end
+      assert error.message =~ "Cure sources were not compiled"
+      assert error.message =~ ctx.source
+      refute error.message =~ other
+      assert File.regular?(beam)
+      assert File.read!(ctx.manifest) == manifest
+      refute File.exists?(Path.join(ctx.ebin, "Cure.Elzoo.FingerprintOther.beam"))
+
+      # A second run still fails: a failed run records no fingerprint to skip on.
+      assert_raise Mix.Error, ~r/Cure sources were not compiled/, fn -> compile_raw(ctx) end
+    end
+  end
+
+  # A comment-only source is not dropped: Cure's scan and compile_file/2 agree that it is the
+  # implicit module Main, so it is compiled as Cure defines it.
+  test "a comment-only source compiles as Cure's implicit Main module", ctx do
+    on_exit(fn -> purge(:"Cure.Main") end)
+    File.write!(Path.join(ctx.dir, "cure/comment.cure"), "# only a comment\n")
+    assert compile(ctx) == :compiled
+    assert File.read!(ctx.manifest) =~ "module Cure.Main\n"
+  end
+
+  def lex_error(path),
+    do: File.write!(path, "mod Elzoo.Broken\n  fn s() -> String = \"unterminated\nend\n")
+
+  def unreadable(path) do
+    File.chmod!(path, 0o000)
+    on_exit(fn -> File.chmod(path, 0o644) end)
+    assert {:error, :eacces} = File.read(path), "the test needs a user that file modes restrict"
+  end
+
+  def blank(path), do: File.write!(path, " \n\n")
+
+  defp purge(module) do
+    :code.purge(module)
+    :code.delete(module)
+  end
+
+  defp compile_raw(ctx) do
+    flush_shell()
+
+    Mix.Project.in_project(:cure_fingerprint_fixture, ctx.dir, [], fn _module ->
+      Mix.Task.rerun("compile.cure", [])
+    end)
+  end
+
   defp compile(ctx, post_config \\ [], args \\ []) do
     flush_shell()
 

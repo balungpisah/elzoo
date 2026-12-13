@@ -24,6 +24,10 @@ defmodule Mix.Tasks.Compile.Cure do
   fails; a failed run copies no BEAM and writes no manifest, so the next run
   compiles again. Without either setting the warnings are printed and the
   compile succeeds.
+
+  A source that the Cure dependency scan cannot order (a read error, a lex or
+  parse error that leaves no module, or a blank file) fails the run with its
+  path before any compile; the previous BEAMs and manifest stay as they were.
   """
 
   use Mix.Task.Compiler
@@ -247,19 +251,56 @@ defmodule Mix.Tasks.Compile.Cure do
 
   defp manifest_path(output_dir), do: Path.join(output_dir, @manifest)
 
+  # Fail closed: every source must come out of the scan in the compile order.
+  # The scan keeps a file it cannot read, a file whose lexing or parsing yields
+  # no module, and a blank file out of its module map, so the order would drop
+  # them in silence and the run would then remove their old BEAMs as stale. A
+  # blank file is refused too: every Cure source of a Piece declares a module,
+  # and Cure disagrees with itself on a blank file (the scan sees no module,
+  # compile_file/2 emits an implicit Cure.Main). The raise comes before any
+  # compile, stale removal or manifest write.
   defp dependency_order(sources) do
     case Cure.Compiler.DepGraph.scan(sources) do
       {:ok, graph} ->
         dep_map = Cure.Compiler.DepGraph.order_deps_map(graph)
 
-        dep_map
-        |> Cure.Compiler.DepGraph.toposort(Map.keys(dep_map))
-        |> Enum.map(&Map.fetch!(graph.modules, &1))
+        ordered =
+          dep_map
+          |> Cure.Compiler.DepGraph.toposort(Map.keys(dep_map))
+          |> Enum.map(&Map.fetch!(graph.modules, &1))
+
+        unordered!(sources, graph, ordered)
+        ordered
 
       {:error, reason} ->
         Mix.raise("Could not order Cure sources: #{inspect(reason)}")
     end
   end
+
+  defp unordered!(sources, graph, ordered) do
+    ordered = MapSet.new(ordered)
+
+    refused =
+      for source <- sources,
+          path = Path.expand(source),
+          not MapSet.member?(ordered, path),
+          do: "  #{source}: #{unordered_reason(Map.get(graph.nodes, path))}"
+
+    if refused != [] do
+      Mix.raise(
+        "Cure sources were not compiled; each source must declare a module:\n" <>
+          Enum.join(refused, "\n")
+      )
+    end
+  end
+
+  defp unordered_reason(%{parse_error: {:file_error, posix}}),
+    do: "cannot be read (#{:file.format_error(posix)})"
+
+  defp unordered_reason(%{blank?: true}), do: "is blank"
+  defp unordered_reason(%{parse_error: nil}), do: "declares no module that Cure can order"
+  defp unordered_reason(%{parse_error: reason}), do: "does not parse: #{inspect(reason)}"
+  defp unordered_reason(nil), do: "is missing from the dependency scan"
 
   # Manifest format (version 2):
   #
