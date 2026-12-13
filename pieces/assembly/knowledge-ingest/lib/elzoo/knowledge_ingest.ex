@@ -729,7 +729,10 @@ defmodule Elzoo.KnowledgeIngest do
   end
 
   defp read_committed?(c),
-    do: q(c, "SELECT current_setting('transaction_isolation')", []).rows == [["read committed"]]
+    do:
+      q(c, "SELECT pg_catalog.current_setting('transaction_isolation')", []).rows == [
+        ["read committed"]
+      ]
 
   @doc false
   def q(c, sql, params), do: SQL.query!(c.repo, sql, params, log: false)

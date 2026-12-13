@@ -8,6 +8,7 @@ defmodule Elzoo.MeteringTest do
   alias Elzoo.AiModel.Usage
   alias Elzoo.Metering, as: M
   alias Elzoo.Metering.{AdminRepo, AppRepo, DownRepo, Harness, Migration, RepeatableRepo}
+  alias Elzoo.Metering.ShadowRepo
   alias Elzoo.TenantIsolation, as: TI
 
   @max 9_223_372_036_854_775_807
@@ -532,6 +533,44 @@ defmodule Elzoo.MeteringTest do
       refute_received {:query, _}
       assert {:ok, %{corrections: []}} = M.observation(m, "T1", "u1")
       assert M.observation(m, "T1", "u2") == {:error, :unknown_usage}
+    end
+
+    # A search_path that names a schema with its own current_setting(text) ahead of pg_catalog:
+    # inside a REPEATABLE READ transaction the unqualified call reads that schema's answer. The
+    # isolation check reads pg_catalog.current_setting and still refuses the write.
+    test "a current_setting ahead of pg_catalog does not pass the isolation check", %{
+      m: m,
+      p: p,
+      role: role
+    } do
+      shadow = "elzoo_shadow_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+      Harness.query!(AdminRepo, ~s(CREATE SCHEMA "#{shadow}"))
+      on_exit(fn -> Harness.query!(AdminRepo, ~s(DROP SCHEMA "#{shadow}" CASCADE)) end)
+
+      Harness.query!(
+        AdminRepo,
+        ~s|CREATE FUNCTION "#{shadow}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$|
+      )
+
+      Harness.query!(AdminRepo, ~s(GRANT USAGE ON SCHEMA "#{shadow}" TO "#{role}"))
+
+      Harness.start!(ShadowRepo,
+        pool_size: 1,
+        parameters: [search_path: ~s("#{shadow}", pg_catalog)],
+        after_connect:
+          {Harness, :connect, [role, ["SET default_transaction_isolation = 'repeatable read'"]]}
+      )
+
+      levels =
+        "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+
+      # The control: the shadow answers the unqualified call; the level is REPEATABLE READ.
+      assert {:ok, [["read committed", "repeatable read"]]} =
+               ShadowRepo.transaction(fn -> Harness.query!(ShadowRepo, levels).rows end)
+
+      sr = M.new(repo: ShadowRepo, prefix: p)
+      assert M.record(sr, "T1", obs("u1")) == {:error, :isolation}
+      assert M.observation(m, "T1", "u1") == {:error, :unknown_usage}
     end
 
     test "a Repo whose connections default to repeatable read gets :isolation for writes",
