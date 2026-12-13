@@ -56,6 +56,47 @@ defmodule Elzoo.RegistryTest do
     end
   end
 
+  # A ready entry is merged with its manifest, so a catalogue key outside the closed set could add a manifest-owned
+  # field that the manifest validation never sees. Every such key is refused, for ready and planned entries.
+  test "a catalogue entry carries only the catalogue keys" do
+    root = fixture()
+    catalogue = "registry/catalogue.json"
+    original = File.read!(Path.join(root, catalogue))
+    assert Elzoo.Registry.load!(root).entries["core/operator"]["status"] == "ready"
+
+    planned =
+      original
+      |> Jason.decode!()
+      |> Map.fetch!("entries")
+      |> Enum.find(&(&1["status"] == "planned"))
+      |> Map.fetch!("id")
+
+    keys = ~w(applications install_configuration files providers dependencies directory notes)
+
+    for id <- ["core/operator", planned], key <- keys do
+      File.write!(Path.join(root, catalogue), original)
+
+      change_json(root, catalogue, fn index ->
+        Map.update!(index, "entries", fn entries ->
+          Enum.map(entries, fn entry ->
+            if entry["id"] == id, do: Map.put(entry, key, ["x"]), else: entry
+          end)
+        end)
+      end)
+
+      message = "catalogue entry #{id} has keys outside the catalogue schema: #{key}"
+
+      assert_raise ArgumentError, message, fn -> Elzoo.Registry.load!(root) end
+    end
+
+    File.write!(Path.join(root, catalogue), original)
+    change_json(root, catalogue, &Map.update!(&1, "entries", fn entries -> ["row" | entries] end))
+
+    assert_raise ArgumentError, ~r/catalogue entry must be an object/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+  end
+
   test "library-only selection stays independent of Cure; dependencies are ordered" do
     registry = Elzoo.Registry.load!(@root)
 
