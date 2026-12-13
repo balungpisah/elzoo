@@ -635,6 +635,17 @@ class FakePostgres(threading.Thread):
             f.read(struct.unpack("!I", f.read(4))[0] - 4)
             if self.mode == "trust":
                 send(b"R", struct.pack("!I", 0))
+            elif self.mode == "direct-z":
+                pass
+            elif self.mode == "scram-skip-final":
+                send(b"R", struct.pack("!I", 10) + b"SCRAM-SHA-256\0\0")
+                _, body = recv()
+                first = body[body.index(b"\0") + 5:].decode()
+                bare = first[3:]
+                nonce = dict(item.split("=", 1) for item in bare.split(","))["r"] + "srv"
+                salt = base64.b64encode(b"salt-of-the-role").decode()
+                send(b"R", struct.pack("!I", 11) + f"r={nonce},s={salt},i=4096".encode())
+                recv()
             elif self.mode == "md5":
                 send(b"R", struct.pack("!I", 5) + b"salt")
                 return
@@ -721,7 +732,8 @@ class PostgresClient(unittest.TestCase):
             self.query("scram", "wrong-password")
 
     def test_a_server_without_a_password_check_or_with_another_method_is_refused(self):
-        for mode, message in (("trust", "without SCRAM-SHA-256"), ("md5", "method 5"),
+        for mode, message in (("trust", "without SCRAM-SHA-256"), ("direct-z", "without SCRAM-SHA-256"),
+                              ("scram-skip-final", "without SCRAM-SHA-256"), ("md5", "method 5"),
                               ("bad-signature", "server signature")):
             with self.subTest(mode=mode), self.assertRaisesRegex(ws.Stop, message):
                 self.query(mode, "right-password")

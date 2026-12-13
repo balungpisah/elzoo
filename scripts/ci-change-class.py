@@ -288,7 +288,7 @@ def classify_spike_github(env, run=subprocess.run):
     if pair is None:
         return False, False
     try:
-        return spike_only(changed(*pair, run=run))
+        return spike_only(changed(*pair, run=run, dots=".."))
     except (Unclear, OSError, subprocess.TimeoutExpired, ValueError):
         return False, False
 
@@ -315,47 +315,96 @@ def parse_raw(output):
     return [(old, new, status, path) for old, new, _old_blob, _new_blob, status, path in raw_records(output)]
 
 
-def diff_argv(base, head):
-    """The one Git command used by the workflow and local checks: the changes of the head since the merge
-    base. Object names are written in full (--no-abbrev); a revision may not start with a dash."""
+def diff_argv(base, head, dots="..."):
+    """The one Git command used by the workflow and local checks. Object names are written in full
+    (--no-abbrev); a revision may not start with a dash."""
     for value in (base, head):
         if not re.fullmatch(r"[0-9a-f]{40}|[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}", value or ""):
             raise Unclear("unsafe revision argument")
+    if dots not in ("...", ".."):
+        raise Unclear("unsupported diff range operator")
     # --ignore-submodules=none and --no-relative: a local diff.ignoreSubmodules or diff.relative setting
     # must not hide a gitlink or a path outside the working directory.
     return ["git", "diff", "--raw", "-z", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "--no-relative",
-            f"{base}...{head}", "--"]
+            f"{base}{dots}{head}", "--"]
 
 
-def diff_output(base, head, run=subprocess.run):
-    """The raw output of `git diff base...head` (the changes of the head since the merge base)."""
-    result = run(diff_argv(base, head), capture_output=True, text=True, timeout=60)
+def diff_output(base, head, run=subprocess.run, dots="..."):
+    """The raw output of `git diff base...head` (or `base..head` for a PR merge checkout)."""
+    result = run(diff_argv(base, head, dots=dots), capture_output=True, text=True, timeout=60)
     if result.returncode != 0:
         raise Unclear("git diff failed")
     return result.stdout
 
 
-def changed(base, head, run=subprocess.run):
-    """The changed entries of `git diff base...head`."""
-    return parse_raw(diff_output(base, head, run))
+def changed(base, head, run=subprocess.run, dots="..."):
+    """The changed entries of `git diff base...head` (or `base..head`)."""
+    return parse_raw(diff_output(base, head, run, dots=dots))
 
 
-def classify_range(base, head, run=subprocess.run):
+def catalogue_matches_pieces(records, ids, run=subprocess.run):
+    """When `registry/catalogue.json` is modified in a Piece-only diff, every catalogue entry that
+    changed, was added, or was removed must belong to `ids` (and top-level fields must stay unchanged).
+    Any doubt fails closed (returns False so CI runs the full suite)."""
+    cat_records = [rec for rec in records if rec[5] == "registry/catalogue.json"]
+    if not cat_records:
+        return True
+    if len(cat_records) != 1:
+        return False
+    old_mode, new_mode, old_blob, new_blob, status, _path = cat_records[0]
+    if (old_mode, new_mode, status) != ("100644", "100644", "M"):
+        return False
     try:
-        return docs_only_output(diff_output(base, head, run), run)
+        base = strict_json(read_blob(old_blob, run))
+        head = strict_json(read_blob(new_blob, run))
+        if not (isinstance(base, dict) and isinstance(head, dict)):
+            return False
+        old_entries, new_entries = base["entries"], head["entries"]
+        if not (isinstance(old_entries, list) and isinstance(new_entries, list)):
+            return False
+        if canonical({k: v for k, v in base.items() if k != "entries"}) != \
+                canonical({k: v for k, v in head.items() if k != "entries"}):
+            return False
+        old_map, new_map = {}, {}
+        for entries, target in ((old_entries, old_map), (new_entries, new_map)):
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or entry["id"] in target:
+                    return False
+                target[entry["id"]] = canonical(entry)
+        changed_ids = {pid for pid in set(old_map) | set(new_map) if old_map.get(pid) != new_map.get(pid)}
+        return changed_ids.issubset(ids)
+    except (Unclear, ValueError, KeyError, TypeError, AttributeError, RecursionError, OSError,
+            subprocess.TimeoutExpired):
+        return False
+
+
+def piece_only_output(output, run=subprocess.run):
+    """The Piece-only verdict for `git diff --raw` output, also checking `registry/catalogue.json`."""
+    records = raw_records(output)
+    verdict, ids = piece_only([(o, n, s, p) for o, n, _a, _b, s, p in records])
+    if not verdict:
+        return False, []
+    if not catalogue_matches_pieces(records, set(ids), run):
+        return False, []
+    return True, ids
+
+
+def classify_range(base, head, run=subprocess.run, dots="..."):
+    try:
+        return docs_only_output(diff_output(base, head, run, dots=dots), run)
     except (Unclear, OSError, subprocess.TimeoutExpired, ValueError):
         return False
 
 
-def classify_piece_range(base, head, run=subprocess.run):
+def classify_piece_range(base, head, run=subprocess.run, dots="..."):
     try:
-        return piece_only(changed(base, head, run))
+        return piece_only_output(diff_output(base, head, run, dots=dots), run)
     except (Unclear, OSError, subprocess.TimeoutExpired, ValueError):
         return False, []
 
 
 def merge_parents(env, run):
-    """(base, head) of a pull_request merge checkout, or None for any other event or shape."""
+    """(base_parent, head_merge) of a pull_request merge checkout (`HEAD^1`, `HEAD`), or None."""
     if env.get("GITHUB_EVENT_NAME") != "pull_request":
         return None
     try:
@@ -365,7 +414,7 @@ def merge_parents(env, run):
         return None
     if len(parents) != 3 or not all(re.fullmatch(r"[0-9a-f]{40}", p) for p in parents):
         return None
-    return parents[1], parents[2]
+    return parents[1], parents[0]
 
 
 def classify_piece_github(env, run=subprocess.run):
@@ -374,14 +423,14 @@ def classify_piece_github(env, run=subprocess.run):
     pair = merge_parents(env, run)
     if pair is None:
         return False, []
-    return classify_piece_range(pair[0], pair[1], run)
+    return classify_piece_range(pair[0], pair[1], run, dots="..")
 
 
 def classify_github(env, run=subprocess.run):
     """For the workflow. A pull_request run checks out the merge of the head into the base: HEAD^1 is the
-    base, HEAD^2 is the head. Any other event, or a HEAD that is not such a merge, is not documentation."""
+    base and HEAD is the merged tree. Any other event, or a HEAD that is not such a merge, is not documentation."""
     pair = merge_parents(env, run)
-    return False if pair is None else classify_range(pair[0], pair[1], run)
+    return False if pair is None else classify_range(pair[0], pair[1], run, dots="..")
 
 
 def main(argv, env=None, out=print):
