@@ -228,16 +228,20 @@ defmodule Elzoo.KnowledgeIngest do
   the first `{:error, reason}`.
   """
   def verify(%__MODULE__{} = c) do
-    Enum.reduce_while(Migration.tables(), :ok, fn table, :ok ->
-      case TenantIsolation.verify(c.repo, {c.prefix, table},
-             prefix: c.prefix,
-             tenant_column: "tenant",
-             space_column: nil
-           ) do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
+    if config?(c) do
+      Enum.reduce_while(Migration.tables(), :ok, fn table, :ok ->
+        case TenantIsolation.verify(c.repo, {c.prefix, table},
+               prefix: c.prefix,
+               tenant_column: "tenant",
+               space_column: nil
+             ) do
+          :ok -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+    else
+      {:error, :invalid}
+    end
   rescue
     _ -> {:error, :unavailable}
   catch
@@ -513,7 +517,7 @@ defmodule Elzoo.KnowledgeIngest do
 
   # Shape and bounds, then the caller's transaction, both before any query.
   defp check(c, caller, valid) do
-    with true <- match?(%__MODULE__{}, c) and caller?(caller),
+    with true <- config?(c) and caller?(caller),
          {:ok, value} <- valid.() do
       if c.repo.in_transaction?(), do: {:error, :in_transaction}, else: {:ok, value}
     else
@@ -524,6 +528,13 @@ defmodule Elzoo.KnowledgeIngest do
   catch
     _, _ -> {:error, :invalid}
   end
+
+  # The repo and prefix rules of new/1, checked again on every call: a config put together other
+  # than by new/1 is :invalid before any query.
+  defp config?(%__MODULE__{repo: repo, prefix: prefix}),
+    do: repo?(repo) and Migration.prefix?(prefix)
+
+  defp config?(_), do: false
 
   defp caller?(%{tenant: tenant, actor: actor} = caller) when map_size(caller) == 2,
     do: segment?(tenant) and actor?(actor)

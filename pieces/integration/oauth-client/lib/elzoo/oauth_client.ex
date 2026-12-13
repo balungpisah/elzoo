@@ -930,7 +930,14 @@ defmodule Elzoo.OauthClient do
 
   # ── shapes ──────────────────────────────────────────────────────────────
 
-  defp checked(%__MODULE__{} = b), do: {:ok, b}
+  # Checked on every call, verify/1 included: the repo and prefix rules of new/1, because table/2
+  # interpolates the prefix into SQL, so a binding put together other than by new/1 never
+  # reaches a query.
+  defp checked(%__MODULE__{repo: repo, prefix: prefix} = b)
+       when is_atom(repo) and repo not in [nil, true, false] do
+    if identifier?(prefix), do: {:ok, b}, else: {:error, :invalid}
+  end
+
   defp checked(_other), do: {:error, :invalid}
 
   defp connect_shape(tenant, %{connection_id: id, provider_id: provider_id, scopes: scopes} = r)

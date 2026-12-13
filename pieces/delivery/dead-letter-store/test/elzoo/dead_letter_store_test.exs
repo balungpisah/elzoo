@@ -778,6 +778,9 @@ defmodule Elzoo.DeadLetterStoreTest do
             [repo: AppRepo, prefix: "a-b"],
             [repo: AppRepo, prefix: String.duplicate("a", 64)],
             [repo: "AppRepo", prefix: p],
+            [repo: nil, prefix: p],
+            [repo: true, prefix: p],
+            [repo: false, prefix: p],
             %{repo: AppRepo, prefix: p}
           ] do
         assert_raise ArgumentError, "invalid dead letter store prefix or options", fn ->
@@ -810,6 +813,42 @@ defmodule Elzoo.DeadLetterStoreTest do
       assert {:error, :invalid} = DLS.list(:not_a_store, "T1", %{source: "s", after: nil, limit: 1})
       # A shape error wins over a bad record.
       assert {:error, :invalid} = put(s, "", "src", record("m", %{"payload" => 1}))
+    end
+
+    test "a store whose repo or prefix did not come from new/1 is :invalid before any query",
+         %{store: s, prefix: p} do
+      {:ok, :applied} = put(s, "T1", "src", record("m1"))
+      handler = make_ref()
+      :telemetry.attach(handler, [:elzoo_dls_app, :query], &__MODULE__.forward_query/4, self())
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      # The struct keeps the quoted schema new/1 built; the unquoted name, which would be valid
+      # SQL, and an injected statement tail are refused like any other value.
+      forged =
+        for(
+          prefix <- [
+            p,
+            ~s|"#{p}".elzoo_dead_letters --|,
+            ~s|"#{p}"; DROP TABLE "#{p}".elzoo_dead_letters; --|,
+            ~s|"Bad"|,
+            ~s|""|,
+            "",
+            nil,
+            :atom
+          ],
+          do: %{s | prefix: prefix}
+        ) ++ for(repo <- [nil, true, false, "AppRepo"], do: %{s | repo: repo})
+
+      for f <- forged do
+        assert {:error, :invalid} = put(f, "T1", "src", record("m2"))
+        assert {:error, :invalid} = resolve(f, "T1", "src", "m1", :replayed)
+        assert {:error, :invalid} = list(f, "T1", "src", nil, 10)
+        assert {:error, :invalid} = DLS.count(f, "T1")
+        assert {:error, :invalid} = DLS.purge(f, "T1", %{before_ms: 10, limit: 10})
+      end
+
+      refute_received {:query, _}
+      assert [%{message_id: "m1"}] = all_open(s, "T1", "src", 10)
     end
 
     test "a level other than read committed is :isolation; a down Repo is :unavailable", ctx do

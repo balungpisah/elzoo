@@ -1307,6 +1307,44 @@ defmodule Elzoo.OauthClientTest do
     assert Server.count(ctx.server) == 0
   end
 
+  test "14b a binding whose repo or prefix did not come from new/1 is :invalid before any query",
+       ctx do
+    q = begin!(ctx.b, "f")
+    assert connect(ctx.b, "fc", "acme") == {:ok, :applied}
+    before = Harness.truth(ctx.p)
+    served = Server.count(ctx.server)
+    me = self()
+    handler = "elz361-forged-#{System.unique_integer()}"
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :oauth_client_test, :app_repo, :query],
+      fn _, _, meta, _ -> if self() == me, do: send(me, {:query, meta.query}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    p = ctx.p
+
+    forged =
+      for(
+        prefix <- [~s|"#{p}"|, ~s|#{p}"; DROP SCHEMA "#{p}" CASCADE; --|, "Bad", "", nil, :atom],
+        do: %{ctx.b | prefix: prefix}
+      ) ++ for(repo <- [nil, true, false, "AppRepo"], do: %{ctx.b | repo: repo})
+
+    for f <- forged do
+      assert calls(f, q["state"]) == List.duplicate({:error, :invalid}, 6)
+      assert OC.verify(f) == {:error, :invalid}
+    end
+
+    refute_received {:query, _}
+    assert Harness.truth(ctx.p) == before
+    assert Server.count(ctx.server) == served
+    # The observer sees the queries of a valid call.
+    assert {:ok, %{connection_id: "fc"}} = get(ctx.b, "fc")
+    assert_received {:query, _}
+  end
+
   # ------------------------------------------------------------ 15
 
   test "15 the credential Need: {:ok, b64token} or {:error, atom}", ctx do

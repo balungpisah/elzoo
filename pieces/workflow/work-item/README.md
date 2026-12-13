@@ -81,7 +81,9 @@ Elzoo.WorkItem.decide(items, "tenant-1", "item-7",
 - `new(opts)` takes exactly `repo:` (a started Ecto Repo module) and `prefix:` and returns an
   items value, or raises the fixed `ArgumentError`.
 - `verify(items)` runs `Elzoo.TenantIsolation.verify/3` for the table and returns its result.
-  It has no `:in_transaction` check: `verify/3` also runs inside a caller's transaction.
+  It has no `:in_transaction` check: `verify/3` also runs inside a caller's transaction. A
+  value that `new/1` did not build (another term, or an items value whose repo or prefix fails
+  the rules of `new/1`) is `{:error, :invalid}` before any query, as for every other call.
 - `create(items, tenant, item)`, `item` exactly `%{item_id, parent_run_id, child_run_id,
   owner, intent, acceptance, parent_close}`, stores it `open` at revision 1: `{:ok, :applied}`;
   `{:ok, :duplicate}` when `item_id` is stored with equal canonical bytes (also after later
@@ -241,6 +243,12 @@ The scenarios and negative controls are listed in [piece.json](piece.json). Fini
 not proofs.
 
 ## Changes
+
+- 2026-12-13 (breaking): `verify/1` checks the items value's repo and prefix like every other
+  call. A value that `new/1` did not build is now `{:error, :invalid}` before any query;
+  before, a non-struct raised `FunctionClauseError` and a bad prefix raised `ArgumentError`
+  from `Elzoo.TenantIsolation.verify/3`. How to move: match `{:error, :invalid}` instead of
+  rescuing those exceptions.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
