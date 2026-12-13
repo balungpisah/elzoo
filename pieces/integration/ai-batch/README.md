@@ -165,8 +165,19 @@ The declaration (operation `cancel`, schema `elzoo/ai-batch-cancel` v1,
 `idempotency_key` = the caller's cancel identity, at most 120 bytes) carries
 `{"version": 1, "job_ref": {...}}` (provider job id 1..256 bytes, the one bound that submit,
 `status`, `results` and cancel share). The intent identity joins the provider job id
-and the cancel identity, so one cancel identity names one job; when the joined form
-exceeds the 256 bytes of an intent identity part, the job id is named by its SHA-256. Outcomes:
+and the cancel identity, so one cancel identity names one job. Its last part has one of
+two forms:
+
+- joined, `<byte length of the job id>:<job id>:<cancel identity>`, when that text is
+  at most 256 bytes (the bound of an intent identity part). Every job id of at most
+  128 bytes is in this form whatever the cancel identity, with the same intent key
+  as before the job id bound became 256 bytes;
+- digest, `sha256:<lowercase hex SHA-256 of the job id>:<cancel identity>`, when the
+  joined text would be longer (a job id over 128 bytes with a long enough cancel
+  identity).
+
+A joined part begins with a digit and a digest part with `s`, so the two forms never
+name the same part. Outcomes:
 `{:cancelled, job_state}` (the provider acknowledged), `{:refused, reason,
 %{retry_after}}` or `{:unknown, reason}`; a timeout or connection loss after the
 request was sent is `unknown`, never "not cancelled". A status observation of
@@ -340,6 +351,11 @@ the socket closed by the client). The kit keeps no stub server and no process.
 - A direct kill of the named supervisor does not wait for the call, and
   `:owner` that falls back to the plain form gives no P9 (ELZ-507 P9 and
   Limits).
+- Provider job id: 1..256 bytes, one bound at submit, `status`, `results` and
+  cancel. The cancel intent identity names a job id by its joined form while that
+  part fits 256 bytes and by its SHA-256 otherwise (see Cancel); two job ids in the
+  digest form with one cancel identity are told apart only under SHA-256 collision
+  resistance, an upstream assumption.
 - Not supplied: poll scheduling, durable job storage, webhooks, embeddings or
   other endpoints in batch, cost computation, retention beyond the provider's
   window.

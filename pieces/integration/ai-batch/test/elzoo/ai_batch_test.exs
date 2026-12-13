@@ -596,20 +596,112 @@ defmodule Elzoo.AiBatchTest do
 
       flush()
     end
+  end
 
-    # A job id of 128 bytes with the longest cancel identity (120 bytes) keeps the joined form,
-    # as before the bound was widened.
-    id = String.duplicate("j", 128)
-    long_ref = String.duplicate("r", 120)
+  # The intent keys of two cancels, printed by admit_cancel/2 of the code before the job id bound
+  # was widened (the base of this change, the same configuration as config/2): a job id of 5 bytes
+  # with an 8-byte cancel identity, and a job id of 128 bytes with the longest cancel identity
+  # (120 bytes). A job id of at most 128 bytes keeps its key byte for byte.
+  @pinned_cancel_keys [
+    {"job-1", "cancel-1", "22711404d2c15e6ef93ee10aa5c2021f5024a1aded1ef490139883d687481f22"},
+    {String.duplicate("j", 128), String.duplicate("r", 120),
+     "fe42072ca149fa4d3398a573ef2c8c690097207bd12cd958793d97515233ad96"}
+  ]
+
+  test "H7 cancel identity: a job id of at most 128 bytes keeps the intent key of the earlier code byte for byte",
+       ctx do
     c = config(ctx)
 
-    {:ok, a} =
-      AiBatch.admit_cancel(
-        c,
-        Conformance.cancel_declaration(%{@job | provider_job_id: id}, long_ref, 10_000)
-      )
+    for {id, ref, key} <- @pinned_cancel_keys do
+      {:ok, a} =
+        AiBatch.admit_cancel(
+          c,
+          Conformance.cancel_declaration(%{@job | provider_job_id: id}, ref, 10_000)
+        )
 
-    assert List.last(a.identity) == "128:#{id}:#{long_ref}"
+      assert a.key == key
+
+      assert a.identity == [
+               "tenant-a",
+               "test:account",
+               "ai-batch-test-cancel",
+               "cancel",
+               "#{byte_size(id)}:#{id}:#{ref}"
+             ]
+    end
+  end
+
+  test "H7 cancel identity switch point: the longest job id whose joined part is 256 bytes keeps it, one byte more is the digest form; both submit, poll, read and cancel through a started owner",
+       ctx do
+    # "<len>:<id>:<ref>" is 256 bytes when len has 3 digits and id is 256 - 5 - |ref| bytes.
+    for ref <- [String.duplicate("r", 120), "cancel-switch"],
+        n <- [256 - 5 - byte_size(ref), 256 - 4 - byte_size(ref)] do
+      id = String.duplicate("j", n)
+      job = %{@job | provider_job_id: id}
+      plain = "#{n}:#{id}:#{ref}"
+
+      c = config(ctx, respond: fn :submit, _ -> {:ok, %{provider_job_id: id, orphans: []}} end)
+      {_, _, _, delivery} = submit(c, ctx, submission(), "sub-switch-#{n}")
+      assert {:outcome, _, {:submitted, %{job_ref: %{provider_job_id: ^id}}}} = delivery
+      flush()
+
+      c =
+        config(ctx,
+          respond: fn
+            :status, ^id -> {:ok, :running}
+            :results, {^id, %{cursor: 0}} -> {:ok, %{lines: [], done: false}}
+            :cancel, ^id -> {:ok, :ending}
+          end
+        )
+
+      assert {:ok, %{state: :running}} = AiBatch.status(c, job)
+      assert {:ok, %{items: [], next: 0}} = AiBatch.results(c, job, 0, join(c))
+      flush()
+
+      # The owner starts (Intent.start_link with this identity), dispatches once and confirms.
+      {pid, a, status, delivery} = cancel(c, ctx, ref, job)
+      assert is_pid(pid)
+      assert Conformance.check_write(:cancel_accepted, delivery, calls(:cancel)) == :ok
+      assert {:Confirmed, 1} = status.phase
+
+      if byte_size(plain) <= 256 do
+        assert byte_size(plain) == 256
+        assert List.last(a.identity) == plain
+      else
+        assert byte_size(plain) == 257
+        assert List.last(a.identity) == "sha256:" <> Submission.sha256(id) <> ":" <> ref
+      end
+
+      flush()
+    end
+  end
+
+  test "H7 cancel identity: a joined part begins with a digit and a digest part with \"sha256:\", so no joined part equals a digest part",
+       ctx do
+    c = config(ctx)
+
+    # One job id names the digest text of another: its joined part still begins with its length.
+    other = String.duplicate("k", 200)
+    lookalike = "sha256:" <> Submission.sha256(other)
+
+    parts =
+      for n <- Enum.to_list(1..256//5) ++ [256],
+          ref <- ["x", String.duplicate("r", 120)],
+          id <- [String.duplicate("j", n), lookalike, other] do
+        {:ok, a} =
+          AiBatch.admit_cancel(
+            c,
+            Conformance.cancel_declaration(%{@job | provider_job_id: id}, ref, 10_000)
+          )
+
+        List.last(a.identity)
+      end
+
+    {digest, joined} = Enum.split_with(Enum.uniq(parts), &String.starts_with?(&1, "sha256:"))
+    assert digest != [] and joined != []
+    assert Enum.all?(joined, fn <<first, _::binary>> -> first in ?0..?9 end)
+    assert Enum.all?(digest, &(&1 =~ ~r/\Asha256:[0-9a-f]{64}:/))
+    assert MapSet.disjoint?(MapSet.new(joined), MapSet.new(digest))
   end
 
   ## status
