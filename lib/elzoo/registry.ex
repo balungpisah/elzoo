@@ -65,6 +65,8 @@ defmodule Elzoo.Registry do
       if entry["status"] == "ready", do: select!(registry, [entry["id"]])
     end)
 
+    validate_operational_inheritance!(registry)
+
     registry
   end
 
@@ -294,10 +296,19 @@ defmodule Elzoo.Registry do
         kind when kind in ~w(proof type test monitor) ->
           ensure!(claim["file"] in files, "evidence outside bundle: #{id}")
 
+          if kind == "proof" do
+            ensure!(
+              "cure" in piece["providers"] and
+                String.starts_with?(claim["file"], "cure/") and
+                String.ends_with?(claim["file"], ".cure"),
+              "proof evidence must be a compiled Cure source under cure/: #{id}"
+            )
+          end
+
           if kind == "test",
             do:
               ensure!(
-                String.ends_with?(claim["file"], "_test.exs"),
+                executable_test_file?(claim["file"]),
                 "test evidence must be executable: #{id}"
               )
 
@@ -719,7 +730,7 @@ defmodule Elzoo.Registry do
         Enum.each(evidence, fn file ->
           ensure!(
             file in piece["files"] and is_binary(file) and
-              String.ends_with?(file, "_test.exs") and
+              executable_test_file?(file) and
               Enum.any?(piece["grounding"], &(&1["kind"] == "test" and &1["file"] == file)),
             "invalid #{face} test evidence: #{id}"
           )
@@ -734,6 +745,61 @@ defmodule Elzoo.Registry do
       else
         ensure!(!Map.has_key?(entry, "from"), "unexpected #{face} inheritance: #{id}")
       end
+    end
+  end
+
+  defp executable_test_file?(file) when is_binary(file) do
+    String.starts_with?(file, "test/") and String.ends_with?(file, "_test.exs") and
+      Path.basename(file) != "test_helper.exs"
+  end
+
+  defp executable_test_file?(_), do: false
+
+  defp validate_operational_inheritance!(registry) do
+    Enum.each(registry.entries, fn {id, entry} ->
+      if entry["status"] == "ready" do
+        for face <- @faces do
+          case entry["operations"][face] do
+            %{"status" => "inherited", "from" => from} ->
+              verify_inherited_face!(registry, id, face, from, MapSet.new([id]))
+
+            _ ->
+              :ok
+          end
+        end
+      end
+    end)
+  end
+
+  defp verify_inherited_face!(registry, origin, face, from, seen) do
+    cond do
+      Map.has_key?(registry.providers, from) and not Map.has_key?(registry.entries, from) ->
+        :ok
+
+      MapSet.member?(seen, from) ->
+        fail!("operational #{face} inheritance cycle: #{origin} -> #{from}")
+
+      true ->
+        target = Map.get(registry.entries, from)
+
+        ensure!(
+          is_map(target) and target["status"] == "ready",
+          "invalid #{face} inheritance target #{from}: #{origin}"
+        )
+
+        case target["operations"][face] do
+          %{"status" => "supported"} ->
+            :ok
+
+          %{"status" => "inherited", "from" => next} ->
+            verify_inherited_face!(registry, origin, face, next, MapSet.put(seen, from))
+
+          %{"status" => status} ->
+            fail!("unsupplied #{face} inheritance from #{from} (#{status}): #{origin}")
+
+          _ ->
+            fail!("invalid #{face} inheritance target #{from}: #{origin}")
+        end
     end
   end
 

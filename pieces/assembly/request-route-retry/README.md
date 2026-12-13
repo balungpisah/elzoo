@@ -99,4 +99,4 @@ Type/contract: real Cure imports, exact codecs and unchanged connection
 validators. Tests: finite bundle checks, false-law/production-mutation/wrong-type
 negatives; root S1–S22 and isolated copied-source consumers. Upstream: the pinned cure, elixir and otp providers (registry/providers.json). Monitored behavior: none.
 Telemetry planned (snapshot is inspection); Config supported at start only;
-Control inherited from Runner (OTP stop, not business drain).
+Control planned (OTP start/stop only, no business drain; stop leaves open operations unknown).

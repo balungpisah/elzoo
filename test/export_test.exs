@@ -356,6 +356,61 @@ defmodule Elzoo.ExportTest do
     assert File.read!(file) == "application-owned changes"
   end
 
+  test "intra-plan file-vs-directory path prefix collisions are refused during plan!", ctx do
+    unit = ctx.registry.entries["runtime/unit"]
+    colliding_src = Path.join(ctx.registry.root, "#{unit["directory"]}/README.md")
+    assert File.regular?(colliding_src)
+
+    fake_piece = %{
+      unit
+      | "id" => "test/prefix-collision",
+        "files" => ["lib/elzoo"],
+        "directory" => unit["directory"],
+        "dependencies" => ["runtime/unit"]
+    }
+
+    # Build a tiny temporary root with a regular file at pieces/test/prefix-collision/lib/elzoo
+    tmp_root =
+      Path.join(System.tmp_dir!(), "elzoo-export-prefix-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(Path.join(tmp_root, "pieces/test/prefix-collision/lib"))
+    on_exit(fn -> File.rm_rf!(tmp_root) end)
+    File.write!(Path.join(tmp_root, "pieces/test/prefix-collision/lib/elzoo"), "collision\n")
+
+    # Copy runtime/unit source files + metadata needed by plan! into tmp_root
+    for rel <- ["README.md", "piece.json" | unit["files"]] do
+      src = Path.join(ctx.registry.root, "#{unit["directory"]}/#{rel}")
+      dst = Path.join(tmp_root, "#{unit["directory"]}/#{rel}")
+      File.mkdir_p!(Path.dirname(dst))
+      File.cp!(src, dst)
+    end
+
+    File.write!(Path.join(tmp_root, "pieces/test/prefix-collision/README.md"), "# collision\n")
+    File.write!(Path.join(tmp_root, "pieces/test/prefix-collision/piece.json"), "{}\n")
+
+    for doc <- ["docs/consuming.md", "LICENSE", "NOTICE"] do
+      src = Path.join(ctx.registry.root, doc)
+      dst = Path.join(tmp_root, doc)
+      File.mkdir_p!(Path.dirname(dst))
+      File.cp!(src, dst)
+    end
+
+    fake_piece = %{fake_piece | "directory" => "pieces/test/prefix-collision"}
+
+    fake_registry = %{
+      ctx.registry
+      | root: tmp_root,
+        entries: Map.put(ctx.registry.entries, "test/prefix-collision", fake_piece)
+    }
+
+    assert_raise ArgumentError, ~r/file\/directory path prefix: lib\/elzoo/, fn ->
+      Elzoo.Export.plan!(fake_registry, ["test/prefix-collision"], ctx.destination)
+    end
+
+    refute File.exists?(Path.join(ctx.destination, ".elzoo"))
+    refute File.exists?(Path.join(ctx.destination, "lib"))
+  end
+
   test "destination symlinks and changes after planning are refused", ctx do
     outside = Path.join(ctx.destination, "outside")
     File.mkdir_p!(outside)
