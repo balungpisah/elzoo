@@ -35,6 +35,11 @@ conversations resolved (`enforce_admins: true`, no force pushes).
        - `check-aggregate` (sharded aggregate consumers of all ready Pieces + whole-catalogue compile)
        - `check-consumers-db` (per-ID database-backed copied consumers)
        - `check-consumers` (per-ID database-free copied consumers)
+   - Every job that builds Elixir sets up Mix through `scripts/ci-mix-setup.sh`:
+     `mix deps.get --check-locked` for the root project and for
+     `spikes/ash_foundation` fails the job when a `mix.lock` does not match its
+     `mix.exs`, before `mix setup` runs. The plain `deps.get` of the `setup`
+     alias would otherwise rewrite the lock on the runner and pass.
    - `check-hosted` verifies that every expected job succeeded and no unexpected
      job ran.
 
@@ -84,6 +89,9 @@ until post-merge main runs check-aggregate.
   is present, fork PRs are guarded, and every action (`uses:`) is pinned to a
   40-character commit SHA.
 - `scripts/check-claims.py` rejects tracked files under `.claims/`.
+- `scripts/test-ci-mix-setup.py` verifies that every job with the dependency
+  cache sets up Mix only through `scripts/ci-mix-setup.sh`, and that a stale
+  root or spike lock stops that script before `mix setup`.
 - `scripts/test-ci-change-class.py` scans source files to ensure no executable
   code or test silently reads a file in the docs-only allowlist.
 
