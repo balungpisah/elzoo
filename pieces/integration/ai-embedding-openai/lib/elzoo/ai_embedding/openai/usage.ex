@@ -20,13 +20,13 @@ defmodule Elzoo.AiEmbedding.OpenAI.Usage do
 
   def convention, do: @convention
 
-  def from_raw(%{} = u) do
+  def from_raw(%{} = u) when not is_struct(u) do
     prompt = u["prompt_tokens"]
 
     input =
       cond do
         not (is_integer(prompt) and prompt >= 0) -> :unknown
-        Map.has_key?(u, "total_tokens") and u["total_tokens"] != prompt -> :unknown
+        Map.has_key?(u, "total_tokens") and u["total_tokens"] !== prompt -> :unknown
         true -> prompt
       end
 
