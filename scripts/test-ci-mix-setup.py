@@ -23,9 +23,32 @@ fi
 """
 
 
+# A run line that fetches dependencies, or installs Hex or Rebar, outside the
+# shared script. `mix elzoo.ash_spike --setup` runs a plain deps.get in the spike;
+# `mix elzoo.ash_spike` without --setup only checks the spike and stays allowed.
+UNCHECKED_FETCH = re.compile(r"\bmix (setup|deps\.get|local\.hex|local\.rebar|elzoo\.ash_spike\s+--setup)\b")
+
+
 def jobs(source):
     body = source.split("\njobs:\n", 1)[1]
     return dict(re.findall(r"^  ([a-z][a-z0-9-]*):\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", body, re.M | re.S))
+
+
+def mix_jobs(workflow_jobs):
+    return [name for name, text in workflow_jobs.items() if "Restore dependency cache" in text]
+
+
+def missing_setup(workflow_jobs):
+    """Jobs with the dependency cache that do not run the shared script once, after the restore."""
+    return [name for name in mix_jobs(workflow_jobs)
+            if workflow_jobs[name].count(SETUP_STEP) != 1
+            or workflow_jobs[name].index("Restore dependency cache") > workflow_jobs[name].index(SETUP_STEP)]
+
+
+def unchecked_fetches(workflow_jobs):
+    """(job, line) pairs whose line, other than a step name, runs a forbidden command."""
+    return [(name, line) for name, text in workflow_jobs.items() for line in text.splitlines()
+            if not re.match(r"\s*(- )?name:", line) and UNCHECKED_FETCH.search(line)]
 
 
 class WorkflowTest(unittest.TestCase):
@@ -37,31 +60,27 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("check-hosted", self.jobs)
 
     def test_every_mix_job_sets_up_through_the_shared_script(self):
-        mix_jobs = [name for name, text in self.jobs.items() if "Restore dependency cache" in text]
-        self.assertGreaterEqual(len(mix_jobs), 1)
-        for name in mix_jobs:
-            with self.subTest(job=name):
-                text = self.jobs[name]
-                self.assertEqual(1, text.count(SETUP_STEP))
-                self.assertLess(text.index("Restore dependency cache"), text.index(SETUP_STEP))
+        self.assertGreaterEqual(len(mix_jobs(self.jobs)), 1)
+        self.assertEqual([], missing_setup(self.jobs))
 
     def test_no_job_fetches_dependencies_without_the_lock_check(self):
-        command = re.compile(r"\bmix (setup|deps\.get|local\.hex|local\.rebar)\b")
-        for name, text in self.jobs.items():
-            with self.subTest(job=name):
-                lines = [line for line in text.splitlines()
-                         if not re.match(r"\s*(- )?name:", line) and command.search(line)]
-                self.assertEqual([], lines)
+        self.assertEqual([], unchecked_fetches(self.jobs))
 
-    def test_rejects_a_plain_mix_setup_step(self):
-        mutated = WORKFLOW.read_text(encoding="utf-8").replace(
-            "      - name: Set up Mix and refuse a stale lockfile\n" + SETUP_STEP,
-            "      - run: mix setup\n",
-            1,
-        )
-        broken = [name for name, text in jobs(mutated).items()
-                  if "Restore dependency cache" in text and text.count(SETUP_STEP) != 1]
-        self.assertEqual(1, len(broken))
+    def test_rejects_an_unchecked_setup_step(self):
+        source = WORKFLOW.read_text(encoding="utf-8")
+        step = "      - name: Set up Mix and refuse a stale lockfile\n" + SETUP_STEP
+        for command in ("mix setup", "mix deps.get", "mix local.hex --force", "mix elzoo.ash_spike --setup"):
+            with self.subTest(replaced_by=command):
+                mutated = jobs(source.replace(step, f"      - run: {command}\n", 1))
+                self.assertEqual(1, len(missing_setup(mutated)))
+                self.assertEqual(1, len(unchecked_fetches(mutated)))
+            with self.subTest(added_after_the_script=command):
+                mutated = jobs(source.replace(step, step + f"      - run: {command}\n", 1))
+                self.assertEqual([], missing_setup(mutated))
+                self.assertEqual(1, len(unchecked_fetches(mutated)))
+
+    def test_allows_the_spike_check_without_setup(self):
+        self.assertEqual([], unchecked_fetches({"check-spike": "        run: mix elzoo.ash_spike\n"}))
 
 
 class ScriptTest(unittest.TestCase):
