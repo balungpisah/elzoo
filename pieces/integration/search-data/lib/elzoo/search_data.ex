@@ -447,7 +447,7 @@ defmodule Elzoo.SearchData do
       byte_size(c.content) > @max_chunk ->
         {:error, :source_too_large}
 
-      c.index != index or not integer?(c.start_byte, 0, 9_007_199_254_740_991) or
+      c.index !== index or not integer?(c.start_byte, 0, 9_007_199_254_740_991) or
           (index == 0 and c.start_byte != 0) ->
         {:error, :invalid_chunk}
 
@@ -636,13 +636,21 @@ defmodule Elzoo.SearchData do
         """
         SELECT EXISTS (
           SELECT 1 FROM pg_catalog.pg_extension e
-          JOIN pg_catalog.pg_depend d ON d.refobjid=e.oid AND d.refclassid='pg_catalog.pg_extension'::regclass
-            AND d.classid='pg_catalog.pg_type'::regclass AND d.deptype='e'
-          JOIN pg_catalog.pg_type t ON t.oid=d.objid
-          JOIN pg_catalog.pg_operator o ON o.oprleft=t.oid AND o.oprright=t.oid AND o.oprname='<=>'
-          JOIN pg_catalog.pg_depend od ON od.objid=o.oid AND od.classid='pg_catalog.pg_operator'::regclass
-            AND od.refobjid=e.oid AND od.refclassid='pg_catalog.pg_extension'::regclass AND od.deptype='e'
-          WHERE e.extname='vector' AND t.oid=pg_catalog.to_regtype('vector')
+          JOIN pg_catalog.pg_depend d ON d.refobjid OPERATOR(pg_catalog.=) e.oid
+            AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
+            AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid
+            AND d.deptype OPERATOR(pg_catalog.=) 'e'
+          JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) d.objid
+          JOIN pg_catalog.pg_operator o ON o.oprleft OPERATOR(pg_catalog.=) t.oid
+            AND o.oprright OPERATOR(pg_catalog.=) t.oid
+            AND o.oprname OPERATOR(pg_catalog.=) '<=>'
+          JOIN pg_catalog.pg_depend od ON od.objid OPERATOR(pg_catalog.=) o.oid
+            AND od.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid
+            AND od.refobjid OPERATOR(pg_catalog.=) e.oid
+            AND od.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
+            AND od.deptype OPERATOR(pg_catalog.=) 'e'
+          WHERE e.extname OPERATOR(pg_catalog.=) 'vector'
+            AND t.oid OPERATOR(pg_catalog.=) pg_catalog.to_regtype('vector')::pg_catalog.oid
             AND pg_catalog.pg_operator_is_visible(o.oid))
         """,
         []

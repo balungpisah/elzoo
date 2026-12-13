@@ -778,6 +778,26 @@ defmodule Elzoo.RateLimitTest do
         assert RateLimit.admit(forged, key("A", "p2"), 1, 2_000) == {:error, :malformed}
         assert RateLimit.admit(forged, key("C", "p1"), 1, 2_000) == {:error, :malformed}
       end
+
+      # Structs in live[t] or top-level maps must return {:error, :malformed} / {:error, :unknown_ticket}
+      # rather than raising Protocol.UndefinedError in Enum.all?/2.
+      {:ok, s_live} = RateLimit.new(opts(max_in_flight: 10, tenant_in_flight: 10))
+      {tk, s_live} = ok!(s_live, key("A", "p1"), 1, 0)
+      struct_live_entry = %{s_live | live: %{"A" => %URI{}}, live_total: 1}
+
+      assert RateLimit.admit(struct_live_entry, key("A", "p1"), 1, 0) == {:error, :malformed}
+      assert RateLimit.release(struct_live_entry, tk) == {:error, :unknown_ticket}
+
+      for forged_struct <- [
+            %{s_live | tenants: %URI{}},
+            %{s_live | principals: %URI{}},
+            %{s_live | slots: %URI{}},
+            %{s_live | live: %URI{}},
+            %{s_live | tenant_principal_orders: %URI{}}
+          ] do
+        assert RateLimit.admit(forged_struct, key("A", "p1"), 1, 0) == {:error, :malformed}
+        assert RateLimit.release(forged_struct, tk) == {:error, :unknown_ticket}
+      end
     end
   end
 end

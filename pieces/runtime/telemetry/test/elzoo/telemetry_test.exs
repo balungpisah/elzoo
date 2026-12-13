@@ -249,6 +249,31 @@ defmodule Elzoo.TelemetryTest do
       assert :ok = T.emit([:elzoo, :job, :stop], %{duration: 1.5, size: 3}, meta, :production)
       assert_received {:event, _, m, _}
       assert m == %{}
+
+      # R9-22: structs in measurements/metadata and improper event lists must never raise in :production,
+      # and must raise ArgumentError (not Protocol.UndefinedError / FunctionClauseError) in :strict.
+      assert :ok = T.emit([:elzoo, :job, :stop], %URI{}, meta, :production)
+      assert_received {:event, [:elzoo, :job, :stop], %{}, ^meta}
+
+      assert :ok = T.emit([:elzoo, :job, :stop], %{duration: 1}, %URI{}, :production)
+      assert_received {:event, [:elzoo, :job, :stop], %{duration: 1}, %{}}
+
+      assert :ok = T.emit([:elzoo | :bad], %{duration: 1}, meta, :production)
+      assert {:error, {:invalid, [:metadata]}} = T.metadata([:elzoo, :job, :stop], %URI{})
+
+      assert_raise ArgumentError, fn ->
+        T.emit([:elzoo, :job, :stop], %URI{}, meta, :strict)
+      end
+
+      assert_raise ArgumentError, fn ->
+        T.emit([:elzoo, :job, :stop], %{duration: 1}, %URI{}, :strict)
+      end
+
+      assert_raise ArgumentError, fn ->
+        T.emit([:elzoo | :bad], %{duration: 1}, meta, :strict)
+      end
+
+      assert m == %{}
     end
 
     test "an unknown event name is never emitted" do

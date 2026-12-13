@@ -47,15 +47,31 @@ defmodule Elzoo.Lease do
   the Memory read-only call timeout; default 30_000),
   `test_hook` (test seams).
   """
-  def new(opts) do
+  def new(opts) when is_list(opts) do
+    if Keyword.keyword?(opts) do
+      build_lease(opts)
+    else
+      {:error, {:invalid, :opts}}
+    end
+  end
+
+  def new(_), do: {:error, {:invalid, :opts}}
+
+  defp build_lease(opts) do
     store = Keyword.get(opts, :store)
     clock = Keyword.get(opts, :clock)
     inner = unwrap_store(store)
 
     store_opts =
       case inner do
-        {m, o} when is_atom(m) and (is_map(o) or is_list(o)) -> Map.new(o)
-        _ -> %{}
+        {m, o} when is_atom(m) and is_map(o) and not is_struct(o) ->
+          o
+
+        {m, o} when is_atom(m) and is_list(o) ->
+          if Keyword.keyword?(o), do: Map.new(o), else: %{}
+
+        _ ->
+          %{}
       end
 
     fold = Map.get(store_opts, :fold)
@@ -75,7 +91,8 @@ defmodule Elzoo.Lease do
                Record.version() in fold.versions) ->
         {:error, {:invalid, :fold}}
 
-      not (is_map(limits) and is_integer(Map.get(limits, :max_record_bytes)) and
+      not (is_map(limits) and not is_struct(limits) and
+             is_integer(Map.get(limits, :max_record_bytes)) and
              limits.max_record_bytes >= 1_024 and
              is_integer(Map.get(limits, :max_batch_size)) and limits.max_batch_size >= 2) ->
         {:error, {:invalid, :limits}}
@@ -571,14 +588,16 @@ defmodule Elzoo.Lease do
 
       {:keys, keys} ->
         unless(
-          is_list(keys) and keys != [] and length(keys) <= @max_candidates and
+          is_list(keys) and not List.improper?(keys) and keys != [] and
+            length(keys) <= @max_candidates and
             Enum.all?(keys, &Codec.stream?/1) and length(Enum.uniq(keys)) == length(keys),
           do: {:error, {:invalid, :keys}}
         )
 
       {:candidates, keys} ->
         unless(
-          is_list(keys) and length(keys) <= @max_candidates and Enum.all?(keys, &Codec.stream?/1) and
+          is_list(keys) and not List.improper?(keys) and length(keys) <= @max_candidates and
+            Enum.all?(keys, &Codec.stream?/1) and
             length(Enum.uniq(keys)) == length(keys),
           do: {:error, {:invalid, :candidates}}
         )

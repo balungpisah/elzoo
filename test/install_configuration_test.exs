@@ -18,6 +18,10 @@ defmodule Elzoo.InstallConfigurationTest do
     "integration/cure-json" => "integration-cure-json.txt"
   }
 
+  setup_all do
+    {:ok, registry: Registry.load!(@root)}
+  end
+
   setup do
     destination =
       Path.join(System.tmp_dir!(), "elzoo-install-config-#{System.unique_integer([:positive])}")
@@ -25,7 +29,7 @@ defmodule Elzoo.InstallConfigurationTest do
     File.mkdir_p!(destination)
     File.write!(Path.join(destination, "mix.exs"), "# consumer\n")
     on_exit(fn -> File.rm_rf!(destination) end)
-    {:ok, destination: destination, registry: Registry.load!(@root)}
+    {:ok, destination: destination}
   end
 
   defp instructions(plan), do: plan.files[plan.instructions]
@@ -59,10 +63,12 @@ defmodule Elzoo.InstallConfigurationTest do
     ready =
       for {id, entry} <- ctx.registry.entries, entry["status"] == "ready", do: id
 
+    provenance = Export.provenance(@root)
+
     for id <- ready do
       closure = Registry.select!(ctx.registry, [id])
       declared? = Enum.any?(closure, &Map.has_key?(&1, "install_configuration"))
-      plan = Export.plan!(ctx.registry, [id], ctx.destination)
+      plan = Export.plan!(ctx.registry, [id], ctx.destination, provenance: provenance)
       assert instructions(plan) =~ "## Configuration" == declared?, id
       assert plan.configuration != [] == declared?, id
     end

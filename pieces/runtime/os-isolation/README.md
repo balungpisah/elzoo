@@ -256,6 +256,8 @@ macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `OsProcess.Result.validate_request/2` now rejects structs for `spec`, `env`, and `request`, returning `{:error, {:invalid_spec, ...}}`. Previously, passing a struct for `spec` (without `:env` or `:request` keys) was accepted via `Map.get/3`. **To move:** pass plain maps for `spec`, `env`, and `request`.
+
 - **2026-12-13 (not breaking):** Restart and queue-ownership redesign (ADR-0006):
   - Instance supervisor switched to `:rest_for_one` with `Elzoo.OsProcess.OwnersSup`
     publishing its pid to `runs_tid`, and pending requests stored in a separate

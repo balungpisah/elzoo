@@ -579,6 +579,7 @@ defmodule Elzoo.RunEngine.Transition do
   defp admit_zero_estimate_wait(state, key, slot, facts, at) do
     budget_id = slot.callable
     budget = state.control.budgets[budget_id]
+    before_budget = state
 
     case Budget.step(budget.state, {at, :status}) do
       {:Transition, next_budget, {:some, {:status, _status}}} ->
@@ -589,7 +590,11 @@ defmodule Elzoo.RunEngine.Transition do
           if slot[:intent], do: Map.put(slot, :intent_digest, digest(slot.intent)), else: slot
 
         slot = Map.merge(slot, %{phase: :authorizing, reservation: nil})
-        {put_in(state.slots[key], slot), :none}
+        admitted = put_in(state.slots[key], slot)
+
+        if admits?(admitted),
+          do: {admitted, :none},
+          else: {deny(before_budget, key, "record_size"), :none}
 
       _ ->
         {deny(state, key, "out_of_budget"), :none}

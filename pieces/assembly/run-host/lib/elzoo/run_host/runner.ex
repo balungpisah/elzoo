@@ -201,15 +201,20 @@ defmodule Elzoo.RunHost.Runner do
   end
 
   defp validate_spec(spec) do
-    with true <- is_map(spec),
+    with true <- is_map(spec) and not is_struct(spec),
          true <- Enum.all?(@spec_keys, &Map.has_key?(spec, &1)),
          true <- Enum.all?(Map.keys(spec), &(&1 in @spec_keys or &1 in @optional_spec_keys)),
          true <- text?(spec.run_id, 200) and text?(spec.attempt_id, 200),
          true <- text?(spec.operation_id, 200) and text?(spec.unit, 155),
          true <- text?(spec.tenant, 200) and text?(spec.principal, 200),
-         true <- is_map(spec.bindings) and is_map(spec.provider_refs),
-         true <- is_map(spec.budget) and Map.has_key?(spec.budget, :unit),
-         true <- is_map(spec.gate) and is_function(spec.gate[:call], 2),
+         true <-
+           is_map(spec.bindings) and not is_struct(spec.bindings) and
+             is_map(spec.provider_refs) and not is_struct(spec.provider_refs) and
+             is_map(spec.schemas) and not is_struct(spec.schemas),
+         true <-
+           is_map(spec.budget) and not is_struct(spec.budget) and Map.has_key?(spec.budget, :unit),
+         true <-
+           is_map(spec.gate) and not is_struct(spec.gate) and is_function(spec.gate[:call], 2),
          true <- is_function(spec.context, 0) and spec.budget_rule in [:pause, :finish],
          true <- is_integer(spec.run_deadline) and is_integer(spec.retention) and spec.retention > 0,
          {:profile, true} <- {:profile, Enum.all?(Map.keys(spec.bindings), &(&1 in @kinds))},
@@ -225,7 +230,7 @@ defmodule Elzoo.RunHost.Runner do
   defp validate_cold_spec(spec) do
     with true <- is_integer(spec.request_cap) and spec.request_cap in 1..256,
          {mod, fun, _initial} when is_atom(mod) and is_atom(fun) <- spec.pattern,
-         true <- is_map(spec.schemas),
+         true <- is_map(spec.schemas) and not is_struct(spec.schemas),
          true <- spec.run_deadline > 0 and spec.run_deadline <= 9_223_372_036_854_775_807,
          %{id: gate_id, version: version, call: call} <- spec.gate,
          true <-
@@ -281,7 +286,8 @@ defmodule Elzoo.RunHost.Runner do
     end
   end
 
-  defp effect_intent(%{effect_intent: ei}, ai) when is_map(ei) and map_size(ei) > 0 do
+  defp effect_intent(%{effect_intent: ei}, ai)
+       when is_map(ei) and not is_struct(ei) and map_size(ei) > 0 do
     valid? =
       Enum.all?(ei, fn {key, opts} ->
         text?(key, 200) and

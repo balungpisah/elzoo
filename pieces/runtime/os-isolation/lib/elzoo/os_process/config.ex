@@ -97,7 +97,7 @@ defmodule Elzoo.OsProcess.Config do
 
   defp hooks(opts) do
     case Keyword.get(opts, :test_hooks, %{}) do
-      m when is_map(m) ->
+      m when is_map(m) and not is_struct(m) ->
         if Enum.all?(m, fn {k, v} -> is_atom(k) and is_function(v, 0) end),
           do: {:ok, m},
           else: {:error, {:invalid_config, :test_hooks}}

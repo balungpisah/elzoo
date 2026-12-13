@@ -364,6 +364,17 @@ waiting in `pg_locks`. Finite scenarios, not proofs.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `verify/1` and every mailbox operation now validate
+  all `%Elzoo.DurableMailbox{}` fields (`identity`, `max_pending`, and compiled
+  `messages` entries) before running any query, returning `{:error, :invalid}`
+  for forged structs instead of raising `MatchError`, `BadMapError`, or
+  `FunctionClauseError`. `rollover/3` and `put/3` also guard against `int4`
+  `link_seq` and `int8` `next_message_seq` overflow (and `scoped/3` maps
+  `DBConnection.EncodeError` to `{:error, :unavailable}`). **To move:** build
+  mailbox bindings only with `Elzoo.DurableMailbox.new/2` and match
+  `{:error, :invalid}` / `{:error, :unavailable}` instead of rescuing
+  exceptions.
+
 - 2026-12-13 (breaking): `settle/3` names the claim it answers. `claim/3` returns `claim_seq` (the
   message's count of pending-to-delivering steps), and `settle/3` requires a `claim_seq` key
   (an integer 0..2^63−1; without it the request is `{:error, :invalid}`) and is

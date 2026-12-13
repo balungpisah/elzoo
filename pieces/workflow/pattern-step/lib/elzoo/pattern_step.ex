@@ -22,7 +22,7 @@ defmodule Elzoo.PatternStep do
   end
 
   def decode(%{"type" => "input", "version" => 1, "kind" => _, "at_ms" => at} = map)
-      when is_integer(at) and at >= 0 do
+      when not is_struct(map) and is_integer(at) and at >= 0 do
     checked(map, input?(map))
   end
 
@@ -41,7 +41,7 @@ defmodule Elzoo.PatternStep do
   end
 
   def decode(%{"type" => "input", "version" => 2, "kind" => _, "at_ms" => at} = map, 2)
-      when is_integer(at) and at >= 0 do
+      when not is_struct(map) and is_integer(at) and at >= 0 do
     checked_v2(map, input_v2?(map))
   end
 

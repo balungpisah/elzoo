@@ -67,4 +67,45 @@ defmodule Elzoo.OsProcessMappingTest do
     assert {:signal, 15} = Result.decode_wait_status(15)
     assert {:signal, 9} = Result.decode_wait_status(9)
   end
+
+  test "R9-13 validate_request, to_delivery_result, and Config.validate refuse improper lists and structs without crashing" do
+    base_spec = %{executable: "/bin/sh"}
+    base_opts = [max_run_ms: 1_000]
+
+    assert {:error, {:invalid_spec, :spec}} = Result.validate_request(%URI{}, base_opts)
+
+    assert {:error, {:invalid_spec, :args}} =
+             Result.validate_request(Map.put(base_spec, :args, ["-c" | "echo"]), base_opts)
+
+    assert {:error, {:invalid_spec, :env}} =
+             Result.validate_request(Map.put(base_spec, :env, %URI{}), base_opts)
+
+    assert {:error, {:invalid_spec, :env}} =
+             Result.validate_request(
+               Map.put(base_spec, :env, %{inherit: ["PATH" | "HOME"]}),
+               base_opts
+             )
+
+    assert {:error, {:invalid_spec, :env}} =
+             Result.validate_request(
+               Map.put(base_spec, :env, %{set: [{"A", "1"} | {"B", "2"}]}),
+               base_opts
+             )
+
+    assert {:error, {:invalid_spec, :request}} =
+             Result.validate_request(base_spec, max_run_ms: 1_000, request: %URI{})
+
+    assert {:error, :missing_message_id} =
+             Result.to_delivery_result(Result.rejected(:queue_full), %URI{})
+
+    assert {:error, {:invalid_config, :test_hooks}} =
+             Elzoo.OsProcess.Config.validate(
+               max_concurrent: 1,
+               queue_limit: 1,
+               queue_timeout_ms: 1_000,
+               grace_s: 1,
+               observe_timeout_ms: 1_000,
+               test_hooks: %URI{}
+             )
+  end
 end

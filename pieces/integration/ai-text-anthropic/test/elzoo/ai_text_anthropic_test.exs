@@ -393,6 +393,45 @@ defmodule Elzoo.AiText.AnthropicTest do
     end
   end
 
+  test "R9-10 non-map output_tokens_details does not crash completion decode; Usage.from_raw rejects structs",
+       ctx do
+    for bad_details <- ["not-a-map", ["thinking_tokens"], 42, true] do
+      raw = %{
+        "input_tokens" => 10,
+        "cache_creation_input_tokens" => 0,
+        "cache_read_input_tokens" => 0,
+        "output_tokens" => 5,
+        "output_tokens_details" => bad_details
+      }
+
+      response =
+        AnthropicStub.ok(AnthropicStub.message([AnthropicStub.text("ok")], "end_turn", raw))
+
+      {{:outcome, _, {:completed, c}}, requests, _, _} = run(ctx, request(), fn _ -> response end)
+      assert length(requests) == 1
+      assert c.content == "ok"
+      assert c.usage.source == :provider_reported
+      assert Usage.amount(c.usage, :input_uncached_tokens) == 10
+      assert Usage.amount(c.usage, :output_tokens) == 5
+      assert Usage.amount(c.usage, :reasoning_tokens) == :unknown
+    end
+
+    # Struct inputs to Usage.from_raw/1 and struct cache_creation must not crash
+    unknown = Elzoo.AiText.Anthropic.Usage.from_raw(%URI{})
+    assert unknown.source == :unknown
+
+    with_struct_cache =
+      Elzoo.AiText.Anthropic.Usage.from_raw(%{
+        "input_tokens" => 10,
+        "output_tokens" => 5,
+        "cache_creation" => %URI{},
+        "output_tokens_details" => %URI{}
+      })
+
+    assert with_struct_cache.source == :provider_reported
+    assert with_struct_cache.cache_writes == [%{ttl: "provider_default", amount: :unknown}]
+  end
+
   ## A3 cache hint and reasoning translation
 
   defp hint(breakpoints, ttl \\ "5m"),

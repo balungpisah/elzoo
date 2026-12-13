@@ -148,6 +148,15 @@ commands.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `consumer_dedup/3` and `forget_schedule/2` now
+  refuse Elixir structs for `histories` (`{:error, :invalid_delivery}` /
+  `{:error, :invalid_schedule_id}`), and `consumer_dedup/3` validates that the
+  stored per-schedule history is a proper list of `{:Message, sender,
+  incarnation, sequence, value}` integer tuples before invoking
+  `Cure.Elzoo.Idempotency.receiver/2`, returning `{:error, :invalid_delivery}`
+  instead of raising. **To move:** pass plain maps initialized from `%{}` and
+  updated only by `consumer_dedup/3` and `forget_schedule/2`.
+
 - **2026-12-13 (breaking):** `decode_id/1` (and so `settlement_from_result/1`
   through `correlation_id`) accepts only the canonical text `encode_id/1`
   produces. A generation or instant with a leading zero, a plus sign or `-0`

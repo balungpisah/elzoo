@@ -1331,3 +1331,9 @@ Cure outcome table and the engine's results.
   host before calling `RunEngine.input/4`, and are refused if the lease is lost.
   **How to move:** expect lease-admission readings on host-forwarded inputs and rely
   on recovery (`wake/2`) after lease loss.
+- **2026-12-14:** `wake/2` now refuses improper `run_refs` lists with
+  `{:error, :invalid_run_refs}` instead of crashing the shared Host process, and
+  `start_run/3`, `read_result/4`, and `read_transcript/4` refuse struct `spec` or
+  struct nested fields (`gate`, `effect_intent`, `ai`, `bindings`, `provider_refs`,
+  `budget`, `schemas`) with `{:error, :invalid_spec}`. **How to move:** pass proper
+  lists to `wake/2` and plain maps for Run specs.

@@ -70,7 +70,7 @@ defmodule Elzoo.RunApprovalRelease do
          %{live: %{key: stream}, owner: owner} = held <- opts[:held],
          true <- Codec.text?(stream) and id?(owner),
          true <- lease.store == opts[:store],
-         true <- is_map(opts[:effect_intent]),
+         true <- is_map(opts[:effect_intent]) and not is_struct(opts[:effect_intent]),
          :ok <- reconcile(lease, opts[:reconcile]),
          {:held, current} <- Lease.hold(lease, stream, owner),
          true <- current.live.revision == held.live.revision,
@@ -612,6 +612,7 @@ defmodule Elzoo.RunApprovalRelease do
          true <- is_binary(intent.arguments) and byte_size(intent.arguments) <= 65_536,
          true <- Binding.uint?(intent.deadline) and id?(intent.binding_ref),
          opts when is_list(opts) <- s.bindings[intent.binding_ref],
+         true <- Keyword.keyword?(opts),
          {:ok, binding} <- Binding.load(opts[:binding]),
          [_, account, adapter, operation, _] <- intent.identity,
          true <-

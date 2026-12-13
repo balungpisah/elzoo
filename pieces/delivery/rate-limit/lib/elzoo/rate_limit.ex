@@ -372,7 +372,9 @@ defmodule Elzoo.RateLimit do
     map_size(s) == @struct_size and config?(tr, pr, m, n, k, tmp) and
       is_integer(next) and next >= 0 and
       is_integer(live_total) and live_total >= 0 and live_total <= m and
-      is_map(tenants) and is_map(principals) and is_map(slots) and is_map(live) and is_map(tpo) and
+      is_map(tenants) and not is_struct(tenants) and is_map(principals) and
+      not is_struct(principals) and is_map(slots) and not is_struct(slots) and is_map(live) and
+      not is_struct(live) and is_map(tpo) and not is_struct(tpo) and
       map_size(tenants) <= k and map_size(principals) <= k and
       map_size(slots) == map_size(tenants) and map_size(live) <= map_size(slots) and
       gb_set_size?(tenant_order, map_size(tenants)) and
@@ -434,7 +436,8 @@ defmodule Elzoo.RateLimit do
       :error ->
         0
 
-      {:ok, ids} when is_map(ids) and map_size(ids) > 0 and map_size(ids) <= live_total ->
+      {:ok, ids}
+      when is_map(ids) and not is_struct(ids) and map_size(ids) > 0 and map_size(ids) <= live_total ->
         if Enum.all?(ids, &match?({id, true} when is_integer(id) and id >= 0 and id < next, &1)),
           do: map_size(ids)
 

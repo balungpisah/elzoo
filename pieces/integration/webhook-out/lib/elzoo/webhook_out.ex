@@ -863,7 +863,8 @@ defmodule Elzoo.WebhookOut do
   defp secret_ref?(_), do: false
 
   defp names?(events) do
-    is_list(events) and length(events) in 1..64 and Enum.all?(events, &name?/1) and
+    is_list(events) and not List.improper?(events) and length(events) in 1..64 and
+      Enum.all?(events, &name?/1) and
       length(Enum.uniq(events)) == length(events)
   end
 

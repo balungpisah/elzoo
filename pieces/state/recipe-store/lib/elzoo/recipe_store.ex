@@ -72,8 +72,11 @@ defmodule Elzoo.RecipeStore do
   defp build(artifact, log) do
     {fold, limits} =
       case log do
-        {module, o} when is_atom(module) and (is_map(o) or is_list(o)) ->
-          if is_map(o) or Keyword.keyword?(o) do
+        {module, o} when is_atom(module) and is_map(o) and not is_struct(o) ->
+          {Map.get(o, :fold), Map.get(o, :limits)}
+
+        {module, o} when is_atom(module) and is_list(o) ->
+          if Keyword.keyword?(o) do
             o = Map.new(o)
             {Map.get(o, :fold), Map.get(o, :limits)}
           else
@@ -90,7 +93,8 @@ defmodule Elzoo.RecipeStore do
 
       not (is_nil(fold) == false and Codec.fold_valid?(fold) and
              Map.take(fold.kinds, @kinds) == kinds() and @version in fold.versions and
-             is_map(limits) and is_integer(Map.get(limits, :max_record_bytes)) and
+             is_map(limits) and not is_struct(limits) and
+             is_integer(Map.get(limits, :max_record_bytes)) and
              limits.max_record_bytes >= 1_024 and is_integer(Map.get(limits, :max_batch_size)) and
                limits.max_batch_size >= 1) ->
         {:error, {:invalid, :log}}
@@ -909,10 +913,11 @@ defmodule Elzoo.RecipeStore do
   defp store(%__MODULE__{}), do: :ok
   defp store(_), do: {:error, {:invalid, :store}}
 
-  defp check_caller(%{tenant: tenant, principal: principal, scopes: scopes}) do
+  defp check_caller(%{tenant: tenant, principal: principal, scopes: scopes} = caller)
+       when not is_struct(caller) do
     if is_binary(tenant) and byte_size(tenant) in 1..64 and Regex.match?(@segment, tenant) and
          tenant not in [".", ".."] and Codec.text?(principal) and is_list(scopes) and
-         Enum.all?(scopes, &Codec.text?/1),
+         not List.improper?(scopes) and Enum.all?(scopes, &Codec.text?/1),
        do: :ok,
        else: {:error, {:invalid, :caller}}
   end

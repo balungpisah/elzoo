@@ -104,7 +104,7 @@ defmodule Elzoo.DataStream do
           _ ->
             # Reinspection of an exact retained declaration remains possible
             # after its original deadline; this never authorizes new dispatch.
-            admit(s, caller, effect, sink, %{command: effect["command"]})
+            admit(s, caller, effect, sink, %{command: Map.get(effect, "command")})
         end
     end
   end
@@ -163,7 +163,11 @@ defmodule Elzoo.DataStream do
 
   def handle_call(_, _, s), do: {:reply, {:error, :invalid_argument}, s}
 
-  defp known_entry(s, %{"command" => %{"message_id" => id, "idempotency_key" => logical}}) do
+  defp known_entry(
+         s,
+         %{"command" => %{"message_id" => id, "idempotency_key" => logical} = cmd} = effect
+       )
+       when not is_struct(effect) and not is_struct(cmd) do
     if Request.id?(id) and Request.id?(logical) do
       Enum.find_value(s.entries, fn {_, e} ->
         if e.message_id == id or e.logical_ref == logical, do: e

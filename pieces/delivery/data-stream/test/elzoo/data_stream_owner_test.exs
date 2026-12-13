@@ -691,6 +691,82 @@ defmodule Elzoo.DataStream.OwnerTest do
     GenServer.stop(owner)
   end
 
+  test "R9-16 struct effect/command does not crash owner; non-integer store limits refuse; Request.prepare separates :invalid_request and :expired" do
+    # 1. Struct effect carrying a known message_id/idempotency_key must not crash the shared owner
+    peer =
+      Peer.start(self(), fn mod, s ->
+        Peer.response(mod, s, Fixture.complete(), 200, [{"content-type", "text/event-stream"}])
+      end)
+
+    sink = fn frame -> Fixture.ack(frame) end
+    {:ok, owner} = Stream.__start_loopback__(Fixture.settings(), peer.origin)
+    effect = Fixture.effect()
+    {:ok, h} = Stream.start(owner, effect, sink)
+    _terminal = Fixture.terminal(h)
+
+    struct_effect =
+      Map.put(%URI{}, "command", %{
+        "message_id" => effect["command"]["message_id"],
+        "idempotency_key" => effect["command"]["idempotency_key"]
+      })
+
+    assert {:refused, :invalid_request} = Stream.start(owner, struct_effect, sink)
+
+    struct_cmd =
+      Map.put(
+        effect,
+        "command",
+        Map.put(
+          Map.put(%URI{}, "message_id", effect["command"]["message_id"]),
+          "idempotency_key",
+          effect["command"]["idempotency_key"]
+        )
+      )
+
+    assert {:refused, :invalid_request} = Stream.start(owner, struct_cmd, sink)
+    assert Process.alive?(owner)
+    GenServer.stop(owner)
+
+    # 2. Non-integer (nil) store limits and struct store opts/limits must not bypass >= v in Config.load/2
+    cfg = Fixture.settings()
+    {mod, store_opts} = cfg[:store]
+    nil_limits = Map.new(Elzoo.EffectIntent.limits(), fn {k, _} -> {k, nil} end)
+
+    for bad_store <- [
+          {mod, Map.put(store_opts, :limits, nil_limits)},
+          {mod, Map.put(store_opts, :limits, %URI{})},
+          {mod, %URI{}}
+        ] do
+      assert {:error, :configuration} =
+               Elzoo.DataStream.Config.load(Keyword.put(cfg, :store, bad_store), self())
+    end
+
+    # 3. Request.prepare/5: invalid effect with deadline_unix_ms: 0 returns :invalid_request (not :expired),
+    #    while a valid effect whose monotonic deadline already elapsed returns :expired (not :invalid_request).
+    models = cfg[:models]
+    wall = System.system_time(:millisecond)
+    mono = System.monotonic_time(:millisecond)
+
+    invalid_expired =
+      effect
+      |> Map.put("classification", "trusted")
+      |> put_in(["command", "deadline_unix_ms"], 0)
+
+    assert {:error, :invalid_request} =
+             Elzoo.DataStream.Request.prepare(invalid_expired, models, wall, mono, 60_000)
+
+    valid_future_wall = put_in(effect, ["command", "deadline_unix_ms"], wall + 60_000)
+
+    assert {:error, :expired} =
+             Elzoo.DataStream.Request.prepare(
+               valid_future_wall,
+               models,
+               wall,
+               mono - 10_000,
+               1_000
+             )
+  end
+
   # One loopback run through the public start: the frames that the sink took
   # and the terminal.
   defp loopback(

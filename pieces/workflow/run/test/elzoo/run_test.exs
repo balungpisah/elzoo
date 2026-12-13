@@ -179,6 +179,16 @@ defmodule Elzoo.RunTest do
                Keyword.merge(c.opts, store: uncertain, lease: lease, held: held, reconcile: pending)
              )
 
+    assert {:error, :unreconciled_or_invalid_startup} =
+             Run.start_link(
+               Keyword.merge(c.opts,
+                 store: c.store,
+                 lease: c.lease,
+                 held: held,
+                 effect_intent: %URI{}
+               )
+             )
+
     assert {:committed, _} = PostgresHarness.hook(uncertain, :release, [:cancel])
     assert {:committed, _} = Lease.confirm(lease, pending)
   end
