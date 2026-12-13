@@ -308,8 +308,8 @@ defmodule Elzoo.Room do
     with :ok <- give(host.engine, "rollover:" <> tip.run_id, input, view), do: {:ok, :rollover}
   end
 
-  defp mail(room, tenant, chain_id, host, view, %{message: message, link_seq: seq}) do
-    settle = &settle(room, tenant, chain_id, message.message_id, seq, &1)
+  defp mail(room, tenant, chain_id, host, view, %{message: message} = claimed) do
+    settle = &settle(room, tenant, chain_id, message.message_id, claimed, &1)
 
     if own?(message) do
       settled(settle, {:refused, :invalid_input})
@@ -370,11 +370,13 @@ defmodule Elzoo.Room do
          do: {:ok, if(result == :applied, do: :delivered, else: result)}
   end
 
-  defp settle(room, tenant, chain_id, message_id, seq, result) do
+  # The settle names the claim it answers: its link and its claim_seq.
+  defp settle(room, tenant, chain_id, message_id, claimed, result) do
     case DurableMailbox.settle(room.mailbox, tenant, %{
            chain_id: chain_id,
            message_id: message_id,
-           link_seq: seq,
+           link_seq: claimed.link_seq,
+           claim_seq: claimed.claim_seq,
            result: result
          }) do
       {:ok, _} -> :ok
@@ -438,10 +440,10 @@ defmodule Elzoo.Room do
       {:ok, atom} when atom in [:empty, :stopped] ->
         :ok
 
-      {:ok, %{message: message, link_seq: seq}} ->
+      {:ok, %{message: message} = claimed} ->
         case call(fn -> RunEngine.transcript(host.engine, host.scope, room.read_limits) end) do
           {:reply, {:ok, %{entries: entries}}} ->
-            settle(room, tenant, chain_id, message.message_id, seq, recorded(entries, message))
+            settle(room, tenant, chain_id, message.message_id, claimed, recorded(entries, message))
 
           {:reply, {:error, reason}} ->
             {:error, {:transcript, reason}}

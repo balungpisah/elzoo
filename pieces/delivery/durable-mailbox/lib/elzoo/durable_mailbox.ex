@@ -22,6 +22,7 @@ defmodule Elzoo.DurableMailbox do
   defstruct [:repo, :prefix, :identity, :max_pending, :messages]
 
   @max_int32 2_147_483_647
+  @max_int64 9_223_372_036_854_775_807
   @max_json 65_536
   @max_depth 32
   @sender_kinds [:human, :service, :agent]
@@ -118,8 +119,9 @@ defmodule Elzoo.DurableMailbox do
 
   @doc """
   Give the delivering message again, else `{:ok, :stopped}` for a stopped tip, else mark the
-  oldest pending message delivering to the live tip: `{:ok, %{message, link_seq, run_id,
-  unit_identity}}`, `{:ok, :stopped}` or `{:ok, :empty}`.
+  oldest pending message delivering to the live tip: `{:ok, %{message, link_seq, claim_seq,
+  run_id, unit_identity}}`, `{:ok, :stopped}` or `{:ok, :empty}`. `claim_seq` counts the
+  message's pending-to-delivering steps; giving the delivering message again keeps it.
   """
   def claim(mailbox, tenant, request) do
     with :ok <- shape(mailbox, tenant, exact?(request, [:chain_id]) and text?(request.chain_id)),
@@ -129,8 +131,9 @@ defmodule Elzoo.DurableMailbox do
   end
 
   @doc """
-  Record the result of a delivery, `%{chain_id, message_id, link_seq, result}`:
-  `{:ok, :applied}`, `{:ok, :duplicate}` or `{:error, :not_delivering}`.
+  Record the result of one claim, `%{chain_id, message_id, link_seq, claim_seq, result}`:
+  `{:ok, :applied}`, `{:ok, :duplicate}` or `{:error, :not_delivering}`. A settle whose
+  `claim_seq` is not the message's is `:not_delivering`.
   """
   def settle(mailbox, tenant, request) do
     with :ok <- shape(mailbox, tenant, settle?(request)),
@@ -439,25 +442,36 @@ defmodule Elzoo.DurableMailbox do
       "SELECT run_id, unit_identity, stopped FROM #{t.links} WHERE tenant = $1 AND chain_id = $2 AND seq = $3"
 
     delivering_sql = """
-    SELECT #{@message_columns} FROM #{t.messages}
+    SELECT #{@message_columns}, claim_seq FROM #{t.messages}
     WHERE tenant = $1 AND chain_id = $2 AND state = 'delivering'
     """
 
-    # The chain row lock serializes this with every other write of the chain.
+    # The chain row lock serializes this with every other write of the chain. Only this
+    # pending-to-delivering step advances claim_seq, so a settle of an earlier claim of the
+    # same message and link no longer matches.
     claim_sql = """
-    UPDATE #{t.messages} SET state = 'delivering', link_seq = $3
+    UPDATE #{t.messages} SET state = 'delivering', link_seq = $3, claim_seq = claim_seq + 1
     WHERE tenant = $1 AND chain_id = $2 AND seq = (
       SELECT seq FROM #{t.messages}
       WHERE tenant = $1 AND chain_id = $2 AND state = 'pending' ORDER BY seq LIMIT 1
     )
-    RETURNING #{@message_columns}
+    RETURNING #{@message_columns}, claim_seq
     """
 
     with {:ok, %{tip: tip}} <- lock(repo, t, tenant, chain_id),
          {:ok, %{rows: [[run_id, unit, stopped]]}} <- query(repo, tip_sql, [tenant, chain_id, tip]),
          {:ok, %{rows: delivering}} <- query(repo, delivering_sql, [tenant, chain_id]) do
       claimed = fn row ->
-        {:ok, %{message: message_term(row), link_seq: tip, run_id: run_id, unit_identity: unit}}
+        {message, [claim_seq]} = Enum.split(row, 7)
+
+        {:ok,
+         %{
+           message: message_term(message),
+           link_seq: tip,
+           claim_seq: claim_seq,
+           run_id: run_id,
+           unit_identity: unit
+         }}
       end
 
       case delivering do
@@ -483,9 +497,13 @@ defmodule Elzoo.DurableMailbox do
     end
   end
 
-  defp settle_message(repo, t, tenant, %{link_seq: link_seq, result: result} = r) do
+  # A settle names one claim: link_seq and claim_seq must both be the message's, so a retried
+  # settle of an earlier claim cannot finish (or return to pending) a later delivery.
+  defp settle_message(repo, t, tenant, %{link_seq: link_seq, claim_seq: claim_seq} = r) do
+    result = r.result
+
     sql = """
-    SELECT state, link_seq, reason FROM #{t.messages}
+    SELECT state, link_seq, claim_seq, reason FROM #{t.messages}
     WHERE tenant = $1 AND chain_id = $2 AND message_id = $3
     """
 
@@ -494,13 +512,13 @@ defmodule Elzoo.DurableMailbox do
       refused = fn reason -> {:refused, Map.fetch!(@terms, reason)} end
 
       case rows do
-        [["consumed", ^link_seq, nil]] when result == :applied ->
+        [["consumed", ^link_seq, ^claim_seq, nil]] when result == :applied ->
           {:ok, :duplicate}
 
-        [["refused", ^link_seq, reason]] when is_tuple(result) ->
+        [["refused", ^link_seq, ^claim_seq, reason]] when is_tuple(result) ->
           if refused.(reason) == result, do: {:ok, :duplicate}, else: {:error, :not_delivering}
 
-        [["delivering", ^link_seq, nil]] ->
+        [["delivering", ^link_seq, ^claim_seq, nil]] ->
           finish(repo, t, tenant, r)
 
         _ ->
@@ -840,8 +858,9 @@ defmodule Elzoo.DurableMailbox do
   end
 
   defp settle?(r) do
-    exact?(r, [:chain_id, :link_seq, :message_id, :result]) and text?(r.chain_id) and
-      text?(r.message_id, 155) and seq?(r.link_seq) and
+    exact?(r, [:chain_id, :claim_seq, :link_seq, :message_id, :result]) and text?(r.chain_id) and
+      text?(r.message_id, 155) and seq?(r.link_seq) and is_integer(r.claim_seq) and
+      r.claim_seq in 0..@max_int64 and
       (r.result in [:applied, :not_applied] or
          (is_tuple(r.result) and tuple_size(r.result) == 2 and elem(r.result, 0) == :refused and
             elem(r.result, 1) in @reasons))
