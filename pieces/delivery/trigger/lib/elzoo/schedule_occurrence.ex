@@ -237,7 +237,9 @@ defmodule Elzoo.ScheduleOccurrence do
         message = apply(@idempotency, :message, [0, generation, instant, value])
 
         {:Transition, next, output} = apply(@idempotency, :receiver, [history, message])
-        {:ok, Map.put(histories, schedule_id, next), if(output == :none, do: :suppress, else: :emit)}
+
+        {:ok, Map.put(histories, schedule_id, next),
+         if(output == :none, do: :suppress, else: :emit)}
       else
         {:error, :invalid_delivery}
       end

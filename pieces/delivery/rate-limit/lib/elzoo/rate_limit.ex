@@ -373,8 +373,8 @@ defmodule Elzoo.RateLimit do
       is_integer(next) and next >= 0 and
       is_integer(live_total) and live_total >= 0 and live_total <= m and
       is_map(tenants) and not is_struct(tenants) and is_map(principals) and
-        not is_struct(principals) and is_map(slots) and not is_struct(slots) and is_map(live) and
-        not is_struct(live) and is_map(tpo) and not is_struct(tpo) and
+      not is_struct(principals) and is_map(slots) and not is_struct(slots) and is_map(live) and
+      not is_struct(live) and is_map(tpo) and not is_struct(tpo) and
       map_size(tenants) <= k and map_size(principals) <= k and
       map_size(slots) == map_size(tenants) and map_size(live) <= map_size(slots) and
       gb_set_size?(tenant_order, map_size(tenants)) and

@@ -496,7 +496,11 @@ defmodule Elzoo.ScheduleOccurrenceTest do
     assert S.consumer_dedup(%{"digest" => :not_a_list}, id(1_000, 1, "digest"), 7) ==
              {:error, :invalid_delivery}
 
-    assert S.consumer_dedup(%{"digest" => [{:Message, 0, 1, 1_000, 7} | :bad]}, id(1_000, 1, "digest"), 7) ==
+    assert S.consumer_dedup(
+             %{"digest" => [{:Message, 0, 1, 1_000, 7} | :bad]},
+             id(1_000, 1, "digest"),
+             7
+           ) ==
              {:error, :invalid_delivery}
 
     assert S.consumer_dedup(%{"digest" => [:corrupt]}, id(1_000, 1, "digest"), 7) ==
