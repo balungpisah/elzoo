@@ -17,7 +17,8 @@
     "workflow/context-selection",
     "integration/ai-embedding",
     "integration/text-chunking",
-    "state/tenant-isolation"
+    "state/tenant-isolation",
+    "integration/ai-model"
   ],
   "applications": [
     "crypto"

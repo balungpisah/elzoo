@@ -16,7 +16,8 @@
     "core/effect",
     "delivery/backpressure",
     "delivery/effect-intent",
-    "integration/ai-model"
+    "integration/ai-model",
+    "state/event-log"
   ],
   "applications": [
     "crypto"
