@@ -86,6 +86,7 @@ defmodule Elzoo.RunApprovalRelease do
         model: snapshot.model,
         bindings: opts[:effect_intent],
         intents: %{},
+        intent_monitors: %{},
         monitors: %{},
         deaths: []
       }
@@ -655,13 +656,17 @@ defmodule Elzoo.RunApprovalRelease do
     else
       case intent_owner(s, effect.key, opts) do
         {:ok, pid, s} ->
-          status = EffectIntent.status(pid)
-
           {classification, reason} =
-            cond do
-              not status.active -> {:reconciliation_required, :read_only}
-              status.attempts > 0 -> {:unknown, :reserved}
-              true -> first_dispatch(pid, intent, opts)
+            case intent_status(pid) do
+              {:ok, status} ->
+                cond do
+                  not status.active -> {:reconciliation_required, :read_only}
+                  status.attempts > 0 -> {:unknown, :reserved}
+                  true -> first_dispatch(pid, intent, opts)
+                end
+
+              :exit ->
+                {:reconciliation_required, :startup}
             end
 
           result = dispatch_view(effect, classification, reason, effect.evidence_ref)
@@ -698,11 +703,31 @@ defmodule Elzoo.RunApprovalRelease do
   defp start_intent(s, key, opts) do
     case EffectIntent.start_link(opts) do
       {:ok, pid} ->
-        {:ok, pid, %{s | intents: Map.put(s.intents, key, pid)}}
+        Process.unlink(pid)
+        ref = Process.monitor(pid)
+
+        {:ok, pid,
+         %{
+           s
+           | intents: Map.put(s.intents, key, pid),
+             intent_monitors: Map.put(s.intent_monitors, ref, {key, pid})
+         }}
 
       _ ->
         {:error, s}
     end
+  end
+
+  defp intent_status(pid) do
+    {:ok, EffectIntent.status(pid)}
+  catch
+    :exit, _ -> :exit
+  end
+
+  defp intent_advance(pid, action) do
+    EffectIntent.advance(pid, action)
+  catch
+    :exit, _ -> :exit
   end
 
   defp first_dispatch(pid, intent, opts) do
@@ -711,29 +736,36 @@ defmodule Elzoo.RunApprovalRelease do
     if Binding.uint?(now) and now >= intent.deadline do
       {:not_sent, :expired}
     else
-      case EffectIntent.advance(pid, :dispatch) do
+      case intent_advance(pid, :dispatch) do
         {:ok, :dispatched} ->
           {:dispatched, nil}
 
+        :exit ->
+          {:unknown, :intent_write}
+
         {:error, reason} ->
-          status = EffectIntent.status(pid)
+          case intent_status(pid) do
+            {:ok, status} ->
+              cond do
+                not status.active ->
+                  {:unknown, :intent_write}
 
-          cond do
-            not status.active ->
+                status.attempts > 0 ->
+                  {:unknown, :reserved}
+
+                reason == :schema ->
+                  {:not_sent, :schema}
+
+                true ->
+                  time = opts[:clock].()
+
+                  if Binding.uint?(time) and time >= intent.deadline,
+                    do: {:not_sent, :expired},
+                    else: {:unknown, :not_dispatchable}
+              end
+
+            :exit ->
               {:unknown, :intent_write}
-
-            status.attempts > 0 ->
-              {:unknown, :reserved}
-
-            reason == :schema ->
-              {:not_sent, :schema}
-
-            true ->
-              time = opts[:clock].()
-
-              if Binding.uint?(time) and time >= intent.deadline,
-                do: {:not_sent, :expired},
-                else: {:unknown, :not_dispatchable}
           end
       end
     end
@@ -958,18 +990,27 @@ defmodule Elzoo.RunApprovalRelease do
   end
 
   @impl true
-  def handle_info({:DOWN, ref, :process, _, _}, s) do
-    case Map.pop(s.monitors, ref) do
-      {nil, _} ->
-        {:noreply, s}
+  def handle_info({:DOWN, ref, :process, pid, _}, s) do
+    case Map.pop(s.intent_monitors, ref) do
+      {{key, ^pid}, intent_monitors} ->
+        intents =
+          if Map.get(s.intents, key) == pid, do: Map.delete(s.intents, key), else: s.intents
 
-      {{id, child, _attempt}, monitors} ->
-        {reply, s} = persist(%{s | monitors: monitors}, {:child_dead, id, child}, child)
+        {:noreply, %{s | intents: intents, intent_monitors: intent_monitors}}
 
-        case reply do
-          {:indeterminate, info} -> {:stop, {:shutdown, {:indeterminate, info}}, s}
-          {:error, _} -> {:noreply, %{s | deaths: s.deaths ++ [{id, child}]}}
-          _ -> {:noreply, s}
+      _ ->
+        case Map.pop(s.monitors, ref) do
+          {nil, _} ->
+            {:noreply, s}
+
+          {{id, child, _attempt}, monitors} ->
+            {reply, s} = persist(%{s | monitors: monitors}, {:child_dead, id, child}, child)
+
+            case reply do
+              {:indeterminate, info} -> {:stop, {:shutdown, {:indeterminate, info}}, s}
+              {:error, _} -> {:noreply, %{s | deaths: s.deaths ++ [{id, child}]}}
+              _ -> {:noreply, s}
+            end
         end
     end
   end
@@ -978,7 +1019,14 @@ defmodule Elzoo.RunApprovalRelease do
 
   @impl true
   def terminate(_, s) do
-    for {_, pid} <- s.intents, Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    for {_, pid} <- s.intents do
+      try do
+        if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
     :ok
   end
 
