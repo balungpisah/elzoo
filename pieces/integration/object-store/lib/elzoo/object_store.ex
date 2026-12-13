@@ -176,14 +176,16 @@ defmodule Elzoo.ObjectStore do
   `:gcs` dialect `:put` is `refused{invalid_request}`: an object uploaded through such a URL would
   carry no `x-amz-meta-elzoo-sha256`),
   `expires_s` (1..`presign_max_s`, default `presign_default_s`), `now` (a `%DateTime{}`, default
-  the current UTC time; any other value is `refused{invalid_request}`). Returns
-  `{:ok, %Elzoo.ObjectStore.Presigned{}}` or a refused result.
+  the current UTC time; a non-UTC value is converted to UTC and truncated to whole seconds before
+  signing and computing `expires_at`; any other value, or one that cannot be converted, is
+  `refused{invalid_request}`). Returns `{:ok, %Elzoo.ObjectStore.Presigned{}}` or a refused
+  result.
   """
   def presign(%Config{} = c, key, opts \\ []) do
     base = Result.base(c, :presign, %{key: key})
     method = Keyword.get(opts, :method, :get)
     expires = Keyword.get(opts, :expires_s, c.presign_default_s)
-    now = Keyword.get(opts, :now, DateTime.utc_now())
+    now = presign_now(Keyword.get(opts, :now, DateTime.utc_now()))
 
     cond do
       check_key(key, base) != :ok ->
@@ -194,10 +196,12 @@ defmodule Elzoo.ObjectStore do
 
       method not in presign_methods(c) or
         not (is_integer(expires) and expires in 1..c.presign_max_s) or
-          not is_struct(now, DateTime) ->
+          now == :error ->
         Result.refused(base, :invalid_request, :local)
 
       true ->
+        {:ok, now} = now
+
         case Config.resolve_credentials(c) do
           {:ok, ak, sk} ->
             presigned(c, key, method, expires, now, ak, sk, base)
@@ -215,9 +219,22 @@ defmodule Elzoo.ObjectStore do
     end
   end
 
-  defp presigned(c, key, method, expires, now, ak, sk, base) do
-    now = DateTime.truncate(now, :second)
+  # The signing instant. SigV4's X-Amz-Date and credential-scope date are UTC, and Req formats the
+  # given DateTime as it is, so a %DateTime{} in another zone is shifted to UTC (from its own offsets;
+  # no time-zone database is consulted) and truncated to whole seconds. Anything else, or a struct
+  # the shift cannot read, is :error.
+  defp presign_now(%DateTime{calendar: Calendar.ISO} = now) do
+    case DateTime.shift_zone(now, "Etc/UTC", Calendar.UTCOnlyTimeZoneDatabase) do
+      {:ok, utc} -> {:ok, DateTime.truncate(utc, :second)}
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  end
 
+  defp presign_now(_), do: :error
+
+  defp presigned(c, key, method, expires, now, ak, sk, base) do
     url =
       ReqS3.presign_url(
         access_key_id: ak,

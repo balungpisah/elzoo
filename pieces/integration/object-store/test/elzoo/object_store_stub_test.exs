@@ -217,12 +217,13 @@ defmodule Elzoo.ObjectStoreStubTest do
     refute_received {:stub_connection, ^ref}
   end
 
-  test "I6 malformed deadline_unix_ms clocks are local invalid_request refusals with no connection" do
+  test "malformed deadline_unix_ms clocks are local invalid_request refusals with no connection" do
     {port, ref} = H.stub(:silent)
     c = H.stub_config(port)
     at = 1_000_000
 
     clocks = [
+      nil,
       :not_a_function,
       1_000,
       fn _ -> at end,
@@ -239,7 +240,8 @@ defmodule Elzoo.ObjectStoreStubTest do
       &OS.get(c, "k", &1),
       &OS.head(c, "k", &1),
       &OS.list(c, "", &1),
-      &OS.delete(c, "k", &1)
+      &OS.delete(c, "k", &1),
+      &OS.reconcile_put(c, "k", H.sha("v"), &1)
     ]
 
     for clock <- clocks, call <- calls do
@@ -271,10 +273,17 @@ defmodule Elzoo.ObjectStoreStubTest do
     assert_received {:stub_connection, ^ref}
   end
 
-  test "M2 a presign now that is not a %DateTime{} is a local invalid_request refusal" do
+  test "presign now: a non-DateTime or malformed struct is refused; a non-UTC one signs as UTC" do
     c = H.stub_config(1)
 
-    for now <- [nil, "2026-12-13T00:00:00Z", 1_765_584_000, ~N[2026-12-13 00:00:00], ~D[2026-12-13]] do
+    for now <- [
+          nil,
+          "2026-12-13T00:00:00Z",
+          1_765_584_000,
+          ~N[2026-12-13 00:00:00],
+          ~D[2026-12-13],
+          struct(DateTime)
+        ] do
       for method <- [:get, :put] do
         r = OS.presign(c, "k", method: method, now: now)
         assert %{status: :refused, reason: :invalid_request, origin: :local} = r
@@ -286,6 +295,51 @@ defmodule Elzoo.ObjectStoreStubTest do
     assert {:ok, pre} = OS.presign(c, "k", now: now, expires_s: 60)
     assert pre.expires_at == ~U[2026-12-13 00:01:00Z]
     assert pre.url =~ "X-Amz-Date=20261213T000000Z"
+
+    # The same instant in other zones signs exactly as UTC: +07:00 across UTC midnight (local date
+    # 2026-12-13, UTC date 2026-12-12) and a DST offset (-04:00 standard plus one hour).
+    utc = ~U[2026-12-12 19:00:00Z]
+
+    jakarta = %DateTime{
+      year: 2026,
+      month: 12,
+      day: 13,
+      hour: 2,
+      minute: 0,
+      second: 0,
+      microsecond: {123_456, 6},
+      time_zone: "Asia/Jakarta",
+      zone_abbr: "WIB",
+      utc_offset: 25_200,
+      std_offset: 0
+    }
+
+    santiago = %DateTime{
+      year: 2026,
+      month: 12,
+      day: 12,
+      hour: 16,
+      minute: 0,
+      second: 0,
+      microsecond: {0, 0},
+      time_zone: "America/Santiago",
+      zone_abbr: "-03",
+      utc_offset: -14_400,
+      std_offset: 3_600
+    }
+
+    for method <- [:get, :put] do
+      assert {:ok, expected} = OS.presign(c, "k", method: method, now: utc, expires_s: 60)
+      assert expected.url =~ "X-Amz-Date=20261212T190000Z"
+      assert expected.url =~ "%2F20261212%2Fus-east-1%2Fs3%2Faws4_request"
+      assert expected.expires_at == ~U[2026-12-12 19:01:00Z]
+
+      for now <- [jakarta, santiago] do
+        assert {:ok, pre} = OS.presign(c, "k", method: method, now: now, expires_s: 60)
+        assert pre.url == expected.url
+        assert pre.expires_at == ~U[2026-12-12 19:01:00Z]
+      end
+    end
   end
 
   test "S14 every row maps to a valid ELZ-011 delivery result" do
