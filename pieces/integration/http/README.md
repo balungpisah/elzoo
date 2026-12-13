@@ -28,13 +28,15 @@ What each choice bounds:
   inside each interval never times out on it alone.
 - `request_timeout` bounds the response time (default `:infinity`), with one more `receive_timeout`
   at its end. Over HTTP/1 the pinned Finch counts it from the end of the request send, only while it
-  waits on the socket, and tests it only before each socket read. A read that starts before the
-  deadline can wait one `receive_timeout` more, so a call returns within about `request_timeout`
-  plus one `receive_timeout`. When that last read returns body bytes, the call is a
-  `%Req.TransportError{reason: :timeout}`. When it returns only the end of the response, the call
-  is a success: for example, the server closes the connection to end a body that has no
-  `content-length` and is not chunked. For a fixed total, set `request_timeout` lower by one
-  `receive_timeout`.
+  waits on the socket. Each socket read can wait a full `receive_timeout`, and Finch tests the
+  deadline after the read returns. So a read that starts before the deadline can end one
+  `receive_timeout` after it, and a call returns within about `request_timeout` plus one
+  `receive_timeout`. When that late read returns body bytes, the call is a
+  `%Req.TransportError{reason: :timeout}`. When it returns only the end of the response, Finch
+  accepts it before the test, and the call is a success. Two ends arrive alone: the connection close
+  that ends a body with no `content-length` that is not chunked, and the last chunk of a chunked
+  body (`0\r\n\r\n` with no trailers) when it comes in its own read. For a fixed total, set
+  `request_timeout` lower by one `receive_timeout`.
 - `BoundedBody.collector(cap)` counts the wire body bytes (after HTTP framing, before any
   decompression). When a chunk takes the count over `cap`, it halts the transfer, so Req reads no
   more of the body, and marks the response oversize. Read the result with `BoundedBody.body/1`
@@ -70,7 +72,7 @@ This directory is a source bundle. See [consumption instructions](../../../docs/
   over the cap, a response never collected, empty chunks and malformed options.
   `test/elzoo/http_bounded_body_test.exs`
 - **upstream**: the pinned Req `into:` function contract, `receive_timeout` per chunk and
-  `request_timeout` through Finch, tested only before each socket read. https://hexdocs.pm/req/Req.html
+  `request_timeout` through Finch, tested after each socket read returns. https://hexdocs.pm/req/Req.html
 
 The tests are finite observations, not proofs.
 

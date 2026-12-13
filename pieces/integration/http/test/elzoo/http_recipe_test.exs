@@ -46,7 +46,7 @@ defmodule Elzoo.HttpRecipeTest do
     @chunks 20
     @gap_ms 100
 
-    test "request_timeout bounds the whole response; the error is a transport timeout" do
+    test "request_timeout ends a slow-drip body before it completes as a transport timeout" do
       {url, server} = drip(@chunks, @gap_ms)
       started = System.monotonic_time(:millisecond)
 
@@ -84,8 +84,8 @@ defmodule Elzoo.HttpRecipeTest do
       assert {:done, @chunks} = Task.await(server, 5_000)
     end
 
-    # The pinned Finch tests request_timeout only before a socket read, and accepts a read that
-    # returns only the end of the response. A body with no content-length that is not chunked
+    # The pinned Finch tests request_timeout after a socket read returns, and first accepts a read
+    # that returns only the end of the response. A body with no content-length that is not chunked
     # ends when the server closes the connection.
     test "a close-delimited end after request_timeout is a success within one receive_timeout" do
       opts = [
