@@ -175,7 +175,7 @@ defmodule Elzoo.DeadLetterStore do
     else
       result =
         Elzoo.TenantIsolation.transact(repo, %{tenant: tenant}, fn ->
-          case q!(s, "SELECT current_setting('transaction_isolation')", []) do
+          case q!(s, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
             [["read committed"]] -> fun.(s)
             _ -> {:error, :isolation}
           end

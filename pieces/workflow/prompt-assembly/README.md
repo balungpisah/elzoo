@@ -109,7 +109,7 @@ alone; a `:record` is in no unit.
              :tool_description_too_large | :estimate_unavailable | :over_limit | {:request, reason}}
 
 `dropped` is in drop order; `estimate` is the value for the returned request
-with its direction unchanged. `:invalid_input` (wrong shape, unknown key such as
+with its direction unchanged. `:invalid_input` (wrong shape, an improper list included, unknown key such as
 `image`, `document` or `parts`, `images` when `image_input` is not `true`, an
 image outside the rules above, repeated ID), `:unmarked`,
 `:orphan_tool_result` (a result that does not follow its call with only results

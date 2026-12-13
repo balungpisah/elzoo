@@ -1341,6 +1341,36 @@ defmodule Elzoo.McpServerTest do
     assert Enum.all?(wire, fn {_, bytes} -> not String.contains?(bytes, signature) end)
   end
 
+  test "M6 an improper host list is refused, not a crash: a bot list gives no bot, a list in a Run's payload gives the unknown tool error",
+       ctx do
+    alice = token(ctx, "alice")
+    [first | rest] = @bots["acme"]
+
+    for bots <- [[first | :tail], [first | rest] ++ :tail] do
+      {:ok, server} = McpServer.new(opts(ctx, bots: fn _ -> {:ok, bots} end))
+      Host.put({:ok, server})
+      assert names(client(ctx, alice)) == [], inspect(bots)
+    end
+
+    # Control: the same bots as a proper list are listed.
+    {:ok, server} = McpServer.new(opts(ctx))
+    Host.put({:ok, server})
+    session = client(ctx, alice)
+    assert names(session) == ["echo", "summarize"]
+
+    for payload <- [["a" | "b"], %{"list" => [1 | 2]}, [[1 | 2]]] do
+      mode(ctx, "bot-echo", {:payload, payload})
+
+      assert {true, %{"run_id" => _, "state" => "unknown"}} =
+               text(call(ctx, session, "echo", %{})),
+             inspect(payload)
+    end
+
+    # Control: a proper list in the payload completes.
+    mode(ctx, "bot-echo", {:payload, ["a", "b"]})
+    assert {false, %{"payload" => ["a", "b"]}} = text(call(ctx, session, "echo", %{}))
+  end
+
   test "8: a request body over body_limit is HTTP 413; a body at the limit is handled", ctx do
     {:ok, server} = McpServer.new(opts(ctx, body_limit: 1_024))
     Host.put({:ok, server})

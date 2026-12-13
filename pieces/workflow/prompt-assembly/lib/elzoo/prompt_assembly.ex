@@ -61,9 +61,9 @@ defmodule Elzoo.PromptAssembly do
         is_integer(input.max_output_tokens) and
         texts?(input.role_instructions) and input.role_instructions != [] and
         texts?(input.skill_instructions) and
-        is_list(input.memory) and Enum.all?(input.memory, &memory?/1) and
-        is_list(input.history) and Enum.all?(input.history, &entry?(&1, image_input)) and
-        is_list(input.tools) and Enum.all?(input.tools, &json?/1) and
+        list?(input.memory) and Enum.all?(input.memory, &memory?/1) and
+        list?(input.history) and Enum.all?(input.history, &entry?(&1, image_input)) and
+        list?(input.tools) and Enum.all?(input.tools, &json?/1) and
         window?(input.window) and
         is_integer(input.max_request_bytes) and input.max_request_bytes in 1..65_536 and
         is_integer(input.max_image_refs) and input.max_image_refs in 0..256 and
@@ -88,7 +88,7 @@ defmodule Elzoo.PromptAssembly do
 
   defp images?(images),
     do:
-      is_list(images) and not List.improper?(images) and length(images) <= 8 and
+      list?(images) and length(images) <= 8 and
         Enum.all?(images, &image?/1)
 
   defp image?(%{artifact_id: id, version: v, media_type: m} = image),
@@ -107,7 +107,7 @@ defmodule Elzoo.PromptAssembly do
   defp fields?(%{kind: :user, text: text}), do: text?(text)
 
   defp fields?(%{kind: :assistant, text: text, tool_calls: calls}),
-    do: text?(text) and is_list(calls) and Enum.all?(calls, &call?/1)
+    do: text?(text) and list?(calls) and Enum.all?(calls, &call?/1)
 
   defp fields?(%{kind: :tool_result} = e), do: text?(e.tool_use_id) and media?(e.ref_media_type)
   defp fields?(%{kind: :content} = e), do: media?(e.ref_media_type)
@@ -138,14 +138,18 @@ defmodule Elzoo.PromptAssembly do
 
   defp id?(id), do: text?(id) and byte_size(id) in 1..1024
   defp text?(text), do: is_binary(text) and String.valid?(text)
-  defp texts?(list), do: is_list(list) and Enum.all?(list, &text?/1)
+  defp texts?(list), do: list?(list) and Enum.all?(list, &text?/1)
+
+  # A proper list: `length/1` and `Enum` raise on an improper tail, so every caller list is
+  # checked with this before either touches it.
+  defp list?(value), do: is_list(value) and not List.improper?(value)
   defp media?(type), do: is_nil(type) or text?(type)
 
   # JSON data: nil, booleans, numbers, UTF-8 strings, proper lists, and maps
   # that are not structs with UTF-8 string keys.
   defp json?(value) when is_binary(value), do: String.valid?(value)
   defp json?(value) when is_number(value) or is_boolean(value) or is_nil(value), do: true
-  defp json?(list) when is_list(list), do: not List.improper?(list) and Enum.all?(list, &json?/1)
+  defp json?(list) when is_list(list), do: list?(list) and Enum.all?(list, &json?/1)
 
   defp json?(map) when is_map(map) and not is_struct(map),
     do: Enum.all?(map, fn {k, v} -> is_binary(k) and String.valid?(k) and json?(v) end)

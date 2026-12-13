@@ -284,6 +284,14 @@ defmodule Elzoo.AiModelTest do
 
       assert {:error, :job_ref} = Job.validate_ref(%{provider: "anthropic", provider_job_id: ""})
 
+      # The one provider job id bound: 256 bytes accepted, 257 refused.
+      assert Job.max_provider_job_id_bytes() == 256
+
+      for {n, ok?} <- [{256, true}, {257, false}] do
+        ref = %{provider: "anthropic", provider_job_id: String.duplicate("j", n), submitted_at: 1}
+        assert match?({:ok, _}, Job.validate_ref(ref)) == ok?
+      end
+
       for s <- [:pending, :running, :ending, :expired, :cancelled, :failed],
           do: assert({:ok, ^s} = Job.validate_state(s))
 

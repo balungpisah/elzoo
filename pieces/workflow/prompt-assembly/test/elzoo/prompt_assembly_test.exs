@@ -527,4 +527,26 @@ defmodule Elzoo.PromptAssemblyTest do
     assert build(input(model: "")) == {:error, {:request, :invalid_request}}
     refute_received {:estimated, _}
   end
+
+  test "M6 an improper caller list is :invalid_input, not a crash, before any estimate" do
+    call = %{"id" => "c1", "name" => "lookup", "arguments" => %{"q" => "c1"}}
+    image = %{artifact_id: "a1", version: 1, media_type: "image/png"}
+
+    for fields <- [
+          [role_instructions: ["Role A" | "tail"]],
+          [skill_instructions: ["Skill B" | "tail"]],
+          [skill_instructions: ["Skill B" | :tail]],
+          [memory: [memory("m1") | :tail]],
+          [history: [user("u1") | :tail]],
+          [tools: [tool("lookup") | :tail]],
+          [history: [%{assistant("a1", []) | tool_calls: [call | :tail]}]],
+          [history: [Map.put(user("u1"), :images, [image | :tail])], image_input: true],
+          [history: [%{record("r1", :goal) | record: %{"list" => [1 | 2]}}]],
+          [tools: [Map.put(tool("lookup"), "input_schema", %{"enum" => ["a" | "b"]})]]
+        ] do
+      assert build(input(fields)) == {:error, :invalid_input}, inspect(fields)
+    end
+
+    refute_received {:estimated, _}
+  end
 end
