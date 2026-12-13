@@ -588,45 +588,55 @@ defmodule Elzoo.DynamicUnits do
         # The announcement came before the per-start report: watch the child now.
         {:noreply, watch_unit(state, identity, pid)}
 
-      available?(state) and (not Process.alive?(pid) or registered?(state, identity, pid)) ->
-        # A supervisor restart: a new incarnation that starts with a barrier of its own. The
-        # previous incarnation ended abnormally (a restart follows only that), so what waited
-        # on its first answer is busy, and its outstanding routes stay its own.
-        state = clear_helper(state, identity, true)
-        state = clear_unit(state, identity, true)
-        state = answer(state, entry.waiters, {:error, :busy})
-        directory = self()
-        {helper, helper_ref} = spawn_monitor(fn -> barrier(directory, pid) end)
-
-        state = watch_unit(state, identity, pid)
-        updated = state.entries[identity]
-
-        updated = %{
-          updated
-          | phase: :starting,
-            stage: :barrier,
-            helper: helper,
-            helper_ref: helper_ref,
-            helper_retries: 0,
-            timer: nil,
-            token: nil,
-            terminal: false,
-            expired: false,
-            waiters: [],
-            routes: []
-        }
-
-        state =
-          state
-          |> put_in([:entries, identity], updated)
-          |> put_in([:helpers, helper], identity)
-          |> put_in([:monitors, helper_ref], {:helper, identity})
-
-        {:noreply, state}
+      not available?(state) ->
+        {:noreply, mark_unavailable(state)}
 
       true ->
-        {:noreply, state}
+        # A supervisor restart (the pid is dead, or the registered one), checked against the
+        # Registry: a lost Registry is the unavailable path, as in guarded/2.
+        case restarted?(state, identity, pid) do
+          true -> restart_unit(state, identity, entry, pid)
+          false -> {:noreply, state}
+          :unavailable -> {:noreply, mark_unavailable(state)}
+        end
     end
+  end
+
+  defp restart_unit(state, identity, entry, pid) do
+    # A supervisor restart: a new incarnation that starts with a barrier of its own. The
+    # previous incarnation ended abnormally (a restart follows only that), so what waited
+    # on its first answer is busy, and its outstanding routes stay its own.
+    state = clear_helper(state, identity, true)
+    state = clear_unit(state, identity, true)
+    state = answer(state, entry.waiters, {:error, :busy})
+    directory = self()
+    {helper, helper_ref} = spawn_monitor(fn -> barrier(directory, pid) end)
+
+    state = watch_unit(state, identity, pid)
+    updated = state.entries[identity]
+
+    updated = %{
+      updated
+      | phase: :starting,
+        stage: :barrier,
+        helper: helper,
+        helper_ref: helper_ref,
+        helper_retries: 0,
+        timer: nil,
+        token: nil,
+        terminal: false,
+        expired: false,
+        waiters: [],
+        routes: []
+    }
+
+    state =
+      state
+      |> put_in([:entries, identity], updated)
+      |> put_in([:helpers, helper], identity)
+      |> put_in([:monitors, helper_ref], {:helper, identity})
+
+    {:noreply, state}
   end
 
   defp unit_down(state, identity, entry, reason) do
@@ -1261,6 +1271,16 @@ defmodule Elzoo.DynamicUnits do
 
   defp registered?(state, identity, pid),
     do: Registry.lookup(state.registry, identity) == [{pid, nil}]
+
+  # true when pid is a restarted incarnation of identity; :unavailable when the Registry is
+  # gone between available?/1 and the lookup (Registry.lookup raises then)
+  defp restarted?(state, identity, pid) do
+    not Process.alive?(pid) or registered?(state, identity, pid)
+  rescue
+    ArgumentError -> :unavailable
+  catch
+    :exit, _ -> :unavailable
+  end
 
   defp available?(state), do: state.available and Enum.all?(state.infrastructure, &Process.alive?/1)
 
