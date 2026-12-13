@@ -2773,6 +2773,47 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert v3(c, repo) == {:error, :not_secured}
   end
 
+  test "M5 attribute_append!/4 and the stream index read call pg_catalog.set_config under a search_path whose schema shadows set_config",
+       c do
+    shadow = "audsc_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    ddl!("CREATE SCHEMA #{shadow}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE") end)
+    ddl!(~s(GRANT USAGE ON SCHEMA #{shadow} TO "#{app()}"))
+
+    ddl!(
+      "CREATE FUNCTION #{shadow}.set_config(text, text, boolean) RETURNS text LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadowed set_config'; END$$"
+    )
+
+    :ok = Harness.start_app!(Elzoo.AuditLog.ShadowRepo, 1, "#{shadow}, pg_catalog")
+    repo = Elzoo.AuditLog.ShadowRepo
+
+    # Control: on this path an unqualified set_config reaches the shadow.
+    assert_raise Postgrex.Error, ~r/shadowed set_config/, fn ->
+      query!(repo, "SELECT set_config($1, 'x', true)", [@setting])
+    end
+
+    r1 = row("s", 1)
+
+    {:ok, value} =
+      repo.transaction(fn ->
+        :ok = Elzoo.AuditLog.Store.attribute_append!(c.bound, repo, "s", [r1])
+        [[value]] = query!(repo, "SELECT pg_catalog.current_setting($1)", [@setting]).rows
+        value
+      end)
+
+    assert Jason.decode!(value) ==
+             Map.merge(Map.new(@a, fn {k, v} -> {Atom.to_string(k), v} end), %{
+               "op" => "append",
+               "stream" => "s",
+               "digests" => [hex(r1)]
+             })
+
+    assert Elzoo.AuditLog.Migration.stream_index_state(
+             &query!(repo, &1, &2).rows,
+             c.carbonite
+           ) == :valid
+  end
+
   defp session(repo),
     do:
       query!(

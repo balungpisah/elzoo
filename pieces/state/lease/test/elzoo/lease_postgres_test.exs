@@ -2501,6 +2501,75 @@ defmodule Elzoo.LeasePostgresTest do
     path.("DROP VIEW pg_temp.pg_constraint")
   end
 
+  test "M5 lock_timeout is set by pg_catalog.set_config under a session search_path whose schema shadows set_config" do
+    shadow = TestHelper.schema!(TestRepo)
+    on_exit(fn -> TestHelper.drop!(TestRepo, shadow) end)
+    sp = Postgres.identifier(shadow)
+
+    {:ok, path_repo} =
+      Elzoo.Lease.PathRepo.start_link(
+        url: TestHelper.url!(),
+        pool_size: 1,
+        log: false,
+        parameters: [search_path: "#{sp}, pg_catalog"]
+      )
+
+    Process.unlink(path_repo)
+
+    on_exit(fn ->
+      try do
+        Supervisor.stop(path_repo)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
+    owner = fn sql -> SQL.query!(TestRepo, sql, [], log: false) end
+    path = fn sql -> SQL.query!(Elzoo.Lease.PathRepo, sql, [], log: false).rows end
+    test = self()
+
+    hook = fn
+      :after_lock, %{repo: repo, key: key} ->
+        [[timeout]] =
+          SQL.query!(repo, "SELECT pg_catalog.current_setting('lock_timeout')", [], log: false).rows
+
+        send(test, {:lock_timeout, key, timeout})
+
+      _, _ ->
+        :ok
+    end
+
+    store = TestHelper.pg_store(Elzoo.Lease.PathRepo, shadow)
+    assert {:ok, lease} = TestHelper.pg_lease(store, hook: hook, timeout_ms: 15_000)
+
+    # A set_config that answers without setting anything, then one that raises. On this path an
+    # unqualified call reaches each (the controls); the lease's own call does not.
+    for {hostile, key} <- [
+          {"LANGUAGE sql AS $$SELECT $2$$", "m5/noop"},
+          {"LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadowed set_config'; END$$", "m5/raise"}
+        ] do
+      owner.("CREATE FUNCTION #{sp}.set_config(text, text, boolean) RETURNS text #{hostile}")
+
+      if key == "m5/noop" do
+        {:ok, [[shown]]} =
+          Elzoo.Lease.PathRepo.transaction(fn ->
+            path.("SELECT set_config('lock_timeout', '1ms', true)")
+            path.("SELECT pg_catalog.current_setting('lock_timeout')")
+          end)
+
+        assert shown == "0"
+      else
+        assert_raise Postgrex.Error, ~r/shadowed set_config/, fn ->
+          path.("SELECT set_config('lock_timeout', '1ms', true)")
+        end
+      end
+
+      assert {:held, _} = Lease.claim(lease, key, "alice", @minute)
+      assert_received {:lock_timeout, ^key, "15s"}
+      owner.("DROP FUNCTION #{sp}.set_config(text, text, boolean)")
+    end
+  end
+
   test "Wave 2: hot-path Lease operations issue zero information_schema queries", %{store: store} do
     {:ok, lease} = TestHelper.pg_lease(store)
 

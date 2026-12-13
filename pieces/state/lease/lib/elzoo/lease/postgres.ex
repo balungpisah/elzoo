@@ -736,7 +736,9 @@ defmodule Elzoo.Lease.Postgres do
   defp transaction_timeout(backend), do: backend.timeout + @transaction_timeout_grace
 
   defp lock_timeout!(backend) do
-    query(backend, "SELECT set_config('lock_timeout', $1, true)", ["#{backend.timeout}ms"])
+    query(backend, "SELECT pg_catalog.set_config('lock_timeout', $1, true)", [
+      "#{backend.timeout}ms"
+    ])
   end
 
   defp fetch_head(backend, key) do

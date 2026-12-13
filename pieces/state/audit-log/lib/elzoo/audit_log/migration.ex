@@ -150,7 +150,7 @@ defmodule Elzoo.AuditLog.Migration do
            WITH saved AS MATERIALIZED (
              SELECT current_setting('quote_all_identifiers') AS value),
            unquoted AS MATERIALIZED (
-             SELECT set_config('quote_all_identifiers', 'off', true) AS setting FROM saved),
+             SELECT pg_catalog.set_config('quote_all_identifiers', 'off', true) AS setting FROM saved),
            found AS MATERIALIZED (
              SELECT i.indisvalid AS valid,
                     t.relname = 'changes' AND t.relnamespace = n.oid AND NOT i.indisunique
@@ -162,7 +162,7 @@ defmodule Elzoo.AuditLog.Migration do
              JOIN pg_class t ON t.oid = i.indrelid
              WHERE n.nspname = $1 AND c.relname = $2),
            restored AS MATERIALIZED (
-             SELECT set_config('quote_all_identifiers', saved.value, true) AS setting
+             SELECT pg_catalog.set_config('quote_all_identifiers', saved.value, true) AS setting
              FROM saved, (SELECT count(*) FROM found) AS read)
            SELECT found.valid, found.same FROM restored LEFT JOIN found ON true
            """,

@@ -9,6 +9,25 @@ defmodule Elzoo.AuditLogTest do
           %{repo: Elzoo.AuditLog.NoSuchRepo, prefix: "s", fold: %{}, limits: %{}}}
   @good %{actor: "user:1", action: "refund.request", reason: ""}
 
+  @layouts [
+    Path.expand("../../piece.json", __DIR__),
+    Path.expand("../../.elzoo/pieces/state/audit-log/piece.json", __DIR__)
+  ]
+
+  # The verify probe pins search_path to pg_catalog, pg_temp before its set_config calls, so no
+  # schema can shadow them at run time; this source audit holds every call site to the rule.
+  test "M5 every set_config in the Piece's own lib files is pg_catalog-qualified (source audit of the listed files)" do
+    assert [manifest] = Enum.filter(@layouts, &File.regular?/1)
+    root = Path.expand("../..", __DIR__)
+    files = for f <- Jason.decode!(File.read!(manifest))["files"], f =~ ~r/\Alib\//, do: f
+    assert "lib/elzoo/audit_log/store.ex" in files
+
+    for file <- files do
+      source = File.read!(Path.join(root, file))
+      assert Regex.scan(~r/(?<!pg_catalog\.)\bset_config\s*\(/, source) == [], file
+    end
+  end
+
   test "T3 attribution shape: accepted and refused inputs, typed refusal at bind without I/O" do
     assert {:ok, @good} = Attribution.validate(@good)
     assert {:ok, _} = Attribution.validate(%{@good | actor: String.duplicate("a", 256)})
