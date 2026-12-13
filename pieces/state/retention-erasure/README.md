@@ -18,8 +18,8 @@ acceptance (ELZ-286) proves that composition, and this Piece's tests do not use 
 `integration/encryption` (every seal and open), `integration/secrets`
 (`%Elzoo.Secrets.Credential{}` for the KEK), and `state/tenant-isolation` (forced
 row-level security and scoped transactions for `scoped_vault/1`). Add `:crypto` to
-`extra_applications`. Providers: `ecto_sql` 3.15.0 and `postgrex` 0.23.0, `elixir` 1.20.5 and
-`otp` 29.2 (`:crypto.strong_rand_bytes/1`). Source is Apache-2.0; see
+`extra_applications`. Providers: `ecto_sql` and `postgrex`, `elixir` and
+`otp` (`:crypto.strong_rand_bytes/1`). Source is Apache-2.0; see
 [consuming](../../../docs/consuming.md). Grounding per claim is in [piece.json](piece.json).
 
 ## Tables

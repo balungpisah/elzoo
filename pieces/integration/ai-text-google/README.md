@@ -2,7 +2,7 @@
 
 The Gemini API `generateContent` provider of `integration/ai-text`
 (`Elzoo.AiText.Google`, implementing `Elzoo.AiText.Provider`), with an API key,
-through `req_llm` 1.31's Google provider (Apache-2.0; adopted, not copied; no
+through `req_llm`'s Google provider (Apache-2.0; adopted, not copied; no
 gateway process). Apache-2.0. A third vendor for `delivery/model-routing`.
 
 ## What the Piece owns and what it adopts
@@ -48,7 +48,7 @@ built. Fixed settings: `max_retries: 0` and Req `retry: false`.
 One model: **`gemini-3.8-flash`** on `POST
 /v1beta/models/gemini-3.8-flash:generateContent` at
 `https://generativelanguage.googleapis.com` (or an HTTPS `base_url` in the
-provider term). `llm_db` 2026.11.0 lists it active with image input, tools and
+provider term). `llm_db` lists it active with image input, tools and
 native JSON schema output. Any other model, even one in the host's allowlist,
 is refused `invalid_request` in the pure translation, before any credential
 read. Adding a model is a later change with its own evidence.
@@ -106,7 +106,7 @@ or a `.env` file.
   can have an "error" key"). A tool result that answers no earlier call is
   refused `invalid_request` (the function name is required). A final model turn
   is refused `unsupported_feature` (`req_llm` refuses prefill for Gemini 3 and
-  later). `req_llm` 1.32.0 merges consecutive user messages into one `user`
+  later). `req_llm` merges consecutive user messages into one `user`
   content and consecutive tool-result messages into a separate `user` content
   (it does not merge user and tool-result turns together), so the final Gemini
   turn is either the trailing run of tool results (a function-response
@@ -280,8 +280,8 @@ seconds (`"1.5s"` gives 2). A value over 86,400 seconds or malformed gives
   ending the process of a direct call closes its connection. No test here
   observes a socket that the interface's deadline itself closed.
 - **Upstream contracts.** Gemini API semantics as documented on the pages named
-  above (named, not proved); `req_llm` 1.32.0 Google encoding and
-  provider-callback API; `llm_db` 2026.11.6 model metadata; Req 0.7.5 steps and
+  above (named, not proved); `req_llm` Google encoding and
+  provider-callback API; `llm_db` model metadata; Req steps and
   `Req.Request.halt/2`.
 - One model, one API surface (`generateContent`), an API key only. Kept open:
   Vertex AI with a service account, streaming, batch, more models, reasoning,

@@ -16,7 +16,7 @@ This directory is a source bundle. See [consumption instructions](../../../docs/
 ## Grounding
 
 - **test**: The named scenarios in this ExUnit file are executable evidence, not universal proofs. `test/elzoo/supervision_recipe_test.exs`
-- **upstream**: Relies on the pinned provider implementation and public contract. https://hexdocs.pm/elixir/1.20.4/
+- **upstream**: Relies on the pinned provider implementation and public contract. https://hexdocs.pm/elixir/
 - **upstream**: Relies on the pinned provider implementation and public contract. https://www.erlang.org/doc/
 
 ## Limits

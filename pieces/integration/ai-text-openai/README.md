@@ -2,7 +2,7 @@
 
 The OpenAI Responses API provider of `integration/ai-text`
 (`Elzoo.AiText.OpenAI`, implementing `Elzoo.AiText.Provider`), through `req_llm`
-1.30 (Apache-2.0; adopted, not copied; no gateway process). Apache-2.0.
+(Apache-2.0; adopted, not copied; no gateway process). Apache-2.0.
 
 ## What the Piece owns and what it adopts
 
@@ -22,7 +22,7 @@ is prepended so it runs before every Req and `req_llm` response step: it copies
 the status, the `x-request-id` and `retry-after` headers (bounded, printable) and
 the raw body, then **halts every response**. The body is bounded while it is
 received: a Req `into:` function stops the transfer above 4 MiB of **wire bytes**
-(as received, after HTTP framing; Req 0.7.5 requests no compression and
+(as received, after HTTP framing; Req requests no compression and
 decompresses nothing on the `into:` path, so a content-encoded body counts with its
 encoded size and is never decoded). Any response over the bound, whatever its
 status, is `unknown{malformed_response}` and its body is never kept. A
@@ -39,7 +39,7 @@ provider-side on its behalf).
 ## Evidenced model and wire surface
 
 One model: **`gpt-6.1-terra`** on the **Responses** surface (`POST
-/v1/responses`). `llm_db` 2026.11.0 routes it there and lists its reasoning effort
+/v1/responses`). `llm_db` routes it there and lists its reasoning effort
 values; it is a GPT-5.6-or-later model, so the pinned document's
 `prompt_cache_options` and explicit breakpoints express the neutral cache hint
 exactly. Any other model, even one in the host's allowlist, is refused
@@ -284,8 +284,8 @@ failed/dispatched/retryable and not redispatched by default.
   ending the process of a direct call closes its connection. No test here
   observes a socket that the interface's deadline itself closed.
 - **Upstream contracts.** OpenAI Responses API semantics as documented in the
-  pinned document (named, not proved); `req_llm` 1.30.0 encoding, routing and
-  provider-callback API; `llm_db` 2026.11.0 model metadata; Req 0.7.5 steps and
+  pinned document (named, not proved); `req_llm` encoding, routing and
+  provider-callback API; `llm_db` model metadata; Req steps and
   `Req.Request.halt/2`.
 - **Observations of the pinned version** (probe transcript in the task work
   record): given `max_tokens`, `req_llm` logs a rename warning for reasoning

@@ -339,12 +339,12 @@ None yet: this is the Piece's first revision.
   silent guard, a `fun` that removes its links, and `$callers` that is not a
   list; plus the example. piece.json names each test. Finite scenarios, not
   proofs.
-- Upstream: Elixir 1.20.5 `Task.Supervisor.start_child/3` (the child is
+- Upstream: Elixir `Task.Supervisor.start_child/3` (the child is
   spawned inside the start call, before the reply) and `terminate_child/2`,
   `GenServer.whereis/1`, `DynamicSupervisor` child termination that waits for
   each child on a stop, `Task` processes that log nothing for a
   `{:shutdown, _}` exit, and the `$ancestors`, `$initial_call` and `$callers`
-  dictionary keys; OTP 29.1.3 `spawn_monitor/1`, links, monitors, trap-exit,
+  dictionary keys; OTP `spawn_monitor/1`, links, monitors, trap-exit,
   `Process.exit/2` with `:kill`, `:erlang.process_info/2` and per-sender
   signal order.
 - Assumptions: callers pass a zero-arity function and, with
@@ -357,4 +357,4 @@ Telemetry is planned (no events; the Piece logs nothing). Config and Control
 are not applicable: per-call operands only, and no long-lived process.
 
 Copy the bundle following [consuming](../../../docs/consuming.md). Providers
-are Elixir 1.20.5 and OTP 29.1.3; there is no Piece dependency.
+are Elixir and OTP; there is no Piece dependency.

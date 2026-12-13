@@ -16,7 +16,7 @@
   "files": ["lib/elzoo/unit_adapter.ex", "test/elzoo/unit_adapter_test.exs"],
   "grounding": [
     {"kind": "test", "file": "test/elzoo/unit_adapter_test.exs", "claim": "Named outcome rows, identity echo, result validation and per-call wiring/codec scenarios; finite tests, not proofs."},
-    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/1.20.4/GenServer.html", "claim": "Relies on pinned GenServer.call default timeout and exit translation."},
+    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/GenServer.html", "claim": "Relies on pinned GenServer.call default timeout and exit translation."},
     {"kind": "upstream", "provider": "otp", "reference": "https://www.erlang.org/doc/apps/stdlib/gen_server.html", "claim": "Relies on OTP call aliases dropping late replies; receiver state may already have advanced."}
   ],
   "operations": {

@@ -3,7 +3,7 @@
 Attributable audit log for records appended through the ready `integration/sql` Store. Each
 committed change of `elzoo_log_records` made through a binding gets one audit transaction
 (actor, action, reason, transaction identity, timestamp) and one change row (operation, record
-identity, non-excluded columns), written by Carbonite 0.17.0 triggers **inside the Store's own
+identity, non-excluded columns), written by Carbonite triggers **inside the Store's own
 transaction**: the audit row and the mutation commit or roll back together. The first audited
 mutation is the ELZ-023 effect-intent decision record.
 
@@ -20,7 +20,7 @@ consuming application, without Elzoo.Application. See
 [consuming](../../../docs/consuming.md). Piece dependencies: `integration/sql` (the Store it
 wraps), `delivery/effect-intent` (the first audited caller, exercised by the tests) and
 `state/event-log` (the durable-log Store behaviour it implements).
-Providers: `carbonite` 0.17.0 (Apache-2.0), `ecto_sql`, `postgrex`, `jason`, `elixir`, `otp`;
+Providers: `carbonite` (Apache-2.0), `ecto_sql`, `postgrex`, `jason`, `elixir`, `otp`;
 exact versions, source lists and claim-level grounding are in [piece.json](piece.json).
 No Cure source; nothing here needs the Cure compiler.
 

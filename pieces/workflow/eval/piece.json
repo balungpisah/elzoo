@@ -25,7 +25,7 @@
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Pinned JSON decoding with `objects: :ordered_objects` keeps every member of an object in document order, a repeated key included, so that the walk here can refuse it."
     },
     {

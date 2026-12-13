@@ -25,7 +25,7 @@
     "When the guard and then the caller are both lost while the caller's own release after the guard's death waits on a suspended supervisor, the process that holds that terminate_child/2 call stays blocked until the supervisor answers or dies, and a work whose fun traps exits may keep running as long (the limit for a trapping fun whose guard and caller are gone); a work that does not trap exits has ended through its link to the guard. The same lifetime limit applies to a start helper whose lookup traps exits: if the guard is lost before it has told the caller the helper's pid, or the guard and the caller are both lost, no process is left that kills it, and it ends only when its lookup returns.",
     "Sends and signals to a remote node can suspend the sender while the distribution buffer is full, and a receive deadline does not run meanwhile; with a remote supervisor the bounds hold only as far as the distribution channel lets the guard and the caller run. Not covered by a test (needs a second node).",
     "A hostile supervisor is out of scope: it receives the start function, which holds the work's reference, and runs the work.",
-    "Finite tests on Elixir 1.20.5 / OTP 29.2; no proof is claimed."
+    "Finite tests on the pinned Elixir and OTP; no proof is claimed."
   ],
   "files": [
     "lib/elzoo/bounded_call.ex",
@@ -41,14 +41,14 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.5/Task.Supervisor.html#start_child/3",
-      "claim": "Pinned Elixir 1.20.5 Task.Supervisor.start_child/3 (the child is spawned inside the supervisor's start call, before its reply; max_children refusal), terminate_child/2 (synchronous removal, {:error, :not_found} for a removed child), GenServer.whereis/1 (atom, {:global, _}, {:via, _, _}, and {name, node} returned unchanged for another node), DynamicSupervisor child termination that waits for each child's end on its stop, Task processes that log nothing for a {:shutdown, _} exit, and the $ancestors, $initial_call ({:supervisor, Task.Supervisor, 1}) and $callers dictionary keys."
+      "reference": "https://hexdocs.pm/elixir/Task.Supervisor.html#start_child/3",
+      "claim": "Pinned Elixir Task.Supervisor.start_child/3 (the child is spawned inside the supervisor's start call, before its reply; max_children refusal), terminate_child/2 (synchronous removal, {:error, :not_found} for a removed child), GenServer.whereis/1 (atom, {:global, _}, {:via, _, _}, and {name, node} returned unchanged for another node), DynamicSupervisor child termination that waits for each child's end on its stop, Task processes that log nothing for a {:shutdown, _} exit, and the $ancestors, $initial_call ({:supervisor, Task.Supervisor, 1}) and $callers dictionary keys."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/erts/erlang.html#spawn_monitor/1",
-      "claim": "Pinned OTP 29.2 spawn_monitor/1, links, monitors, trap_exit, Process.exit/2 with :kill, erlang:process_info/2 with {dictionary, Key}, and per-sender signal order."
+      "claim": "Pinned OTP spawn_monitor/1, links, monitors, trap_exit, Process.exit/2 with :kill, erlang:process_info/2 with {dictionary, Key}, and per-sender signal order."
     },
     {
       "kind": "assumption",

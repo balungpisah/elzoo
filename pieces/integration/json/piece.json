@@ -27,7 +27,7 @@
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Relies on the pinned provider implementation and public contract."
     }
   ],

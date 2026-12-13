@@ -26,8 +26,8 @@
   "grounding": [
     {"kind": "test", "file": "test/elzoo/observability_test.exs", "claim": "Finite public API and actual telemetry/text-output scenarios: closed 25-series projection and invalid cross-products; duration boundaries; ignored secret markers; lifecycle, config/collector/definition refusal, provider restart, failed duration update and concurrent exact quiescent totals."},
     {"kind": "test", "file": "test/elzoo/observability_copy_test.exs", "claim": "Actual source exporter with in-memory registration before serialized metadata adoption; selected closure runs tests in a clean independent consumer with declared provider application paths and no root Application."},
-    {"kind": "upstream", "provider": "prometheus", "reference": "https://hexdocs.pm/prometheus/6.1.3/", "claim": "Public counters, exclusive registry operations and standard text formatter; fixed 16 counter stripes at the pinned source, not a whole-VM memory bound."},
-    {"kind": "upstream", "provider": "telemetry", "reference": "https://hexdocs.pm/telemetry/1.4.2/telemetry.html", "claim": "Synchronous callback dispatch, registration independent of attacher lifetime, and already-selected callbacks can outlive detach."},
+    {"kind": "upstream", "provider": "prometheus", "reference": "https://hexdocs.pm/prometheus/", "claim": "Public counters, exclusive registry operations and standard text formatter; fixed 16 counter stripes at the pinned source, not a whole-VM memory bound."},
+    {"kind": "upstream", "provider": "telemetry", "reference": "https://hexdocs.pm/telemetry/telemetry.html", "claim": "Synchronous callback dispatch, registration independent of attacher lifetime, and already-selected callbacks can outlive detach."},
     {"kind": "assumption", "claim": "Host serializes administrative lifecycle calls, exclusively reserves the fixed registry and keeps absent/empty global labels immutable; no concurrent external mutation or hostile same-VM isolation."}
   ],
   "operations": {

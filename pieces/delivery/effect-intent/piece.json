@@ -144,20 +144,20 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Pinned compiler/conversion/audit, native Int comparisons/arithmetic and erased ADT/record runtime semantics; no compiler soundness claim."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/GenServer.html",
+      "reference": "https://hexdocs.pm/elixir/GenServer.html",
       "claim": "GenServer serialization and Task.Supervisor execution/monitor lifecycle, maps and binary validation."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/erts/erl_ext_dist.html",
-      "claim": "OTP29.1.2 deterministic ETF safe decoding and crypto SHA-256; no local serialization or cryptographic soundness proof."
+      "claim": "OTP deterministic ETF safe decoding and crypto SHA-256; no local serialization or cryptographic soundness proof."
     },
     {
       "kind": "assumption",

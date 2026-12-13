@@ -43,13 +43,13 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     },
     {
@@ -61,7 +61,7 @@
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     }
   ],
