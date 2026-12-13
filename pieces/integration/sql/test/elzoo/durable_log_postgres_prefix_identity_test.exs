@@ -1277,6 +1277,62 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
                )
 
       assert :ok = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+      # All marker table column types and trigger function return types must bind to pg_catalog,
+      # not the hostile schema's shadowing domains or types.
+      marker = c.schema <> ".elzoo_log_prefix_identity"
+      stream_marker = c.schema <> ".elzoo_log_stream_prefix_identity"
+
+      column_types =
+        sql(
+          """
+          SELECT c.relname, a.attname, n.nspname, t.typname
+          FROM pg_catalog.pg_attribute a
+          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+          JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+          WHERE a.attrelid IN (pg_catalog.to_regclass($1), pg_catalog.to_regclass($2))
+            AND a.attnum > 0
+            AND NOT a.attisdropped
+          ORDER BY c.relname, a.attnum
+          """,
+          [marker, stream_marker]
+        ).rows
+
+      assert column_types == [
+               ["elzoo_log_prefix_identity", "singleton", "pg_catalog", "bool"],
+               ["elzoo_log_prefix_identity", "installation", "pg_catalog", "bytea"],
+               ["elzoo_log_prefix_identity", "generation", "pg_catalog", "int8"],
+               ["elzoo_log_stream_prefix_identity", "stream", "pg_catalog", "text"],
+               ["elzoo_log_stream_prefix_identity", "generation", "pg_catalog", "int8"]
+             ]
+
+      trigger_return_types =
+        sql(
+          """
+          SELECT p.proname, n.nspname, t.typname
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_type t ON t.oid = p.prorettype
+          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+          WHERE p.oid IN (
+            pg_catalog.to_regprocedure($1),
+            pg_catalog.to_regprocedure($2),
+            pg_catalog.to_regprocedure($3)
+          )
+          ORDER BY p.proname
+          """,
+          [
+            c.schema <> ".elzoo_log_bump_prefix_identity()",
+            c.schema <> ".elzoo_log_bump_stream_prefix_identity_delete()",
+            c.schema <> ".elzoo_log_bump_stream_prefix_identity_update()"
+          ]
+        ).rows
+
+      assert trigger_return_types == [
+               ["elzoo_log_bump_prefix_identity", "pg_catalog", "trigger"],
+               ["elzoo_log_bump_stream_prefix_identity_delete", "pg_catalog", "trigger"],
+               ["elzoo_log_bump_stream_prefix_identity_update", "pg_catalog", "trigger"]
+             ]
     after
       sql("REVOKE TRIGGER ON #{records(c)} FROM #{c.role}")
       sql("DROP SCHEMA IF EXISTS #{hostile_schema} CASCADE")
@@ -1309,5 +1365,9 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
       rolcreaterole pg_catalog.bool
     )
     """)
+
+    sql("CREATE DOMAIN #{hostile_schema}.text AS pg_catalog.text")
+    sql("CREATE DOMAIN #{hostile_schema}.bytea AS pg_catalog.bytea")
+    sql("CREATE TYPE #{hostile_schema}.trigger AS (x pg_catalog.int4)")
   end
 end

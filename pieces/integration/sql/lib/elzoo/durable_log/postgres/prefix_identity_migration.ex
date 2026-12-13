@@ -19,19 +19,19 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
 
     execute("""
     CREATE TABLE #{marker} (
-      singleton boolean PRIMARY KEY CHECK (singleton),
-      installation bytea NOT NULL CHECK (
+      singleton pg_catalog.bool PRIMARY KEY CHECK (singleton),
+      installation pg_catalog.bytea NOT NULL CHECK (
         pg_catalog.octet_length(installation) OPERATOR(pg_catalog.=) 16
         AND installation OPERATOR(pg_catalog.<>) pg_catalog.decode(pg_catalog.repeat('00', 16), 'hex')
       ),
-      generation bigint NOT NULL CHECK (generation OPERATOR(pg_catalog.>=) 0)
+      generation pg_catalog.int8 NOT NULL CHECK (generation OPERATOR(pg_catalog.>=) 0)
     )
     """)
 
     execute("""
     CREATE TABLE #{stream_marker} (
-      stream text PRIMARY KEY,
-      generation bigint NOT NULL CHECK (generation OPERATOR(pg_catalog.>=) 0)
+      stream pg_catalog.text PRIMARY KEY,
+      generation pg_catalog.int8 NOT NULL CHECK (generation OPERATOR(pg_catalog.>=) 0)
     )
     """)
 
@@ -106,7 +106,7 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
       tag = dollar_tag(body)
 
       execute("""
-      CREATE FUNCTION #{fun}() RETURNS trigger LANGUAGE plpgsql
+      CREATE FUNCTION #{fun}() RETURNS pg_catalog.trigger LANGUAGE plpgsql
       SECURITY DEFINER SET search_path = pg_catalog, pg_temp
       AS #{tag}#{body}#{tag}
       """)
