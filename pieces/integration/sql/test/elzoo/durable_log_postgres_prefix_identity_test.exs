@@ -1370,4 +1370,175 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     sql("CREATE DOMAIN #{hostile_schema}.bytea AS pg_catalog.bytea")
     sql("CREATE TYPE #{hostile_schema}.trigger AS (x pg_catalog.int4)")
   end
+
+  test "R9-1: verify_prefix_identity/2 resists hostile oid=regclass/regprocedure operators and rejects tampered triggers/functions",
+       c do
+    assert :ok = migrate(c)
+    assert :ok = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+    # 1. Hostile search_path with =(oid, regclass) and =(oid, regprocedure) operators
+    hostile_schema = Postgres.identifier(c.prefix <> "_verify_hostile")
+    uninstalled_prefix = c.prefix <> "_uninstalled"
+    uninstalled_schema = Postgres.identifier(uninstalled_prefix)
+    sql("CREATE SCHEMA #{hostile_schema}")
+    sql("GRANT USAGE ON SCHEMA #{hostile_schema} TO #{c.role}")
+    sql("CREATE SCHEMA #{uninstalled_schema}")
+    sql("GRANT USAGE ON SCHEMA #{uninstalled_schema} TO #{c.role}")
+
+    try do
+      sql("""
+      CREATE FUNCTION #{hostile_schema}.hostile_oid_regclass(pg_catalog.oid, pg_catalog.regclass)
+      RETURNS pg_catalog.bool LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'hostile oid=regclass operator invoked';
+      END;
+      $$
+      """)
+
+      sql("""
+      CREATE OPERATOR #{hostile_schema}.= (
+        LEFTARG = pg_catalog.oid,
+        RIGHTARG = pg_catalog.regclass,
+        PROCEDURE = #{hostile_schema}.hostile_oid_regclass
+      )
+      """)
+
+      sql("""
+      CREATE FUNCTION #{hostile_schema}.hostile_oid_regproc(pg_catalog.oid, pg_catalog.regprocedure)
+      RETURNS pg_catalog.bool LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'hostile oid=regprocedure operator invoked';
+      END;
+      $$
+      """)
+
+      sql("""
+      CREATE OPERATOR #{hostile_schema}.= (
+        LEFTARG = pg_catalog.oid,
+        RIGHTARG = pg_catalog.regprocedure,
+        PROCEDURE = #{hostile_schema}.hostile_oid_regproc
+      )
+      """)
+
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql("SET LOCAL ROLE #{c.role}")
+                 sql("SET LOCAL search_path = #{hostile_schema}, public")
+                 assert :ok = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+
+                 assert {:error, :prefix_identity_unsupported} =
+                          Postgres.verify_prefix_identity(TestRepo, uninstalled_prefix)
+
+                 TestRepo.rollback(:done)
+               end)
+
+      # 2. Tampered tgfoid (trigger calls a different SECURITY DEFINER no-op function)
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql("""
+                 CREATE FUNCTION #{c.schema}.elzoo_noop_trigger() RETURNS pg_catalog.trigger
+                 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+                 AS $$ BEGIN RETURN NULL; END; $$
+                 """)
+
+                 sql("REVOKE ALL ON FUNCTION #{c.schema}.elzoo_noop_trigger() FROM PUBLIC")
+                 sql("DROP TRIGGER elzoo_log_prefix_identity_truncate ON #{records(c)}")
+
+                 sql("""
+                 CREATE TRIGGER elzoo_log_prefix_identity_truncate
+                 AFTER TRUNCATE ON #{records(c)}
+                 FOR EACH STATEMENT EXECUTE FUNCTION #{c.schema}.elzoo_noop_trigger()
+                 """)
+
+                 assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+                 TestRepo.rollback(:done)
+               end)
+
+      # 3. Tampered tgtype (BEFORE DELETE instead of AFTER DELETE)
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql("DROP TRIGGER elzoo_log_prefix_identity_delete ON #{records(c)}")
+
+                 sql("""
+                 CREATE TRIGGER elzoo_log_prefix_identity_delete
+                 BEFORE DELETE ON #{records(c)}
+                 FOR EACH STATEMENT EXECUTE FUNCTION #{c.schema}.elzoo_log_bump_stream_prefix_identity_delete()
+                 """)
+
+                 assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+                 TestRepo.rollback(:done)
+               end)
+
+      # 4. Tampered tgqual (WHEN (false) prevents firing)
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql("DROP TRIGGER elzoo_log_prefix_identity_truncate ON #{records(c)}")
+
+                 sql("""
+                 CREATE TRIGGER elzoo_log_prefix_identity_truncate
+                 AFTER TRUNCATE ON #{records(c)}
+                 FOR EACH STATEMENT WHEN (false)
+                 EXECUTE FUNCTION #{c.schema}.elzoo_log_bump_prefix_identity()
+                 """)
+
+                 assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+                 TestRepo.rollback(:done)
+               end)
+
+      # 5. Tampered tgattr (column-filtered AFTER UPDATE OF sequence)
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql("DROP TRIGGER elzoo_log_prefix_identity_update ON #{records(c)}")
+
+                 sql("""
+                 CREATE TRIGGER elzoo_log_prefix_identity_update
+                 AFTER UPDATE OF sequence ON #{records(c)}
+                 FOR EACH STATEMENT EXECUTE FUNCTION #{c.schema}.elzoo_log_bump_stream_prefix_identity_update()
+                 """)
+
+                 assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+                 TestRepo.rollback(:done)
+               end)
+
+      # 6. Tampered proconfig (cleared search_path on trigger function)
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql(
+                   "ALTER FUNCTION #{c.schema}.elzoo_log_bump_prefix_identity() RESET search_path"
+                 )
+
+                 assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+                 TestRepo.rollback(:done)
+               end)
+
+      # 7. Tampered PUBLIC EXECUTE privilege on trigger function
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql(
+                   "GRANT EXECUTE ON FUNCTION #{c.schema}.elzoo_log_bump_prefix_identity() TO PUBLIC"
+                 )
+
+                 assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+                 TestRepo.rollback(:done)
+               end)
+
+      # 8. Missing transition table (tgoldtable NULL on DELETE trigger)
+      assert {:error, :done} =
+               TestRepo.transaction(fn ->
+                 sql("DROP TRIGGER elzoo_log_prefix_identity_delete ON #{records(c)}")
+
+                 sql("""
+                 CREATE TRIGGER elzoo_log_prefix_identity_delete
+                 AFTER DELETE ON #{records(c)}
+                 FOR EACH STATEMENT EXECUTE FUNCTION #{c.schema}.elzoo_log_bump_stream_prefix_identity_delete()
+                 """)
+
+                 assert {:error, :malformed} = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+                 TestRepo.rollback(:done)
+               end)
+    after
+      sql("DROP SCHEMA IF EXISTS #{hostile_schema} CASCADE")
+      sql("DROP SCHEMA IF EXISTS #{uninstalled_schema} CASCADE")
+    end
+  end
 end

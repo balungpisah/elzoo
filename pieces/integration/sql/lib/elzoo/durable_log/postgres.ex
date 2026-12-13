@@ -160,8 +160,10 @@ defmodule Elzoo.DurableLog.Postgres do
 
   @doc """
   Read-only check that the per-stream prefix-identity migration objects (both
-  marker tables, a valid singleton row, all three non-deferrable triggers, and
-  all three SECURITY DEFINER functions) are installed and enabled under `prefix`.
+  marker tables, a valid singleton row, all three non-deferrable triggers with
+  exact event/transition/target definitions, and all three SECURITY DEFINER
+  functions with pinned `search_path` and no PUBLIC `EXECUTE` privilege) are
+  installed and enabled under `prefix`.
   """
   def verify_prefix_identity(repo, prefix \\ "public") do
     identifier(prefix)
@@ -169,7 +171,7 @@ defmodule Elzoo.DurableLog.Postgres do
 
     try do
       case prefix_identity_catalog(opts) do
-        {true, true, 3, 3} ->
+        {true, true, 3, 3, 3} ->
           marker = table(opts, "elzoo_log_prefix_identity")
 
           case query(opts, "SELECT installation, generation FROM #{marker} WHERE singleton", []).rows do
@@ -181,7 +183,7 @@ defmodule Elzoo.DurableLog.Postgres do
               {:error, :malformed}
           end
 
-        {false, false, 0, 0} ->
+        {false, false, 0, 0, 0} ->
           {:error, :prefix_identity_unsupported}
 
         _ ->
@@ -248,33 +250,73 @@ defmodule Elzoo.DurableLog.Postgres do
     bump_delete = table(opts, "elzoo_log_bump_stream_prefix_identity_delete") <> "()"
     bump_update = table(opts, "elzoo_log_bump_stream_prefix_identity_update") <> "()"
 
-    [[marker_exists, stream_marker_exists, trigger_count, function_count]] =
+    [[marker_exists, stream_marker_exists, valid_pairs, any_triggers, any_functions]] =
       query(
         opts,
         """
         SELECT pg_catalog.to_regclass($1) IS NOT NULL,
                pg_catalog.to_regclass($2) IS NOT NULL,
-               (SELECT count(*)::int FROM pg_catalog.pg_trigger
-                WHERE tgrelid = pg_catalog.to_regclass($3)
-                  AND tgname IN (
-                    'elzoo_log_prefix_identity_truncate',
-                    'elzoo_log_prefix_identity_delete',
-                    'elzoo_log_prefix_identity_update'
+               (SELECT pg_catalog.count(*)::pg_catalog.int4
+                FROM pg_catalog.pg_trigger t
+                JOIN pg_catalog.pg_proc p ON p.oid OPERATOR(pg_catalog.=) t.tgfoid
+                WHERE t.tgrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($3)::pg_catalog.oid
+                  AND NOT t.tgisinternal
+                  AND t.tgqual IS NULL
+                  AND (t.tgenabled OPERATOR(pg_catalog.=) 'O'::pg_catalog."char"
+                       OR t.tgenabled OPERATOR(pg_catalog.=) 'A'::pg_catalog."char")
+                  AND NOT t.tgdeferrable
+                  AND NOT t.tginitdeferred
+                  AND t.tgattr OPERATOR(pg_catalog.=) ''::pg_catalog.int2vector
+                  AND p.prosecdef
+                  AND EXISTS (
+                    SELECT 1
+                    FROM pg_catalog.unnest(p.proconfig) AS cfg
+                    WHERE cfg OPERATOR(pg_catalog.=) 'search_path=pg_catalog, pg_temp'::pg_catalog.text
+                       OR cfg OPERATOR(pg_catalog.=) 'search_path=pg_catalog'::pg_catalog.text
                   )
-                  AND tgenabled IN ('O', 'A')
-                  AND NOT tgdeferrable AND NOT tginitdeferred),
-               (SELECT count(*)::int FROM pg_catalog.pg_proc
-                WHERE oid IN (
-                  pg_catalog.to_regprocedure($4),
-                  pg_catalog.to_regprocedure($5),
-                  pg_catalog.to_regprocedure($6)
-                )
-                  AND prosecdef)
+                  AND NOT pg_catalog.has_function_privilege(
+                    'public'::pg_catalog.text,
+                    p.oid,
+                    'EXECUTE'::pg_catalog.text
+                  )
+                  AND (
+                    (t.tgname OPERATOR(pg_catalog.=) 'elzoo_log_prefix_identity_truncate'::pg_catalog.name
+                     AND t.tgfoid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($4)::pg_catalog.oid
+                     AND t.tgtype OPERATOR(pg_catalog.=) 32::pg_catalog.int2
+                     AND t.tgoldtable IS NULL
+                     AND t.tgnewtable IS NULL)
+                    OR
+                    (t.tgname OPERATOR(pg_catalog.=) 'elzoo_log_prefix_identity_delete'::pg_catalog.name
+                     AND t.tgfoid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($5)::pg_catalog.oid
+                     AND t.tgtype OPERATOR(pg_catalog.=) 8::pg_catalog.int2
+                     AND t.tgoldtable OPERATOR(pg_catalog.=) 'old_rows'::pg_catalog.name
+                     AND t.tgnewtable IS NULL)
+                    OR
+                    (t.tgname OPERATOR(pg_catalog.=) 'elzoo_log_prefix_identity_update'::pg_catalog.name
+                     AND t.tgfoid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($6)::pg_catalog.oid
+                     AND t.tgtype OPERATOR(pg_catalog.=) 16::pg_catalog.int2
+                     AND t.tgoldtable OPERATOR(pg_catalog.=) 'old_rows'::pg_catalog.name
+                     AND t.tgnewtable OPERATOR(pg_catalog.=) 'new_rows'::pg_catalog.name)
+                  )),
+               (SELECT pg_catalog.count(*)::pg_catalog.int4
+                FROM pg_catalog.pg_trigger t
+                WHERE t.tgrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($3)::pg_catalog.oid
+                  AND (
+                    t.tgname OPERATOR(pg_catalog.=) 'elzoo_log_prefix_identity_truncate'::pg_catalog.name
+                    OR t.tgname OPERATOR(pg_catalog.=) 'elzoo_log_prefix_identity_delete'::pg_catalog.name
+                    OR t.tgname OPERATOR(pg_catalog.=) 'elzoo_log_prefix_identity_update'::pg_catalog.name
+                    OR t.tgname OPERATOR(pg_catalog.=) 'elzoo_log_prefix_identity_bump'::pg_catalog.name
+                  )),
+               (SELECT pg_catalog.count(*)::pg_catalog.int4
+                FROM pg_catalog.pg_proc p
+                WHERE p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($4)::pg_catalog.oid
+                   OR p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($5)::pg_catalog.oid
+                   OR p.oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($6)::pg_catalog.oid)
         """,
         [marker, stream_marker, records, bump_truncate, bump_delete, bump_update]
       ).rows
 
-    {marker_exists, stream_marker_exists, trigger_count, function_count}
+    {marker_exists, stream_marker_exists, valid_pairs, any_triggers, any_functions}
   end
 
   @impl true
@@ -335,14 +377,26 @@ defmodule Elzoo.DurableLog.Postgres do
 
   @impl true
   def put_checkpoint(store, checkpoint) do
-    info = %{
-      operation: :put_checkpoint,
-      stream: Map.get(checkpoint, :stream),
-      expected: Map.get(checkpoint, :sequence),
-      target: Map.get(checkpoint, :sequence),
-      nonce: Map.get(checkpoint, :nonce),
-      digest: Map.get(checkpoint, :digest)
-    }
+    info =
+      if is_map(checkpoint) do
+        %{
+          operation: :put_checkpoint,
+          stream: Map.get(checkpoint, :stream),
+          expected: Map.get(checkpoint, :sequence),
+          target: Map.get(checkpoint, :sequence),
+          nonce: Map.get(checkpoint, :nonce),
+          digest: Map.get(checkpoint, :digest)
+        }
+      else
+        %{
+          operation: :put_checkpoint,
+          stream: nil,
+          expected: nil,
+          target: nil,
+          nonce: nil,
+          digest: nil
+        }
+      end
 
     opts = options(store)
 
@@ -520,7 +574,7 @@ defmodule Elzoo.DurableLog.Postgres do
             query(
               opts,
               "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} o " <>
-                "JOIN UNNEST($1::text[], $2::bigint[], $3::integer[]) AS k(k_stream, k_sequence, k_position) " <>
+                "JOIN ROWS FROM (pg_catalog.UNNEST($1::pg_catalog.text[]), pg_catalog.UNNEST($2::pg_catalog.int8[]), pg_catalog.UNNEST($3::pg_catalog.int4[])) AS k(k_stream, k_sequence, k_position) " <>
                 "ON o.stream = k.k_stream AND o.sequence = k.k_sequence AND o.position = k.k_position",
               [Enum.reverse(streams), Enum.reverse(seqs), Enum.reverse(positions)]
             ).rows
@@ -719,7 +773,7 @@ defmodule Elzoo.DurableLog.Postgres do
                  rows =
                    query(
                      opts,
-                     "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} WHERE (stream, sequence, position) IN (SELECT * FROM unnest($1::text[], $2::bigint[], $3::integer[])) ORDER BY stream, sequence, position FOR UPDATE",
+                     "SELECT #{@item_fields} FROM #{table(opts, "elzoo_outbox")} WHERE (stream, sequence, position) IN (SELECT * FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.int8[]), pg_catalog.unnest($3::pg_catalog.int4[]))) ORDER BY stream, sequence, position FOR UPDATE",
                      [streams, seqs, positions]
                    ).rows
 
@@ -759,7 +813,7 @@ defmodule Elzoo.DurableLog.Postgres do
 
                    query(
                      opts,
-                     "UPDATE #{table(opts, "elzoo_outbox")} AS o SET state='acked', ack_nonce=v.ack_nonce, ack_digest=v.ack_digest FROM unnest($1::text[], $2::bigint[], $3::integer[], $4::bytea[], $5::bytea[]) AS v(stream, sequence, position, ack_nonce, ack_digest) WHERE o.stream=v.stream AND o.sequence=v.sequence AND o.position=v.position AND o.state='pending'",
+                     "UPDATE #{table(opts, "elzoo_outbox")} AS o SET state='acked', ack_nonce=v.ack_nonce, ack_digest=v.ack_digest FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.int8[]), pg_catalog.unnest($3::pg_catalog.int4[]), pg_catalog.unnest($4::pg_catalog.bytea[]), pg_catalog.unnest($5::pg_catalog.bytea[])) AS v(stream, sequence, position, ack_nonce, ack_digest) WHERE o.stream=v.stream AND o.sequence=v.sequence AND o.position=v.position AND o.state='pending'",
                      [
                        Enum.map(upd_ordered, &elem(&1, 1)),
                        Enum.map(upd_ordered, &elem(&1, 2)),
@@ -1080,7 +1134,7 @@ defmodule Elzoo.DurableLog.Postgres do
     case prefix_identity_catalog(
            Map.put(opts, :direct_read_timeout, Map.get(opts, :timeout, 5_000))
          ) do
-      {false, false, 0, 0} -> {:error, :prefix_identity_unsupported}
+      {false, false, 0, 0, 0} -> {:error, :prefix_identity_unsupported}
       _ -> {:error, :malformed}
     end
   rescue
