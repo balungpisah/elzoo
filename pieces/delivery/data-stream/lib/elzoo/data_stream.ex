@@ -218,39 +218,51 @@ defmodule Elzoo.DataStream do
 
             case Session.start_link(opts) do
               {:ok, pid} ->
-                sup = Session.custody(pid)
+                case custody_safe(pid) do
+                  {:ok, sup} ->
+                    e = %{
+                      caller: caller,
+                      observation_fence: fence,
+                      handle: h,
+                      session: pid,
+                      session_ref: Process.monitor(pid),
+                      sup: sup,
+                      sup_ref: Process.monitor(sup),
+                      caller_ref: Process.monitor(caller),
+                      session_down: false,
+                      sup_down: false,
+                      settled: false,
+                      dead_caller: false,
+                      phase: :preparing,
+                      terminal: %Terminal{},
+                      effect:
+                        :crypto.hash(:sha256, :erlang.term_to_binary(effect, [:deterministic])),
+                      sink: sink,
+                      message_id: c["message_id"],
+                      logical_ref: c["idempotency_key"],
+                      expires: nil
+                    }
 
-                e = %{
-                  caller: caller,
-                  observation_fence: fence,
-                  handle: h,
-                  session: pid,
-                  session_ref: Process.monitor(pid),
-                  sup: sup,
-                  sup_ref: Process.monitor(sup),
-                  caller_ref: Process.monitor(caller),
-                  session_down: false,
-                  sup_down: false,
-                  settled: false,
-                  dead_caller: false,
-                  phase: :preparing,
-                  terminal: %Terminal{},
-                  effect: :crypto.hash(:sha256, :erlang.term_to_binary(effect, [:deterministic])),
-                  sink: sink,
-                  message_id: c["message_id"],
-                  logical_ref: c["idempotency_key"],
-                  expires: nil
-                }
+                    s = %{s | capacity: capacity, entries: Map.put(s.entries, h.ref, e)}
+                    GenServer.cast(pid, :go)
+                    {:reply, {:ok, h}, s}
 
-                s = %{s | capacity: capacity, entries: Map.put(s.entries, h.ref, e)}
-                GenServer.cast(pid, :go)
-                {:reply, {:ok, h}, s}
+                  :error ->
+                    Process.exit(pid, :kill)
+                    {:reply, {:refused, :unavailable}, s}
+                end
 
               _ ->
                 {:reply, {:refused, :unavailable}, s}
             end
         end
     end
+  end
+
+  defp custody_safe(pid) do
+    {:ok, Session.custody(pid)}
+  catch
+    :exit, _ -> :error
   end
 
   defp entry(s, %Handle{owner: owner, generation: gen, ref: ref}, caller)

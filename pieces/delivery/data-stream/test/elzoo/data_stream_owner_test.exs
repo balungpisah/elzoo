@@ -791,6 +791,78 @@ defmodule Elzoo.DataStream.OwnerTest do
     {offered(tag), t}
   end
 
+  test "R10-7: session exit during custody does not crash shared owner or leak capacity, and seal check uses hash_equals" do
+    peer = Peer.start(self(), fn mod, s -> Peer.response(mod, s, Fixture.complete()) end)
+
+    dead_caller =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    settings = Fixture.settings(authorized_callers: [self(), dead_caller], capacity: 1)
+    assert {:ok, owner} = Stream.__start_loopback__(settings, peer.origin)
+    owner_ref = Process.monitor(owner)
+
+    ref = Process.monitor(dead_caller)
+    send(dead_caller, :stop)
+    assert_receive {:DOWN, ^ref, :process, ^dead_caller, :normal}, 1_000
+
+    sink = fn frame -> Fixture.ack(frame) end
+
+    for i <- 1..5 do
+      wall = System.system_time(:millisecond)
+      mono = System.monotonic_time(:millisecond)
+
+      send(
+        owner,
+        {:"$gen_call", {dead_caller, make_ref()},
+         {:start,
+          Fixture.effect(%{
+            "message_id" => "dead-custody-#{i}",
+            "idempotency_key" => "logical-dead-#{i}"
+          }), sink, wall, mono}}
+      )
+    end
+
+    _ = :sys.get_state(owner)
+    assert Process.alive?(owner)
+    refute_receive {:DOWN, ^owner_ref, :process, ^owner, _}, 50
+
+    # Capacity (max_concurrent: 1) was not leaked; a healthy caller succeeds.
+    assert {:ok, h} =
+             Stream.start(
+               owner,
+               Fixture.effect(%{
+                 "message_id" => "healthy-after-dead",
+                 "idempotency_key" => "logical-healthy"
+               }),
+               sink
+             )
+
+    t = Fixture.terminal(h)
+    assert t.status == :complete and t.delivery_complete
+    GenServer.stop(owner)
+
+    # Constant-time seal validation accepts valid seal and rejects tampered or truncated seals.
+    req = %{
+      key: "k1",
+      attempt_id: "k1/attempt/1",
+      context: %{seal_key: :crypto.strong_rand_bytes(32), seal_generation: "gen-1"}
+    }
+
+    digest = String.duplicate("a", 64)
+    valid = Elzoo.DataStream.Adapter.completed(req, "msg_1", digest)
+    assert :ok = Elzoo.DataStream.Adapter.validate_result(valid, req)
+
+    tampered = put_in(valid, ["value", "seal"], String.duplicate("0", 64))
+    assert :error = Elzoo.DataStream.Adapter.validate_result(tampered, req)
+
+    short = put_in(valid, ["value", "seal"], "abcd")
+    assert :error = Elzoo.DataStream.Adapter.validate_result(short, req)
+  end
+
   # The frames that one sink offered, without the references of the run.
   defp offered(tag) do
     receive do

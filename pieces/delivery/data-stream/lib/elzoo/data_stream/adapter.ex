@@ -54,7 +54,9 @@ defmodule Elzoo.DataStream.Adapter do
          v when is_map(v) <- r["value"],
          true <- Enum.sort(Map.keys(v)) == ~w(outcome_digest response_id seal),
          true <- Protocol.id?(v["response_id"]) and hex?(v["outcome_digest"]) and hex?(v["seal"]),
-         true <- v["seal"] == seal(req, v["response_id"], v["outcome_digest"]) do
+         expected = seal(req, v["response_id"], v["outcome_digest"]),
+         true <-
+           byte_size(v["seal"]) == byte_size(expected) and :crypto.hash_equals(v["seal"], expected) do
       :ok
     else
       _ -> :error
