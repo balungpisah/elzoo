@@ -1452,4 +1452,102 @@ defmodule Elzoo.OsProcessTest do
     refute_receive {OsProcess, ^ref, _}, 300
     assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 5_000)
   end
+
+  # A dispatch that settles one queued request (here expired) and then exits on the dead
+  # owners' supervisor for the next one must not answer the first one again. The instance
+  # supervisor and the Adapter are suspended so that the Adapter sees the owner's DOWN first,
+  # with the first request already past its deadline.
+  test "a dispatch that exits after it answered a queued request answers each request once" do
+    test = self()
+    once = :atomics.new(1, [])
+
+    hold = fn ->
+      if :atomics.add_get(once, 1, 1) == 1 do
+        send(test, {:held, self()})
+        receive do: (:continue -> :ok)
+      end
+    end
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 2,
+        queue_timeout_ms: 30_000,
+        test_hooks: %{before_register: hold}
+      )
+
+    {:ok, first} = OsProcess.submit(sup, spec("sleep", [30]), max_run_ms: 20_000)
+    assert_receive {:held, owner}, 5_000
+    deadline = System.os_time(:millisecond) + 400
+    {:ok, expiring} = OsProcess.submit(sup, spec("exit", [0]), deadline_unix_ms: deadline)
+    {:ok, last} = OsProcess.submit(sup, spec("exit", [0]), max_run_ms: 5_000)
+    assert OsProcess.snapshot(sup).queued == 2
+    adapter = OsProcess.adapter(sup)
+    owners = owners_of(sup)
+
+    capture_log(fn ->
+      :erlang.suspend_process(sup)
+      :erlang.suspend_process(adapter)
+
+      try do
+        Process.exit(owner, :kill)
+
+        assert :ok =
+                 wait_until(
+                   fn ->
+                     {:messages, queued} = Process.info(adapter, :messages)
+                     Enum.any?(queued, &match?({:DOWN, _, :process, ^owner, _}, &1))
+                   end,
+                   2_000
+                 )
+
+        Process.exit(owners, :kill)
+        assert :ok = wait_until(fn -> not Process.alive?(owners) end, 2_000)
+        Process.sleep(max(deadline - System.os_time(:millisecond), 0) + 100)
+      after
+        :erlang.resume_process(adapter)
+        :erlang.resume_process(sup)
+      end
+
+      assert %{status: :unknown, reason: :owner_exit_before_registration} = result(first, 5_000)
+      assert %{status: :expired} = result(expiring, 5_000)
+      assert %{status: :rejected, reason: :adapter_stopped} = result(last, 5_000)
+      refute_receive {OsProcess, _, _}, 500
+    end)
+
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 2_000)
+    assert {:ok, %{status: :completed}} = OsProcess.run(sup, spec("exit", [0]), max_run_ms: 5_000)
+  end
+
+  # After an Adapter restart, a dispatch makes no call into the instance supervisor (the
+  # Adapter found the owners' supervisor after its start). A stop of the instance waits for
+  # the Adapter, so such a call during a stop would block until the Adapter is killed.
+  test "a dispatch after an Adapter restart makes no call into the instance supervisor" do
+    sup = start(max_concurrent: 1)
+    adapter = OsProcess.adapter(sup)
+
+    capture_log(fn ->
+      Process.exit(adapter, :kill)
+
+      assert :ok =
+               wait_until(
+                 fn -> is_pid(OsProcess.adapter(sup)) and OsProcess.adapter(sup) != adapter end,
+                 2_000
+               )
+    end)
+
+    restarted = OsProcess.adapter(sup)
+    # handle_continue has run once the Adapter answers a call
+    assert %{queued: 0} = GenServer.call(restarted, :snapshot)
+    :erlang.suspend_process(sup)
+
+    try do
+      {:ok, ref} =
+        GenServer.call(restarted, {:submit, spec("exit", [0]), [max_run_ms: 5_000], self()}, 2_000)
+
+      assert %{status: :completed, exit_code: 0} = result(ref, 5_000)
+    after
+      :erlang.resume_process(sup)
+    end
+  end
 end

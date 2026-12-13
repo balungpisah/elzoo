@@ -171,7 +171,10 @@ gives only that result, and one killed between the two steps gives none, so the
 caller's `run/3` wait ends with `{:error, {:no_result, ref}}` (a declared
 residual); if the Adapter stops or crashes, running owners finish and reply,
 each queued request that it did not hand to an owner gets `rejected{adapter_stopped}`
-(nothing was dispatched; the Adapter traps exits so that its stop answers its queue),
+(nothing was dispatched; the Adapter traps exits so that its stop answers its queue;
+a dispatch whose call to the owners' supervisor exits stops the Adapter with its current
+state, so a request that the same step already answered is not answered again; the
+Adapter finds that supervisor once after its start, never during a dispatch),
 and the restarted Adapter rebuilds its slots from the registry. A killed Adapter
 answers nothing for its queued requests (declared residual), so a `run/3` with
 `await_ms: :infinity` then waits without end. An observer of a dead owner starts on

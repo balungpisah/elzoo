@@ -33,8 +33,15 @@ defmodule Elzoo.OsProcess.Adapter do
       generation: 0
     }
 
-    {:ok, recover(state)}
+    {:ok, recover(state), {:continue, :owners}}
   end
+
+  # The owners' DynamicSupervisor is found once, before any message: this is the only call
+  # from the Adapter into its own instance supervisor, and the queue is empty here, so a stop
+  # of the instance that waits for the Adapter during that call finds no queued request to
+  # answer. Under :rest_for_one a new DynamicSupervisor always comes with a new Adapter.
+  @impl true
+  def handle_continue(:owners, state), do: {:noreply, ensure_dsup(state)}
 
   @impl true
   def format_status(status) do
@@ -127,7 +134,13 @@ defmodule Elzoo.OsProcess.Adapter do
 
           true ->
             entry = %{ref: ref, submitter: submitter, request: request, target: target}
-            {:reply, {:ok, ref}, admit(state, entry)}
+
+            try do
+              {:reply, {:ok, ref}, admit(state, entry)}
+            catch
+              # the request is queued in the stopping state: terminate/2 answers it
+              {:stop_adapter, reason, stopping} -> {:stop, reason, {:ok, ref}, stopping}
+            end
         end
     end
   end
@@ -197,6 +210,12 @@ defmodule Elzoo.OsProcess.Adapter do
   end
 
   def handle_info({:DOWN, mon, :process, pid, reason}, state) do
+    stopping(fn -> down(state, mon, pid, reason) end)
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  defp down(state, mon, pid, reason) do
     cond do
       ref = find_running(state, mon, pid) ->
         {:noreply, owner_down(state, ref, reason)}
@@ -214,7 +233,15 @@ defmodule Elzoo.OsProcess.Adapter do
     end
   end
 
-  def handle_info(_other, state), do: {:noreply, state}
+  # A callback that answered a request and then exits would hand terminate/2 the state from
+  # before the callback, which still holds that request: it would be answered twice. A dispatch
+  # whose supervisor call exits therefore throws the current state, and the callback stops with
+  # it (see start_owner/3).
+  defp stopping(fun) do
+    fun.()
+  catch
+    {:stop_adapter, reason, state} -> {:stop, reason, state}
+  end
 
   # The queue lives only in this process: a request that it admitted and did not hand to an
   # owner gets rejected{adapter_stopped} (nothing was dispatched) when the Adapter stops or
@@ -280,7 +307,6 @@ defmodule Elzoo.OsProcess.Adapter do
       release(state)
     else
       remaining = if entry.target, do: entry.target - mono, else: nil
-      state = ensure_dsup(state)
 
       args = %{
         tid: state.tid,
@@ -291,7 +317,7 @@ defmodule Elzoo.OsProcess.Adapter do
         config: state.config
       }
 
-      case DynamicSupervisor.start_child(state.dsup, {Owner, args}) do
+      case start_owner(state, entry, args) do
         {:ok, owner} ->
           mon = Process.monitor(owner)
 
@@ -306,6 +332,23 @@ defmodule Elzoo.OsProcess.Adapter do
           release(state)
       end
     end
+  end
+
+  # The owners' DynamicSupervisor is gone (the instance restarts the Adapter after it) or the
+  # call failed: the entry goes back to the front of the queue and the current state is thrown
+  # to the callback, which stops. terminate/2 then answers the entry rejected{adapter_stopped},
+  # unless its owner wrote its registry row (then it was handed over and its owner answers).
+  defp start_owner(state, entry, args) do
+    DynamicSupervisor.start_child(state.dsup, {Owner, args})
+  catch
+    :exit, reason ->
+      queued = %{
+        state
+        | queue: :queue.in_r(entry.ref, state.queue),
+          queued: Map.put(state.queued, entry.ref, entry)
+      }
+
+      throw({:stop_adapter, reason, queued})
   end
 
   defp owner_down(state, ref, _reason) do
