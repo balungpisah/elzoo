@@ -525,7 +525,17 @@ defmodule Elzoo.CheckSelection do
     with {:ok, resolved} <- commit(root, base),
          {:ok, head} <- commit(root, "HEAD"),
          {:ok, tracked} <-
-           git(root, ["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", resolved, "--"]),
+           git(root, [
+             "diff",
+             "--no-ext-diff",
+             "--no-renames",
+             "--ignore-submodules=none",
+             "--no-relative",
+             "--name-only",
+             "-z",
+             resolved,
+             "--"
+           ]),
          {:ok, untracked} <- git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
          {:ok, paths} <- nul_paths(tracked),
          {:ok, extra} <- nul_paths(untracked) do
@@ -546,7 +556,8 @@ defmodule Elzoo.CheckSelection do
          :ok <- nonempty(paths),
          :ok <- no_special_modes(root, resolved),
          :ok <- no_special_entries(root, paths),
-         {:ok, ids} <- classify.(paths) do
+         {:ok, ids} <- classify.(paths),
+         :ok <- catalogue_matches_pieces(root, resolved, paths, ids) do
       {:ok,
        %{
          pieces: ids,
@@ -609,6 +620,50 @@ defmodule Elzoo.CheckSelection do
 
   defp nonempty([]), do: {:error, "empty changed-path set"}
   defp nonempty(_), do: :ok
+
+  defp catalogue_matches_pieces(root, base, paths, ids) do
+    if "registry/catalogue.json" in paths do
+      with {:ok, base_bytes} <- git(root, ["show", "#{base}:registry/catalogue.json"]),
+           {:ok, head_bytes} <- File.read(Path.join(root, "registry/catalogue.json")),
+           {:ok, %{"entries" => old_entries} = base_cat} when is_list(old_entries) <-
+             Jason.decode(base_bytes),
+           {:ok, %{"entries" => new_entries} = head_cat} when is_list(new_entries) <-
+             Jason.decode(head_bytes),
+           true <- Map.delete(base_cat, "entries") === Map.delete(head_cat, "entries"),
+           {:ok, old_map} <- index_catalogue_entries(old_entries),
+           {:ok, new_map} <- index_catalogue_entries(new_entries) do
+        all_ids = MapSet.union(MapSet.new(Map.keys(old_map)), MapSet.new(Map.keys(new_map)))
+
+        extra =
+          all_ids
+          |> Enum.filter(&(Map.get(old_map, &1) !== Map.get(new_map, &1)))
+          |> Enum.reject(&(&1 in ids))
+          |> Enum.sort()
+
+        if extra == [],
+          do: :ok,
+          else:
+            {:error,
+             "registry/catalogue.json changed outside changed pieces: #{Enum.join(extra, ", ")}"}
+      else
+        _ -> {:error, "registry/catalogue.json change could not be verified as Piece-only"}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp index_catalogue_entries(entries) do
+    Enum.reduce_while(entries, {:ok, %{}}, fn
+      %{"id" => id} = entry, {:ok, acc} when is_binary(id) ->
+        if Map.has_key?(acc, id),
+          do: {:halt, :error},
+          else: {:cont, {:ok, Map.put(acc, id, entry)}}
+
+      _, _ ->
+        {:halt, :error}
+    end)
+  end
 
   # Removed or replaced special entries are invisible to lstat. Keep the base-to-working-tree comparison.
   defp no_special_modes(root, base) do
@@ -1015,7 +1070,11 @@ defmodule Elzoo.CheckSelection do
   end
 
   defp git(root, args) do
-    case System.cmd("git", args, cd: root, stderr_to_stdout: true) do
+    case System.cmd("git", args,
+           cd: root,
+           stderr_to_stdout: true,
+           env: [{"GIT_DIR", nil}, {"GIT_WORK_TREE", nil}]
+         ) do
       {output, 0} -> {:ok, output}
       {_, status} -> {:error, "git #{hd(args)} failed (exit #{status})"}
     end

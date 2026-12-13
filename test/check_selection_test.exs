@@ -280,6 +280,30 @@ defmodule Elzoo.CheckSelectionTest do
     assert_all(Selection.from_git(ctx.registry, base, Path.join(root, "missing-directory")))
   end
 
+  test "diff.ignoreSubmodules=all does not hide a gitlink from changed_paths or from_git", ctx do
+    root = git_fixture()
+    base = git!(root, ["rev-parse", "HEAD"]) |> String.trim()
+    git!(root, ["config", "diff.ignoreSubmodules", "all"])
+    File.write!(Path.join(root, "pieces/core/port/README.md"), "doc edit\n")
+
+    git!(root, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "160000",
+      base,
+      "sub/vendor"
+    ])
+
+    File.mkdir_p!(Path.join(root, "sub/vendor"))
+    git!(root, ["add", "pieces/core/port/README.md"])
+    git!(root, ["-c", "commit.gpgsign=false", "commit", "-qm", "add gitlink"])
+
+    assert {:ok, diff} = Selection.changed_paths(root, base)
+    assert "sub/vendor" in diff.paths
+    assert_all(Selection.from_git(ctx.registry, base, root))
+  end
+
   test "CI runs the full check for every event; the workflow never invokes affected mode" do
     workflow = File.read!(".github/workflows/symbolic-check.yml")
     assert workflow =~ "fetch-depth: 0"
@@ -1233,6 +1257,53 @@ defmodule Elzoo.CheckSelectionTest do
       end
     end
 
+    test "piece_changes refuses registry/catalogue.json edits outside changed pieces" do
+      root = git_fixture()
+
+      base_cat =
+        Jason.encode!(%{
+          "schema_version" => 1,
+          "entries" => [
+            %{"id" => "core/port", "status" => "ready", "summary" => "Port."},
+            %{"id" => "state/other", "status" => "planned", "summary" => "Other."}
+          ]
+        }) <> "\n"
+
+      File.mkdir_p!(Path.join(root, "registry"))
+      File.write!(Path.join(root, "registry/catalogue.json"), base_cat)
+      git!(root, ["add", "-A"])
+      git!(root, ["-c", "commit.gpgsign=false", "commit", "-qm", "base cat"])
+      cat_base = git!(root, ["rev-parse", "HEAD"]) |> String.trim()
+
+      File.write!(Path.join(root, "pieces/core/port/a.ex"), "changed again")
+
+      promoted_cat =
+        Jason.encode!(%{
+          "schema_version" => 1,
+          "entries" => [
+            %{"id" => "core/port", "status" => "ready", "summary" => "Port."},
+            %{"id" => "state/other", "status" => "ready", "summary" => "Other."}
+          ]
+        }) <> "\n"
+
+      File.write!(Path.join(root, "registry/catalogue.json"), promoted_cat)
+
+      assert {:error, reason} = Selection.piece_changes(cat_base, root)
+      assert reason =~ "state/other"
+
+      own_cat =
+        Jason.encode!(%{
+          "schema_version" => 1,
+          "entries" => [
+            %{"id" => "core/port", "status" => "ready", "summary" => "Port updated."},
+            %{"id" => "state/other", "status" => "planned", "summary" => "Other."}
+          ]
+        }) <> "\n"
+
+      File.write!(Path.join(root, "registry/catalogue.json"), own_cat)
+      assert {:ok, %{pieces: ["core/port"]}} = Selection.piece_changes(cat_base, root)
+    end
+
     test "a deleted tracked symlink refuses in working, staged and committed changes" do
       for state <- [:working, :staged, :committed] do
         root = git_fixture(:symlink)
@@ -1566,7 +1637,10 @@ defmodule Elzoo.CheckSelectionTest do
         write_catalogue(root, [@prose_row, @other_row])
         record_change(root, state)
         refute Selection.prose_only_piece?(root, base, @prose_id), "#{state}"
-        assert_own(ctx, root, base, [@prose_id], [])
+        assert {:error, _} = Selection.piece_changes(base, root)
+        assert Selection.from_git(ctx.registry, base, root).new_piece_consumers == [@prose_id]
+        assert {:ok, script} = Selection.changed_piece_consumers(ctx.registry, base, root)
+        assert script.new_piece_consumers == [@prose_id]
       end
 
       for {base_rows, head} <- [
@@ -1607,7 +1681,12 @@ defmodule Elzoo.CheckSelectionTest do
       write_piece_file(root, @readme, "changed")
       write_catalogue(root, [added, Map.put(@other_row, "summary", "Changed."), @prose_row])
       assert Selection.prose_only_piece?(root, base, @prose_id)
-      assert_own(ctx, root, base, [], [@prose_id])
+      assert {:error, reason} = Selection.piece_changes(base, root)
+      assert reason =~ "registry/catalogue.json changed outside changed pieces"
+      assert Selection.from_git(ctx.registry, base, root).new_piece_consumers == []
+      assert {:ok, script} = Selection.changed_piece_consumers(ctx.registry, base, root)
+      assert script.new_piece_consumers == []
+      assert script.prose_only_skipped == [@prose_id]
     end
 
     test "a number that changes only its type in piece.json keeps the own consumer", ctx do

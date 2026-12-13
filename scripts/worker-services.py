@@ -354,7 +354,7 @@ def _pg_query(host, port, user, password, database, sql, timeout):
             key + b"\0" + value.encode() + b"\0" for key, value in ((b"user", user), (b"database", database))) + b"\0"
         stream.write(struct.pack("!I", len(body) + 4) + body)
         stream.flush()
-        scram, sent, rows = None, False, []
+        scram, authenticated, sent, rows = None, False, False, []
         while True:
             kind, payload = _pg_read(stream)
             if kind == b"E":
@@ -374,6 +374,7 @@ def _pg_query(host, port, user, password, database, sql, timeout):
                 elif code == 0:
                     if not (scram and scram.verified):
                         raise Stop("PostgreSQL let the test role in without SCRAM-SHA-256 password authentication")
+                    authenticated = True
                 else:
                     raise Stop(f"PostgreSQL asked the test role for authentication method {code}, "
                                "not SCRAM-SHA-256")
@@ -388,6 +389,8 @@ def _pg_query(host, port, user, password, database, sql, timeout):
                     offset += max(size, 0)
                 rows.append(row)
             elif kind == b"Z":
+                if not (authenticated and scram and scram.verified):
+                    raise Stop("PostgreSQL let the test role in without SCRAM-SHA-256 password authentication")
                 if sent:
                     _pg_send(stream, b"X", b"")
                     return rows

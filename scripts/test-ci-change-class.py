@@ -593,6 +593,76 @@ class PlannedPublication(unittest.TestCase):
         self.assertFalse(cc.docs_only_output(output, FakeRun(returncode=128)))
         self.assertFalse(cc.docs_only_output(output, FakeRun(error=OSError("no git"))))
 
+    def test_stale_base_concurrent_planned_publication_duplicate_is_not_docs_only(self):
+        # Base has [READY, DEFERRED]. PR 1 inserts planned("domain/x") near the start and merges to main.
+        # PR 2 forks from the same base, inserts planned("domain/x") at the end (no merge conflict), and merges
+        # with main into HEAD: the merged catalogue now holds duplicate "domain/x" entries. HEAD^1..HEAD sees
+        # the duplicate and refuses docs_only (HEAD^1...HEAD^2 missed it).
+        base = self.git("rev-parse", "HEAD")
+        row = "| `domain/x` | planned | own (planned) | — | none claimed | unassessed | New. |"
+        self.git("checkout", "-qb", "pr1", base)
+        self.catalogue([planned("domain/x"), READY, DEFERRED])
+        self.write("LEDGER.md", LEDGER_HEAD + READY_ROW + "\n" + row + "\n" + DEFERRED_ROW + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "pr1")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "pr1", "-m", "merge pr1")
+
+        self.git("checkout", "-qb", "pr2", base)
+        self.catalogue([READY, DEFERRED, planned("domain/x")])
+        self.write("LEDGER.md", LEDGER_HEAD + READY_ROW + "\n" + row + "\n" + DEFERRED_ROW + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "pr2")
+
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "pr2", "-m", "merge pr2")
+        self.assertFalse(self.github())
+
+    def test_criss_cross_merge_changing_shared_code_is_not_docs_only_or_piece_only(self):
+        # B0 has lib/x.ex="v1", docs/a.md="d0". C1 edits docs/a.md="d1"; C2 edits lib/x.ex="v0".
+        # main merges C1 into C2 (lib/x.ex="v0", docs/a.md="d1").
+        # pr merges C2 into C1 keeping lib/x.ex="v1" (-s ours) then edits docs/a.md="d2" and a Piece README.
+        # Merging pr into main changes lib/x.ex relative to HEAD^1; HEAD^1..HEAD refuses docs_only and piece_only.
+        self.write("lib/x.ex", "v1\n")
+        self.write("docs/a.md", "d0\n")
+        self.write("pieces/core/port/README.md", "p0\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "b0")
+        b0 = self.git("rev-parse", "HEAD")
+
+        self.git("checkout", "-qb", "c1", b0)
+        self.write("docs/a.md", "d1\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c1")
+        c1 = self.git("rev-parse", "HEAD")
+
+        self.git("checkout", "-qb", "c2", b0)
+        self.write("lib/x.ex", "v0\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c2")
+        c2 = self.git("rev-parse", "HEAD")
+
+        self.git("checkout", "-q", "main")
+        self.git("reset", "--hard", "-q", c2)
+        self.git("merge", "-q", "--no-ff", c1, "-m", "main merges c1 into c2")
+
+        self.git("checkout", "-qb", "pr", c1)
+        self.git("merge", "-q", "--no-ff", "-s", "ours", c2, "-m", "pr merges c2 keeping v1")
+        self.write("docs/a.md", "d2\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "pr docs")
+
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "pr", "-m", "merge pr")
+        self.assertEqual("v1\n", (Path(self.dir) / "lib/x.ex").read_text())
+        self.assertFalse(self.github())
+        cwd = os.getcwd()
+        os.chdir(self.dir)
+        try:
+            self.assertEqual((False, []), cc.classify_piece_github({"GITHUB_EVENT_NAME": "pull_request"}))
+        finally:
+            os.chdir(cwd)
+
 
 class CommandLine(unittest.TestCase):
     def test_github_writes_the_output_file_and_a_log_line(self):
@@ -1137,6 +1207,41 @@ class PieceOnlyGitRepository(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "no merge")
         self.assertEqual((False, []), self.piece())
+
+    def test_catalogue_edit_for_unchanged_piece_is_not_piece_only(self):
+        base_entries = [
+            {"id": "core/port", "status": "ready", "summary": "Port."},
+            {"id": "state/other", "status": "planned", "summary": "Other."}
+        ]
+        self.write("registry/catalogue.json", json.dumps({"schema_version": 1, "entries": base_entries}) + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "catalogue")
+
+        # Promoting unrelated state/other while touching only core/port must fall back to full suite.
+        promoted = [
+            {"id": "core/port", "status": "ready", "summary": "Port."},
+            {"id": "state/other", "status": "ready", "summary": "Other."}
+        ]
+        self.branch(lambda: (
+            self.write("pieces/core/port/README.md", "edited\n"),
+            self.write("registry/catalogue.json", json.dumps({"schema_version": 1, "entries": promoted}) + "\n"),
+        ))
+        self.assertEqual((False, []), self.piece())
+
+        # Control: editing only core/port's own catalogue row stays piece_only for ["core/port"].
+        self.setUp()
+        self.write("registry/catalogue.json", json.dumps({"schema_version": 1, "entries": base_entries}) + "\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "catalogue")
+        own_edit = [
+            {"id": "core/port", "status": "ready", "summary": "Port updated."},
+            {"id": "state/other", "status": "planned", "summary": "Other."}
+        ]
+        self.branch(lambda: (
+            self.write("pieces/core/port/README.md", "edited\n"),
+            self.write("registry/catalogue.json", json.dumps({"schema_version": 1, "entries": own_edit}) + "\n"),
+        ))
+        self.assertEqual((True, ["core/port"]), self.piece())
 
 
 class PieceCommandLine(unittest.TestCase):
