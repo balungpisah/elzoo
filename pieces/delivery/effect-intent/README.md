@@ -221,7 +221,7 @@ consumer also runs the exported tests. Dependency closure includes core/envelope
 state/checkpoint and integration/sql (thus event-log/outbox); ELZ-006 failure
 semantics are consumed without importing its retry Runner.
 
-Pinned Cure 208248063d64e621782cd26dd30698ee42850a89, Elixir 1.20.4, OTP29.1.2,
+The pinned cure, elixir and otp providers (registry/providers.json),
 ETF, crypto SHA-256, task/process semantics and PostgreSQL durability remain
 upstream contracts. Adapter authentication, final certificates, physical retry
 configuration, identity, trusted clocks, live-owner fencing and storage retention

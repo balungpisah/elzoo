@@ -2,7 +2,7 @@
 
 `Elzoo.OsProcess` runs one external OS command per request with bounded
 concurrency, an absolute deadline and group-scoped termination. The command is
-spawned, grouped, timed, signalled and reaped by **erlexec 2.6.8**'s port
+spawned, grouped, timed, signalled and reaped by **erlexec**'s port
 program (BSD-2-Clause); Elzoo owns admission, the bounded queue, the deadline
 conversion, the output bound, the group observation and the result schema.
 **The Adapter never sends a signal itself.** Apache-2.0 for the Elzoo source.
@@ -28,7 +28,7 @@ receive do {Elzoo.OsProcess, ^ref, result} -> result end
 {:ok, delivery_result, result} = Elzoo.OsProcess.to_delivery_result(result, %{"message_id" => "m"})
 ```
 
-Needs: the erlexec 2.6.8 package (its port program is built from the pinned
+Needs: the erlexec package (its port program is built from the pinned
 Hex package source with `REBUILD_ERLEXEC=1` and the host C++ toolchain, and
 found through `:code.priv_dir(:erlexec)`), the host `pgrep` and `id` utilities,
 the executable path and version declared by the caller, a working directory and
@@ -197,7 +197,7 @@ registry. If the VM exits, the port program's `finalize` stops every child.
 Grounding: tests over the rows above with real `/bin/sh` processes and the
 fixture `test/elzoo/os_process_fixture.sh`; group emptiness asserted by the
 test's own `pgrep -g`; the delivery rows validated by
-`Elzoo.Envelope.validate_result/1`. Upstream: erlexec 2.6.8 documented
+`Elzoo.Envelope.validate_result/1`. Upstream: erlexec documented
 options and the pinned observations named in `piece.json`; Elixir/OTP process
 semantics. No Cure proof is claimed. Observations are finite and taken on
 macOS and Ubuntu; no cross-platform or universal-cleanup claim.

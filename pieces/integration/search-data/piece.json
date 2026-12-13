@@ -57,19 +57,19 @@
     {
       "kind": "upstream",
       "provider": "pgvector",
-      "reference": "https://github.com/pgvector/pgvector-elixir/tree/v0.4.2",
+      "reference": "https://github.com/pgvector/pgvector-elixir",
       "claim": "Pgvector0.4.2 float32 encoding, Postgrex extensions and Ecto vector type; server cosine distance is upstream behavior, not locally proved."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
       "claim": "Consumer Repo transactions, query connection ownership and query telemetry are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/textsearch-controls.html",
+      "reference": "https://www.postgresql.org/docs/current/textsearch-controls.html",
       "claim": "PostgreSQL 16 to_tsvector, websearch_to_tsquery (no syntax errors), ts_rank_cd, the 1MB tsvector limit (54000), pg_advisory_xact_lock, READ COMMITTED statement snapshots and row-level security with 42501 are upstream behavior, not locally proved."
     },
     {

@@ -173,7 +173,7 @@ result, because no provider supplies a replay-safe ground.
 - Request schemas (`output_schema` and each tool `input_schema`) are treated as
   untrusted, because a tool schema is often copied from an MCP server's
   discovery: they are built and checked only by `Elzoo.PayloadSchema.Untrusted`
-  from `core/payload-schema` (JSV 0.28.3; no `$schema` or 2020-12 is checked as
+  from `core/payload-schema` (JSV; no `$schema` or 2020-12 is checked as
   2020-12, draft-07 as draft-07; only local JSON Pointer references; no
   in-place reference cycle such as `{"$ref":"#"}`; no anchors or dynamic
   references; at most 1,048,576 encoded bytes and 64 levels), in a short-lived
@@ -391,8 +391,8 @@ refuses it.
 - Upstream contracts: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `runtime/bounded-call` (ELZ-507: its properties P1
   to P9, with P6a, P6b, P8b and P8c, E-1 and E-2, and its Limits), and
-  `workflow/untrusted-content` Contracts; `jsv` 0.28.3 through
-  `core/payload-schema`; Jason; Cure 0.40.0, Elixir 1.20.5 and OTP 29.2
+  `workflow/untrusted-content` Contracts; `jsv` through
+  `core/payload-schema`; Jason; Cure, Elixir and OTP
   (`:crypto` HMAC-SHA-256, `hash_equals/2`, and SHA-256).
 - Telemetry `planned` (no Elzoo event; provider libraries may emit their own).
   Config `supported` at construction only. Control `not_applicable`: dispatch,

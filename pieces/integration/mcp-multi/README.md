@@ -86,7 +86,7 @@ tool call, as the ready client needs them.
   `list_change_seen_by_listing_again`, `per_server_bounds`, `no_credential_in_outputs`)
   against instances of the ready client's in-process loopback server, and the checked
   example `examples/mcp_multi.exs` (construction only, no connection); finite evidence.
-- Upstream: `ex_mcp` 1.8.1 at its exact pin and the ready `integration/mcp-client` and
+- Upstream: `ex_mcp` at its exact pin and the ready `integration/mcp-client` and
   `integration/secrets` Contracts, used unchanged. The redaction of a token in server
   data is the ready client's, per session.
 - Assumptions: a 401 or 403 means that nothing ran (the ready client's named

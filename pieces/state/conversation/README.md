@@ -121,7 +121,7 @@ reference is `{:error, :invalid_options}` at start and
 | `conversation_answer` | `message_id`, `actor`, `text`, `run_id`, `input_message_id` |
 
 Every row has `schema_version` 1. A payload is a JSON object with exactly the
-kind's keys in that order, every value a JSON string, encoded by Jason 1.4.5
+kind's keys in that order, every value a JSON string, encoded by Jason
 with its default escaping (control characters as `\u00XX`, no escaped `/`, no
 whitespace). A stored payload is valid only when it decodes to exactly these
 keys, its values satisfy the bounds and it re-encodes to the same bytes.
@@ -159,7 +159,7 @@ second answer or a repeated identical row is damage. A stream with
 The owner keeps, while it lives, each message ID with its kind and the SHA-256
 of its payload, and each input with its Run and whether it is answered. Its
 memory and its start time grow with the conversation. Measured on one local
-development machine (OTP 29.1.3, PostgreSQL 19.0) at ELZ-419 with 1,000-row owner
+development machine (the OTP pinned at the time, PostgreSQL 19.0) at ELZ-419 with 1,000-row owner
 pages and 100,000 input messages written through one owner, in three runs of
 `test/elzoo/conversation_store_test.exs`
 (each run prints its numbers; the slowest PostgreSQL run shared the database

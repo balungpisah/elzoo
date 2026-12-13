@@ -2,7 +2,7 @@
 
 The OpenAI embeddings provider of `integration/ai-embedding`
 (`Elzoo.AiEmbedding.OpenAI`, implementing `Elzoo.AiEmbedding.Provider`), through
-`req_llm` 1.31 (Apache-2.0; adopted, not copied; no gateway process). Apache-2.0.
+`req_llm` (Apache-2.0; adopted, not copied; no gateway process). Apache-2.0.
 
 ## What the Piece owns and what it adopts
 
@@ -82,7 +82,7 @@ environment or a `.env` file.
 
 ## Capabilities and translation
 
-- Models (OpenAI "Vector embeddings"; `llm_db` 2026.11.0 agrees, checked by a
+- Models (OpenAI "Vector embeddings"; `llm_db` agrees, checked by a
   test): `text-embedding-3-small`, native 1536, `dimensions` 1..1536;
   `text-embedding-3-large`, native 3072, `dimensions` 1..3072.
   `text-embedding-ada-002` is not declared. An allowlist naming an undeclared
@@ -168,10 +168,10 @@ failed/dispatched/retryable and not redispatched by default.
   connection closed after the kill and within 1,000 ms of it.
 - **Upstream contracts.** OpenAI embeddings API as documented (named, not
   proved), including the unit length of its embeddings (the interface verifies
-  the norm instead of assuming it); `req_llm` 1.30.0 translation and
+  the norm instead of assuming it); `req_llm` translation and
   provider-callback API (Hex checksum
   `1c4b19608aa982de5ea396cc6de3d3738e72480182ba11c184e028a4af305edb`); `llm_db`
-  2026.11.0 model metadata; Req 0.7.5 response and error steps and
+  model metadata; Req response and error steps and
   `Req.Request.halt/2`.
 - Telemetry `planned`: no Elzoo event; because every response is halted, the
   `req_llm` response-side events are not emitted. Config `supported`

@@ -23,7 +23,7 @@ consuming application. See [consuming](../../../docs/consuming.md). Piece depend
 `workflow/context-selection`, which is declared only so that the copied consumer can run the
 tests: they pass the recall candidates through `Elzoo.ContextSelection.select/2`, and the
 library code does not call it. Cure source: [cure/elzoo/memory_record.cure](cure/elzoo/memory_record.cure)
-owns the policy decision. Providers: `cure`, `ecto_sql` 3.14.0 and `postgrex` 0.23.0, `elixir`,
+owns the policy decision. Providers: `cure`, `ecto_sql` and `postgrex`, `elixir`,
 `otp` (`:crypto` SHA-256); the tests also use `telemetry` and `jason`. Exact versions and claim-level
 grounding are in [piece.json](piece.json).
 

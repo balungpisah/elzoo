@@ -1,6 +1,6 @@
 # integration/mcp-client
 
-One MCP server over the Streamable HTTP transport, through `ex_mcp` 1.8.2 (MIT), as a
+One MCP server over the Streamable HTTP transport, through `ex_mcp` (MIT), as a
 `delivery/effect-intent` Adapter admitted from a `core/effect` declaration. Tool
 discovery is inert, bounded, untrusted data; a tool is called only when the caller
 hands over an execution request with its exact-action release reference, and at most
@@ -78,7 +78,7 @@ real server).
 
 `Elzoo.McpClient.Snapshot.check/3` builds the tool's snapshot `input_schema`
 with `Elzoo.PayloadSchema.Untrusted.build/1` and checks the arguments with
-`check/2` (JSV 0.28.1). Each step runs in a short-lived worker bounded by work,
+`check/2` (JSV). Each step runs in a short-lived worker bounded by work,
 not by load: 20,000,000 reductions and a 4,194,304-word heap, with a 30,000 ms
 wall-clock backstop (`backstop_ms`) only for a starved worker. The admission
 waits for that worker once for the build and once for the check. JSV build and
@@ -95,7 +95,7 @@ references: each `$ref` decodes its pointer and looks up each segment in the
 schema, so a target referenced many times has its raw keys looked up once per
 reference, before the identifier check removes the repeat. Any refusal or overrun is
 `refused{invalid_arguments}`; nothing is sent. What a host sees for each
-declared dialect (before is ex_json_schema 0.11.5, used before ELZ-471):
+declared dialect (before is ex_json_schema, used before ELZ-471):
 
 | Tool schema `$schema` | Before | Now |
 | --- | --- | --- |
@@ -208,7 +208,7 @@ vocabulary words (all shorter than 24 bytes). If the ledger is gone, no content 
 loss, never disclosure). Limit: other encodings of the credential (base64, split or
 escaped forms) are not detected. Evidence limit: T32 enumerates literals only from Piece BEAM modules that expose Elixir debug_info; a module whose debug_info is unavailable contributes no literals, so this is finite test evidence for the compiled test layout, not a guarantee for stripped artifacts. Upstream limit: ex_mcp's own process state (for example transport request headers) may hold the bearer token; that is outside the Adapter's terms.
 
-## No resend (ex_mcp 1.8.2 settings, each tested)
+## No resend (ex_mcp settings, each tested)
 
 - Client: the Elzoo fail-closed `auth_provider` (its 401/403 callbacks always refuse,
   so ex_mcp neither resends nor starts its inline OAuth flow, which it otherwise does
@@ -263,8 +263,8 @@ data is the result by design and is redacted.
 - Test: `test/elzoo/mcp_client_test.exs`, named scenarios against the in-process
   loopback server (ex_mcp's own server behind a recording Plug); finite evidence.
 - Monitored behavior: none.
-- Upstream contract: ex_mcp 1.8.2 as read at the pin; MCP 2025-11-25 and 2026-07-28
-  semantics named, not proved; OTP `crypto`; JSV 0.28.3 through `core/payload-schema`.
+- Upstream contract: ex_mcp as read at the pin; MCP 2025-11-25 and 2026-07-28
+  semantics named, not proved; OTP `crypto`; JSV through `core/payload-schema`.
 - Assumptions: an HTTP 401/403 means nothing ran; ex_mcp's `:not_sent` attestation
   holds for the reasons it lists; the host keeps its Needs truthful.
 

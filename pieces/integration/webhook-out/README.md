@@ -26,8 +26,8 @@ Select `integration/webhook-out` with `mix elzoo.take`. The copy is owned by the
 application. See [consuming](../../../docs/consuming.md). Piece dependencies:
 `state/tenant-isolation`, `delivery/effect-intent`, `delivery/retry-timeout`,
 `delivery/dead-letter`, `delivery/dead-letter-store`, `integration/egress-policy`,
-`integration/secrets` and `runtime/bounded-call`. Providers: `ecto_sql` 3.14.0 and `postgrex` 0.23.0 (the Repo,
-transactions and migrations), `req` 0.7.5 (the one POST), `jason` (canonical JSON), `otp`
+`integration/secrets` and `runtime/bounded-call`. Providers: `ecto_sql` and `postgrex` (the Repo,
+transactions and migrations), `req` (the one POST), `jason` (canonical JSON), `otp`
 (`:crypto` HMAC-SHA-256 and SHA-256, `:rand`) and `elixir`. The tests also use `plug`
 (the `Req.Test` receiver) and `telemetry`. Exact versions and claim-level grounding are in
 [piece.json](piece.json).
@@ -316,7 +316,7 @@ secret as well as by `webhook-id`.
   parameter, including payloads, URLs and Secrets references.
 - READ COMMITTED, the trusted clock, the transport Need's address pinning, the tenant policy and
   the host's `fallback` reading of an intent with no observation are host Needs.
-- Req 0.7.5 with `connect_options: [hostname: h]` starts one Finch instance per distinct hostname
+- Req with `connect_options: [hostname: h]` starts one Finch instance per distinct hostname
   and never stops it (`integration/egress-policy` README). Endpoint hosts are tenant-supplied, so
   the host's transport Need must pool or bound its connections itself.
 - A delivered event is delivered at least once to a dedup endpoint and at most once to another.

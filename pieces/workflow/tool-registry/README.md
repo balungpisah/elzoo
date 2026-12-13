@@ -118,8 +118,8 @@ outside the Contract.
   `check/3` reuse, and refusal precedence. Lookup, alias, digest, description
   rule and map validation are Elixir with tests only. Finite scenarios, not a
   universal proof.
-- Upstream: JSV 0.28.3 through `core/payload-schema`; the canonical encoding of
-  `integration/ai-text`; Jason 1.4.5; SHA-256 of OTP `:crypto`.
+- Upstream: JSV through `core/payload-schema`; the canonical encoding of
+  `integration/ai-text`; Jason; SHA-256 of OTP `:crypto`.
 - Example: `examples/tool_registry.exs` shows two sources, a fresh listing, one
   resolved call and one changed call.
 

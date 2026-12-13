@@ -42,7 +42,7 @@ first failing step decides:
 2. The protected header is a duplicate-free JSON object with `alg` `"EdDSA"`
    or `"RS256"` and a string `kid`, and none of `jwk`, `jku`, `x5u`, `x5c`,
    `x5t`, `x5t#S256`, `crit` or `b64`; else `:malformed`. A header key is
-   never used. `b64` is refused beyond the issue's list because jose 1.11.13
+   never used. `b64` is refused beyond the issue's list because jose
    honours `"b64": false` without `crit`, which would change the signed input.
 3. A `kid` that is not configured is `:unknown_kid`. A header `alg` different
    from that key's `alg` is `:invalid_signature`. Only that key verifies, with
@@ -120,11 +120,11 @@ for another audience, and verifies an API key and a wrong one.
   removing the forbidden-member check, trying every configured key instead of
   the one the `kid` names, and skipping the issuer check each make the tests
   fail.
-- Upstream: jose 1.11.13 `verify_strict/3`, `peek_protected/1` and
+- Upstream: jose `verify_strict/3`, `peek_protected/1` and
   `from_map/1`. Drift tests call jose directly: it refuses `alg: none` and an
   HS256 token keyed with the RSA public PEM, accepts EdDSA and RS256 with
-  their own keys, and honours `"b64": false` without `crit`. OTP 29.1.2
-  `:crypto.mac/4` and `:crypto.hash_equals/2`; jason 1.4.5 ordered objects.
+  their own keys, and honours `"b64": false` without `crit`. OTP
+  `:crypto.mac/4` and `:crypto.hash_equals/2`; jason ordered objects.
 - No Cure law: the decisions are ordered checks around jose and OTP calls.
 
 ## Needs and limits
@@ -138,6 +138,6 @@ ceremony; key-ID lookup timing is not constant (only the digest comparison
 is); jose behaviour is an upstream contract pinned at 1.11.13. Telemetry and
 Control are not applicable; Config is the two construction-time configs.
 
-Dependencies: `domain/principal` and `integration/secrets`; providers jose
-1.11.13, jason, Elixir and OTP `crypto`. Modules are application-owned under
+Dependencies: `domain/principal` and `integration/secrets`; providers jose,
+jason, Elixir and OTP `crypto`. Modules are application-owned under
 `Elzoo.TokenVerify`. Apache-2.0.

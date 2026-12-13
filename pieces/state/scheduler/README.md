@@ -17,7 +17,7 @@ the losing call changes nothing it had not already committed).
   and six-field/seconds forms refuse `:invalid_spec`) or
   `{:at, instant_unix_ms}` (one-shot; a past instant refuses).
 - `timezone` defaults to `"Etc/UTC"`; any other IANA zone resolves through
-  the `timezone_database` Need (a `Calendar.TimeZoneDatabase` — `tz` 0.28.4
+  the `timezone_database` Need (a `Calendar.TimeZoneDatabase` — `tz`
   is the pinned provider; `Calendar.UTCOnlyTimeZoneDatabase` is the default
   and refuses non-UTC at definition). No global timezone state, no env reads.
 - `overlap_policy` is `:skip | :replace | {:queue, n}` exactly as
@@ -38,10 +38,10 @@ the losing call changes nothing it had not already committed).
   UTC-offset lookahead to preserve DST ordering; they do not materialize
   the full overdue interval.
 
-`crontab` 1.2.1 is the pinned cron evaluator. Oban's internal
+`crontab` is the pinned cron evaluator. Oban's internal
 `Oban.Cron.Expression` was evaluated and rejected: it is `@moduledoc false`
 (not public API) and carries no ambiguity/gap semantics for the DST
-contract. `tz` 0.28.4 (Apache-2.0) is the pinned
+contract. `tz` (Apache-2.0) is the pinned
 `Calendar.TimeZoneDatabase` provider for non-UTC zones.
 
 `tick/2` evaluates each active indexed schedule: first it reconciles

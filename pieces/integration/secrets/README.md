@@ -103,9 +103,9 @@ secure erasure, sandbox or universal secret detection is claimed.
   exact arity/key validation; no global settings or hot updates. Grant is data.
 - Control: `not_applicable`; no owned lifecycle.
 
-Dependencies: no Pieces; only Elixir 1.20.5 and OTP 29.1.3 (Apache-2.0).
+Dependencies: no Pieces; only Elixir and OTP (Apache-2.0).
 Local source is Apache-2.0. No new package, provider SDK or Cure law is added.
-Platform contracts: [catch semantics](https://hexdocs.pm/elixir/1.20.4/Kernel.SpecialForms.html#try/1)
+Platform contracts: [catch semantics](https://hexdocs.pm/elixir/Kernel.SpecialForms.html#try/1)
 and [system time](https://www.erlang.org/doc/apps/erts/erlang.html#system_time/1).
 Finite tests cover the declared schemas/failures, bounds, redaction traps and
 barrier-controlled expiry/rotation/revocation schedules. They do not prove

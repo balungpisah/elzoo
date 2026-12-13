@@ -18,8 +18,8 @@ See [consuming](../../../docs/consuming.md). Piece dependencies: `state/tenant-i
 `domain/money` (amounts, `Elzoo.Money.Codec`). `domain/pricing` is declared so that the copied
 consumer can run the tests, which build charges with `Elzoo.Pricing.price/3`; the library code
 reads a charge as data. The fee line of `domain/plan` is taken as data too, and the tests build
-it as a map: no `domain/plan` code is called or copied. Providers: `ecto_sql` 3.14.0 and
-`postgrex` 0.23.0, `elixir` and OTP `crypto` (SHA-256); the tests also use `telemetry`. Exact
+it as a map: no `domain/plan` code is called or copied. Providers: `ecto_sql` and
+`postgrex`, `elixir` and OTP `crypto` (SHA-256); the tests also use `telemetry`. Exact
 versions and claim-level grounding are in [piece.json](piece.json).
 
 ## Migration

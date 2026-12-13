@@ -290,7 +290,7 @@ case at the claim; both are restored.
   options/hot changes. **Control:** inherited commands plus release-only, with
   the precise commit/no-send meaning above, `renew/2` and the `renewed_since` of
   `status/2` (Lease renewal).
-- **Upstream:** pinned Elixir 1.20.4 / OTP 29.1.2 serialization, monitoring,
+- **Upstream:** pinned Elixir/OTP serialization, monitoring,
   deterministic safe ETF and crypto; unchanged ready dependency Contracts.
 - **Bounds:** individual events at most 128 KiB; Run identifiers at most 200 UTF-8
   bytes without NUL, provider refs at most 64; retained intent arguments at most

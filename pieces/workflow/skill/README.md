@@ -280,7 +280,7 @@ folds the agent loop again over a trace cut after each input. A file read is
 not tied to a loaded skill. The media type is never guessed from the path. No
 Markdown is parsed and no script is read as code, compiled, evaluated or run. The
 test `scan_agrees_with_the_reader` calls the parser of the pinned `yamerl`
-(v0.10.0 base, [ELZ-601 fork revision](https://github.com/balungpisah/yamerl/tree/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f))
+([ELZ-601 fork](https://github.com/balungpisah/yamerl) of an upstream release)
 directly, in test files only, with an option that the pinned docs do not expand;
 no file of `lib/` does, and the test opens with a positive control of that oracle.
 

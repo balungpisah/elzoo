@@ -128,8 +128,8 @@ mutation controls (identify generation and instant, placement slot, queue room
 at capacity, skip append when busy, already-recorded admits, equal-generation
 redefinition), each required to fail inside the named law.
 
-Upstream: pinned Cure, Elixir 1.20.4, OTP 29.1.2. Due-instant and timezone
-computation stay upstream; `crontab` 1.2.1 (MIT) and `oban` 2.24.2
+Upstream: pinned Cure, Elixir, OTP. Due-instant and timezone
+computation stay upstream; `crontab` (MIT) and `oban`
 (Apache-2.0) are the recorded candidate calculators of the wider
 `delivery/trigger` WRAP disposition and are neither exercised nor pinned by
 this slice. Jido Sensor ideas were clean-room comparison input; no source was

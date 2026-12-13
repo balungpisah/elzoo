@@ -72,31 +72,31 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
+      "reference": "https://hexdocs.pm/req/Req.html",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "oban",
-      "reference": "https://hexdocs.pm/oban/2.24.2/Oban.html",
+      "reference": "https://hexdocs.pm/oban/Oban.html",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
@@ -116,8 +116,8 @@
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/1.4.2/telemetry.html",
-      "claim": "telemetry 1.4.2 synchronous execute/3 and detach of a failing handler are upstream contracts, exercised in the listed scenarios, not proved."
+      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
+      "claim": "telemetry synchronous execute/3 and detach of a failing handler are upstream contracts, exercised in the listed scenarios, not proved."
     }
   ],
   "applications": [

@@ -18,7 +18,7 @@ invoice or settlement claim.
 
 Select `domain/journal` with `mix elzoo.take`; the copy is owned by the consuming application.
 See [consuming](../../../docs/consuming.md). Piece dependencies: `domain/money` and
-`state/tenant-isolation`. Providers: `ecto_sql` 3.14.0 and `postgrex` 0.23.0, `cure` (the pure
+`state/tenant-isolation`. Providers: `ecto_sql` and `postgrex`, `cure` (the pure
 zero-sum and balance decisions), `elixir` and OTP `crypto` (SHA-256); the tests also use
 `telemetry`. Exact versions and claim-level grounding are in [piece.json](piece.json).
 

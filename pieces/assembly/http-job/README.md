@@ -1,8 +1,8 @@
 # assembly/http-job
 
 Publish one bounded immutable JSON object at a consumer-controlled HTTP origin.
-The Adapter uses Req 0.7.5 and Jason 1.4.5; the runner composes existing
-`delivery/effect-intent` and `integration/jobs` with Oban 2.24.2. HTTP is never
+The Adapter uses Req and Jason; the runner composes existing
+`delivery/effect-intent` and `integration/jobs` with Oban. HTTP is never
 called through `assembly/durable-job`'s pure handler. This is a tested loopback
 publication protocol, not integration with a named vendor.
 
