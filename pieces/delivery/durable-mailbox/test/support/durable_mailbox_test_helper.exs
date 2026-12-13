@@ -27,6 +27,14 @@ defmodule Elzoo.DurableMailbox.TestMigration do
     do: Elzoo.DurableMailbox.Migration.install(:persistent_term.get({__MODULE__, :prefix}))
 end
 
+defmodule Elzoo.DurableMailbox.TestAddClaimSeq do
+  @moduledoc false
+  use Ecto.Migration
+
+  def up,
+    do: Elzoo.DurableMailbox.Migration.add_claim_seq(:persistent_term.get({__MODULE__, :prefix}))
+end
+
 defmodule Elzoo.DurableMailbox.Harness do
   @moduledoc false
   alias Ecto.Adapters.SQL
