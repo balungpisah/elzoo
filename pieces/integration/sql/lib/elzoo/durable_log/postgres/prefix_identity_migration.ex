@@ -19,22 +19,23 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
 
     execute("""
     CREATE TABLE #{marker} (
-      singleton boolean PRIMARY KEY CHECK (singleton),
-      installation bytea NOT NULL CHECK (
-        octet_length(installation) = 16 AND installation <> decode(repeat('00', 16), 'hex')
+      singleton pg_catalog.bool PRIMARY KEY CHECK (singleton),
+      installation pg_catalog.bytea NOT NULL CHECK (
+        pg_catalog.octet_length(installation) OPERATOR(pg_catalog.=) 16
+        AND installation OPERATOR(pg_catalog.<>) pg_catalog.decode(pg_catalog.repeat('00', 16), 'hex')
       ),
-      generation bigint NOT NULL CHECK (generation >= 0)
+      generation pg_catalog.int8 NOT NULL CHECK (generation OPERATOR(pg_catalog.>=) 0)
     )
     """)
 
     execute("""
     CREATE TABLE #{stream_marker} (
-      stream text PRIMARY KEY,
-      generation bigint NOT NULL CHECK (generation >= 0)
+      stream pg_catalog.text PRIMARY KEY,
+      generation pg_catalog.int8 NOT NULL CHECK (generation OPERATOR(pg_catalog.>=) 0)
     )
     """)
 
-    execute("INSERT INTO #{marker} VALUES (true, decode('#{installation}', 'hex'), 0)")
+    execute("INSERT INTO #{marker} VALUES (true, pg_catalog.decode('#{installation}', 'hex'), 0)")
 
     truncate_body = """
     DECLARE
@@ -105,7 +106,7 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
       tag = dollar_tag(body)
 
       execute("""
-      CREATE FUNCTION #{fun}() RETURNS trigger LANGUAGE plpgsql
+      CREATE FUNCTION #{fun}() RETURNS pg_catalog.trigger LANGUAGE plpgsql
       SECURITY DEFINER SET search_path = pg_catalog, pg_temp
       AS #{tag}#{body}#{tag}
       """)
@@ -204,27 +205,36 @@ defmodule Elzoo.DurableLog.Postgres.PrefixIdentityMigration do
       SQL.query!(
         repo(),
         """
-        WITH runtime AS (SELECT to_regrole($1)::oid AS oid),
+        WITH runtime AS (SELECT pg_catalog.to_regrole($1)::pg_catalog.oid AS oid),
              protected_owners AS (
-               SELECT nspowner AS oid FROM pg_namespace WHERE oid = to_regnamespace($2)
-               UNION SELECT relowner FROM pg_class WHERE oid IN (to_regclass($3), to_regclass($4), to_regclass($5))
-               UNION SELECT proowner FROM pg_proc WHERE oid IN (to_regprocedure($6), to_regprocedure($7), to_regprocedure($8))
+               SELECT nspowner AS oid FROM pg_catalog.pg_namespace
+               WHERE oid OPERATOR(pg_catalog.=) pg_catalog.to_regnamespace($2)
+               UNION
+               SELECT relowner FROM pg_catalog.pg_class
+               WHERE oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($3)
+                  OR oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($4)
+                  OR oid OPERATOR(pg_catalog.=) pg_catalog.to_regclass($5)
+               UNION
+               SELECT proowner FROM pg_catalog.pg_proc
+               WHERE oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($6)
+                  OR oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($7)
+                  OR oid OPERATOR(pg_catalog.=) pg_catalog.to_regprocedure($8)
              )
-        SELECT NOT EXISTS (
-          SELECT 1 FROM pg_roles r, runtime
-          WHERE (r.oid = runtime.oid OR pg_has_role(runtime.oid, r.oid, 'MEMBER'))
+        SELECT (SELECT oid IS NOT NULL FROM runtime) AND NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_roles r, runtime
+          WHERE (r.oid OPERATOR(pg_catalog.=) runtime.oid OR pg_catalog.pg_has_role(runtime.oid, r.oid, 'MEMBER'))
             AND (r.rolsuper OR r.rolcreaterole
-              OR r.oid IN (SELECT oid FROM protected_owners)
-              OR has_schema_privilege(r.oid, to_regnamespace($2), 'CREATE')
-              OR has_table_privilege(r.oid, to_regclass($3), 'TRIGGER,TRUNCATE')
-              OR has_table_privilege(r.oid, to_regclass($4), 'INSERT,UPDATE,DELETE,TRIGGER,TRUNCATE')
-              OR has_any_column_privilege(r.oid, to_regclass($4), 'INSERT,UPDATE')
-              OR has_table_privilege(r.oid, to_regclass($5), 'INSERT,UPDATE,DELETE,TRIGGER,TRUNCATE')
-              OR has_any_column_privilege(r.oid, to_regclass($5), 'INSERT,UPDATE')
-              OR has_function_privilege(r.oid, to_regprocedure($6), 'EXECUTE')
-              OR has_function_privilege(r.oid, to_regprocedure($7), 'EXECUTE')
-              OR has_function_privilege(r.oid, to_regprocedure($8), 'EXECUTE')
-              OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))
+              OR EXISTS (SELECT 1 FROM protected_owners po WHERE po.oid OPERATOR(pg_catalog.=) r.oid)
+              OR pg_catalog.has_schema_privilege(r.oid, pg_catalog.to_regnamespace($2), 'CREATE')
+              OR pg_catalog.has_table_privilege(r.oid, pg_catalog.to_regclass($3), 'TRIGGER,TRUNCATE')
+              OR pg_catalog.has_table_privilege(r.oid, pg_catalog.to_regclass($4), 'INSERT,UPDATE,DELETE,TRIGGER,TRUNCATE')
+              OR pg_catalog.has_any_column_privilege(r.oid, pg_catalog.to_regclass($4), 'INSERT,UPDATE')
+              OR pg_catalog.has_table_privilege(r.oid, pg_catalog.to_regclass($5), 'INSERT,UPDATE,DELETE,TRIGGER,TRUNCATE')
+              OR pg_catalog.has_any_column_privilege(r.oid, pg_catalog.to_regclass($5), 'INSERT,UPDATE')
+              OR pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure($6), 'EXECUTE')
+              OR pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure($7), 'EXECUTE')
+              OR pg_catalog.has_function_privilege(r.oid, pg_catalog.to_regprocedure($8), 'EXECUTE')
+              OR pg_catalog.has_parameter_privilege(r.oid, 'session_replication_role', 'SET'))
         )
         """,
         [
