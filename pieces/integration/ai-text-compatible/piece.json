@@ -25,7 +25,8 @@
   ],
   "dependencies": [
     "integration/ai-text",
-    "integration/egress-policy"
+    "integration/egress-policy",
+    "integration/ai-model"
   ],
   "install_configuration": [
     {

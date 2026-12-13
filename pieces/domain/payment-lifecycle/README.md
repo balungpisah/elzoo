@@ -21,7 +21,7 @@ table owner, installs the tenant-isolation readers and four tables in the existi
 | --- | --- | --- |
 | `elzoo_payment_payments` | `PRIMARY KEY (tenant, payment_id)` | the payment: amount (its `Codec.encode/2` bytes), recipient, `approval_ref`, `approval_digest`, state, provider ref, revision, intent deadline |
 | `elzoo_payment_refunds` | `PRIMARY KEY (tenant, payment_id, refund_id)` | a refund: the request (`remaining` or the amount's bytes), the fixed amount, state, provider ref, intent deadline |
-| `elzoo_payment_events` | `PRIMARY KEY (tenant, event_id)` | a verified event's canonical bytes and its `applied` flag |
+| `elzoo_payment_events` | `PRIMARY KEY (tenant, event_id)` | a verified event's canonical bytes (`elzoo-payment-event/2`, see `apply_event/3`) and its `applied` flag |
 | `elzoo_payment_observations` | `PRIMARY KEY (tenant, payment_id, operation_ref, seq)` | one row per provider answer that an Adapter received, send or poll, in order (`seq` from 1 per operation), with the intent's attempt number, `source`, the answer and `applied` |
 
 No row is replaced; only states, provider refs, revisions and `applied` flags change. The
@@ -74,8 +74,8 @@ database `TEMP` privilege that PUBLIC has by default).
   key and its `inspect` omits it.
 - `create(lc, tenant, %{payment_id, approved: %{amount, recipient}, approval_ref})` stores the
   payment `:created`. `approval_digest` is the SHA-256 of the framed (32-bit length and bytes)
-  fields `elzoo-payment-approval/1`, the approved amount's `Codec.encode/2` bytes, the
-  recipient and `approval_ref`. Equal bytes again are `{:ok, :duplicate}`, others `:conflict`.
+  fields `elzoo-payment-approval/2`, the approved amount's version-free
+  `Codec.value_bytes/1` bytes, the recipient and `approval_ref`. Equal bytes again are `{:ok, :duplicate}`, others `:conflict`.
   The approved terms and `approval_ref` are the host's, from a released approval; this Piece
   calls no approval function.
 - `charge(lc, tenant, %{payment_id, amount, recipient})` takes the action about to be sent; its
@@ -101,8 +101,13 @@ database `TEMP` privilege that PUBLIC has by default).
 - `apply_event(lc, tenant, %{raw_body, headers})` (body at most 65,536 bytes, 0..64 binary
   pairs) calls `verify_event` before any query; a refusal, a raise or an event outside the
   Contract's shape is `:verification_failed` with nothing written. The event is stored once by
-  `event_id`; a repeat with equal canonical bytes returns `{:ok, %{duplicate: true, applied,
-  state, compensation}}`, other bytes `:conflict`. Under the payment row lock it applies the
+  `event_id` as its canonical bytes: the framed fields `elzoo-payment-event/2`, the event ID,
+  the operation kind, `payment_id`, `refund_id` (empty for a charge), the state, the amount's
+  version-free `Codec.value_bytes/1` bytes and the provider ref. A repeat with equal canonical
+  bytes returns `{:ok, %{duplicate: true, applied, state, compensation}}`, other bytes
+  `:conflict`; so a redelivery after an ISO 4217 registry update is still a duplicate. A row
+  stored as `elzoo-payment-event/1` (the amount as its versioned `Codec.encode/2` bytes) is
+  compared in its `elzoo-payment-event/2` form. Under the payment row lock it applies the
   event's state as a transition. An event for an unknown payment or refund (also one of another
   tenant), with a state that is not a forward transition, or with another amount or currency is
   stored `applied: false` and changes nothing. `state` is the operation's current state, `nil`
@@ -282,6 +287,19 @@ Telemetry: none (`log: false`). Config: the value from `new/1` and the Bindings,
 none of its own; the host owns the intent owners and their commands.
 
 ## Changes
+
+- **2026-12-13 (breaking):** `apply_event/3` stores a verified event as
+  `elzoo-payment-event/2`, whose amount field is the version-free
+  `Codec.value_bytes/1` bytes, not `elzoo-payment-event/1` with the versioned
+  `Codec.encode/2` bytes. Before, a redelivery of an event stored under one ISO 4217
+  registry version and verified again under a later version had other bytes and was
+  `{:error, :conflict}`; now it is `{:ok, %{duplicate: true, ...}}`. A stored
+  `elzoo-payment-event/1` row is still read: `apply_event/3` compares it in its
+  `elzoo-payment-event/2` form, so its redelivery is a duplicate too. What breaks: the
+  `body` of new rows in `elzoo_payment_events` has the new tag and amount field, and an
+  earlier revision of this Piece reads a v2 row's redelivery as `:conflict`. **To move:** no
+  migration; a reader of `body` outside this Piece accepts both tags, and a host does not
+  return to an earlier revision after v2 rows are stored.
 
 - **2026-12-13 (breaking):** the `ChargeAdapter` and `RefundAdapter` paths check the lifecycle
   value's repo and prefix again, as every direct call already did, because the prefix is

@@ -757,7 +757,7 @@ defmodule Elzoo.WebhookOut do
     with :ok <- outside(b) do
       result =
         TenantIsolation.transact(repo, %{tenant: tenant}, fn ->
-          case q!(b, "SELECT current_setting('transaction_isolation')", []) do
+          case q!(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
             [["read committed"]] -> fun.()
             _ -> {:error, :isolation}
           end

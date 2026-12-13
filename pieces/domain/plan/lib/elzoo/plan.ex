@@ -720,7 +720,7 @@ defmodule Elzoo.Plan do
 
   # The level is the consumer's Need; transact/3 cannot set it.
   defp isolation(p) do
-    case rows(p, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(p, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end

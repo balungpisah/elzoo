@@ -20,7 +20,8 @@
     "workflow/pattern-step",
     "state/event-log",
     "state/outbox",
-    "integration/sql"
+    "integration/sql",
+    "core/port"
   ],
   "applications": [
     "crypto"

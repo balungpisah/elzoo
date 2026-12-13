@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "kind": "owned",
   "providers": ["cure", "elixir", "otp"],
-  "dependencies": ["core/envelope", "core/wiring", "core/assembly", "core/selection", "delivery/request-reply", "delivery/routing", "delivery/transformation", "delivery/windowed-idempotency", "delivery/retry-timeout", "runtime/adapter", "runtime/unit", "assembly/ingest-dedup-accumulate"],
+  "dependencies": ["core/envelope", "core/wiring", "core/assembly", "core/selection", "delivery/request-reply", "delivery/routing", "delivery/transformation", "delivery/windowed-idempotency", "delivery/retry-timeout", "runtime/adapter", "runtime/unit", "assembly/ingest-dedup-accumulate", "core/operator", "delivery/idempotency"],
   "contract": "Volatile request/route/retry Assembly with exact integer codecs, labelled window decisions, checked topology/selection and unchanged Runner/Adapter delivery. Fused labels the internal seam; work enters through a volatile Adapter hop.",
   "limits": [
     "Local at-most-once possibly-dispatched attempt per admitted operation/Runner lifetime by default; idempotent redispatch is caller opt-in and window-limited.",
