@@ -672,6 +672,9 @@ REVIEWED = {
         "writes a dependency Piece README in the temporary source root, not repository documentation",
     ("lib/elzoo/export.ex", '{".elzoo/docs/consuming.md", "docs/consuming.md"}'):
         "READ: the export copies it into every bundle; docs/consuming.md is not in the allowlist (READ_BY_CODE)",
+    ("test/export_test.exs", 'for file <- ~w(LICENSE NOTICE docs/consuming.md) do'):
+        "READ: copies the repository guide into a checkout copy for a provenance test; docs/consuming.md is not in "
+        "the allowlist (READ_BY_CODE)",
     ("lib/elzoo/export.ex", '{".elzoo/#{piece["directory"]}/README.md", "#{piece["directory"]}/README.md"},'): PIECE_README,
     ("lib/elzoo/registry.ex", 'readme = source!(root, "#{directory}/README.md")'): PIECE_README,
     ("lib/elzoo/registry.ex", '"#{rule} in #{id} README.md line #{line}: #{inspect(binary_part(text, start, length))}; name the provider, its version lives in registry/providers.json"'):
@@ -725,7 +728,10 @@ REVIEWED = {
         "sample texts the S5 guard pattern must not match; not a read",
 }
 # Reviewed lines that are real reads: the literal must not be in the allowlist.
-READS = {("lib/elzoo/export.ex", '{".elzoo/docs/consuming.md", "docs/consuming.md"}'): "docs/consuming.md"}
+READS = {
+    ("lib/elzoo/export.ex", '{".elzoo/docs/consuming.md", "docs/consuming.md"}'): "docs/consuming.md",
+    ("test/export_test.exs", 'for file <- ~w(LICENSE NOTICE docs/consuming.md) do'): "docs/consuming.md",
+}
 
 
 def source_files(root):
