@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.Elz176YamlProviderTest do
-  # Not async: group 5 compares the VM-wide atom count, so no other test may run.
+  # Not async: group 5 temporarily changes global `:yamerl_app` `:node_mods` and `:persistent_term`.
   use ExUnit.Case, async: false
 
   # ELZ-176: finite behaviour of yaml_elixir 2.12.2 over base yamerl 0.10.0 on
@@ -204,23 +204,52 @@ defmodule Elzoo.Elz176YamlProviderTest do
     # Option set of group 1: no `atoms: true`.
     assert @read_options == []
 
-    documents = for n <- 1..2_000, do: "elz176_key_#{n}_#{System.unique_integer([:positive])}: v\n"
-    assert documents |> Enum.uniq() |> length() == 2_000
+    # Distinct untrusted tokens across plain keys/values and colon-prefixed
+    # keys/values (the form yaml_elixir converts to atoms under `atoms: true`).
+    # Checking each token via String.to_existing_atom/1 avoids flakiness from
+    # unrelated VM processes creating atoms in the same window while still
+    # verifying that none of these inputs became atoms.
+    entries =
+      for n <- 1..2_000 do
+        id = System.unique_integer([:positive])
+        key = "elz176_key_#{n}_#{id}"
+        val = "elz176_val_#{n}_#{id}"
+        ckey = "elz176_ckey_#{n}_#{id}"
+        cval = "elz176_cval_#{n}_#{id}"
+        {key, val, ckey, cval, "#{key}: #{val}\n\":#{ckey}\": \":#{cval}\"\n"}
+      end
 
-    # Warm-up: loads yamerl state, error structs and the ordinary paths.
-    assert {:ok, %{"warm" => "up"}} = read("warm: up\n")
-    assert {:error, %YamlElixir.ParsingError{}} = read("a: [")
+    assert entries |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> length() == 2_000
 
-    before_count = :erlang.system_info(:atom_count)
-    results = Enum.map(documents, &read/1)
-    after_count = :erlang.system_info(:atom_count)
-
-    for {document, result} <- Enum.zip(documents, results) do
-      key = String.trim_trailing(document, ": v\n")
-      assert result == {:ok, %{key => "v"}}
+    for {key, val, ckey, cval, _document} <- entries,
+        token <- [key, val, ckey, ":#{ckey}", cval, ":#{cval}"] do
+      assert_raise ArgumentError, fn -> String.to_existing_atom(token) end
     end
 
-    assert after_count == before_count
+    results = Enum.map(entries, fn {_, _, _, _, document} -> read(document) end)
+
+    for {{key, val, ckey, cval, _document}, result} <- Enum.zip(entries, results) do
+      assert result == {:ok, %{key => val, ":#{ckey}" => ":#{cval}"}}
+
+      for token <- [key, val, ckey, ":#{ckey}", cval, ":#{cval}"] do
+        assert_raise ArgumentError, fn -> String.to_existing_atom(token) end
+      end
+    end
+
+    # Negative control: the per-token detector catches atom creation when
+    # `atoms: true` is passed on colon-prefixed keys and values.
+    control_id = System.unique_integer([:positive])
+    control_key = "elz176_atoms_control_k_#{control_id}"
+    control_val = "elz176_atoms_control_v_#{control_id}"
+    assert_raise ArgumentError, fn -> String.to_existing_atom(control_key) end
+    assert_raise ArgumentError, fn -> String.to_existing_atom(control_val) end
+
+    assert {:ok, control_map} =
+             read("\":#{control_key}\": \":#{control_val}\"\n", atoms: true)
+
+    control_key_atom = String.to_existing_atom(control_key)
+    control_val_atom = String.to_existing_atom(control_val)
+    assert control_map == %{control_key_atom => control_val_atom}
 
     # No code: node modules for Erlang terms are off by default, so the tag that
     # would evaluate Erlang text is an unknown tag and the effect never happens.
@@ -235,8 +264,20 @@ defmodule Elzoo.Elz176YamlProviderTest do
               message: ~s(Tag "tag:yamerl,2012:fun" unrecognized by any module)
             }} == read(code)
 
+    tag_id = System.unique_integer([:positive])
+    unknown_tag = "elz176_tag_#{tag_id}"
+    atom_tag_val = "elz176_atom_#{tag_id}"
+    assert_raise ArgumentError, fn -> String.to_existing_atom(unknown_tag) end
+    assert_raise ArgumentError, fn -> String.to_existing_atom(atom_tag_val) end
+
     assert {:error, %YamlElixir.ParsingError{type: :unrecognized_node}} =
-             read("a: !<tag:yamerl,2012:atom> foo\n")
+             read("a: !#{unknown_tag} v\n")
+
+    assert {:error, %YamlElixir.ParsingError{type: :unrecognized_node}} =
+             read("a: !<tag:yamerl,2012:atom> #{atom_tag_val}\n")
+
+    assert_raise ArgumentError, fn -> String.to_existing_atom(unknown_tag) end
+    assert_raise ArgumentError, fn -> String.to_existing_atom(atom_tag_val) end
 
     assert :persistent_term.get(:elz176_effect, :not_run) == :not_run
 
