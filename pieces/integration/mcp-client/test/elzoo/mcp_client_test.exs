@@ -2503,6 +2503,20 @@ defmodule Elzoo.McpClientTest do
     assert input == Elzoo.McpClient.Redact.value(input, [""])
   end
 
+  test "R9-18: Snapshot.check refuses structs and improper tool lists without raising" do
+    alias Elzoo.McpClient.Snapshot
+
+    assert {:error, :unknown_tool} = Snapshot.check(%URI{}, "t", %{})
+
+    assert {:error, :unknown_tool} =
+             Snapshot.check(%{tools: [%{"name" => "t", "input_schema" => %{}} | :bad]}, "t", %{})
+
+    assert {:error, :unknown_tool} = Snapshot.check(%{tools: [%URI{}]}, "t", %{})
+
+    assert {:error, :unknown_tool} =
+             Snapshot.check(%{tools: [%{"name" => "t", "input_schema" => %URI{}}]}, "t", %{})
+  end
+
   defp eventually(fun, tries \\ 100) do
     if fun.() do
       :ok

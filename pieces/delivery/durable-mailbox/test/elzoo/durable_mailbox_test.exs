@@ -1354,10 +1354,60 @@ defmodule Elzoo.DurableMailboxTest do
       for f <- forged ++ [%{repo: AppRepo, prefix: p}, :mailbox, nil],
           do: assert(MB.verify(f) == {:error, :invalid})
 
+      # R9-19: forged %DurableMailbox{} structs with invalid identity, max_pending, or messages
+      for f <- [
+            %{mb | identity: :bad},
+            %{mb | identity: {"bad!", 1, String.duplicate("a", 64)}},
+            %{mb | identity: {"room.mail", 0, String.duplicate("a", 64)}},
+            %{mb | identity: {"room.mail", 1, "not-sha256"}},
+            %{mb | max_pending: 0},
+            %{mb | max_pending: nil},
+            %{mb | messages: :bad},
+            %{mb | messages: %URI{}},
+            %{mb | messages: %{}},
+            %{mb | messages: %{"chat" => :bad}},
+            %{mb | messages: %{"chat" => {1, %{}, :bad}}}
+          ] do
+        assert MB.verify(f) == {:error, :invalid}
+        assert MB.open(f, "T1", opening("c-forged")) == {:error, :invalid}
+        assert MB.put(f, "T1", mail("m-forged")) == {:error, :invalid}
+      end
+
       refute_received {:query, _}
       # The observer sees the queries of a valid call.
       assert MB.verify(mb) == :ok
       assert_received {:query, _}
+    end
+
+    test "R9-19 int4 link_seq and int8 next_message_seq overflow return {:error, :unavailable} instead of EncodeError",
+         %{p: p, mb: mb} do
+      max_int32 = 2_147_483_647
+      max_int64 = 9_223_372_036_854_775_807
+
+      {:ok, :applied} = MB.open(mb, "T1", opening("c-overflow"))
+
+      # Move tip to max_int32 and plan a rollover: rollover/3 must return {:error, :unavailable}
+      {:ok, %{num_rows: 1}} =
+        owner(p, "T1", "UPDATE $P.#{@links} SET seq = #{max_int32} WHERE chain_id = 'c-overflow'")
+
+      {:ok, %{num_rows: 1}} =
+        owner(
+          p,
+          "T1",
+          "UPDATE $P.#{@chains} SET tip_seq = #{max_int32}, next_message_seq = #{max_int64} WHERE chain_id = 'c-overflow'"
+        )
+
+      assert {:ok, _} =
+               MB.plan_rollover(mb, "T1", %{
+                 chain_id: "c-overflow",
+                 link_seq: max_int32,
+                 change: nil
+               })
+
+      assert MB.rollover(mb, "T1", rolling("c-overflow", max_int32)) == {:error, :unavailable}
+
+      assert MB.put(mb, "T1", mail("m-overflow", %{address: {:chain, "c-overflow"}})) ==
+               {:error, :unavailable}
     end
 
     test "install/1 refuses a bad prefix with one fixed message before any DDL" do

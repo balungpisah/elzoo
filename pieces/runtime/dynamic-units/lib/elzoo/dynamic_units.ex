@@ -191,6 +191,8 @@ defmodule Elzoo.DynamicUnits do
           try do
             {_, state} = sleep(state, identity, nil)
             {:noreply, state}
+          rescue
+            ArgumentError -> {:noreply, mark_unavailable(state)}
           catch
             :exit, _ -> {:noreply, mark_unavailable(state)}
           end
@@ -1211,6 +1213,8 @@ defmodule Elzoo.DynamicUnits do
     if available?(state) do
       try do
         {:noreply, fun.()}
+      rescue
+        ArgumentError -> {:noreply, mark_unavailable(state)}
       catch
         :exit, _ -> {:noreply, mark_unavailable(state)}
       end

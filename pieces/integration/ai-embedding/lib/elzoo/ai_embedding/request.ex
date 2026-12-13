@@ -119,7 +119,7 @@ defmodule Elzoo.AiEmbedding.Request do
     cond do
       not Enum.all?(Map.keys(v), &(&1 in @top)) -> {:error, :invalid_request}
       not Enum.all?(@required, &Map.has_key?(v, &1)) -> {:error, :invalid_request}
-      v["version"] != 1 -> {:error, :invalid_request}
+      v["version"] !== 1 -> {:error, :invalid_request}
       not Elzoo.AiModel.text?(v["model"], 256) -> {:error, :invalid_request}
       true -> build(v)
     end

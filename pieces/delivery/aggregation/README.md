@@ -252,3 +252,12 @@ Evidence concerns these recorded bytes and named claims, not downstream edits.
   return `{:error, :invalid_clock}` without crashing the caller or `Runner`.
   **To move:** pass non-negative Unix millisecond timestamps (`>= 0`) to `now`
   and `decision/2`.
+- **2026-12-14** (breaking): `valid_state?/1` (and therefore `accept/2`,
+  `mark_lost/3`, `status/1`, and `decision/2`) now refuses Elixir structs for
+  the join map, `branches`, branch records, `result`, and `loss`, requires
+  stored `result` maps to carry a valid `"outcome"`, and requires settled
+  branches (`:fulfilled`, `:failed`, `:killed`, `:unavailable`, and `:timed_out`
+  on an open join) to carry either `result` or `loss` so duplicate handling
+  cannot raise `FunctionClauseError` or `UndefinedFunctionError`. **To move:**
+  pass plain join maps produced by `new/2`, `accept/2`, `mark_lost/3`, and
+  `decision/2`.

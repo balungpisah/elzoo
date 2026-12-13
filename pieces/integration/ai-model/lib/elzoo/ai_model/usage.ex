@@ -62,7 +62,7 @@ defmodule Elzoo.AiModel.Usage do
   end
 
   defp records?(list, key, allowed) do
-    is_list(list) and length(list) <= @max_records and
+    is_list(list) and not List.improper?(list) and length(list) <= @max_records and
       Enum.all?(list, fn r ->
         exact_keys?(r, [key, :amount]) and r[key] in allowed and amount?(r.amount)
       end) and
@@ -125,28 +125,29 @@ defmodule Elzoo.AiModel.Usage do
   did not report it). The convention decides `input_uncached_tokens`.
   """
   def from_provider(raw, %{input_includes_cached: includes} = convention, source)
-      when is_map(raw) and is_boolean(includes) do
+      when is_map(raw) and not is_struct(raw) and is_map(convention) and
+             not is_struct(convention) and is_boolean(includes) do
     writes = Map.get(raw, :cache_writes, [])
     input = Map.get(raw, :input, :unknown)
     read = Map.get(raw, :cache_read, :unknown)
 
-    extra =
-      raw
-      |> Map.drop([:input, :cache_read, :cache_writes, :output, :reasoning])
-      |> Enum.map(fn {unit, amount} -> %{unit: unit, amount: amount} end)
+    with true <- amount?(input) and amount?(read) and is_list(writes) and not List.improper?(writes) do
+      extra =
+        raw
+        |> Map.drop([:input, :cache_read, :cache_writes, :output, :reasoning])
+        |> Enum.map(fn {unit, amount} -> %{unit: unit, amount: amount} end)
 
-    counters =
-      [
-        %{unit: :input_uncached_tokens, amount: input_uncached(input, read, writes, includes)},
-        %{unit: :cache_read_tokens, amount: read},
-        %{unit: :output_tokens, amount: Map.get(raw, :output, :unknown)}
-      ] ++
-        if(Map.has_key?(raw, :reasoning),
-          do: [%{unit: :reasoning_tokens, amount: raw.reasoning}],
-          else: []
-        ) ++ Enum.sort_by(extra, & &1.unit)
+      counters =
+        [
+          %{unit: :input_uncached_tokens, amount: input_uncached(input, read, writes, includes)},
+          %{unit: :cache_read_tokens, amount: read},
+          %{unit: :output_tokens, amount: Map.get(raw, :output, :unknown)}
+        ] ++
+          if(Map.has_key?(raw, :reasoning),
+            do: [%{unit: :reasoning_tokens, amount: raw.reasoning}],
+            else: []
+          ) ++ Enum.sort_by(extra, & &1.unit)
 
-    with true <- amount?(input) and amount?(read) and is_list(writes) do
       validate(%{counters: counters, cache_writes: writes, convention: convention, source: source})
     else
       _ -> {:error, :usage_counter}

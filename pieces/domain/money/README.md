@@ -221,3 +221,12 @@ resource owns the amount.
   can compare and digest monetary values across ISO 4217 registry snapshots
   without embedding `registry_version` in comparison bytes. `Codec.encode/2`
   and `Money` arithmetic semantics are unchanged.
+- **2026-12-14 (breaking)**: `Elzoo.Money.member/3` now uses strict equality
+  (`===`) when checking a `%Elzoo.Money.Currency{}` against the registry entry
+  (and `equal?/3`, `numeric_candidates/2`, and `Codec.decode/2` use `===` for
+  identity fields). Forged `%Currency{}` structs whose `numeric` or `minor_unit`
+  fields are floats equal under `==` (for example `978.0` or `2.0`) are now
+  refused with `{:error, {:forged_currency, currency}}` instead of passing
+  membership checks or being misclassified as `:retired_currency`. **To move:**
+  construct currencies via `parse/2`, `parse_numeric/2`, or `Codec.decode/2`
+  (or pass integer `numeric` and `minor_unit` fields).

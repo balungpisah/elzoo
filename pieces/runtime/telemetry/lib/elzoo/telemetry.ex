@@ -143,7 +143,7 @@ defmodule Elzoo.Telemetry do
   end
 
   # Returns {clean_map, failing_key_names}. Never inspects values into output.
-  defp split(event, map) when is_map(map) do
+  defp split(event, map) when is_map(map) and not is_struct(map) do
     with [:elzoo, family, kind] <- event,
          true <- event in @events,
          adapter when adapter in @adapters <- Map.get(map, :adapter),
@@ -184,7 +184,7 @@ defmodule Elzoo.Telemetry do
   defp key_name(k) when is_atom(k), do: k
   defp key_name(_), do: :non_atom_key
 
-  defp measurements(event, map) when is_map(map) do
+  defp measurements(event, map) when is_map(map) and not is_struct(map) do
     allowed =
       case event do
         [:elzoo, f, k] -> Map.get(@measurements, {f, k}, [])
@@ -200,7 +200,9 @@ defmodule Elzoo.Telemetry do
 
   defp measurements(_event, _map), do: {%{}, [:measurements]}
 
-  defp event_name(event) when is_list(event), do: Enum.filter(event, &is_atom/1)
+  defp event_name(event) when is_list(event) and length(event) >= 0,
+    do: Enum.filter(event, &is_atom/1)
+
   defp event_name(_), do: :invalid
 
   # -- positive grammars -------------------------------------------------------

@@ -30,10 +30,13 @@ defmodule Elzoo.EffectIntent do
          true <- Binding.uint?(opts[:deadline]),
          true <- is_function(opts[:clock], 0),
          true <- not is_nil(opts[:task_supervisor]),
-         {module, store_opts} = store when is_atom(module) and is_map(store_opts) <- opts[:store],
+         {module, store_opts} = store
+         when is_atom(module) and is_map(store_opts) and not is_struct(store_opts) <- opts[:store],
+         limits when is_map(limits) and not is_struct(limits) <- Map.get(store_opts, :limits, %{}),
          true <-
            Enum.all?(Model.limits(), fn {k, v} ->
-             Map.get(Map.get(store_opts, :limits, %{}), k, 0) >= v
+             val = Map.get(limits, k, 0)
+             is_integer(val) and val >= v
            end),
          true <- module != Elzoo.DurableLog.Memory or opts[:allow_volatile] == true,
          key = Model.key(opts[:identity]),
@@ -165,7 +168,7 @@ defmodule Elzoo.EffectIntent do
     end
   end
 
-  def handle_call({:observe, result}, _, s) when is_map(result) do
+  def handle_call({:observe, result}, _, s) when is_map(result) and not is_struct(result) do
     {reply, s} = observe_result(s, result)
     {:reply, reply, s}
   end
@@ -408,7 +411,7 @@ defmodule Elzoo.EffectIntent do
   # An invalid result can never settle an attempt, but a known correlated
   # attempt still owns its reserved first-refusal slot. Unattributable input
   # has no such slot and is rejected without changing durable state.
-  defp retain_refusal(s, result) when is_map(result) do
+  defp retain_refusal(s, result) when is_map(result) and not is_struct(result) do
     n = find_attempt(s.snapshot.model, result["attempt_id"])
 
     if is_integer(n) and result["message_id"] == s.key and result["correlation_id"] == s.key do

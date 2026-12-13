@@ -216,6 +216,22 @@ defmodule Elzoo.ExportTest do
     assert receipt["uncommitted_changes"] == true
   end
 
+  test "plan!/4 accepts a precomputed provenance tuple and rejects malformed provenance", ctx do
+    prov = Elzoo.Export.provenance(ctx.registry.root)
+    plan3 = Elzoo.Export.plan!(ctx.registry, ["integration/json"], ctx.destination)
+
+    plan4 =
+      Elzoo.Export.plan!(ctx.registry, ["integration/json"], ctx.destination, provenance: prov)
+
+    assert plan4.files == plan3.files
+
+    for bad <- [:bad, {"abc", :not_bool}, {123, false}, {"abc", true, :extra}] do
+      assert_raise ArgumentError, ~r/invalid provenance option/, fn ->
+        Elzoo.Export.plan!(ctx.registry, ["integration/json"], ctx.destination, provenance: bad)
+      end
+    end
+  end
+
   defp receipt(registry, destination) do
     plan = Elzoo.Export.plan!(registry, ["integration/json"], destination)
     Jason.decode!(plan.files[plan.receipt])

@@ -1061,4 +1061,61 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
     assert %{status: :found, body: "two"} = OS.get(c, "k")
     for _ <- 1..3, do: request!(ref)
   end
+
+  test "R9-18: Config, Result, and Binding refuse structs, improper lists, and float byte counts" do
+    alias Elzoo.ObjectStore.{Binding, Config, Result}
+
+    assert {:error, {:invalid_config, :options}} = Config.new(%URI{})
+
+    assert {:error, {:invalid_config, :options}} =
+             Config.new([{:endpoint, "http://127.0.0.1:9"} | :bad])
+
+    assert {:error, {:invalid_config, :options}} = Config.new([:not_a_pair])
+
+    assert {:error, {:invalid_config, :credentials}} =
+             Config.new(
+               store_id: "stub-store",
+               endpoint: "http://127.0.0.1:9",
+               bucket: "stub-bucket",
+               region: "us-east-1",
+               credentials: {Kernel, :self, [1 | 2]}
+             )
+
+    assert {:error, :missing_message_id} =
+             Result.to_delivery_result(
+               %{status: :committed, bytes: 1, etag: "e", sha256: <<0::256>>},
+               %URI{}
+             )
+
+    sha = H.sha("hello")
+    put_args = Binding.arguments(:put, key: "k", sha256: sha, bytes: 5)
+    put_req = %{arguments: put_args}
+
+    assert :error =
+             Binding.Put.validate_result(
+               %{"value_schema_id" => "elzoo/object-store-intent-put", "value" => %URI{}},
+               put_req
+             )
+
+    assert :error =
+             Binding.Put.validate_result(
+               %{
+                 "value_schema_id" => "elzoo/object-store-intent-put",
+                 "value" => %{
+                   "key" => "k",
+                   "sha256" => Base.encode16(sha, case: :lower),
+                   "bytes" => 5.0
+                 }
+               },
+               put_req
+             )
+
+    del_req = %{arguments: Binding.arguments(:delete, key: "k")}
+
+    assert :error =
+             Binding.Delete.validate_result(
+               %{"value_schema_id" => "elzoo/object-store-intent-delete", "value" => %URI{}},
+               del_req
+             )
+  end
 end

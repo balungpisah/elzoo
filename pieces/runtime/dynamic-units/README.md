@@ -255,6 +255,10 @@ is Apache-2.0; rerun/adapt evidence after customization.
 
 ## Changes
 
+- 2026-12-14 (not breaking): `Directory` now catches `ArgumentError` when
+  reading or updating a dead Registry table and marks the directory unavailable
+  (`{:error, :unavailable}`) instead of crashing the shared directory process.
+
 - 2026-12-13 (breaking): lost infrastructure answers every waiting call at once.
   Before, a start or stop that waited (on a start in flight) and a route that
   waited for a wake got no reply after the Registry or the child supervisor was

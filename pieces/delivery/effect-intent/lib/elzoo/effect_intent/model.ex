@@ -603,27 +603,28 @@ defmodule Elzoo.EffectIntent.Model do
     byte_size(Codec.checkpoint_bytes(c)) + 32
   end
 
-  def valid?(m) when is_map(m) do
+  def valid?(m) when is_map(m) and not is_struct(m) do
     MapSet.new(Map.keys(m)) == MapSet.new(@model_keys) and
-      m.version == 1 and valid_identity?(m.identity) and m.key == key(m.identity) and
+      m.version === 1 and valid_identity?(m.identity) and m.key == key(m.identity) and
       is_binary(m.binding) and byte_size(m.binding) == 32 and
       is_binary(m.arguments) and byte_size(m.arguments) <= 65_536 and Binding.text?(m.schema) and
       Binding.uint?(m.deadline) and Policy.valid?(m.policy) and
-      is_list(m.attempts) and length(m.attempts) == Policy.count(m.policy) and
+      is_list(m.attempts) and not List.improper?(m.attempts) and
+      length(m.attempts) == Policy.count(m.policy) and
       Enum.all?(Enum.with_index(m.attempts, 1), fn
         {{n, s, a, b, t}, i} ->
-          n == i and Binding.text?(s) and is_binary(a) and byte_size(a) == 32 and
+          n === i and Binding.text?(s) and is_binary(a) and byte_size(a) == 32 and
             b == m.binding and Binding.uint?(t)
 
         _ ->
           false
-      end) and is_map(m.evidence) and map_size(m.evidence) <= 1024 and
+      end) and is_map(m.evidence) and not is_struct(m.evidence) and map_size(m.evidence) <= 1024 and
       Enum.all?(m.evidence, fn {slot, b} ->
         valid_slot?(slot, m) and is_binary(b) and byte_size(b) <= 512
       end) and
       is_integer(m.events) and m.events in 1..4096 and
       (m.anchor == nil or Binding.uint?(m.anchor)) and
-      (m.attempts == [] or elem(hd(m.attempts), 4) == m.anchor) and
+      if(m.attempts == [], do: m.anchor == nil, else: elem(hd(m.attempts), 4) === m.anchor) and
       Binding.uint?(m.pending) and Binding.uint?(m.unavailable) and capacity?(m)
   rescue
     _ -> false

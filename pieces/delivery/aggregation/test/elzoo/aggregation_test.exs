@@ -779,6 +779,22 @@ defmodule Elzoo.AggregationTest do
       assert {:error, :invalid_state} = Aggregation.decision(nil, 1)
       refute Aggregation.valid_state?(%{})
       refute Aggregation.valid_state?(nil)
+
+      {:ok, join, _} = new_join(["a"])
+      {:ok, settled} = Aggregation.accept(join, completed("a"))
+
+      corrupt_joins = [
+        %{join | branches: %URI{}},
+        put_in(join.branches["a"].result, %URI{}),
+        put_in(join.branches["a"].status, :fulfilled),
+        put_in(settled.branches["a"].result, %{"outcome" => "bogus"})
+      ]
+
+      for bad <- corrupt_joins do
+        refute Aggregation.valid_state?(bad), inspect(bad)
+        assert {:error, :invalid_state} = Aggregation.status(bad)
+        assert {:error, :invalid_state} = Aggregation.accept(bad, completed("a"))
+      end
     end
   end
 end

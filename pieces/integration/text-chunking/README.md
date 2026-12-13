@@ -134,3 +134,14 @@ No durability or delivery claim.
 
 Upstream licences: `text_chunker` MIT (Revelry; its NOTICE credits langchainjs, MIT);
 `nimble_options` Apache-2.0.
+
+## Changes
+
+- **2026-12-14 (breaking):** `int_option/5` now checks the default value against
+  `min..max`. Calling `Elzoo.TextChunking.chunk/4` with `chunk_size` below `400`
+  (including `201..399`, where the default `chunk_overlap` of `200` exceeds
+  `div(chunk_size, 2)`) without an explicit `:chunk_overlap` now returns
+  `{:error, {:invalid_option, :chunk_overlap}}`, matching the documented
+  `## Interface` Contract instead of forwarding an out-of-range overlap to
+  `text_chunker`. **To move:** pass an explicit `chunk_overlap` in
+  `0..div(chunk_size, 2)` whenever `chunk_size < 400`.

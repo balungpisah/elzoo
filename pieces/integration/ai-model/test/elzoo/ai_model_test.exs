@@ -358,4 +358,47 @@ defmodule Elzoo.AiModelTest do
       refute inspect(r) =~ secret
     end
   end
+
+  test "R9-18: Usage, CacheHint, and Failure refuse improper lists and structs without raising" do
+    assert {:error, :usage_counter} =
+             Usage.validate(%{
+               counters: [%{unit: :output_tokens, amount: 1} | :bad],
+               cache_writes: [],
+               convention: %{input_includes_cached: false},
+               source: :provider_reported
+             })
+
+    assert {:error, :usage_cache_write} =
+             Usage.validate(%{
+               counters: [%{unit: :output_tokens, amount: 1}],
+               cache_writes: [%{ttl: "5m", amount: 1} | :bad],
+               convention: %{input_includes_cached: false},
+               source: :provider_reported
+             })
+
+    assert {:error, :usage_counter} =
+             Usage.from_provider(
+               %{input: 10, cache_read: 0, cache_writes: [%{ttl: "5m", amount: 1} | :bad]},
+               %{input_includes_cached: true},
+               :provider_reported
+             )
+
+    assert {:error, :usage_shape} =
+             Usage.from_provider(
+               %URI{},
+               %{input_includes_cached: false},
+               :provider_reported
+             )
+
+    assert {:error, :invalid_request} =
+             CacheHint.validate(
+               %{tenant: "t", local_key: "k", ttl: "5m", breakpoints: [:tools | :bad]},
+               "t"
+             )
+
+    assert {:error, :failure} = Failure.validate({:refused, :invalid}, %URI{})
+
+    assert {:error, :failure} =
+             Failure.validate({:refused, :invalid}, %{refused: [:invalid | :bad]})
+  end
 end

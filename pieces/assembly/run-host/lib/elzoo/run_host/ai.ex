@@ -26,7 +26,7 @@ defmodule Elzoo.RunHost.Ai do
   Checks the `ai` map of a spec: model_call schema ID (1..200 bytes) to descriptor.
   Returns `{:ok, ai}` with each descriptor's binding loaded, or `:error`.
   """
-  def descriptors(ai) when is_map(ai) and map_size(ai) > 0 do
+  def descriptors(ai) when is_map(ai) and not is_struct(ai) and map_size(ai) > 0 do
     Enum.reduce_while(ai, {:ok, %{}}, fn {schema_id, d}, {:ok, acc} ->
       case descriptor(schema_id, d) do
         {:ok, checked} -> {:cont, {:ok, Map.put(acc, schema_id, checked)}}
@@ -37,7 +37,7 @@ defmodule Elzoo.RunHost.Ai do
 
   def descriptors(_), do: :error
 
-  defp descriptor(schema_id, %{} = d) do
+  defp descriptor(schema_id, %{} = d) when not is_struct(d) do
     on_stream = Map.get(d, :on_stream)
 
     with true <- text?(schema_id, 200),

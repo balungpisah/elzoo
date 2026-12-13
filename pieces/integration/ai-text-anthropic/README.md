@@ -277,6 +277,17 @@ interface's documentation for how a caller retries with its own ground).
 
 ## Changes
 
+- **2026-12-14 (breaking):** `Elzoo.AiText.Anthropic.Usage.from_raw/1` now
+  pattern-matches `"output_tokens_details"` instead of calling `get_in/2` and
+  rejects Elixir structs on the usage and `"cache_creation"` maps. A 2xx
+  completion whose `"usage"` object contains a non-object
+  `"output_tokens_details"` value (for example a string, list, or integer) now
+  decodes its remaining usage fields (leaving reasoning omitted) rather than
+  raising and turning the completion into a failure. **To move:** callers that
+  relied on malformed `"output_tokens_details"` failing decoding should expect a
+  decoded completion with reasoning omitted; pass plain maps to
+  `Usage.from_raw/1`.
+
 - ELZ-474 (#1114, non-breaking): the provider is now tested against the
   interface's total deadline (the kit's deadline scenario through the owner
   path, and a direct call on a dripping loopback socket that the test kills).

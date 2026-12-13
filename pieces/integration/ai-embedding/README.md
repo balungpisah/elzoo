@@ -328,6 +328,10 @@ no stub server and no process.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `Elzoo.AiEmbedding.Request.decode/2` now checks
+  `"version"` with strict integer equality (`=== 1`) instead of `== 1`,
+  refusing JSON float `"version": 1.0` with `{:error, :invalid_request}`.
+  **To move:** encode `"version"` as integer `1` in embedding request payloads.
 - ELZ-535 (#1114, non-breaking): an optional input is added; nothing accepted
   before is refused, and no result changes. `configure/1` takes
   `call_supervisor` (`nil` by default, `:owner`, a pid, or a name: an atom,

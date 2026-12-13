@@ -575,17 +575,20 @@ defmodule Elzoo.Aggregation do
     if is_integer(now) and now >= 0, do: :ok, else: {:error, :invalid_now}
   end
 
-  defp check_join(%{
-         declared: declared,
-         branch_key: {:field, path},
-         deadline_unix_ms: deadline,
-         max_result_bytes: max_result_bytes,
-         max_branches: max_branches,
-         now: now,
-         branches: branches,
-         closed: closed,
-         outcome: outcome
-       }) do
+  defp check_join(
+         %{
+           declared: declared,
+           branch_key: {:field, path},
+           deadline_unix_ms: deadline,
+           max_result_bytes: max_result_bytes,
+           max_branches: max_branches,
+           now: now,
+           branches: branches,
+           closed: closed,
+           outcome: outcome
+         } = join
+       )
+       when not is_struct(join) do
     cond do
       not proper_list?(declared) or declared == [] ->
         {:error, :invalid_state}
@@ -609,7 +612,7 @@ defmodule Elzoo.Aggregation do
       not is_function(now, 0) ->
         {:error, :invalid_state}
 
-      not is_map(branches) or not is_boolean(closed) ->
+      not is_map(branches) or is_struct(branches) or not is_boolean(closed) ->
         {:error, :invalid_state}
 
       not (is_nil(outcome) or outcome in @decisions) ->
@@ -622,46 +625,66 @@ defmodule Elzoo.Aggregation do
         {:error, :invalid_state}
 
       true ->
-        check_branch_records(declared, branches)
+        check_branch_records(declared, branches, closed)
     end
   end
 
   defp check_join(_), do: {:error, :invalid_state}
 
-  defp check_branch_records(declared, branches) do
+  defp check_branch_records(declared, branches, closed) do
     declared_set = MapSet.new(declared)
 
     if Enum.all?(branches, fn {id, record} ->
-         MapSet.member?(declared_set, id) and valid_record?(record)
+         MapSet.member?(declared_set, id) and valid_record?(record, closed)
        end),
        do: :ok,
        else: {:error, :invalid_state}
   end
 
-  defp valid_record?(%{
-         status: status,
-         result: result,
-         loss: loss,
-         duplicate_count: duplicates,
-         conflicted: conflicted,
-         late_count: late,
-         first_seen_unix_ms: first_seen,
-         decided_unix_ms: decided
-       }) do
+  defp valid_record?(
+         %{
+           status: status,
+           result: result,
+           loss: loss,
+           duplicate_count: duplicates,
+           conflicted: conflicted,
+           late_count: late,
+           first_seen_unix_ms: first_seen,
+           decided_unix_ms: decided
+         } = record,
+         closed
+       )
+       when not is_struct(record) do
     status in @statuses and
-      (is_nil(result) or is_map(result)) and
+      (is_nil(result) or valid_stored_result?(result)) and
       (is_nil(loss) or valid_loss?(loss)) and
       is_integer(duplicates) and duplicates >= 0 and
       is_boolean(conflicted) and
       is_integer(late) and late >= 0 and
       (is_nil(first_seen) or (is_integer(first_seen) and first_seen >= 0)) and
       (is_nil(decided) or (is_integer(decided) and decided >= 0)) and
-      (is_nil(result) or is_nil(loss))
+      (is_nil(result) or is_nil(loss)) and
+      settled_evidence_ok?(status, result, loss, closed)
   end
 
-  defp valid_record?(_), do: false
+  defp valid_record?(_, _), do: false
 
-  defp valid_loss?(%{kind: kind, recorded_unix_ms: at}) do
+  defp valid_stored_result?(result) when is_map(result) and not is_struct(result) do
+    Map.get(result, "outcome") in ~w(completed rejected failed timed_out unknown)
+  end
+
+  defp valid_stored_result?(_), do: false
+
+  defp settled_evidence_ok?(status, result, loss, _closed)
+       when status in [:fulfilled, :failed, :killed, :unavailable],
+       do: not is_nil(result) or not is_nil(loss)
+
+  defp settled_evidence_ok?(:timed_out, result, loss, false),
+    do: not is_nil(result) or not is_nil(loss)
+
+  defp settled_evidence_ok?(_status, _result, _loss, _closed), do: true
+
+  defp valid_loss?(%{kind: kind, recorded_unix_ms: at} = loss) when not is_struct(loss) do
     kind in @loss_kinds and is_integer(at) and at >= 0
   end
 

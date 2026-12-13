@@ -1416,5 +1416,10 @@ defmodule Elzoo.WebhookOutTest do
       assert elapsed < 700
       Task.shutdown(server, :brutal_kill)
     end
+
+    test "R9-18: register refuses improper events list without raising", %{b: b} do
+      assert {:error, :invalid} =
+               register(b, endpoint("improper-events", %{events: ["order.paid" | :bad]}))
+    end
   end
 end

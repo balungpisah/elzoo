@@ -59,8 +59,11 @@ defmodule Elzoo.RunHost do
     do: GenServer.call(host, {:start_run, run_ref, spec}, :infinity)
 
   @doc "Opens Runs that have a current Attempt: one `{run_ref, :woken | {:error, reason}}` each."
-  def wake(host, run_refs) when is_list(run_refs),
-    do: GenServer.call(host, {:wake, run_refs}, :infinity)
+  def wake(host, run_refs) when is_list(run_refs) do
+    if List.improper?(run_refs),
+      do: {:error, :invalid_run_refs},
+      else: GenServer.call(host, {:wake, run_refs}, :infinity)
+  end
 
   @doc """
   Stops every process of a Run, confirms it, releases its lease and frees its
@@ -359,15 +362,19 @@ defmodule Elzoo.RunHost do
     do: {:noreply, request(s, run_ref, {:start, spec}, {:start, from})}
 
   def handle_call({:wake, run_refs}, from, s) do
-    id = make_ref()
-    s = put_in(s.batches[id], %{from: from, refs: run_refs, results: %{}})
+    if is_list(run_refs) and not List.improper?(run_refs) do
+      id = make_ref()
+      s = put_in(s.batches[id], %{from: from, refs: run_refs, results: %{}})
 
-    s =
-      run_refs
-      |> Enum.uniq()
-      |> Enum.reduce(s, fn run_ref, acc -> request(acc, run_ref, :wake, {:wake, id, run_ref}) end)
+      s =
+        run_refs
+        |> Enum.uniq()
+        |> Enum.reduce(s, fn run_ref, acc -> request(acc, run_ref, :wake, {:wake, id, run_ref}) end)
 
-    {:noreply, complete(s, id)}
+      {:noreply, complete(s, id)}
+    else
+      {:reply, {:error, :invalid_run_refs}, s}
+    end
   end
 
   def handle_call({:reap, run_ref}, from, s),

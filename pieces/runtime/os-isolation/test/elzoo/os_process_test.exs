@@ -2112,4 +2112,36 @@ defmodule Elzoo.OsProcessTest do
                5_000
              )
   end
+
+  test "R9-13 submit/3 with improper lists or structs returns {:error, {:invalid_spec, field}} without crashing Adapter" do
+    sup = start()
+    adapter = OsProcess.adapter(sup)
+    assert Process.alive?(adapter)
+
+    assert {:error, {:invalid_spec, :args}} =
+             OsProcess.submit(sup, %{executable: @sh, args: ["-c" | "echo"]}, max_run_ms: 1_000)
+
+    assert {:error, {:invalid_spec, :env}} =
+             OsProcess.submit(
+               sup,
+               %{executable: @sh, env: %{inherit: ["PATH" | "HOME"]}},
+               max_run_ms: 1_000
+             )
+
+    assert {:error, {:invalid_spec, :env}} =
+             OsProcess.submit(
+               sup,
+               %{executable: @sh, env: %{set: [{"A", "1"} | {"B", "2"}]}},
+               max_run_ms: 1_000
+             )
+
+    assert {:error, {:invalid_spec, :request}} =
+             OsProcess.submit(sup, %{executable: @sh}, max_run_ms: 1_000, request: %URI{})
+
+    assert {:error, {:invalid_spec, :spec}} = OsProcess.submit(sup, %URI{}, max_run_ms: 1_000)
+
+    # Same Adapter process stayed alive (not restarted)
+    assert OsProcess.adapter(sup) == adapter
+    assert Process.alive?(adapter)
+  end
 end
