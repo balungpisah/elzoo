@@ -22,6 +22,15 @@ defmodule Elzoo.Registry do
           piece = json!(root, manifest)
           version!(piece)
           ensure!(piece["id"] == entry["id"], "manifest ID mismatch: #{manifest}")
+
+          for {key, value} <- entry,
+              Map.has_key?(piece, key),
+              do:
+                ensure!(
+                  piece[key] == value,
+                  "catalogue and manifest disagree on #{key}: #{manifest}"
+                )
+
           validate_piece!(root, manifest, piece, providers)
           Map.merge(entry, piece) |> Map.put("directory", Path.dirname(manifest))
         else

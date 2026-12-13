@@ -42,7 +42,7 @@ defmodule Elzoo.CheckSelectionTest do
     import ExUnit.CaptureIO
     registry = Elzoo.Registry.load!()
     two = ["assembly/run-engine", "assembly/checked-command"]
-    over = Selection.piece(registry, %{pieces: two, added: []}, File.cwd!())
+    over = Selection.piece(registry, %{pieces: two}, File.cwd!())
     assert over.new_piece_consumers == ["assembly/checked-command", "assembly/run-engine"]
     args = Selection.test_args(over)
     for id <- two, do: assert("new_piece_consumer:#{id}" in args)
@@ -58,7 +58,7 @@ defmodule Elzoo.CheckSelectionTest do
     hosted = capture_io(fn -> Selection.announce(over, true) end)
     assert hosted =~ "::warning::" <> line
 
-    one = Selection.piece(registry, %{pieces: ["assembly/run-engine"], added: []}, File.cwd!())
+    one = Selection.piece(registry, %{pieces: ["assembly/run-engine"]}, File.cwd!())
     assert one.new_piece_consumers == ["assembly/run-engine"]
 
     for hosted? <- [false, true],
@@ -501,7 +501,7 @@ defmodule Elzoo.CheckSelectionTest do
     affected =
       Selection.for_changes(registry, {:ok, ["pieces/assembly/request-route-retry/README.md"]})
 
-    piece = Selection.piece(registry, %{pieces: [id], added: []})
+    piece = Selection.piece(registry, %{pieces: [id]})
 
     for selection <- [Selection.full(registry), affected, piece] do
       assert Enum.count(selection.selected, &(&1 == id)) == 1
@@ -984,14 +984,9 @@ defmodule Elzoo.CheckSelectionTest do
 
       root = piece_tree([])
 
-      # A dependant of an added ID, an added directory that is not a ready ID and an added ID of the
+      # A dependant of a changed ID, a changed directory that is not a ready ID and a changed ID of the
       # inventory get none.
-      none =
-        Selection.piece(
-          registry,
-          %{pieces: ["core/port", "state/new-one"], added: ["core/port", "state/new-one"]},
-          root
-        )
+      none = Selection.piece(registry, %{pieces: ["core/port", "state/new-one"]}, root)
 
       assert none.affected == ["core/port", "workflow/approval"]
       assert none.new == ["state/new-one"]
@@ -999,13 +994,7 @@ defmodule Elzoo.CheckSelectionTest do
       refute "--include" in Selection.test_args(none)
 
       changed = ["workflow/approval", "runtime/unit", "core/port"]
-      # ELZ-463: whether a changed ready ID was ready at the base does not matter.
-      for added <- [changed, [], ["runtime/unit"]] do
-        assert Selection.piece(registry, %{pieces: changed, added: added}, root).new_piece_consumers ==
-                 ["runtime/unit", "workflow/approval"]
-      end
-
-      selection = Selection.piece(registry, %{pieces: changed, added: changed}, root)
+      selection = Selection.piece(registry, %{pieces: changed}, root)
       assert selection.new_piece_consumers == ["runtime/unit", "workflow/approval"]
       assert selection.selected == ["assembly/ingest-json-unit", "core/port", "runtime/host"]
       args = Selection.test_args(selection)
@@ -1058,7 +1047,7 @@ defmodule Elzoo.CheckSelectionTest do
 
       File.write!(Path.join(root, "pieces/workflow/approval/lib.ex"), "changed")
 
-      assert {:ok, %{pieces: ["workflow/approval"], added: []} = changes} =
+      assert {:ok, %{pieces: ["workflow/approval"]} = changes} =
                Selection.piece_changes(base, root)
 
       selection = Selection.piece(ctx.registry, changes, root)
@@ -1083,7 +1072,7 @@ defmodule Elzoo.CheckSelectionTest do
       assert Selection.report(selection) =~ "its own tests only (1): [\"workflow/approval\"]"
     end
 
-    test "a Piece is added when the base holds no ready piece.json for it", ctx do
+    test "a Piece without a ready piece.json at the base is a changed ID like any other", ctx do
       root = piece_tree([])
 
       for {id, bytes} <- [
@@ -1112,8 +1101,6 @@ defmodule Elzoo.CheckSelectionTest do
         assert changes.pieces ==
                  ["core/port", "runtime/host", "runtime/unit", "state/new-one", "workflow/approval"]
 
-        assert changes.added == ["core/port", "runtime/host", "runtime/unit", "state/new-one"]
-
         # Ready at the head and outside the inventory: `runtime/unit` and (ELZ-463: ready at the base too)
         # `workflow/approval`. `runtime/host` and `core/port` are in the inventory, `state/new-one` is no
         # ready ID of the registry.
@@ -1125,23 +1112,21 @@ defmodule Elzoo.CheckSelectionTest do
     test "a change of a Piece of the inventory selects the test arguments of before ELZ-153", ctx do
       root = piece_tree(["core/port"])
 
-      for added <- [[], ["core/port"]] do
-        selection = Selection.piece(ctx.registry, %{pieces: ["core/port"], added: added}, root)
-        assert selection.new_piece_consumers == []
+      selection = Selection.piece(ctx.registry, %{pieces: ["core/port"]}, root)
+      assert selection.new_piece_consumers == []
 
-        assert Selection.test_args(selection) ==
-                 [
-                   "--warnings-as-errors",
-                   "--exclude",
-                   "aggregate_shard",
-                   "--exclude",
-                   "aggregate_whole"
-                 ] ++
-                   Enum.flat_map(
-                     Enum.sort(Selection.consumer_ids() -- ["core/port"]),
-                     &["--exclude", "consumer_id:#{&1}"]
-                   ) ++ ["pieces/core/port/test" | Selection.piece_root_tests()]
-      end
+      assert Selection.test_args(selection) ==
+               [
+                 "--warnings-as-errors",
+                 "--exclude",
+                 "aggregate_shard",
+                 "--exclude",
+                 "aggregate_whole"
+               ] ++
+                 Enum.flat_map(
+                   Enum.sort(Selection.consumer_ids() -- ["core/port"]),
+                   &["--exclude", "consumer_id:#{&1}"]
+                 ) ++ ["pieces/core/port/test" | Selection.piece_root_tests()]
     end
 
     test "the marker differs from every other marker and is never the full marker", ctx do

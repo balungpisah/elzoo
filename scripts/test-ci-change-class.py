@@ -702,6 +702,12 @@ REVIEWED = {
         "comment (the small gate names the plan files that no root test reads), not a read",
     ("test/elz099_streaming_provider_test.exs", 'for entry <- File.ls!(source), entry not in ["_build", "ebin", ".git"] do'):
         "lists the two installed provider source directories from Mix.Project.deps_paths(), not repository documentation",
+    ("test/piece_planning_references_test.exs", '@forbidden ~r{(?<![A-Za-z0-9_.-])(?:docs/(?:work|plans)(?![A-Za-z0-9_.-])|(?:PLAN|GATES)\\.md(?![A-Za-z0-9_-])|gates/)}'):
+        "the S5 guard's own pattern, which no Piece file may match; not a read",
+    ("test/piece_planning_references_test.exs", 'cited = ~w[docs/work/X.md ../../docs/plans/x.json `docs/work` (PLAN.md) GATES.md ./gates/g]'):
+        "sample citations the S5 guard pattern must match; not a read",
+    ("test/piece_planning_references_test.exs", 'other = ~w[docs/workflow.md docs/architecture.md aggregates/ MY_PLAN.md PLAN.mdx delegates/x]'):
+        "sample texts the S5 guard pattern must not match; not a read",
 }
 # Reviewed lines that are real reads: the literal must not be in the allowlist.
 READS = {("lib/elzoo/export.ex", '{".elzoo/docs/consuming.md", "docs/consuming.md"}'): "docs/consuming.md"}
