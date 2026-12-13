@@ -11,7 +11,9 @@ webhook and app-event triggers stay out of scope.
   scheduled_unix_ms)` returns `{:OccurrenceId, schedule_id, generation,
   scheduled_unix_ms}`. Arrival instant, availability boundary, node, process
   and delivery id are not inputs. `encode_id/1` gives the derived text key
-  `"<generation>:<instant>:<schedule id>"`; `decode_id/1` inverts it.
+  `"<generation>:<instant>:<schedule id>"`; `decode_id/1` inverts it and
+  accepts only that canonical text (no leading zero, plus sign or `-0`), so
+  two texts never decode to one id.
 - **Overlap policy.** `skip` records `skipped{slot, overlap}` while an
   occurrence is unsettled; `replace` records `replaced{old id, new id}` and
   keeps only the new one; `queue(n)` admits while fewer than `n` are unsettled
@@ -143,6 +145,18 @@ only by a strictly greater-generation redefinition that supersedes pending
 occurrences; payload, slots, instants and the boundary are data. Control
 `not_applicable`: settlement and redefinition are domain data, not lifecycle
 commands.
+
+## Changes
+
+- **2026-12-13 (breaking):** `decode_id/1` (and so `settlement_from_result/1`
+  through `correlation_id`) accepts only the canonical text `encode_id/1`
+  produces. A generation or instant with a leading zero, a plus sign or `-0`
+  (for example `"05:100:s"`, `"+5:100:s"`, `"5:-0:s"`) decoded before to the
+  same id as its canonical text and is now `{:error, :invalid_encoded_id}`
+  (`{:error, :invalid_correlation_id}` from `settlement_from_result/1`).
+  **To move:** build every stored or transmitted key with `encode_id/1`; a
+  key that was not produced that way must be re-encoded from its id before it
+  is decoded.
 
 This directory is a source bundle. See
 [consumption instructions](../../../docs/consuming.md). Copied source is

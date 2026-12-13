@@ -217,6 +217,131 @@ defmodule Elzoo.ObjectStoreStubTest do
     refute_received {:stub_connection, ^ref}
   end
 
+  test "malformed deadline_unix_ms clocks are local invalid_request refusals with no connection" do
+    {port, ref} = H.stub(:silent)
+    c = H.stub_config(port)
+    at = 1_000_000
+
+    clocks = [
+      nil,
+      :not_a_function,
+      1_000,
+      fn _ -> at end,
+      fn -> "999000" end,
+      fn -> 999_000.0 end,
+      fn -> nil end,
+      fn -> raise ArgumentError, "clock" end,
+      fn -> exit(:clock) end,
+      fn -> throw(:clock) end
+    ]
+
+    calls = [
+      &OS.put(c, "k", "v", &1),
+      &OS.get(c, "k", &1),
+      &OS.head(c, "k", &1),
+      &OS.list(c, "", &1),
+      &OS.delete(c, "k", &1),
+      &OS.reconcile_put(c, "k", H.sha("v"), &1)
+    ]
+
+    for clock <- clocks, call <- calls do
+      r = call.(deadline_unix_ms: at, now_unix_ms: clock)
+      assert %{status: :refused, reason: :invalid_request, origin: :local} = r
+      assert {"rejected", "not_dispatched", _} = Result.failure(r)
+    end
+
+    # The other deadline refusals stay local too: a reached instant, a non-integer instant and
+    # both deadlines at once.
+    for opts <- [
+          [deadline_unix_ms: at, now_unix_ms: fn -> at end],
+          [deadline_unix_ms: at, now_unix_ms: fn -> at + 1 end],
+          [deadline_unix_ms: "1000000", now_unix_ms: fn -> 0 end],
+          [deadline_unix_ms: at, deadline_ms: 100, now_unix_ms: fn -> 0 end]
+        ] do
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               OS.put(c, "k", "v", opts)
+    end
+
+    refute_received {:stub_connection, ^ref}
+
+    # A valid clock still yields the remaining time: 300 ms against a silent server.
+    {port, ref} = H.stub(:silent)
+
+    assert %{status: :unknown, reason: :deadline} =
+             OS.get(H.stub_config(port), "k", deadline_unix_ms: at + 300, now_unix_ms: fn -> at end)
+
+    assert_received {:stub_connection, ^ref}
+  end
+
+  test "presign now: a non-DateTime or malformed struct is refused; a non-UTC one signs as UTC" do
+    c = H.stub_config(1)
+
+    for now <- [
+          nil,
+          "2026-12-13T00:00:00Z",
+          1_765_584_000,
+          ~N[2026-12-13 00:00:00],
+          ~D[2026-12-13],
+          struct(DateTime)
+        ] do
+      for method <- [:get, :put] do
+        r = OS.presign(c, "k", method: method, now: now)
+        assert %{status: :refused, reason: :invalid_request, origin: :local} = r
+        assert {"rejected", "not_dispatched", _} = Result.failure(r)
+      end
+    end
+
+    now = ~U[2026-12-13 00:00:00.123456Z]
+    assert {:ok, pre} = OS.presign(c, "k", now: now, expires_s: 60)
+    assert pre.expires_at == ~U[2026-12-13 00:01:00Z]
+    assert pre.url =~ "X-Amz-Date=20261213T000000Z"
+
+    # The same instant in other zones signs exactly as UTC: +07:00 across UTC midnight (local date
+    # 2026-12-13, UTC date 2026-12-12) and a DST offset (-04:00 standard plus one hour).
+    utc = ~U[2026-12-12 19:00:00Z]
+
+    jakarta = %DateTime{
+      year: 2026,
+      month: 12,
+      day: 13,
+      hour: 2,
+      minute: 0,
+      second: 0,
+      microsecond: {123_456, 6},
+      time_zone: "Asia/Jakarta",
+      zone_abbr: "WIB",
+      utc_offset: 25_200,
+      std_offset: 0
+    }
+
+    santiago = %DateTime{
+      year: 2026,
+      month: 12,
+      day: 12,
+      hour: 16,
+      minute: 0,
+      second: 0,
+      microsecond: {0, 0},
+      time_zone: "America/Santiago",
+      zone_abbr: "-03",
+      utc_offset: -14_400,
+      std_offset: 3_600
+    }
+
+    for method <- [:get, :put] do
+      assert {:ok, expected} = OS.presign(c, "k", method: method, now: utc, expires_s: 60)
+      assert expected.url =~ "X-Amz-Date=20261212T190000Z"
+      assert expected.url =~ "%2F20261212%2Fus-east-1%2Fs3%2Faws4_request"
+      assert expected.expires_at == ~U[2026-12-12 19:01:00Z]
+
+      for now <- [jakarta, santiago] do
+        assert {:ok, pre} = OS.presign(c, "k", method: method, now: now, expires_s: 60)
+        assert pre.url == expected.url
+        assert pre.expires_at == ~U[2026-12-12 19:01:00Z]
+      end
+    end
+  end
+
   test "S14 every row maps to a valid ELZ-011 delivery result" do
     base = %{operation: :put, store: "s", bucket: "b", key: "k"}
 

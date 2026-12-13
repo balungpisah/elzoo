@@ -321,6 +321,15 @@ defmodule Elzoo.ScheduleOccurrenceTest do
     assert S.decode_id("7:5") == {:error, :invalid_encoded_id}
     assert S.decode_id("x:5:digest") == {:error, :invalid_encoded_id}
     assert S.decode_id("7:5:") == {:error, :invalid_encoded_id}
+
+    # Only the canonical text decodes: no two texts name one id.
+    assert S.decode_id("5:100:s") == {:ok, id(100, 5, "s")}
+    assert S.decode_id("0:0:s") == {:ok, id(0, 0, "s")}
+
+    for text <- ~w(05:100:s +5:100:s 5:0100:s 5:+100:s 5:-0:s -0:100:s 00:0:s 0:00:s 5:-0100:s) do
+      assert S.decode_id(text) == {:error, :invalid_encoded_id}, text
+    end
+
     assert S.encode_id({:OccurrenceId, "", 1, 1}) == {:error, :invalid_id}
 
     # Europe/Berlin 2026-10-25 fall-back: wall-clock 02:30 happens at two instants.
@@ -445,6 +454,9 @@ defmodule Elzoo.ScheduleOccurrenceTest do
     assert S.settlement_from_result(Map.delete(completed, "dispatch")) == {:error, :invalid_shape}
 
     assert S.settlement_from_result(Map.put(completed, "correlation_id", "not-an-id")) ==
+             {:error, :invalid_correlation_id}
+
+    assert S.settlement_from_result(Map.put(completed, "correlation_id", "01:1000:digest")) ==
              {:error, :invalid_correlation_id}
 
     assert S.settlement_from_result(Map.put(completed, "outcome", "done")) ==
