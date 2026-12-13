@@ -16,17 +16,31 @@ defmodule Elzoo.AuditLog.Definitions do
   @setting "elzoo_audit.attribution"
 
   @doc "Every function: {name, argument types as `pg_proc.proargtypes` lists them by name}."
-  def functions,
-    do: [
-      {"elzoo_attribute", []},
-      {"capture_changes", []},
-      {"jsonb_redact_keys", ["jsonb", "_varchar"]},
-      {"set_transaction_id", []},
-      {"elzoo_capture_on", ["text"]}
-    ]
+  def functions do
+    Enum.map(function_specs(), fn {name, args, _definer?, _lang, _ret} ->
+      {name, Enum.map(args, fn {_ns, ty} -> ty end)}
+    end)
+  end
 
   @doc "The definer functions."
-  def definers, do: ["elzoo_attribute", "capture_changes", "elzoo_capture_on"]
+  def definers do
+    for {name, _args, true, _lang, _ret} <- function_specs(), do: name
+  end
+
+  @doc """
+  Expected catalog metadata for each of the five functions:
+  `{name, [{arg_ns, arg_type}], definer?, lang, {ret_ns, ret_type}}`.
+  """
+  def function_specs do
+    [
+      {"elzoo_attribute", [], true, "plpgsql", {"pg_catalog", "trigger"}},
+      {"capture_changes", [], true, "plpgsql", {"pg_catalog", "trigger"}},
+      {"jsonb_redact_keys", [{"pg_catalog", "jsonb"}, {"pg_catalog", "_varchar"}], false, "plpgsql",
+       {"pg_catalog", "jsonb"}},
+      {"set_transaction_id", [], false, "plpgsql", {"pg_catalog", "trigger"}},
+      {"elzoo_capture_on", [{"pg_catalog", "text"}], true, "sql", {"pg_catalog", "bool"}}
+    ]
+  end
 
   @doc "The statement that (re)creates `name` in the audit schema `prefix`; `create` is `CREATE` or `CREATE OR REPLACE`."
   def ddl(name, prefix, create \\ "CREATE OR REPLACE")

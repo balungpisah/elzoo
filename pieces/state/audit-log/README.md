@@ -332,6 +332,22 @@ listed scenarios do not establish universal behavior.
 
 ## Changes
 
+- **2026-12-14 (breaking for altered helper functions or non-`pg_catalog` overloads):**
+  - `verify/3` (and `verify/4`) now checks `prosecdef`, `proconfig`, `prolang`, `prokind`,
+    `proretset`, return-type namespace/name, and argument-type namespaces for all five audit
+    functions, including the `jsonb_redact_keys(pg_catalog.jsonb, pg_catalog._varchar)` and
+    `set_transaction_id()` helpers (`SECURITY INVOKER` with empty `proconfig` or pinned
+    `search_path = pg_catalog, pg_temp`), rejects duplicate `{name, qualified_args}` projections,
+    and admits `EXECUTE` for the verifying role only on
+    `elzoo_capture_on(pg_catalog.text)` (refusing overloads taking a non-`pg_catalog` `text`
+    type). **To move:** drop each extra overload as the audit owner
+    (`DROP FUNCTION <carbonite>.elzoo_capture_on(<schema>.text)`), then run
+    `Elzoo.AuditLog.Migration.secure(carbonite_prefix)` as the audit owner to restore helper
+    attributes.
+  - `Migration.stream_index_state/2` now pins `search_path` to `'pg_catalog, pg_temp'` instead
+    of `'pg_catalog'`, so a session-local `pg_temp.text` object does not cause false
+    `:stream_index_missing` refusals during `verify/3` or `add_stream_index/1`.
+
 - **2026-12-10 (breaking):** Hardened audit capture triggers, attribution scoping, and read bounds:
   - `Migration.up/1` now installs `capture_changes_into_<carbonite>_trigger` as a non-deferrable
     `AFTER INSERT OR UPDATE OR DELETE FOR EACH ROW` trigger instead of Carbonite's `DEFERRABLE`

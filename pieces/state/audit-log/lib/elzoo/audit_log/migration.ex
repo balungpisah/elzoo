@@ -155,7 +155,7 @@ defmodule Elzoo.AuditLog.Migration do
                     pg_catalog.current_setting('search_path') AS path),
            pinned AS MATERIALIZED (
              SELECT pg_catalog.set_config('quote_all_identifiers', 'off', true),
-                    pg_catalog.set_config('search_path', 'pg_catalog', true)
+                    pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)
              FROM saved),
            found AS MATERIALIZED (
              SELECT i.indisvalid AS valid,
