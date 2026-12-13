@@ -770,6 +770,34 @@ defmodule Elzoo.WorkItemTest do
 
   # ── 8 ───────────────────────────────────────────────────────────────────
 
+  test "7b verify/1 of a value that new/1 did not build is :invalid before any query",
+       %{w: w, p: p} do
+    handler = "elzoo-work-item-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:elzoo, :work_item, :app_repo, :query],
+      &__MODULE__.handle_query/4,
+      self()
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    forged =
+      for(
+        prefix <- [~s|"#{p}"|, ~s|#{p}"; DROP SCHEMA "#{p}" CASCADE; --|, "Bad", "", nil, :atom],
+        do: %{w | prefix: prefix}
+      ) ++ for(repo <- [nil, true, false, "AppRepo"], do: %{w | repo: repo})
+
+    for f <- forged ++ [%{repo: AppRepo, prefix: p}, :items, nil],
+        do: assert(WI.verify(f) == {:error, :invalid})
+
+    refute_received {:query, _}
+    # The observer sees the queries of a valid call.
+    assert WI.verify(w) == :ok
+    assert_received {:query, _}
+  end
+
   test "8 a caller transaction and a repeatable read Repo are refused", %{w: w, p: p} do
     create!(w, "T1", item("i1"))
     handler = "elzoo-work-item-#{System.unique_integer([:positive])}"
