@@ -48,12 +48,16 @@ yourself: a consumer that already configured or started erlexec keeps its
 configuration, and the Piece then uses it as is. `cwd: nil` inherits the VM's
 working
 directory. The child's environment is `set` plus the
-`inherit` names present in the VM environment; everything else is unset. The
+`inherit` names present in the VM environment; everything else is unset. A
+name in `inherit` or `set` is non-empty UTF-8 without `=` or NUL. The
 child's stdin is `/dev/null`. stdout and stderr are merged into `output` in
 arrival order, bounded by `max_output_bytes` (`truncated: true` beyond it).
 
 `run/3` waits `queue_timeout_ms + run limit + grace + observation + 5 s`
-(`bounds/1` exposes the instance values); a shorter `await_ms` ends the wait
+(`bounds/1` exposes the instance values). `await_ms` is `nil` (that
+derived wait), `:infinity`, or an integer of 0..4_294_967_295 milliseconds,
+checked before the submit, else `{:error, {:invalid_spec, :await_ms}}` with no
+command dispatched. A shorter `await_ms` ends the wait
 early, cancels the run (acceptance only) and returns `{:error, {:no_result,
 ref}}`; the late result message still arrives, except when the owner is
 killed between retiring its registry row and sending the result (the declared

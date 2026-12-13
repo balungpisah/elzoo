@@ -1358,7 +1358,8 @@ defmodule Elzoo.OsProcessTest do
       assert_receive {:observer, first}, 5_000
       monitor = Process.monitor(first)
       assert %{status: :unknown, reason: :owner_exit, os_pid: ^os_pid} = result(ref, 10_000)
-      assert_receive {:DOWN, ^monitor, :process, ^first, _}, 2_000
+      assert_receive {:DOWN, ^monitor, :process, ^first, reason}, 2_000
+      assert reason in [:normal, :noproc]
     end)
 
     refute_receive {OsProcess, ^ref, _}, 300
