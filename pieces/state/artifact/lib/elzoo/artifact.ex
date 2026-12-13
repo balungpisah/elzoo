@@ -106,15 +106,31 @@ defmodule Elzoo.Artifact do
 
   No environment reads; no root Application.
   """
-  def new(opts) do
+  def new(opts) when is_list(opts) do
+    if Keyword.keyword?(opts) do
+      build_artifact(opts)
+    else
+      {:error, {:invalid, :opts}}
+    end
+  end
+
+  def new(_), do: {:error, {:invalid, :opts}}
+
+  defp build_artifact(opts) do
     store = Keyword.get(opts, :store)
     object_store = Keyword.get(opts, :object_store)
     clock = clock_fun(Keyword.get(opts, :clock))
 
     store_opts =
       case store do
-        {m, o} when is_atom(m) and (is_map(o) or is_list(o)) -> Map.new(o)
-        _ -> %{}
+        {m, o} when is_atom(m) and is_map(o) and not is_struct(o) ->
+          o
+
+        {m, o} when is_atom(m) and is_list(o) ->
+          if Keyword.keyword?(o), do: Map.new(o), else: %{}
+
+        _ ->
+          %{}
       end
 
     fold = Map.get(store_opts, :fold)
@@ -175,7 +191,7 @@ defmodule Elzoo.Artifact do
                    limits.max_checkpoint_bytes >= limits.max_record_bytes + 1_024) ->
         {:error, {:invalid, :max_checkpoint_bytes}}
 
-      not is_list(object_opts) ->
+      not Keyword.keyword?(object_opts) ->
         {:error, {:invalid, :object_opts}}
 
       true ->
@@ -208,6 +224,22 @@ defmodule Elzoo.Artifact do
   defp clock_fun(f) when is_function(f, 0), do: f
   defp clock_fun({:manual, pid}) when is_pid(pid), do: fn -> GenServer.call(pid, :now) end
   defp clock_fun(_), do: :error
+
+  defp read_clock_raw(art) do
+    now = art.clock.()
+    if Record.stamp?(now), do: {:ok, now}, else: {:invalid, now}
+  rescue
+    _ -> :error
+  catch
+    :exit, _ -> :error
+  end
+
+  defp read_clock(art) do
+    case read_clock_raw(art) do
+      {:ok, now} -> {:ok, now}
+      _ -> {:error, :invalid}
+    end
+  end
 
   # ── stage / commit / abort / put / new_version ───────────────────────
 
@@ -243,8 +275,7 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          {:ok, in_norm} <- input(input, art, caller),
-         now = art.clock.(),
-         true <- Record.stamp?(now) do
+         {:ok, now} <- read_clock(art) do
       case load(art, caller.tenant, artifact_id, [:max_version]) do
         {:error, reason} ->
           {:error, reason}
@@ -295,7 +326,6 @@ defmodule Elzoo.Artifact do
           end
       end
     else
-      false -> {:error, :invalid}
       {:error, _} = failure -> failure
     end
   end
@@ -344,9 +374,8 @@ defmodule Elzoo.Artifact do
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
          {:ok, view} <- load(art, caller.tenant, artifact_id, [:head, {:version, version}]),
-         {:ok, rec} <- fetch(view, artifact_id, version) do
-      now = art.clock.()
-
+         {:ok, rec} <- fetch(view, artifact_id, version),
+         {:ok, now} <- read_clock(art) do
       cond do
         rec.state == :committed ->
           {:ok, rec}
@@ -423,7 +452,7 @@ defmodule Elzoo.Artifact do
   `status` reconciles. `opts` forwards to `Elzoo.ObjectStore.put/4`.
   """
   def put(art, caller, artifact_id, input, opts \\ []) do
-    if is_list(opts),
+    if Keyword.keyword?(opts),
       do: do_put(art, caller, artifact_id, input, opts, @put_retries),
       else: {:error, :invalid}
   end
@@ -517,9 +546,9 @@ defmodule Elzoo.Artifact do
 
         {:ok, view} ->
           if view.folded.max_version >= 1 do
-            case append_gate(view.folded.head, caller, art.clock.()) do
-              :ok -> put(art, caller, artifact_id, input, opts)
-              {:error, _} = failure -> failure
+            with {:ok, now} <- read_clock(art),
+                 :ok <- append_gate(view.folded.head, caller, now) do
+              put(art, caller, artifact_id, input, opts)
             end
           else
             {:error, :not_found}
@@ -540,8 +569,11 @@ defmodule Elzoo.Artifact do
          :ok <- check_segment(:artifact_id, artifact_id),
          {:ok, view} <- load(art, caller.tenant, artifact_id, [:head]) do
       case view.folded.head do
-        nil -> {:error, :not_found}
-        rec -> access(rec, caller, art.clock.())
+        nil ->
+          {:error, :not_found}
+
+        rec ->
+          with {:ok, now} <- read_clock(art), do: access(rec, caller, now)
       end
     end
   end
@@ -558,9 +590,8 @@ defmodule Elzoo.Artifact do
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
          {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
-         {:ok, rec} <- fetch(view, artifact_id, version) do
-      now = art.clock.()
-
+         {:ok, rec} <- fetch(view, artifact_id, version),
+         {:ok, now} <- read_clock(art) do
       cond do
         rec.state == :deleted ->
           {:error, :deleted}
@@ -632,9 +663,9 @@ defmodule Elzoo.Artifact do
 
     with :ok <- check_caller(caller),
          :ok <- check_list(limit, cursor),
+         {:ok, now} <- read_clock(art),
          {:ok, view} <- index_rows(art, caller.tenant, {:page, offset, limit}) do
       if view.index_write?, do: maybe_checkpoint(art, view, :position)
-      now = art.clock.()
       {ids, count} = index_page(view, offset, limit)
       results = Enum.map(ids, &list_entry(art, caller, &1, now))
 
@@ -690,20 +721,15 @@ defmodule Elzoo.Artifact do
           {:error, :not_found}
 
         rec ->
-          case access(rec, caller, art.clock.()) do
-            {:ok, _} ->
-              now = art.clock.()
+          with {:ok, now} <- read_clock(art),
+               {:ok, _} <- access(rec, caller, now) do
+            visible =
+              view.folded.versions
+              |> Map.values()
+              |> Enum.sort_by(& &1.version)
+              |> Enum.filter(&match?({:ok, _}, access(&1, caller, now)))
 
-              visible =
-                view.folded.versions
-                |> Map.values()
-                |> Enum.sort_by(& &1.version)
-                |> Enum.filter(&match?({:ok, _}, access(&1, caller, now)))
-
-              {:ok, visible}
-
-            {:error, _} = failure ->
-              failure
+            {:ok, visible}
           end
       end
     end
@@ -735,9 +761,9 @@ defmodule Elzoo.Artifact do
           {:error, :deleted}
 
         true ->
-          case mutate_access(rec, caller, art.clock.()) do
-            :ok -> terminate(art, caller, artifact_id, version, :delete, view, rec)
-            {:error, _} = failure -> failure
+          with {:ok, now} <- read_clock(art),
+               :ok <- mutate_access(rec, caller, now) do
+            terminate(art, caller, artifact_id, version, :delete, view, rec)
           end
       end
     end
@@ -757,7 +783,7 @@ defmodule Elzoo.Artifact do
   def reap(art, caller, artifact_id) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
-         now = art.clock.(),
+         {:ok, now} <- read_clock(art),
          {:ok, view} <- load(art, caller.tenant, artifact_id, [{:reap, now, art.staging_ttl_ms}]) do
       due =
         view.folded.versions
@@ -879,7 +905,14 @@ defmodule Elzoo.Artifact do
     {view, moved, refused, interruption, tries} =
       erase(art, caller, artifact_id, view, tries, [])
 
-    now = art.clock.()
+    {now, clock_interruption} =
+      case read_clock_raw(art) do
+        {:ok, t} -> {t, nil}
+        {:invalid, t} when is_integer(t) -> {t, nil}
+        _ -> {nil, :invalid}
+      end
+
+    interruption = interruption || clock_interruption
     all_moved = acc.moved ++ moved
     moved_versions = MapSet.new(all_moved, fn {rec, _cause} -> rec.version end)
 
@@ -950,7 +983,7 @@ defmodule Elzoo.Artifact do
       |> pending_cleanup()
       |> Enum.filter(
         &(&1.upload == :uncertain and not MapSet.member?(view.folded.committed, &1.version) and
-            &1.created_at_unix_ms + art.staging_ttl_ms > now)
+            (not is_integer(now) or &1.created_at_unix_ms + art.staging_ttl_ms > now))
       )
       |> Enum.map(& &1.version)
       |> Enum.sort()
@@ -963,6 +996,7 @@ defmodule Elzoo.Artifact do
           rec.state == :deleted and
             (Map.has_key?(view.folded.absent_at, rec.version) or
                (MapSet.member?(view.folded.committed, rec.version) and
+                  Record.stamp?(now) and
                   rec.created_at_unix_ms + art.staging_ttl_ms > now and
                   Map.get(outcomes, rec.version) in [:deleted, :absent]))
         end)
@@ -985,12 +1019,26 @@ defmodule Elzoo.Artifact do
   # revision after its last append and the tries left. On a CAS conflict it reloads and runs
   # again with one try less.
   defp erase(art, caller, artifact_id, view, tries, moved) do
-    now = art.clock.()
-
-    {due, refused} =
+    non_deleted =
       view.folded.versions
       |> Map.values()
       |> Enum.reject(&(&1.state == :deleted))
+
+    case read_clock_raw(art) do
+      {:ok, now} ->
+        do_erase(art, caller, artifact_id, view, tries, moved, non_deleted, now)
+
+      {:invalid, _} when non_deleted == [] ->
+        {view, moved, %{}, nil, tries}
+
+      _ ->
+        {view, moved, %{}, :invalid, tries}
+    end
+  end
+
+  defp do_erase(art, caller, artifact_id, view, tries, moved, non_deleted, now) do
+    {due, refused} =
+      non_deleted
       |> Enum.sort_by(& &1.version)
       |> Enum.reduce({[], %{}}, fn rec, {due, refused} ->
         event =
@@ -1188,8 +1236,9 @@ defmodule Elzoo.Artifact do
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
          {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
-         {:ok, rec} <- fetch(view, artifact_id, version) do
-      case access(rec, caller, art.clock.()) do
+         {:ok, rec} <- fetch(view, artifact_id, version),
+         {:ok, now} <- read_clock(art) do
+      case access(rec, caller, now) do
         {:ok, _} -> {:ok, %{record: rec, object: object_status(art, rec)}}
         {:error, _} = failure -> failure
       end
@@ -1226,30 +1275,31 @@ defmodule Elzoo.Artifact do
   end
 
   defp terminate(art, _caller, _id, _version, cause, view, rec) do
-    now = art.clock.()
-    event = if cause == :abort, do: :EvAbort, else: :EvDelete
+    with {:ok, now} <- read_clock(art) do
+      event = if cause == :abort, do: :EvAbort, else: :EvDelete
 
-    case apply(@cure, :step, [state_tag(rec.state), event]) do
-      {:GoTo, :VDeleted} ->
-        case transition(art, view, rec, cause, now) do
-          {:ok, deleted, next} ->
-            outcome = delete_object(art, rec.object_key)
+      case apply(@cure, :step, [state_tag(rec.state), event]) do
+        {:GoTo, :VDeleted} ->
+          case transition(art, view, rec, cause, now) do
+            {:ok, deleted, next} ->
+              outcome = delete_object(art, rec.object_key)
 
-            {_view, confirmed, _interruption} =
-              confirm_absences(art, next, %{deleted.version => outcome}, now)
+              {_view, confirmed, _interruption} =
+                confirm_absences(art, next, %{deleted.version => outcome}, now)
 
-            Telemetry.deleted(rec, cause, outcome, deleted.version in confirmed)
-            {:ok, %{record: deleted, object: outcome}}
+              Telemetry.deleted(rec, cause, outcome, deleted.version in confirmed)
+              {:ok, %{record: deleted, object: outcome}}
 
-          {:error, _} = failure ->
-            failure
-        end
+            {:error, _} = failure ->
+              failure
+          end
 
-      :RefuseDeleted ->
-        {:error, :deleted}
+        :RefuseDeleted ->
+          {:error, :deleted}
 
-      :RefuseInvalid ->
-        {:error, {:invalid, :state}}
+        :RefuseInvalid ->
+          {:error, {:invalid, :state}}
+      end
     end
   end
 
@@ -2427,6 +2477,8 @@ defmodule Elzoo.Artifact do
       {:committed, ^chunk_through} when chunk_through == through -> compacted(stream, through)
       {:committed, ^chunk_through} -> retain(art, stream, chunk_through, through)
       {:conflict, _} -> {:error, :contended}
+      {:rejected, :caller_transaction} -> {:error, :caller_transaction}
+      {:unknown, :caller_transaction} -> {:error, :caller_transaction}
       {:rejected, reason} -> {:error, {:invalid, reason}}
       _ -> {:error, :store_unavailable}
     end
@@ -2523,8 +2575,8 @@ defmodule Elzoo.Artifact do
        when map_size(access) == 3 do
     cond do
       t != tenant -> :error
-      not (p == :any or (is_list(p) and Enum.all?(p, &Codec.text?/1))) -> :error
-      not (s == :any or (is_list(s) and Enum.all?(s, &Codec.text?/1))) -> :error
+      not (p == :any or text_list?(p)) -> :error
+      not (s == :any or text_list?(s)) -> :error
       true -> {:ok, %{tenant: tenant, principals: p, scopes: s}}
     end
   end

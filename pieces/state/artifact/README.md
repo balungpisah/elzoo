@@ -709,3 +709,17 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   `head/4` reads it) and that every operation on an artifact reads its whole
   history; test L35 pins the Store calls and decoded rows of a page. Nothing
   breaks: no code change.
+- 2026-12-14 (breaking for invalid clock readings and `retain/4` `:caller_transaction`):
+  - Every operation reading `art.clock.()` (`stage`, `commit`, `abort`, `delete`, `reap`,
+    `delete_all`, `new_version`, `head`, `get`, `list`, `versions`, `status`) now validates the
+    clock reading as a nonnegative signed-bigint Unix millisecond timestamp before any write or
+    comparison, returning `{:error, :invalid}` (or interrupting `delete_all` with
+    `interrupted: :invalid`) instead of persisting an undecodable `state_at` row that permanently
+    damages the stream. **To move:** ensure the configured clock returns valid nonnegative Unix ms
+    integers.
+  - `retain/4` (used by `compact/3` and `compact_index/2`) now returns `{:error, :caller_transaction}`
+    when the Store rejects or reports `{:unknown, :caller_transaction}` instead of
+    `{:error, {:invalid, :caller_transaction}}` or `{:error, :store_unavailable}`.
+  - `new/1`, `put/5`, and `input_access/2` now refuse non-keyword `opts`/`object_opts`, struct/non-keyword
+    `store` options, and improper `principals`/`scopes` lists with typed `{:error, ...}` replies
+    instead of raising.
