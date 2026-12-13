@@ -524,4 +524,46 @@ defmodule Elzoo.RegistryTest do
                    fn -> Elzoo.Registry.load!(root) end
     end
   end
+
+  test "a provider reference names its own pinned version or revision" do
+    providers =
+      @root |> Path.join("registry/providers.json") |> File.read!() |> Jason.decode!()
+
+    check = fn id, reference ->
+      provider = put_in(providers, ["providers", id, "reference"], reference)["providers"][id]
+      Elzoo.Registry.validate_provider!(@root, {id, provider})
+    end
+
+    for {id, reference, expected} <- [
+          {"jason", "https://hexdocs.pm/jason/1.4.4/Jason.html", ~r/pinned version: jason/},
+          {"jason", "https://hexdocs.pm/jason/Jason.html", ~r/pinned version: jason/},
+          {"jason", "https://github.com/michalmuskala/jason", ~r/pinned version: jason/},
+          {"ranch", "https://hex.pm/packages/ranch/2.4.0", ~r/pinned version: ranch/},
+          {"fuse", "https://github.com/jlouis/fuse/tree/2.4.0", ~r/pinned version: fuse/},
+          {"elixir", "https://hexdocs.pm/elixir/1.20.4/", ~r/pinned version: elixir/},
+          {"cure",
+           "https://github.com/cure-lang/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89",
+           ~r/pinned revision: cure/},
+          {"lua_source", "https://github.com/lua/lua", ~r/pinned revision: lua_source/}
+        ] do
+      assert_raise ArgumentError, expected, fn -> check.(id, reference) end
+    end
+
+    for {id, reference} <- [
+          {"fuse", "https://github.com/jlouis/fuse/tree/v2.5.0"},
+          {"otp", "https://www.erlang.org/doc/apps/erts/"}
+        ] do
+      check.(id, reference)
+    end
+
+    root = fixture()
+
+    change_json(
+      root,
+      "registry/providers.json",
+      &put_in(&1, ["providers", "jason", "reference"], "https://hexdocs.pm/jason/1.4.4/")
+    )
+
+    assert_raise ArgumentError, ~r/pinned version: jason/, fn -> Elzoo.Registry.load!(root) end
+  end
 end

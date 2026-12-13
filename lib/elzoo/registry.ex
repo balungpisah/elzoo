@@ -565,7 +565,8 @@ defmodule Elzoo.Registry do
 
   defp declarations(_), do: []
 
-  defp validate_provider!(root, {id, provider}) do
+  @doc false
+  def validate_provider!(root, {id, provider}) do
     ensure!(Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, id), "invalid provider ID")
     nonempty!(provider["version"], "provider version: #{id}")
     nonempty!(provider["license"], "provider license: #{id}")
@@ -611,6 +612,14 @@ defmodule Elzoo.Registry do
           "provider lock mismatch: #{id}"
         )
 
+        ensure!(
+          reference_version(provider["reference"]) in [
+            {:versioned, provider["version"]},
+            {:versioned, "v" <> provider["version"]}
+          ],
+          "provider reference does not name its pinned version: #{id}"
+        )
+
       "git" ->
         ensure!(
           is_binary(package) and Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, package),
@@ -632,6 +641,11 @@ defmodule Elzoo.Registry do
           "provider lock mismatch: #{id}"
         )
 
+        ensure!(
+          String.contains?(provider["reference"], provider["revision"]),
+          "provider reference does not name its pinned revision: #{id}"
+        )
+
       "platform" ->
         tool = provider["tool"]
         ensure!(tool in ~w(elixir erlang), "invalid platform: #{id}")
@@ -642,8 +656,30 @@ defmodule Elzoo.Registry do
           "platform pin mismatch: #{id}"
         )
 
+        ensure!(
+          reference_version(provider["reference"]) in [
+            :unversioned,
+            {:versioned, provider["version"]},
+            {:versioned, "v" <> provider["version"]}
+          ],
+          "provider reference does not name its pinned version: #{id}"
+        )
+
       _ ->
         fail!("invalid provider source: #{id}")
+    end
+  end
+
+  # The version segment of a hexdocs.pm, hex.pm package or repository tree/tag reference. A
+  # platform provider may link unversioned documentation (OTP); a Hex provider may not.
+  defp reference_version(reference) do
+    case Regex.run(
+           ~r{\Ahttps://(?:hexdocs\.pm/[\w-]+|hex\.pm/packages/[\w-]+|(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?(?:tree|blob|releases/tag))/([^/?#]+)},
+           reference,
+           capture: :all_but_first
+         ) do
+      [segment] -> {:versioned, segment}
+      nil -> :unversioned
     end
   end
 
