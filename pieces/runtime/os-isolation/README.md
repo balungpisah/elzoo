@@ -175,6 +175,11 @@ written it starts and the restarted Adapter counts it (and sends the signal agai
 without the row it ends, and the restarted Adapter observes the group from the
 owner's row. If the VM exits, the port program's `finalize` stops every child.
 
+Declared defect: after the owners' DynamicSupervisor restarts, the Adapter keeps
+its stale pid and crashes on its next dispatch. Requests still in its queue get
+no answer: a `submit/3` caller gets no result message, and `run/3` with
+`await_ms: :infinity` waits without end. Set a finite `await_ms`.
+
 ## Transition table and tests
 
 | Row | Transition | Caller receives |
