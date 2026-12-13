@@ -194,15 +194,19 @@ defmodule Elzoo.DurableLog.Confirmation do
     end
   end
 
-  defp record_fold({_, %{fold: fold}}, _records), do: {:ok, fold}
-
-  defp record_fold({_, _}, records) do
+  defp record_fold(store, records) do
     if Enum.all?(records, &match?(%{kind: _, schema_version: _}, &1)) do
-      {:ok,
-       %{
-         kinds: Map.new(records, &{&1.kind, :state_bearing}),
-         versions: Enum.map(records, & &1.schema_version)
-       }}
+      case store do
+        {_, %{fold: fold}} ->
+          {:ok, fold}
+
+        {_, _} ->
+          {:ok,
+           %{
+             kinds: Map.new(records, &{&1.kind, :state_bearing}),
+             versions: Enum.map(records, & &1.schema_version)
+           }}
+      end
     else
       :error
     end

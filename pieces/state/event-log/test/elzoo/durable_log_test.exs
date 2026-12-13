@@ -298,6 +298,7 @@ defmodule Elzoo.DurableLogTest do
 
   test "confirm/5 returns {:unknown, :malformed} on improper records, non-tuple store, or keyless elements" do
     nonce = :crypto.strong_rand_bytes(16)
+    rival_nonce = :crypto.strong_rand_bytes(16)
     valid_row = row(1)
     store_no_fold = {Elzoo.DurableLog.Memory, %{}}
 
@@ -305,5 +306,21 @@ defmodule Elzoo.DurableLogTest do
     assert {:unknown, :malformed} = Log.confirm(store_no_fold, "s", 0, nonce, [valid_row | :tail])
     assert {:unknown, :malformed} = Log.confirm(store_no_fold, "s", 0, nonce, [:not_a_map])
     assert {:unknown, :malformed} = Log.confirm(store_no_fold, "s", 0, nonce, [%{}])
+
+    {:ok, mem_pid} =
+      Elzoo.DurableLog.Memory.start_link(
+        fold: fold(),
+        limits: %{max_record_bytes: 64, max_batch_size: 8, max_checkpoint_bytes: 10_000}
+      )
+
+    configured_store = Elzoo.DurableLog.Memory.store(mem_pid)
+
+    committed_row = row(1, %{stream: "s", nonce: rival_nonce})
+
+    assert {:committed, 1} =
+             Elzoo.DurableLog.Memory.append(configured_store, "s", 0, [committed_row], [])
+
+    assert {:unknown, :malformed} = Log.confirm(configured_store, "s", 0, nonce, [:not_a_map])
+    assert {:unknown, :malformed} = Log.confirm(configured_store, "s", 0, nonce, [%{}])
   end
 end
