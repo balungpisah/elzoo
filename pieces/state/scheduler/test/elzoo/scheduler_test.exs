@@ -1187,6 +1187,120 @@ defmodule Elzoo.SchedulerTest do
     assert r.attempts == 7
     assert r.head == r.rev1 + 6
   end
+
+  test "S35: append/4 routes through Store.write/4 and write/read :caller_transaction propagates cleanly",
+       ctx do
+    mem =
+      start_supervised!(
+        {Elzoo.DurableLog.Memory, fold: TestHelper.fold(), limits: TestHelper.limits()},
+        id: :s35_mem
+      )
+
+    inner = Elzoo.DurableLog.Memory.store(mem)
+    agent = start_supervised!({Agent, fn -> %{} end}, id: :s35_faults)
+
+    fault_store =
+      {FaultyAppendStore,
+       %{inner: inner, faults: agent, fold: TestHelper.fold(), limits: TestHelper.limits()}}
+
+    {:ok, s} =
+      Scheduler.new(
+        store: fault_store,
+        oban: ctx.scheduler.oban,
+        clock: fn -> TestHelper.epoch() end,
+        timezone_database: Calendar.UTCOnlyTimeZoneDatabase
+      )
+
+    TestHelper.create!(s, "s35")
+
+    # 1. append/5 raising or returning a malformed revision is caught by Store.write/4 -> :store_unavailable.
+    for mode <- [:raise, :wrong_revision] do
+      Agent.update(agent, fn _ -> %{append: mode} end)
+      assert {:error, :store_unavailable} = Scheduler.pause(s, "s35")
+      assert %{"s35" => %{refused: :store_unavailable}} = Scheduler.tick(s, now: minute(1))
+    end
+
+    # 2. {:rejected, :caller_transaction} on append propagates cleanly across write operations.
+    Agent.update(agent, fn _ -> %{append: {:rejected, :caller_transaction}} end)
+
+    assert {:error, :caller_transaction} =
+             Scheduler.put_schedule(s, TestHelper.schedule("s35-new"))
+
+    assert {:error, :caller_transaction} =
+             Scheduler.put_schedule(s, TestHelper.schedule("s35", generation: 2))
+
+    assert {:error, :caller_transaction} = Scheduler.pause(s, "s35")
+    assert {:error, :caller_transaction} = Scheduler.delete(s, "s35")
+    assert %{"s35" => %{refused: :caller_transaction}} = Scheduler.tick(s, now: minute(1))
+
+    # 3. :caller_transaction on compaction read/write steps (witness, put_checkpoint, verify_checkpoint, retain).
+    for fault <- [
+          %{read: {:error, :caller_transaction}},
+          %{put_checkpoint: {:rejected, :caller_transaction}},
+          %{read_checkpoint: {:error, :caller_transaction}},
+          %{retain: {:rejected, :caller_transaction}}
+        ] do
+      Agent.update(agent, fn _ -> fault end)
+      assert {:error, :caller_transaction} = Scheduler.compact(s, "s35")
+    end
+
+    Agent.update(agent, fn _ -> %{} end)
+    assert {:ok, _} = Scheduler.compact(s, "s35")
+  end
+end
+
+defmodule FaultyAppendStore do
+  @moduledoc false
+  alias Elzoo.DurableLog.Memory
+
+  def capabilities(store), do: Memory.capabilities(inner(store))
+  def head(store, stream), do: Memory.head(inner(store), stream)
+
+  def read(store, stream, from, limit) do
+    case fault(store, :read) do
+      {:error, _} = err when limit == 1 -> err
+      _ -> Memory.read(inner(store), stream, from, limit)
+    end
+  end
+
+  def latest_checkpoint(store, stream, version),
+    do: Memory.latest_checkpoint(inner(store), stream, version)
+
+  def read_checkpoint(store, stream, sequence, version) do
+    case fault(store, :read_checkpoint) do
+      nil -> Memory.read_checkpoint(inner(store), stream, sequence, version)
+      reply -> reply
+    end
+  end
+
+  def put_checkpoint(store, checkpoint) do
+    case fault(store, :put_checkpoint) do
+      nil -> Memory.put_checkpoint(inner(store), checkpoint)
+      reply -> reply
+    end
+  end
+
+  def retain(store, stream, expected, through, nonce) do
+    case fault(store, :retain) do
+      nil -> Memory.retain(inner(store), stream, expected, through, nonce)
+      reply -> reply
+    end
+  end
+
+  def read_maintenance(store, stream, op),
+    do: Memory.read_maintenance(inner(store), stream, op)
+
+  def append(store, stream, expected, records, items) do
+    case fault(store, :append) do
+      :raise -> raise "simulated store crash"
+      :wrong_revision -> {:committed, expected + length(records) + 99}
+      {:rejected, _} = r -> r
+      _ -> Memory.append(inner(store), stream, expected, records, items)
+    end
+  end
+
+  defp inner({_, %{inner: inner}}), do: inner
+  defp fault({_, %{faults: agent}}, key), do: Agent.get(agent, &Map.get(&1, key))
 end
 
 # Store facade delegate over the Memory double: reads pass through, and the

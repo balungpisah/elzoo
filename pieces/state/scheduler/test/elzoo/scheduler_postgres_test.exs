@@ -615,4 +615,34 @@ defmodule Elzoo.SchedulerPostgresTest do
     assert pg_occurrences(s, "undisp") == %{}
     Supervisor.stop(oban)
   end
+
+  test "P17: caller transaction propagates {:error, :caller_transaction} across all read and write entrypoints",
+       ctx do
+    {:ok, oban} = Oban.start_link(TestHelper.oban_opts(:sched_oban_p17, ctx.prefix, sched: 2))
+    {s, _} = TestHelper.pg_scheduler(ctx.store, :sched_oban_p17)
+    TestHelper.create!(s, "tx-test", spec: {:cron, "* * * * *"})
+
+    assert {:ok, :checked} =
+             TestRepo.transaction(fn ->
+               assert {:error, :caller_transaction} =
+                        Scheduler.put_schedule(s, TestHelper.schedule("tx-new"))
+
+               assert {:error, :caller_transaction} =
+                        Scheduler.put_schedule(s, TestHelper.schedule("tx-test", generation: 2))
+
+               assert {:error, :caller_transaction} = Scheduler.get(s, "tx-test")
+               assert {:error, :caller_transaction} = Scheduler.status(s, "tx-test")
+               assert {:error, :caller_transaction} = Scheduler.list(s)
+               assert {:error, :caller_transaction} = Scheduler.pause(s, "tx-test")
+               assert {:error, :caller_transaction} = Scheduler.resume(s, "tx-test")
+               assert {:error, :caller_transaction} = Scheduler.delete(s, "tx-test")
+               assert {:error, :caller_transaction} = Scheduler.tick(s, now: minute(1))
+               assert {:error, :caller_transaction} = Scheduler.reap(s, now: minute(1))
+               assert {:error, :caller_transaction} = Scheduler.compact(s, "tx-test")
+               assert {:error, :caller_transaction} = Scheduler.compact_index(s)
+               :checked
+             end)
+
+    Supervisor.stop(oban)
+  end
 end

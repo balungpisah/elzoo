@@ -227,6 +227,9 @@ defmodule Elzoo.Scheduler do
 
         {:error, :unavailable} ->
           {:error, :store_unavailable}
+
+        {:error, :caller_transaction} ->
+          {:error, :caller_transaction}
       end
     end
   end
@@ -248,6 +251,9 @@ defmodule Elzoo.Scheduler do
 
         {:conflict, _} ->
           {:error, :contended}
+
+        {:rejected, :caller_transaction} ->
+          {:error, :caller_transaction}
 
         {:rejected, reason} ->
           {:error, {:invalid, reason}}
@@ -314,6 +320,9 @@ defmodule Elzoo.Scheduler do
 
       {:conflict, _} ->
         {:error, :contended}
+
+      {:rejected, :caller_transaction} ->
+        {:error, :caller_transaction}
 
       {:rejected, reason} ->
         {:error, {:invalid, reason}}
@@ -388,6 +397,7 @@ defmodule Elzoo.Scheduler do
                  ]) do
               {:committed, _} -> :ok
               {:conflict, _} -> {:error, :contended}
+              {:rejected, :caller_transaction} -> {:error, :caller_transaction}
               {:rejected, _} -> {:error, :invalid_schedule}
               other -> store_error(other)
             end
@@ -399,6 +409,7 @@ defmodule Elzoo.Scheduler do
              ]) do
           {:committed, _} -> :ok
           {:conflict, _} -> {:error, :contended}
+          {:rejected, :caller_transaction} -> {:error, :caller_transaction}
           {:rejected, _} -> {:error, :invalid_schedule}
           other -> store_error(other)
         end
@@ -408,6 +419,9 @@ defmodule Elzoo.Scheduler do
 
       {:error, :unavailable} ->
         {:error, :store_unavailable}
+
+      {:error, :caller_transaction} ->
+        {:error, :caller_transaction}
     end
   end
 
@@ -434,6 +448,7 @@ defmodule Elzoo.Scheduler do
                ]) do
             {:committed, target} -> {:ok, %{schedule: schedule_id, control: want, revision: target}}
             {:conflict, _} -> {:error, :contended}
+            {:rejected, :caller_transaction} -> {:error, :caller_transaction}
             {:rejected, reason} -> {:error, {:invalid, reason}}
             other -> store_error(other)
           end
@@ -482,6 +497,7 @@ defmodule Elzoo.Scheduler do
     case append_specs_fenced(scheduler, stream, specs, revision) do
       {:committed, target} -> {:ok, target}
       {:conflict, _} -> {:error, :contended}
+      {:rejected, :caller_transaction} -> {:error, :caller_transaction}
       {:rejected, reason} -> {:error, {:invalid, reason}}
       other -> store_error(other)
     end
@@ -517,6 +533,7 @@ defmodule Elzoo.Scheduler do
                ]) do
             {:committed, _} -> :ok
             {:conflict, _} -> {:error, :contended}
+            {:rejected, :caller_transaction} -> {:error, :caller_transaction}
             other -> store_error(other)
           end
         else
@@ -525,6 +542,9 @@ defmodule Elzoo.Scheduler do
 
       {:error, :unavailable} ->
         {:error, :store_unavailable}
+
+      {:error, :caller_transaction} ->
+        {:error, :caller_transaction}
 
       {:error, _} ->
         {:error, :watermark_invalid}
@@ -590,6 +610,9 @@ defmodule Elzoo.Scheduler do
 
       {:error, :unavailable} ->
         {:error, :store_unavailable}
+
+      {:error, :caller_transaction} ->
+        {:error, :caller_transaction}
     end
   end
 
@@ -600,6 +623,7 @@ defmodule Elzoo.Scheduler do
       {:ok, head, projection} -> {:ok, head, projection}
       {:error, :unreadable} -> {:error, :watermark_invalid}
       {:error, :unavailable} -> {:error, :store_unavailable}
+      {:error, :caller_transaction} -> {:error, :caller_transaction}
     end
   end
 
@@ -682,6 +706,7 @@ defmodule Elzoo.Scheduler do
       {:error, :not_found} -> {:error, :not_found}
       {:error, :unreadable} -> {:error, :watermark_invalid}
       {:error, :unavailable} -> {:error, :store_unavailable}
+      {:error, :caller_transaction} -> {:error, :caller_transaction}
     end
   end
 
@@ -854,6 +879,7 @@ defmodule Elzoo.Scheduler do
           {:ok, %{revision: ^revision} = head, projection} -> {:ok, head, projection}
           {:ok, _, _} -> :contended
           {:error, :unavailable} -> {:error, :store_unavailable}
+          {:error, :caller_transaction} -> {:error, :caller_transaction}
           {:error, _} -> {:error, :watermark_invalid}
         end
 
@@ -1157,6 +1183,9 @@ defmodule Elzoo.Scheduler do
       {:error, :unavailable} ->
         {:error, :store_unavailable}
 
+      {:error, :caller_transaction} ->
+        {:error, :caller_transaction}
+
       {:error, _} ->
         {:error, :watermark_invalid}
     end
@@ -1324,6 +1353,7 @@ defmodule Elzoo.Scheduler do
     case Ledger.load_index(scheduler.store, @index_stream, scheduler.fold, scheduler.limits) do
       {:ok, head, ids} -> checkpoint_and_retain(scheduler, @index_stream, head, :index, ids)
       {:error, :unavailable} -> {:error, :store_unavailable}
+      {:error, :caller_transaction} -> {:error, :caller_transaction}
       {:error, :not_found} -> {:ok, %{stream: @index_stream, retained_through: 0, revision: 0}}
       {:error, _} -> {:error, :watermark_invalid}
     end
@@ -1390,6 +1420,9 @@ defmodule Elzoo.Scheduler do
       {:error, :unavailable} ->
         {:error, :store_unavailable}
 
+      {:error, :caller_transaction} ->
+        {:error, :caller_transaction}
+
       _ ->
         {:error, :watermark_invalid}
     end
@@ -1408,6 +1441,7 @@ defmodule Elzoo.Scheduler do
       # A checkpoint at this sequence already exists (an earlier compaction):
       # the read-back check below decides whether it is usable.
       {:conflict, _} -> :ok
+      {:rejected, :caller_transaction} -> {:error, :caller_transaction}
       {:rejected, reason} -> {:error, {:invalid, reason}}
       {:error, :encode_failure} -> {:error, {:invalid, :encode_failure}}
       {:error, :malformed} -> {:error, {:invalid, :malformed}}
@@ -1444,6 +1478,9 @@ defmodule Elzoo.Scheduler do
 
       {:error, :unavailable} ->
         {:error, :store_unavailable}
+
+      {:error, :caller_transaction} ->
+        {:error, :caller_transaction}
 
       {:error, _} ->
         {:error, :watermark_invalid}
@@ -1487,6 +1524,9 @@ defmodule Elzoo.Scheduler do
       {:conflict, _} ->
         {:error, :contended}
 
+      {:rejected, :caller_transaction} ->
+        {:error, :caller_transaction}
+
       {:rejected, reason} ->
         {:error, {:invalid, reason}}
 
@@ -1505,6 +1545,7 @@ defmodule Elzoo.Scheduler do
       {:ok, _head, ids} -> {:ok, ids}
       {:error, :not_found} -> {:ok, []}
       {:error, :unavailable} -> {:error, :store_unavailable}
+      {:error, :caller_transaction} -> {:error, :caller_transaction}
       {:error, _} -> {:error, :watermark_invalid}
     end
   end
@@ -1519,9 +1560,13 @@ defmodule Elzoo.Scheduler do
 
   defp append(scheduler, stream, expected, specs) do
     case Record.records(stream, expected, specs, scheduler.fold, scheduler.limits) do
-      {:ok, rows, _request} ->
-        {module, _} = scheduler.store
-        module.append(scheduler.store, stream, expected, rows, [])
+      {:ok, rows, request} ->
+        Store.write(
+          scheduler.store,
+          :append,
+          [stream, expected, rows, []],
+          Map.delete(request, :records)
+        )
 
       {:error, {:rejected, reason}} ->
         {:rejected, reason}
@@ -1534,9 +1579,6 @@ defmodule Elzoo.Scheduler do
   defp store_error(other), do: {:error, {:store, other}}
 
   defp store_reason({:indeterminate, _}), do: :store_unavailable
-  defp store_reason({:error, :unavailable}), do: :store_unavailable
-  defp store_reason({:error, :caller_transaction}), do: :caller_transaction
-  defp store_reason(_), do: :store_unavailable
 
   defp not_found, do: {:error, :not_found}
 
