@@ -159,7 +159,9 @@ defmodule Elzoo.Export do
 
   # The identity is the device and inode where the file system reports an inode. OTP reports inode
   # 0 on Windows (only the drive number is set), so there the identity is the expanded path text,
-  # compared without case; that fallback does not resolve junctions or symlinks.
+  # compared without case. OTP cannot resolve junctions, symlinks or 8.3 short names (ELZOOC~1), so on
+  # Windows a destination spelled through one of them is not recognized as inside the checkout. The
+  # check guards the operator's own destination argument against a mistake; it is not a security boundary.
   @doc false
   def directory_identity(%File.Stat{inode: inode} = stat, _path)
       when is_integer(inode) and inode > 0,
