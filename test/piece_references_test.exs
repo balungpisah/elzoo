@@ -195,21 +195,42 @@ defmodule Elzoo.PieceReferencesTest do
     assert :ok = PieceReferences.check!(direct, ctx.root)
   end
 
-  for {form, source, compile?} <- [
-        {"public use", "mod ReferenceFixture.WCure\n  public use ReferenceFixture.YCure\n", true},
-        {"aliased use", "mod ReferenceFixture.WCure\n  use ReferenceFixture.YCure as Y\n", true},
-        # The pinned compiler refuses this sample; the parser reads the form.
-        {"selective use", "mod ReferenceFixture.WCure\n  use ReferenceFixture.YCure.{f, g}\n",
-         false}
+  # Each row compiles with the real Cure build and leaves no reference to the
+  # imported module in the BEAM.
+  for {form, source, targets} <- [
+        {"public use", "mod ReferenceFixture.WCure\n  public use ReferenceFixture.YCure\n",
+         ["YCure"]},
+        {"aliased use", "mod ReferenceFixture.WCure\n  use ReferenceFixture.YCure as Y\n",
+         ["YCure"]},
+        {"grouped use of one module",
+         "mod ReferenceFixture.WCure\n  use ReferenceFixture.{YCure}\n", ["YCure"]},
+        {"grouped use of two modules",
+         "mod ReferenceFixture.WCure\n  use ReferenceFixture.{YCure, YMore}\n", ["YCure", "YMore"]},
+        {"use outside a module",
+         "use ReferenceFixture.YCure\nmod ReferenceFixture.WCure\n  fn id(x: T) -> Int = x\n",
+         ["YCure"]},
+        {"qualified type without use",
+         "mod ReferenceFixture.WCure\n  fn id(x: ReferenceFixture.YCure.T) -> Int = x\n", ["YCure"]}
       ] do
     test "counts a Cure #{form} as a reference", ctx do
-      source = unquote(source) <> "\n  fn one() -> Int = 1\n"
-      registry = cure_fixture(ctx, source, unquote(compile?))
+      registry = cure_fixture(ctx, unquote(source) <> "\n  fn one() -> Int = 1\n")
+
+      {:ok, {_, [atoms: atoms]}} =
+        :beam_lib.chunks(String.to_charlist(beam_path(ctx.root, "WCure")), [:atoms])
+
       error = assert_raise ArgumentError, fn -> PieceReferences.check!(registry, ctx.root) end
 
-      assert error.message =~
-               ~s(w: :"Cure.ReferenceFixture.WCure" references :"Cure.ReferenceFixture.YCure" ) <>
-                 "(transitive-only Piece dependency; declare y in dependencies)"
+      for target <- unquote(targets) do
+        module = String.to_atom("Cure.ReferenceFixture.#{target}")
+        refute Enum.any?(atoms, &(elem(&1, 1) == module))
+
+        assert error.message =~
+                 ~s(w: :"Cure.ReferenceFixture.WCure" references :"Cure.ReferenceFixture.#{target}" ) <>
+                   "(transitive-only Piece dependency; declare y in dependencies)"
+      end
+
+      direct = put_in(registry, [:entries, "w", "dependencies"], ["z", "y"])
+      assert :ok = PieceReferences.check!(direct, ctx.root)
     end
   end
 
@@ -226,6 +247,32 @@ defmodule Elzoo.PieceReferencesTest do
     assert :ok = PieceReferences.check!(registry, ctx.root)
   end
 
+  test "refuses a Cure module that two Pieces declare, also without a BEAM", ctx do
+    registry =
+      cure_fixture(
+        ctx,
+        "mod ReferenceFixture.WFirst\n  fn one() -> Int = 1\n\nmod ReferenceFixture.Shared\n  fn two() -> Int = 2\n"
+      )
+
+    write(
+      ctx.root,
+      "x/cure/x.cure",
+      "mod ReferenceFixture.XFirst\n  fn one() -> Int = 1\n\nmod ReferenceFixture.Shared\n  fn two() -> Int = 2\n"
+    )
+
+    compile_cure(ctx.root, ["x/cure/x.cure"])
+    registry = update_in(registry, [:entries, "x", "files"], &["cure/x.cure" | &1])
+    refute File.exists?(beam_path(ctx.root, "Shared"))
+
+    error = assert_raise ArgumentError, fn -> PieceReferences.check!(registry, ctx.root) end
+
+    assert error.message =~
+             ~s(w: :"Cure.ReferenceFixture.Shared" references "x" \(duplicate ownership\))
+
+    assert error.message =~
+             ~s(x: :"Cure.ReferenceFixture.Shared" references "w" \(duplicate ownership\))
+  end
+
   test "refuses a Cure source that declares no parsable module", ctx do
     write(ctx.root, "w/cure/w.cure", "mod ReferenceFixture.WCure\n  fn f( = 1\n")
     registry = put_in(ctx.registry, [:entries, "w"], piece("w", ["cure/w.cure"]))
@@ -235,16 +282,21 @@ defmodule Elzoo.PieceReferencesTest do
     end
   end
 
-  # Piece y owns a Cure module and Piece w (dependencies: z, which depends on y)
-  # owns the given source. Both compile with the real Cure build unless
-  # compile? is false; then only y has a BEAM.
-  defp cure_fixture(ctx, w_source, compile? \\ true) do
-    write(ctx.root, "y/cure/y.cure", "mod ReferenceFixture.YCure\n  fn f() -> Int = 1\n")
+  # Piece y owns two Cure modules and Piece w (dependencies: z, which depends
+  # on y) owns the given source. All compile with the real Cure build.
+  defp cure_fixture(ctx, w_source) do
+    write(
+      ctx.root,
+      "y/cure/y.cure",
+      "mod ReferenceFixture.YCure\n  type T = Int\n\n  fn f() -> Int = 1\n"
+    )
+
+    write(ctx.root, "y/cure/y_more.cure", "mod ReferenceFixture.YMore\n  fn g() -> Int = 2\n")
     write(ctx.root, "w/cure/w.cure", w_source)
-    compile_cure(ctx.root, ["y/cure/y.cure"] ++ if(compile?, do: ["w/cure/w.cure"], else: []))
+    compile_cure(ctx.root, ["y/cure/y.cure", "y/cure/y_more.cure", "w/cure/w.cure"])
 
     ctx.registry
-    |> update_in([:entries, "y", "files"], &["cure/y.cure" | &1])
+    |> update_in([:entries, "y", "files"], &["cure/y.cure", "cure/y_more.cure" | &1])
     |> put_in([:entries, "w"], piece("w", ["cure/w.cure"], ["z"]))
   end
 

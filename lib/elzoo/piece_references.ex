@@ -2,6 +2,8 @@
 defmodule Elzoo.PieceReferences do
   @moduledoc "Checks compiled Piece code against its declared dependencies and copy closure."
 
+  alias Cure.Compiler.{Lexer, Parser}
+  alias Cure.Compiler.Parser.FixityScan
   alias Elzoo.Registry
 
   @baseline ~w(erts kernel stdlib compiler elixir logger)a
@@ -56,7 +58,15 @@ defmodule Elzoo.PieceReferences do
           kind = module_kind(owners, kinds),
           do: message(id, String.to_atom("Cure." <> importer), target, kind)
 
-    violations = beam_violations ++ use_violations
+    # Two Pieces may declare the same Cure module, also one without a BEAM.
+    cure_duplicates =
+      for {module, owners} <- cure_modules,
+          owners = Enum.uniq(owners),
+          id <- owners,
+          violation <- ownership_violations(id, String.to_atom(module), owners),
+          do: violation
+
+    violations = beam_violations ++ use_violations ++ cure_duplicates
 
     case Enum.sort(Enum.uniq(violations)) do
       [] ->
@@ -88,13 +98,17 @@ defmodule Elzoo.PieceReferences do
     end)
   end
 
-  defp index_cure(path, id, index) do
-    Enum.reduce(cure_modules!(path), index, fn {name, used}, {sources, cure_modules, uses} ->
-      imports = for source <- used, do: {name, source}
+  defp index_cure(path, id, {sources, cure_modules, uses}) do
+    {modules, references} = cure_source!(path)
 
-      {sources, Map.update(cure_modules, "Cure." <> name, [id], &[id | &1]),
-       Map.update(uses, id, imports, &(&1 ++ imports))}
-    end)
+    cure_modules =
+      Enum.reduce(
+        modules,
+        cure_modules,
+        &Map.update(&2, "Cure." <> &1, [id], fn ids -> [id | ids] end)
+      )
+
+    {sources, cure_modules, Map.update(uses, id, references, &(&1 ++ references))}
   end
 
   # A Cure module may have no BEAM of its own (a later module of a file), so
@@ -106,37 +120,73 @@ defmodule Elzoo.PieceReferences do
     end
   end
 
-  # Parse with the pinned Cure parser, so that comments and string literals do
-  # not count and every `use` form does (`public use`, `use M.{...}`, `use M
-  # as A`).
-  defp cure_modules!(path) do
-    with {:ok, tokens} <- Cure.Compiler.Lexer.tokenize(File.read!(path), emit_events: false),
-         {:ok, ast} <- Cure.Compiler.Parser.parse(tokens, emit_events: false),
-         [_ | _] = modules <- cure_containers(ast) do
-      modules
+  # The references are those of Cure's own dependency discovery, the
+  # functions that Cure.Compiler.DepGraph applies to a parsed file:
+  # FixityScan.collect_uses/1 (every `use` in the file, also outside a
+  # module, with grouped imports expanded) and
+  # FixityScan.collect_qualified_targets/2 (modules named by qualified calls
+  # and types). DepGraph.scan/2 is not usable here: it resolves imports as it
+  # parses, and for an import outside the scanned files it falls back to a
+  # harvest that drops every module after the first. The declared modules
+  # mirror DepGraph's private collect_declared_modules/1. The parser skips
+  # comments and string literals.
+  defp cure_source!(path) do
+    with {:ok, tokens} <- Lexer.tokenize(File.read!(path), emit_events: false),
+         {:ok, ast} <- Parser.parse(tokens, emit_events: false),
+         [first | _] = modules <- declared_modules(ast) do
+      uses = FixityScan.collect_uses(ast)
+
+      references =
+        for {importer, node} <- top_level(ast, first),
+            reference <-
+              FixityScan.collect_uses(node) ++ FixityScan.collect_qualified_targets(node, uses),
+            uniq: true,
+            do: {importer, reference.target}
+
+      {modules, references}
     else
       _ -> raise ArgumentError, "Cure source declares no parsable module: #{path}"
     end
   end
 
-  defp cure_containers({:container, meta, children}) do
-    nested = Enum.flat_map(children, &cure_containers/1)
+  @module_containers [:module, :proof]
 
-    if meta[:container_type] == :module do
-      used =
-        for {:import, import, _} <- children,
-            import[:import_type] == :use,
-            is_binary(import[:source]),
-            do: import[:source]
+  defp declared_modules(ast) do
+    ast
+    |> walk([], fn
+      {:container, meta, _}, acc when is_list(meta) ->
+        if meta[:container_type] in @module_containers, do: [meta[:name] | acc], else: acc
 
-      [{meta[:name], used} | nested]
-    else
-      nested
-    end
+      {:lift_module, meta, _}, acc when is_list(meta) ->
+        [meta[:module] | acc]
+
+      _, acc ->
+        acc
+    end)
+    |> Enum.reverse()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
   end
 
-  defp cure_containers({:block, _, children}), do: Enum.flat_map(children, &cure_containers/1)
-  defp cure_containers(_), do: []
+  defp walk({_tag, _meta, children} = node, acc, fun), do: walk(children, fun.(node, acc), fun)
+  defp walk(list, acc, fun) when is_list(list), do: Enum.reduce(list, acc, &walk(&1, &2, fun))
+  defp walk(_other, acc, _fun), do: acc
+
+  # Each top-level module reports its own references; a reference outside any
+  # module (a file-level `use`) reports under the first module of the file.
+  defp top_level(ast, first) do
+    items = with {:block, _, items} when is_list(items) <- ast, do: items
+    for item <- List.wrap(items), do: {module_name(item) || first, item}
+  end
+
+  defp module_name({:container, meta, _}) when is_list(meta),
+    do: if(meta[:container_type] in @module_containers, do: binary(meta[:name]))
+
+  defp module_name({:lift_module, meta, _}) when is_list(meta), do: binary(meta[:module])
+  defp module_name(_item), do: nil
+
+  defp binary(name) when is_binary(name), do: name
+  defp binary(_name), do: nil
 
   defp ownership_violations(id, module, owners) do
     for other <- owners, other != id, do: message(id, module, other, "duplicate ownership")
