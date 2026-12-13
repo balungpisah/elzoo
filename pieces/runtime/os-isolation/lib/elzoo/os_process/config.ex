@@ -28,7 +28,7 @@ defmodule Elzoo.OsProcess.Config do
             provider_user: "nobody",
             test_hooks: %{},
             tid: nil,
-            supervisor: nil
+            queue_tid: nil
 
   def max_timer, do: @max_timer
 

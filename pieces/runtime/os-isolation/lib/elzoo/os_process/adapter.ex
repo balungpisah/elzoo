@@ -4,8 +4,9 @@ defmodule Elzoo.OsProcess.Adapter do
   Admission, bounded FIFO queue and dispatch. Slots are counted by `Elzoo.Backpressure`;
   the queue and its timers are Adapter-owned policy. Each dispatched run gets its own
   `Elzoo.OsProcess.Owner`, which replies to the submitter itself; the Adapter only learns
-  completion from the owner's exit. Runs are recorded in the supervisor-owned ETS table
-  so an Adapter restart recovers live owners and reports dead ones.
+  completion from the owner's exit. Runs and pending requests are recorded in supervisor-owned
+  ETS tables (`tid` and `queue_tid`) so Adapter and `OwnersSup` restarts recover live owners,
+  report dead ones, settle in-flight dispatches via atomic CAS and preserve FIFO pending work.
   """
   use GenServer
   alias Elzoo.Backpressure
@@ -20,7 +21,7 @@ defmodule Elzoo.OsProcess.Adapter do
     state = %{
       config: config,
       tid: config.tid,
-      dsup: nil,
+      queue_tid: config.queue_tid,
       capacity: capacity,
       queue: :queue.new(),
       queued: %{},
@@ -30,7 +31,13 @@ defmodule Elzoo.OsProcess.Adapter do
       generation: 0
     }
 
-    {:ok, recover(state)}
+    {:ok, recover(state), {:continue, :drain}}
+  end
+
+  @impl true
+  def handle_continue(:drain, state) do
+    if map_size(state.queued) > 0, do: run_hook(state, :before_drain)
+    {:noreply, drain(state)}
   end
 
   @impl true
@@ -87,16 +94,7 @@ defmodule Elzoo.OsProcess.Adapter do
     {:reply, %{in_flight: in_flight, queued: map_size(state.queued), capacity: capacity}, state}
   end
 
-  def handle_call(:bounds, _from, state) do
-    config = state.config
-
-    {:reply,
-     %{
-       queue_timeout_ms: config.queue_timeout_ms,
-       grace_ms: config.grace_s * 1000,
-       observe_timeout_ms: config.observe_timeout_ms
-     }, state}
-  end
+  def handle_call(:bounds, _from, state), do: {:reply, bounds(state), state}
 
   def handle_call({:submit, spec, opts, submitter}, _from, state) do
     case Result.validate_request(spec, opts) do
@@ -117,14 +115,21 @@ defmodule Elzoo.OsProcess.Adapter do
         cond do
           target != nil and target <= mono ->
             notify(submitter, ref, Result.expired(request))
-            {:reply, {:ok, ref}, state}
+            {:reply, {:ok, ref, bounds(state)}, state}
 
           target != nil and target - mono > Config.max_timer() ->
             {:reply, {:error, {:invalid_spec, :deadline_too_far}}, state}
 
           true ->
             entry = %{ref: ref, submitter: submitter, request: request, target: target}
-            {:reply, {:ok, ref}, admit(state, entry)}
+
+            case admit(state, entry, mono) do
+              {:continue, state} ->
+                {:reply, {:ok, ref, bounds(state)}, state, {:continue, :drain}}
+
+              {:ok, state} ->
+                {:reply, {:ok, ref, bounds(state)}, state}
+            end
         end
     end
   end
@@ -213,68 +218,204 @@ defmodule Elzoo.OsProcess.Adapter do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # Admission: a free slot dispatches now; otherwise the bounded queue or queue_full.
-  defp admit(state, entry) do
+  defp bounds(state) do
+    config = state.config
+
+    %{
+      queue_timeout_ms: config.queue_timeout_ms,
+      grace_ms: config.grace_s * 1000,
+      observe_timeout_ms: config.observe_timeout_ms
+    }
+  end
+
+  # Admission never calls DynamicSupervisor.start_child directly. When a slot is free, the
+  # request is staged in queue_tid and dispatched in handle_continue(:drain) right after the
+  # reply, so once {:ok, ref} returns to the caller, ref is present in supervisor-owned ETS
+  # until settled. Staged entries do not count against queue_limit.
+  defp admit(state, entry, mono) do
+    {:CapacityState, capacity, in_flight} = state.capacity
+    staged = count_mode(state.queued, :staged)
+    queued = count_mode(state.queued, :queued)
+    seq = :erlang.unique_integer([:monotonic, :positive])
+    queue_deadline_mono = mono + state.config.queue_timeout_ms
+
+    cond do
+      in_flight + staged < capacity ->
+        :ets.insert(
+          state.queue_tid,
+          {entry.ref, seq, :staged, entry.submitter, entry.request, entry.target,
+           queue_deadline_mono}
+        )
+
+        mon = Process.monitor(entry.submitter)
+
+        staged_entry =
+          Map.merge(entry, %{
+            seq: seq,
+            mode: :staged,
+            queue_deadline_mono: queue_deadline_mono,
+            generation: nil,
+            timer: nil,
+            mon: mon
+          })
+
+        {:continue,
+         %{
+           state
+           | queue: :queue.in(entry.ref, state.queue),
+             queued: Map.put(state.queued, entry.ref, staged_entry)
+         }}
+
+      queued < state.config.queue_limit ->
+        :ets.insert(
+          state.queue_tid,
+          {entry.ref, seq, :queued, entry.submitter, entry.request, entry.target,
+           queue_deadline_mono}
+        )
+
+        wait = state.config.queue_timeout_ms
+        wait = if entry.target, do: min(wait, max(entry.target - mono, 0)), else: wait
+        generation = state.generation + 1
+        timer = Process.send_after(self(), {:queue_timer, entry.ref, generation}, wait)
+        mon = Process.monitor(entry.submitter)
+
+        queued_entry =
+          Map.merge(entry, %{
+            seq: seq,
+            mode: :queued,
+            queue_deadline_mono: queue_deadline_mono,
+            generation: generation,
+            timer: timer,
+            mon: mon
+          })
+
+        {:ok,
+         %{
+           state
+           | queue: :queue.in(entry.ref, state.queue),
+             queued: Map.put(state.queued, entry.ref, queued_entry),
+             generation: generation
+         }}
+
+      true ->
+        notify(entry.submitter, entry.ref, Result.rejected(:queue_full))
+        {:ok, state}
+    end
+  end
+
+  defp count_mode(queued, mode),
+    do: Enum.count(queued, fn {_ref, entry} -> entry.mode == mode end)
+
+  defp drain(state) do
     case Backpressure.admit(state.capacity) do
-      {:ok, capacity, :admitted} ->
-        dispatch(%{state | capacity: capacity}, entry)
-
       {:ok, _capacity, :saturated} ->
-        if map_size(state.queued) < state.config.queue_limit do
-          mono = System.monotonic_time(:millisecond)
-          wait = state.config.queue_timeout_ms
-          wait = if entry.target, do: min(wait, max(entry.target - mono, 0)), else: wait
-          generation = state.generation + 1
-          timer = Process.send_after(self(), {:queue_timer, entry.ref, generation}, wait)
-          mon = Process.monitor(entry.submitter)
-          entry = Map.merge(entry, %{generation: generation, timer: timer, mon: mon})
+        state
 
-          %{
+      {:ok, capacity, :admitted} ->
+        case pop_pending(state) do
+          {:empty, state} ->
             state
-            | queue: :queue.in(entry.ref, state.queue),
-              queued: Map.put(state.queued, entry.ref, entry),
-              generation: generation
-          }
-        else
-          notify(entry.submitter, entry.ref, Result.rejected(:queue_full))
-          state
+
+          {:ok, entry, state} ->
+            state
+            |> Map.put(:capacity, capacity)
+            |> dispatch(entry)
+            |> drain()
         end
+    end
+  end
+
+  defp pop_pending(state) do
+    case :queue.out(state.queue) do
+      {{:value, ref}, rest} ->
+        state = %{state | queue: rest}
+
+        case state.queued[ref] do
+          nil ->
+            pop_pending(state)
+
+          entry ->
+            if entry.timer, do: Process.cancel_timer(entry.timer)
+            Process.demonitor(entry.mon, [:flush])
+            {:ok, entry, %{state | queued: Map.delete(state.queued, ref)}}
+        end
+
+      {:empty, _} ->
+        {:empty, state}
     end
   end
 
   defp dispatch(state, entry) do
     mono = System.monotonic_time(:millisecond)
 
-    if entry.target != nil and mono >= entry.target do
-      notify(entry.submitter, entry.ref, Result.expired(entry.request))
-      release(state)
-    else
-      remaining = if entry.target, do: entry.target - mono, else: nil
-      state = ensure_dsup(state)
+    cond do
+      entry.target != nil and mono >= entry.target ->
+        :ets.delete(state.queue_tid, entry.ref)
+        notify(entry.submitter, entry.ref, Result.expired(entry.request))
+        release_slot(state)
 
-      args = %{
-        tid: state.tid,
-        ref: entry.ref,
-        submitter: entry.submitter,
-        request: entry.request,
-        remaining_ms: remaining,
-        config: state.config
-      }
+      # Entries armed with a queue timer (queued entries and recovered :staged entries) must not
+      # start once their saved queue_deadline_mono has passed (e.g., while drain starts an earlier
+      # entry before handle_info can process the fired timer). Fresh timer-free :staged entries
+      # stay exempt. Execution deadline precedence above is preserved.
+      entry.timer != nil and mono >= entry.queue_deadline_mono ->
+        :ets.delete(state.queue_tid, entry.ref)
+        notify(entry.submitter, entry.ref, Result.rejected(:queue_timeout))
+        release_slot(state)
 
-      case DynamicSupervisor.start_child(state.dsup, {Owner, args}) do
-        {:ok, owner} ->
-          mon = Process.monitor(owner)
+      true ->
+        remaining = if entry.target, do: entry.target - mono, else: nil
 
-          %{
-            state
-            | running:
-                Map.put(state.running, entry.ref, %{owner: owner, mon: mon, cancel_requested: false})
-          }
+        # Strict insert-before-delete handoff: a kill between these two writes leaves ref in both
+        # tables (proving start_child was never called), so recovery keeps it queued. Once deleted
+        # from queue_tid, ref lives only in runs_tid and Owner.init/1 vs recovery linearize via CAS.
+        :ets.insert(state.tid, {entry.ref, :starting, entry.submitter})
+        run_hook(state, :after_starting_insert)
+        :ets.delete(state.queue_tid, entry.ref)
 
-        {:error, _} ->
-          notify(entry.submitter, entry.ref, Result.unknown(:owner_start_failed, %{}))
-          release(state)
-      end
+        [{:__owners_sup__, dsup}] = :ets.lookup(state.tid, :__owners_sup__)
+        run_hook(state, :before_start_child)
+
+        args = %{
+          tid: state.tid,
+          ref: entry.ref,
+          submitter: entry.submitter,
+          request: entry.request,
+          remaining_ms: remaining,
+          config: state.config
+        }
+
+        case DynamicSupervisor.start_child(dsup, {Owner, args}) do
+          {:ok, owner} ->
+            mon = Process.monitor(owner)
+
+            %{
+              state
+              | running:
+                  Map.put(state.running, entry.ref, %{
+                    owner: owner,
+                    mon: mon,
+                    cancel_requested: false
+                  })
+            }
+
+          other when other == :ignore or (is_tuple(other) and elem(other, 0) == :error) ->
+            case :ets.select_delete(state.tid, [
+                   {{entry.ref, :starting, entry.submitter}, [], [true]}
+                 ]) do
+              1 ->
+                notify(entry.submitter, entry.ref, Result.unknown(:owner_start_failed, %{}))
+                release_slot(state)
+
+              0 ->
+                state = release_slot(state)
+
+                case :ets.lookup(state.tid, entry.ref) do
+                  [row] -> settle_owner_row(state, row)
+                  [] -> state
+                end
+            end
+        end
     end
   end
 
@@ -293,7 +434,7 @@ defmodule Elzoo.OsProcess.Adapter do
         :ets.delete(state.tid, ref)
         notify(submitter, ref, Result.unknown(:owner_exit_before_registration, %{}))
 
-      [{^ref, ^owner, submitter, os_pid, _status}] ->
+      [{^ref, ^owner, submitter, os_pid, _status}] when is_integer(os_pid) ->
         # The slot stands for a running OS command: it is released only when the group has been
         # observed empty or the observation bound passed, by the observer's exit (handle_info DOWN).
         # The registry row stays, marked {:observing, observer}, so a restarted Adapter counts it.
@@ -359,7 +500,9 @@ defmodule Elzoo.OsProcess.Adapter do
   end
 
   # An adopted observer may still wait for the start signal of the Adapter that created it:
-  # :go is sent again (an observer that already started ignores it).
+  # :go is sent again (an observer that already started ignores it). Ignoring :saturated here
+  # relies on the invariant that recovered live owners and active observers never exceed
+  # max_concurrent (each ref held one slot before restart).
   defp adopt_observer(state, ref, pid) do
     mon = Process.monitor(pid)
     send(pid, :go)
@@ -389,60 +532,12 @@ defmodule Elzoo.OsProcess.Adapter do
     %{state | cancelled: {q, set}}
   end
 
-  defp release(state) do
-    state =
-      case Backpressure.release(state.capacity) do
-        {:ok, capacity} -> %{state | capacity: capacity}
-        {:error, :release_underflow} -> state
-      end
+  defp release(state), do: state |> release_slot() |> drain()
 
-    case :queue.out(state.queue) do
-      {{:value, ref}, rest} ->
-        state = %{state | queue: rest}
-
-        case state.queued[ref] do
-          nil ->
-            release_next(state)
-
-          entry ->
-            Process.cancel_timer(entry.timer)
-            Process.demonitor(entry.mon, [:flush])
-            state = %{state | queued: Map.delete(state.queued, ref)}
-
-            case Backpressure.admit(state.capacity) do
-              {:ok, capacity, :admitted} -> dispatch(%{state | capacity: capacity}, entry)
-              {:ok, _, :saturated} -> state
-            end
-        end
-
-      {:empty, _} ->
-        state
-    end
-  end
-
-  # A queued ref already removed (cancel/caller death) leaves a stale queue token.
-  defp release_next(state) do
-    case :queue.out(state.queue) do
-      {{:value, ref}, rest} ->
-        state = %{state | queue: rest}
-
-        case state.queued[ref] do
-          nil ->
-            release_next(state)
-
-          entry ->
-            Process.cancel_timer(entry.timer)
-            Process.demonitor(entry.mon, [:flush])
-            state = %{state | queued: Map.delete(state.queued, ref)}
-
-            case Backpressure.admit(state.capacity) do
-              {:ok, capacity, :admitted} -> dispatch(%{state | capacity: capacity}, entry)
-              {:ok, _, :saturated} -> state
-            end
-        end
-
-      {:empty, _} ->
-        state
+  defp release_slot(state) do
+    case Backpressure.release(state.capacity) do
+      {:ok, capacity} -> %{state | capacity: capacity}
+      {:error, :release_underflow} -> state
     end
   end
 
@@ -452,8 +547,9 @@ defmodule Elzoo.OsProcess.Adapter do
         state
 
       entry ->
-        Process.cancel_timer(entry.timer)
+        if entry.timer, do: Process.cancel_timer(entry.timer)
         Process.demonitor(entry.mon, [:flush])
+        :ets.delete(state.queue_tid, ref)
 
         %{
           state
@@ -477,81 +573,190 @@ defmodule Elzoo.OsProcess.Adapter do
         _ -> nil
       end)
 
-  defp ensure_dsup(%{dsup: pid} = state) when is_pid(pid), do: state
+  # Adapter / OwnersSup restart: recover live owners, observe dead owners, settle in-flight
+  # :starting handoffs via atomic CAS, and restore FIFO pending work from queue_tid. Ignores
+  # non-reference keys (such as :__owners_sup__) and malformed foreign rows in the public tables.
+  defp recover(state) do
+    queued_refs =
+      state.queue_tid
+      |> :ets.tab2list()
+      |> Enum.reduce(%{}, fn
+        {ref, seq, mode, submitter, request, target, queue_deadline_mono} = row, acc
+        when is_reference(ref) and is_integer(seq) and mode in [:staged, :queued] and
+               is_pid(submitter) and is_map(request) and
+               (is_nil(target) or is_integer(target)) and is_integer(queue_deadline_mono) ->
+          Map.put(acc, ref, row)
 
-  defp ensure_dsup(state) do
-    dsup =
-      state.config.supervisor
-      |> Supervisor.which_children()
-      |> Enum.find_value(fn
-        {DynamicSupervisor, pid, _, _} when is_pid(pid) -> pid
-        _ -> nil
+        _other, acc ->
+          acc
       end)
 
-    %{state | dsup: dsup}
-  end
+    ref_rows =
+      state.tid
+      |> :ets.tab2list()
+      |> Enum.filter(fn row ->
+        is_tuple(row) and tuple_size(row) >= 1 and is_reference(elem(row, 0))
+      end)
 
-  # Adapter restart: live owners are re-monitored and counted; dead owners are reported.
-  defp recover(state) do
-    rows = :ets.tab2list(state.tid)
     hook = state.config.test_hooks[:after_snapshot]
-    if rows != [] && hook, do: hook.()
+    if ref_rows != [] && hook, do: hook.()
 
-    Enum.reduce(rows, state, fn {ref, owner, _submitter, _os_pid, status}, acc ->
-      cond do
-        status in [:finished, {:finished, :exit_unconfirmed}] ->
-          :ets.delete(acc.tid, ref)
-          acc
-
-        match?({:observing, _}, status) ->
-          {:observing, observer} = status
-
-          if Process.alive?(observer) do
-            adopt_observer(acc, ref, observer)
-          else
-            # The observer ended between notifying and deleting its row, or was killed: it owned
-            # the only notification, so nothing is sent again (at most once).
-            :ets.delete(acc.tid, ref)
+    state =
+      Enum.reduce(ref_rows, state, fn
+        {ref, :starting, submitter}, acc when is_pid(submitter) ->
+          if Map.has_key?(queued_refs, ref) do
+            # Killed between inserting :starting and deleting from queue_tid: start_child was
+            # never called, so drop the stale :starting marker and keep the queued entry.
+            :ets.select_delete(acc.tid, [{{ref, :starting, submitter}, [], [true]}])
             acc
+          else
+            case :ets.select_delete(acc.tid, [{{ref, :starting, submitter}, [], [true]}]) do
+              1 ->
+                notify(submitter, ref, Result.unknown(:owner_exit_before_registration, %{}))
+                acc
+
+              0 ->
+                case :ets.lookup(acc.tid, ref) do
+                  [current] -> settle_owner_row(acc, current)
+                  [] -> acc
+                end
+            end
           end
 
-        is_pid(owner) and Process.alive?(owner) ->
-          mon = Process.monitor(owner)
+        {_ref, _owner, _submitter, _os_pid, _status} = row, acc ->
+          settle_owner_row(acc, row)
 
-          capacity =
-            case Backpressure.admit(acc.capacity) do
-              {:ok, c, _} -> c
-            end
+        _malformed, acc ->
+          acc
+      end)
 
-          %{
-            acc
-            | running:
-                Map.put(acc.running, ref, %{owner: owner, mon: mon, cancel_requested: false}),
-              capacity: capacity
-          }
+    queued_refs
+    |> Map.values()
+    |> Enum.sort_by(&elem(&1, 1))
+    |> Enum.reduce(state, fn {ref, seq, mode, submitter, request, target, queue_deadline_mono},
+                             acc ->
+      mono = System.monotonic_time(:millisecond)
+      mon = Process.monitor(submitter)
 
-        true ->
-          # The owner could register or retire after the snapshot. Now it can no longer write.
-          case :ets.lookup(acc.tid, ref) do
-            [{^ref, ^owner, _, _, retired}]
-            when retired in [:finished, {:finished, :exit_unconfirmed}] ->
-              :ets.delete(acc.tid, ref)
+      receive do
+        {:DOWN, ^mon, :process, ^submitter, _} ->
+          :ets.delete(acc.queue_tid, ref)
+          acc
+      after
+        0 ->
+          cond do
+            target != nil and mono >= target ->
+              Process.demonitor(mon, [:flush])
+              :ets.delete(acc.queue_tid, ref)
+              notify(submitter, ref, Result.expired(request))
               acc
 
-            [{^ref, ^owner, submitter, nil, _}] ->
-              :ets.delete(acc.tid, ref)
-              notify(submitter, ref, Result.unknown(:owner_exit_before_registration, %{}))
+            mono >= queue_deadline_mono ->
+              Process.demonitor(mon, [:flush])
+              :ets.delete(acc.queue_tid, ref)
+              notify(submitter, ref, Result.rejected(:queue_timeout))
               acc
 
-            [{^ref, ^owner, submitter, os_pid, _}] ->
-              {:ok, capacity, _} = Backpressure.admit(acc.capacity)
-              state_with_observer(%{acc | capacity: capacity}, ref, owner, submitter, os_pid)
+            true ->
+              wait = queue_deadline_mono - mono
+              wait = if target != nil, do: min(wait, target - mono), else: wait
+              wait = min(wait, Config.max_timer())
+              generation = acc.generation + 1
+              timer = Process.send_after(self(), {:queue_timer, ref, generation}, wait)
+
+              entry = %{
+                ref: ref,
+                seq: seq,
+                mode: mode,
+                submitter: submitter,
+                request: request,
+                target: target,
+                queue_deadline_mono: queue_deadline_mono,
+                generation: generation,
+                timer: timer,
+                mon: mon
+              }
+
+              %{
+                acc
+                | queue: :queue.in(ref, acc.queue),
+                  queued: Map.put(acc.queued, ref, entry),
+                  generation: generation
+              }
           end
       end
     end)
   end
 
-  defp notify(submitter, ref, result), do: send(submitter, {Elzoo.OsProcess, ref, result})
+  defp local_alive?(pid), do: is_pid(pid) and node(pid) == node() and Process.alive?(pid)
+
+  # Shared settlement for an owner/observer row in runs_tid when no capacity slot is currently
+  # held for ref (used by both recover/1 and dispatch/2 after a failed start_child whose CAS
+  # saw 0). Admits a slot when keeping a live owner or observing a dead owner; leaves capacity
+  # unchanged when deleting a retired/pre-registration/dead-observer row.
+  defp settle_owner_row(acc, {ref, _owner, _submitter, _os_pid, status})
+       when status in [:finished, {:finished, :exit_unconfirmed}] do
+    :ets.delete(acc.tid, ref)
+    acc
+  end
+
+  defp settle_owner_row(acc, {ref, _owner, _submitter, _os_pid, {:observing, observer}})
+       when is_pid(observer) do
+    if local_alive?(observer) do
+      adopt_observer(acc, ref, observer)
+    else
+      # The observer ended between notifying and deleting its row, or was killed: it owned
+      # the only notification, so nothing is sent again (at most once).
+      :ets.delete(acc.tid, ref)
+      acc
+    end
+  end
+
+  defp settle_owner_row(acc, {ref, owner, _submitter, _os_pid, _status}) when is_pid(owner) do
+    if local_alive?(owner) do
+      mon = Process.monitor(owner)
+
+      # Recovered live owners and active observers never exceed max_concurrent (each ref held
+      # one slot before restart), so ignoring :saturated preserves exact slot accounting.
+      capacity =
+        case Backpressure.admit(acc.capacity) do
+          {:ok, c, _} -> c
+        end
+
+      %{
+        acc
+        | running: Map.put(acc.running, ref, %{owner: owner, mon: mon, cancel_requested: false}),
+          capacity: capacity
+      }
+    else
+      # The owner could register or retire after the snapshot. Now it can no longer write.
+      case :ets.lookup(acc.tid, ref) do
+        [{^ref, ^owner, _, _, retired}]
+        when retired in [:finished, {:finished, :exit_unconfirmed}] ->
+          :ets.delete(acc.tid, ref)
+          acc
+
+        [{^ref, ^owner, submitter, nil, _}] ->
+          :ets.delete(acc.tid, ref)
+          notify(submitter, ref, Result.unknown(:owner_exit_before_registration, %{}))
+          acc
+
+        [{^ref, ^owner, submitter, os_pid, _}] when is_integer(os_pid) ->
+          {:ok, capacity, _} = Backpressure.admit(acc.capacity)
+          state_with_observer(%{acc | capacity: capacity}, ref, owner, submitter, os_pid)
+
+        _ ->
+          acc
+      end
+    end
+  end
+
+  defp settle_owner_row(acc, _unknown), do: acc
+
+  defp notify(submitter, ref, result) when is_pid(submitter),
+    do: send(submitter, {Elzoo.OsProcess, ref, result})
+
+  defp notify(_submitter, _ref, _result), do: :ok
 
   defp run_hook(state, name) do
     case Map.get(state.config.test_hooks, name) do

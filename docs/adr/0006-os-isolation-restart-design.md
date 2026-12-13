@@ -1,6 +1,6 @@
 # ADR-0006: Restart and queue-ownership design for `runtime/os-isolation`
 
-*Status:* proposed (design-first review before implementation)
+*Status:* implemented
 
 *Date:* 2026-12-13
 
