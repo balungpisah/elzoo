@@ -77,7 +77,9 @@ Connect as a non-owner, non-`BYPASSRLS` role at READ COMMITTED.
   `invoices` (an `%Elzoo.Invoice{}`), `journal` (an `%Elzoo.Journal{}`), optionally
   `allowance` (`%{grant, revoke}` of one-arity functions), and optionally `lease_ms`
   (integer `100..600_000`, default `30_000`). `{:ok, binding}` or `{:error, :invalid}`.
-  The reused Pieces may be bound to the same Repo or to others.
+  The reused Pieces may be bound to the same Repo or to others. `open/3`, `resume/3`,
+  `get/3` and `list_running/3` check the binding again by these rules on every call: a
+  struct that `new/1` did not build is `{:error, :invalid}` before any query or call.
 - `open(b, tenant, request)` stores the checkout `:running`, idempotent by `checkout_id`: an
   equal request is `{:ok, :duplicate}`, another `{:error, :conflict}`. `checkout_id` is 1..64
   bytes of `[A-Za-z0-9._-]`. Every field is checked against the bound of the Piece that takes
@@ -202,9 +204,11 @@ compensation runs that effect's compensation at once. Under the checkout's row l
 while the checkout is still `:compensated` and the step `failed`, it records the outcome on
 the step with the effect's result and compensation: compensated makes the step `compensated`;
 a definite failure makes it `compensation_failed` and the checkout `:needs_operator`; a
-compensation that waits (a `:refund_intent`) or answers `:retry` makes the step `succeeded`
-and the checkout `:compensating` again, so `list_running/3` lists it and the next
-`resume/3` runs that compensation like any other until it is definite.
+compensation that waits (a `:refund_intent`), answers `:retry`, or gets a reused Piece's
+`:in_transaction` or `:isolation` makes the step `succeeded` and the checkout `:compensating`
+again, so `list_running/3` lists it and the next `resume/3` runs that compensation like any
+other until it is definite (or returns that error). Any other answer makes the step
+`compensation_failed` with `:unexpected` and the checkout `:needs_operator`.
 
 ## The host's side
 
@@ -271,9 +275,10 @@ own; the host owns the intents, the Needs and when to resume.
   result, and a compensation that waited for a `:refund_intent` or answered `:retry` (a
   charge's refund, a revoke Need that was unavailable) marked the step
   `compensation_failed` with `:unexpected` and the checkout `:needs_operator`, with the
-  refund admission dropped. Now the first makes the step `compensated`, and the second makes
-  the step `succeeded` and the checkout `:compensating` again, so the host's next
-  `resume/3` drives that compensation to its end. What breaks: a `:compensated` checkout can
+  refund admission dropped. Now the first makes the step `compensated`, and the second (and a
+  reused Piece's `:in_transaction` or `:isolation`) makes the step `succeeded` and the
+  checkout `:compensating` again, so the host's next `resume/3` drives that compensation to
+  its end; any other answer still stops the checkout with `:unexpected`. What breaks: a `:compensated` checkout can
   return to `:compensating` and be listed by `list_running/3` with `state: :open`, and a
   step can move from `failed` to `compensated` or `succeeded`. **To move:** resume every
   checkout that `list_running/3` lists, as before; a checkout that an earlier revision stopped

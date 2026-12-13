@@ -760,15 +760,20 @@ defmodule Elzoo.LedgerCheckout do
   # :failed:
   # - :compensated: the step :compensated with its result and compensation;
   # - {:fail, reason}: the step :compensation_failed and the checkout :needs_operator;
-  # - any other outcome (a :refund_intent wait, :retry, or a Piece's own error): the step
+  # - a :refund_intent wait, :retry, or a Piece's :in_transaction or :isolation: the step
   #   :succeeded with its result and compensation and the checkout :compensating again, so
-  #   list_running/3 lists it and the next resume/3 drives that compensation in backward/4.
+  #   list_running/3 lists it and the next resume/3 drives that compensation in backward/4;
+  # - any other value: the step :compensation_failed with :unexpected and the checkout
+  #   :needs_operator, so no unforeseen answer reopens the checkout.
   defp settle_stale(b, tenant, d, name, result, encoded, outcome) do
     {step_state, checkout_state, failure} =
       case outcome do
         :compensated -> {"compensated", nil, nil}
         {:fail, reason} -> {"compensation_failed", "needs_operator", reason_text(reason)}
-        _ -> {"succeeded", "compensating", nil}
+        {:wait, :refund_intent, _admission} -> {"succeeded", "compensating", nil}
+        :retry -> {"succeeded", "compensating", nil}
+        {:error, e} when e in [:in_transaction, :isolation] -> {"succeeded", "compensating", nil}
+        _ -> {"compensation_failed", "needs_operator", reason_text(:unexpected)}
       end
 
     _ =
