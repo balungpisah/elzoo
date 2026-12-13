@@ -889,7 +889,7 @@ defmodule Elzoo.SchedulerTest do
       end
     end)
 
-    assert {:ok, %{redefined: "atomic-ops", superseded: [_, _, _]}} =
+    assert {:ok, %{redefined: "atomic-ops", superseded: [_, _, _], audit_complete: true}} =
              Scheduler.put_schedule(
                s,
                TestHelper.schedule("atomic-ops", generation: 2, overlap_policy: {:queue, 4})
@@ -988,7 +988,13 @@ defmodule Elzoo.SchedulerTest do
       end
     end)
 
-    assert {:ok, %{redefined: "split-redef", generation: {1, 2}, superseded: [_, _, _, _]}} =
+    assert {:ok,
+            %{
+              redefined: "split-redef",
+              generation: {1, 2},
+              superseded: [_, _, _, _],
+              audit_complete: true
+            }} =
              Scheduler.put_schedule(
                s,
                TestHelper.schedule("split-redef", generation: 2, overlap_policy: {:queue, 5})
@@ -1000,6 +1006,89 @@ defmodule Elzoo.SchedulerTest do
     assert_received {:redef_batch, 2, ["occurrence_redefined", "occurrence_redefined"]}
     # Batch 2 retried at the refreshed head revision and committed the remaining audit rows!
     assert_received {:redef_batch, 3, ["occurrence_redefined", "occurrence_redefined"]}
+  end
+
+  test "S33: a failing audit tail keeps the committed redefinition and reports audit_complete: false",
+       ctx do
+    alias Elzoo.Scheduler.HookedStore
+    # max_batch_size 3: batch 1 is [schedule_defined, redefined#1, redefined#2], the tail
+    # [redefined#3, redefined#4] is best-effort audit.
+    limits = %{TestHelper.limits() | max_batch_size: 3}
+
+    mem =
+      start_supervised!(
+        {Elzoo.DurableLog.Memory, fold: TestHelper.fold(), limits: limits},
+        id: :redefine_tail_fail_mem
+      )
+
+    inner = Elzoo.DurableLog.Memory.store(mem)
+
+    {:ok, s} =
+      Scheduler.new(
+        store: HookedStore.wrap(inner),
+        oban: ctx.scheduler.oban,
+        clock: fn -> TestHelper.epoch() end,
+        timezone_database: Calendar.UTCOnlyTimeZoneDatabase,
+        max_slots_per_tick: 1
+      )
+
+    on_exit(fn -> HookedStore.clear() end)
+
+    assert {:ok, _} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("tail-fail", overlap_policy: {:queue, 5}, catchup: :all)
+             )
+
+    for m <- 1..4 do
+      assert %{"tail-fail" => %{admitted: 1}} = Scheduler.tick(s, now: minute(m))
+    end
+
+    parent = self()
+    counter = :atomics.new(1, [])
+
+    # The tail's first chunk is lost: its append is answered indeterminate.
+    HookedStore.before_append(fn stream, rows ->
+      if stream == "scheduler/tail-fail" do
+        n = :atomics.add_get(counter, 1, 1)
+        send(parent, {:redef_batch, n, Enum.map(rows, & &1.kind)})
+        if n == 2, do: :ok = Elzoo.DurableLog.Memory.fault(inner, :append, :unavailable)
+      end
+    end)
+
+    {:ok, before} = Elzoo.DurableLog.Memory.head(inner, "scheduler/tail-fail")
+
+    assert {:ok,
+            %{
+              redefined: "tail-fail",
+              generation: {1, 2},
+              superseded: [_, _, _, _],
+              audit_complete: false,
+              revision: revision
+            }} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("tail-fail", generation: 2, overlap_policy: {:queue, 5})
+             )
+
+    assert_received {:redef_batch, 1,
+                     ["schedule_defined", "occurrence_redefined", "occurrence_redefined"]}
+
+    assert_received {:redef_batch, 2, ["occurrence_redefined", "occurrence_redefined"]}
+    refute_received {:redef_batch, 3, _}
+    HookedStore.clear()
+
+    # The reply names the revision of batch 1, the last batch this call committed.
+    assert revision == before.revision + 3
+    {:ok, head} = Elzoo.DurableLog.Memory.head(inner, "scheduler/tail-fail")
+    assert head.revision == revision
+    assert length(TestHelper.payloads(inner, "scheduler/tail-fail", "occurrence_redefined")) == 2
+
+    # The redefinition holds: generation 2 is current and every older-generation
+    # occurrence is projected redefined, also those without an audit row.
+    assert {:ok, %{generation: 2}} = Scheduler.get(s, "tail-fail")
+    assert {:ok, status} = Scheduler.status(s, "tail-fail")
+    assert status.unsettled == 0
   end
 end
 

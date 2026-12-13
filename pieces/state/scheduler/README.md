@@ -84,15 +84,31 @@ occurrence per reap; the unsettled-work bound does not bound these historical
 lookups, and `compact/2` bounds the retained history (below). Cancellation
 remains best effort and does not reopen terminal occurrences.
 
-`pause/2`, `resume/2`, `delete/2` are durable control transitions (delete
-releases unsettled occurrences through chunked fenced appends — it always
-fits `max_batch_size` per chunk — cancels their jobs by `(queue, job_key)`
-and retires the index). Delete/redefine carry the original revision through
-all chunks and the final control/definition append: a concurrent write stops
-the operation as `:contended`, without rebasing an old decision. Index
-retirement failures surface; repeating delete retries cancellation and
-retirement. Cancellation uses each occurrence's original queue and remains
-the jobs boundary's best-effort action. `get/2`, `list/2`, `status/2` report
+`pause/2`, `resume/2`, `delete/2` are durable control transitions.
+`delete/2` appends `schedule_deleted` with as many released
+`occurrence_settled` rows as fit `max_batch_size` in one batch at the
+loaded head revision; that batch is its commit point. The remaining released
+rows follow in chunks that carry the revision chain: a concurrent write stops
+the delete as `:contended` without rebasing (the deletion stays committed),
+and repeating delete appends the rest. It then cancels the jobs by
+`(queue, job_key)` and retires the index. Index retirement failures surface;
+repeating delete retries cancellation and retirement. Cancellation uses each
+occurrence's original queue and remains the jobs boundary's best-effort action.
+
+A redefinition (`put_schedule/2` with a greater `generation`) appends
+`schedule_defined` with as many `occurrence_redefined` rows as fit
+`max_batch_size` in one batch at the loaded head revision. That batch is the
+commit point: a conflict there is `:contended` and writes nothing, and once it
+commits the ledger projects every older-generation unsettled occurrence as
+`redefined`. The remaining `occurrence_redefined` rows are a best-effort
+audit tail: each chunk is appended at the current head, re-reading the head on
+a conflict at most five times per chunk; a chunk that still fails (conflicts
+exhausted, an unreadable head, a rejected or indeterminate write) ends the
+tail and does not undo the redefinition. The reply is
+`{:ok, %{redefined, generation: {old, new}, superseded, revision, audit_complete}}`:
+`audit_complete` is `true` when every audit row was written and `false`
+when the tail ended early, and `revision` is the revision of the last batch
+this call committed. `get/2`, `list/2`, `status/2` report
 the durable projection.
 
 Both `tick/2` and `reap/2` are caller-driven entry points — no loop, no supervisor,
@@ -175,7 +191,7 @@ for the full list.
 
 ## Evidence
 
-`test/elzoo/scheduler_test.exs` (S0–S31, Memory double + manual clock),
+`test/elzoo/scheduler_test.exs` (S0–S33, Memory double + manual clock),
 `test/elzoo/scheduler_retention_test.exs` (R1–R16, retention and compaction
 on the Memory double) and `test/elzoo/scheduler_postgres_test.exs` (P1–P14,
 disposable PostgreSQL schema + real Oban) — see `piece.json` for the claims
@@ -220,6 +236,20 @@ cannot be repaired in place: the consumer moves the scheduler to a new
 Store namespace. A compaction interrupted between its checkpoint and its
 retain resumes: the next `compact/2` at the same revision verifies its own
 checkpoint and retains.
+
+### 2026-12-13 — redefine reports its audit tail
+
+- The reply of a redefinition gains `audit_complete` (additive). Before, an
+  overflow `occurrence_redefined` chunk that failed was dropped silently and
+  the reply looked the same as a complete one.
+- The Contract text now says what the code has done since 2026-12-10: the
+  first batch is the commit point of redefine and of delete; the redefine
+  audit tail is best-effort and appended at the current head (it is not fenced
+  by the loaded revision). The behaviour of redefine and delete is unchanged.
+
+How to move: nothing is required. A caller that needs every audit row checks
+`audit_complete`; the redefinition itself is committed either way, and its
+occurrences are projected `redefined` without the missing rows.
 
 ### 2026-12-10 — atomic redefine/delete, single-clock create, undispatched compaction, pruned-job settlement
 
