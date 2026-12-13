@@ -200,6 +200,9 @@ def validate_defaults(path, defaults, context):
 
 SHELL_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 NONZERO_EXIT = r"(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])"
+# Strict allowlist of job-level env keys permitted on jobs whose fork-PR gate
+# relies on a first-step shell refusal (rather than a job-level `if:` gate).
+FIRST_STEP_JOB_ENV_ALLOWLIST = frozenset({"ImageOS", "ERL_FLAGS"})
 
 
 def is_fork_refusal_step(step):
@@ -212,15 +215,23 @@ def is_fork_refusal_step(step):
     event_var = head_var = repo_var = None
     for k, v in env.items():
         if not isinstance(k, str) or not isinstance(v, str) or not SHELL_IDENT.fullmatch(k):
-            continue
+            return False
         stripped = v.strip()
         if EXPR_EVENT.fullmatch(stripped):
+            if event_var is not None:
+                return False
             event_var = k
         elif EXPR_HEAD_REPO.fullmatch(stripped):
+            if head_var is not None:
+                return False
             head_var = k
         elif EXPR_REPO.fullmatch(stripped):
+            if repo_var is not None:
+                return False
             repo_var = k
-    if not (event_var and head_var and repo_var) or len({event_var, head_var, repo_var}) != 3:
+        else:
+            return False
+    if not (event_var and head_var and repo_var) or set(env.keys()) != {event_var, head_var, repo_var}:
         return False
 
     if any(ch in run for ch in ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")):
@@ -434,12 +445,42 @@ def validate_workflow(parser, path, required_jobs):
             is_entry = not needs
             runs_unconditionally = isinstance(cond, str) and bool(UNCONDITIONAL_STATUS_FN.search(cond))
             if is_entry or runs_unconditionally:
-                if not (has_fork_if_gate(job) or has_first_step_fork_refusal(steps)):
+                if has_fork_if_gate(job):
+                    pass
+                elif has_first_step_fork_refusal(steps):
+                    validate_first_step_fork_job(path, doc, job_name, job, steps)
+                else:
                     fail(
                         path,
                         f"job {job_name}: reachable on fork pull_request without a safe job-level fork gate "
                         "or an unconditional first-step fork refusal step",
                     )
+
+
+def validate_first_step_fork_job(path, doc, job_name, job, steps):
+    if "services" in job:
+        fail(path, f"job {job_name}: services are not permitted on a first-step fork-refusal job")
+    if "continue-on-error" in job:
+        fail(path, f"job {job_name}: job-level continue-on-error is not permitted on a first-step fork-refusal job")
+    if "env" in doc:
+        fail(path, f"job {job_name}: workflow-level env is not permitted with a first-step fork-refusal job")
+    if "env" in job:
+        job_env = job["env"]
+        if not isinstance(job_env, dict):
+            fail(path, f"job {job_name}: job env must be a mapping")
+        for k, v in job_env.items():
+            if not isinstance(k, str) or k not in FIRST_STEP_JOB_ENV_ALLOWLIST or not isinstance(v, str):
+                fail(
+                    path,
+                    f"job {job_name}: env key {k!r} is not in the first-step fork-refusal allowlist",
+                )
+    for idx, step in enumerate(steps[1:], 2):
+        step_if = step.get("if")
+        if isinstance(step_if, str) and UNCONDITIONAL_STATUS_FN.search(step_if):
+            fail(
+                path,
+                f"job {job_name} step {idx}: status function in step if: is not permitted after a first-step fork refusal",
+            )
 
 
 def check_root(root):

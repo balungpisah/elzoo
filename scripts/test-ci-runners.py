@@ -408,6 +408,95 @@ class CiRunnerGuardTest(unittest.TestCase):
                 self.assertEqual(1, result.returncode)
                 self.assertIn("port", result.stderr)
 
+    def test_first_step_fork_refusal_bypasses_refused(self):
+        # 1a. Extra/exported-function env key in step 0 (BASH_FUNC_exit%% hijack)
+        for extra_step_env in (
+            '          BASH_FUNC_exit%%: "() { return 0; }"\n',
+            '          BASH_ENV: /tmp/evil.sh\n',
+            '          EXTRA_VAR: foo\n',
+        ):
+            with self.subTest(extra_step_env=extra_step_env.strip()):
+                mutated = GLEAM_SRC.replace(
+                    "          REPO: ${{ github.repository }}\n",
+                    "          REPO: ${{ github.repository }}\n" + extra_step_env,
+                    1,
+                )
+                (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+
+        # 1b. Non-allowlisted job-level env key on first-step fork-refusal job
+        for bad_job_env in (
+            '      BASH_FUNC_exit%%: "() { return 0; }"\n',
+            '      BASH_ENV: /tmp/evil.sh\n',
+            '      UNLISTED: value\n',
+        ):
+            with self.subTest(bad_job_env=bad_job_env.strip()):
+                mutated = GLEAM_SRC.replace(
+                    "      ImageOS: ubuntu24\n",
+                    "      ImageOS: ubuntu24\n" + bad_job_env,
+                    1,
+                )
+                (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("allowlist", result.stderr)
+
+        # 1c. Workflow-level env on a workflow with a first-step fork-refusal job
+        mutated = GLEAM_SRC.replace(
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: read\n\nenv:\n  ImageOS: ubuntu24\n",
+            1,
+        )
+        (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("workflow-level env", result.stderr)
+
+        # 2. Unconditional status function (always()/failure()) in steps[1:]
+        for bad_if in ("if: ${{ always() }}", "if: ${{ failure() }}"):
+            with self.subTest(bad_if=bad_if):
+                mutated = GLEAM_SRC.replace(
+                    "      - name: Verify the GitHub-hosted runner\n",
+                    f"      - name: Verify the GitHub-hosted runner\n        {bad_if}\n",
+                    1,
+                )
+                (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("status function", result.stderr)
+
+        # 3. Job-level continue-on-error on first-step fork-refusal job
+        mutated = GLEAM_SRC.replace(
+            "    timeout-minutes: 30\n",
+            "    timeout-minutes: 30\n    continue-on-error: true\n",
+            1,
+        )
+        (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("continue-on-error", result.stderr)
+
+        # 4. services: declared on first-step fork-refusal job (starts before step 0)
+        services_block = (
+            "    services:\n"
+            "      postgres:\n"
+            "        image: postgres@sha256:" + ("a" * 64) + "\n"
+            "        env:\n"
+            "          POSTGRES_PASSWORD: x\n"
+            "        ports:\n"
+            "          - 5432:5432\n"
+        )
+        mutated = GLEAM_SRC.replace(
+            "    timeout-minutes: 30\n",
+            "    timeout-minutes: 30\n" + services_block,
+            1,
+        )
+        (self.workflows / "symbolic-gleam.yml").write_text(mutated, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("services", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
