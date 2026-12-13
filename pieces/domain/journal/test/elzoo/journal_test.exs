@@ -90,6 +90,37 @@ defmodule Elzoo.JournalTest do
     assert Harness.truth(p) == before
   end
 
+  # A shadow current_setting(text) in the test schema that answers 'read committed', found
+  # before pg_catalog by an explicit session search_path on one pinned connection of the
+  # repeatable read Repo. The Piece refuses a caller's transaction, so the search_path is set
+  # for the session (and reset after), not with SET LOCAL. Inside a repeatable read
+  # transaction the unqualified call reads the shadow; then `fun` calls the Piece.
+  defp shadowed(p, fun) do
+    Harness.q!(
+      OwnerRepo,
+      ~s{CREATE FUNCTION "#{p}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$}
+    )
+
+    RepeatableRepo.checkout(fn ->
+      Harness.q!(RepeatableRepo, ~s{SET search_path TO "#{p}", pg_catalog})
+
+      try do
+        {:ok, control} =
+          RepeatableRepo.transaction(fn ->
+            Harness.q!(
+              RepeatableRepo,
+              "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+            )
+          end)
+
+        assert control == [["read committed", "repeatable read"]]
+        fun.()
+      after
+        Harness.q!(RepeatableRepo, "RESET search_path")
+      end
+    end)
+  end
+
   # `fun`'s result and the statements it sent to AppRepo, read from the Repo's query telemetry,
   # without transaction control and the set_config pair of TenantIsolation.transact/3.
   defp statements(fun) do
@@ -843,6 +874,17 @@ defmodule Elzoo.JournalTest do
         end)
 
       assert results == List.duplicate({:error, :in_transaction}, 5)
+    end
+
+    test "a search_path that shadows current_setting does not open the isolation gate",
+         %{j: j, p: p} do
+      open!(j, "a", eur(), true)
+      open!(j, "b", eur(), true)
+      rr = Journal.new(repo: RepeatableRepo, prefix: p)
+
+      shadowed(p, fn ->
+        refused(p, :isolation, fn -> post(rr, "op", eur(), [{"a", 1}, {"b", -1}]) end)
+      end)
     end
 
     test "a Repo at repeatable read gets isolation from every write, with nothing committed",

@@ -125,7 +125,7 @@ in-place version; match on the members and keys you use.
    more than one currency identity (`:currency_mismatch`), a nonzero sum (`:unbalanced`).
 2. `repo.in_transaction?()` is `:in_transaction`: the journal opens its own transaction
    through `Elzoo.TenantIsolation.transact/3` and never joins a caller's.
-3. Inside it, before any table query, `current_setting('transaction_isolation')` other than
+3. Inside it, before any table query, `pg_catalog.current_setting('transaction_isolation')` other than
    `read committed` is `:isolation`.
 4. Insert the operation row. A committed row with the same `operation_id` and an equal request
    digest is `{:ok, :duplicate}` (nothing changes, also after its currency retired); another

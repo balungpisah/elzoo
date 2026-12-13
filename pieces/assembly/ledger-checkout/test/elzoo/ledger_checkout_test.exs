@@ -347,6 +347,37 @@ defmodule Elzoo.LedgerCheckoutTest do
     Task.await(task, 10_000)
   end
 
+  # A shadow current_setting(text) in the test schema that answers 'read committed', found
+  # before pg_catalog by an explicit session search_path on one pinned connection of the
+  # repeatable read Repo. The Piece refuses a caller's transaction, so the search_path is set
+  # for the session (and reset after), not with SET LOCAL. Inside a repeatable read
+  # transaction the unqualified call reads the shadow; then `fun` calls the Piece.
+  defp shadowed(p, fun) do
+    Harness.q!(
+      OwnerRepo,
+      ~s{CREATE FUNCTION "#{p}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$}
+    )
+
+    RepeatableRepo.checkout(fn ->
+      Harness.q!(RepeatableRepo, ~s{SET search_path TO "#{p}", pg_catalog})
+
+      try do
+        {:ok, control} =
+          RepeatableRepo.transaction(fn ->
+            Harness.q!(
+              RepeatableRepo,
+              "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+            )
+          end)
+
+        assert control == [["read committed", "repeatable read"]]
+        fun.()
+      after
+        Harness.q!(RepeatableRepo, "RESET search_path")
+      end
+    end)
+  end
+
   # A top-up with an allowance whose stale holder is held inside the grant Need while a
   # replacement takes the expired lease, is refused the grant and compensates the checkout to
   # :compensated. Returns the stale resume/3 task and the process holding the grant.
@@ -1718,6 +1749,16 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert Log.entries() |> Enum.drop(mark) == []
       assert %{state: :running, steps: []} = get!(ctx.b, "c17")
       assert {:ok, %{checkout_ids: ["c17"]}} = list(ctx.b, :open)
+    end
+
+    test "a search_path that shadows current_setting does not open the isolation gate", ctx do
+      {:ok, rr} = binding(RepeatableRepo, ctx.p, ctx.lc, ctx.inv, ctx.journal)
+
+      shadowed(ctx.p, fn ->
+        assert LC.open(rr, "T1", top_up("c-shadow")) == {:error, :isolation}
+      end)
+
+      assert get(ctx.b, "c-shadow") == {:error, :unknown_checkout}
     end
 
     test "in_transaction, isolation, unknown checkout and bad requests", ctx do

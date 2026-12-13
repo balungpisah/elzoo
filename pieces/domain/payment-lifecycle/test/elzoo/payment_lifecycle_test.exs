@@ -103,6 +103,37 @@ defmodule Elzoo.PaymentLifecycleTest do
 
   defp comp(id), do: %{kind: :refund, payment_id: id, refund_id: "comp/charge", amount: :remaining}
 
+  # A shadow current_setting(text) in the test schema that answers 'read committed', found
+  # before pg_catalog by an explicit session search_path on one pinned connection of the
+  # repeatable read Repo. The Piece refuses a caller's transaction, so the search_path is set
+  # for the session (and reset after), not with SET LOCAL. Inside a repeatable read
+  # transaction the unqualified call reads the shadow; then `fun` calls the Piece.
+  defp shadowed(p, fun) do
+    Harness.q!(
+      OwnerRepo,
+      ~s{CREATE FUNCTION "#{p}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$}
+    )
+
+    RepeatableRepo.checkout(fn ->
+      Harness.q!(RepeatableRepo, ~s{SET search_path TO "#{p}", pg_catalog})
+
+      try do
+        {:ok, control} =
+          RepeatableRepo.transaction(fn ->
+            Harness.q!(
+              RepeatableRepo,
+              "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+            )
+          end)
+
+        assert control == [["read committed", "repeatable read"]]
+        fun.()
+      after
+        Harness.q!(RepeatableRepo, "RESET search_path")
+      end
+    end)
+  end
+
   # Fields as a 32-bit big-endian byte length and the bytes, as the Piece frames them.
   defp frame(fields), do: IO.iodata_to_binary(Enum.map(fields, &[<<byte_size(&1)::32>>, &1]))
 
@@ -1181,6 +1212,21 @@ defmodule Elzoo.PaymentLifecycleTest do
         end)
 
       assert results == List.duplicate({:error, :in_transaction}, 6)
+    end
+
+    test "a search_path that shadows current_setting does not open the isolation gate", ctx do
+      {:ok, rr} = new(RepeatableRepo, ctx.p)
+      before = Harness.truth(ctx.p)
+
+      shadowed(ctx.p, fn ->
+        assert PL.create(rr, "T1", %{
+                 payment_id: "p-shadow",
+                 approved: %{amount: eur(1), recipient: "m"},
+                 approval_ref: "x"
+               }) == {:error, :isolation}
+      end)
+
+      assert Harness.truth(ctx.p) == before
     end
 
     test "a repeatable read Repo gets isolation with nothing written", ctx do

@@ -1109,7 +1109,7 @@ defmodule Elzoo.PaymentLifecycle do
   end
 
   defp isolation(lc) do
-    case rows(lc, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(lc, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end

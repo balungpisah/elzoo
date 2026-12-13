@@ -329,7 +329,7 @@ defmodule Elzoo.Journal do
 
   # Step 3: the level is the consumer's Need; transact/3 cannot set it.
   defp isolation(j) do
-    case query!(j, "SELECT current_setting('transaction_isolation')", []) do
+    case query!(j, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end

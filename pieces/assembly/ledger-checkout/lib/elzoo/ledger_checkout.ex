@@ -1364,7 +1364,7 @@ defmodule Elzoo.LedgerCheckout do
   defp outside(b), do: if(b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
 
   defp isolation(b) do
-    case rows(b, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end
