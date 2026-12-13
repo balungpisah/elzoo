@@ -310,17 +310,29 @@ defmodule Elzoo.OsProcess.Adapter do
 
   # The observer is not linked to the Adapter: it survives an Adapter restart, notifies the
   # submitter exactly once, and deletes its own registry row afterwards. It starts work only after
-  # its row is written, so the row can never outlive a finished observer.
+  # its row is written, so the row can never outlive a finished observer. It starts on :go, or
+  # when its Adapter ends first: with its row written it starts (a restarted Adapter counts it
+  # and sends :go again, which is then ignored); without its row nobody counts it, so it ends,
+  # and the restarted Adapter observes the group itself from the owner's row.
   defp state_with_observer(state, ref, owner, submitter, os_pid) do
     config = state.config
     tid = state.tid
     bound = config.grace_s * 1000 + config.observe_timeout_ms
+    adapter = self()
 
     {pid, mon} =
       spawn_monitor(fn ->
+        adapter_mon = Process.monitor(adapter)
+
         receive do
-          :go -> :ok
+          :go ->
+            :ok
+
+          {:DOWN, ^adapter_mon, :process, ^adapter, _} ->
+            unless observer_row?(tid, ref, self()), do: exit(:normal)
         end
+
+        Process.demonitor(adapter_mon, [:flush])
 
         members = Owner.observe_until_empty(config.pgrep_path, os_pid, bound)
         notify(submitter, ref, Result.unknown(:owner_exit, %{os_pid: os_pid, members: members}))
@@ -333,13 +345,24 @@ defmodule Elzoo.OsProcess.Adapter do
         end
       end)
 
+    run_hook(state, :before_observer_row)
     :ets.insert(tid, {ref, owner, submitter, os_pid, {:observing, pid}})
+    run_hook(state, :after_observer_row)
     send(pid, :go)
     %{state | observing: Map.put(state.observing, mon, {pid, ref})}
   end
 
+  defp observer_row?(tid, ref, pid) do
+    match?([{^ref, _, _, _, {:observing, ^pid}}], :ets.lookup(tid, ref))
+  rescue
+    ArgumentError -> false
+  end
+
+  # An adopted observer may still wait for the start signal of the Adapter that created it:
+  # :go is sent again (an observer that already started ignores it).
   defp adopt_observer(state, ref, pid) do
     mon = Process.monitor(pid)
+    send(pid, :go)
 
     capacity =
       case Backpressure.admit(state.capacity) do
@@ -529,4 +552,11 @@ defmodule Elzoo.OsProcess.Adapter do
   end
 
   defp notify(submitter, ref, result), do: send(submitter, {Elzoo.OsProcess, ref, result})
+
+  defp run_hook(state, name) do
+    case Map.get(state.config.test_hooks, name) do
+      nil -> :ok
+      fun -> fun.()
+    end
+  end
 end

@@ -140,7 +140,8 @@ duplicate keys, trailing bytes or a second reply are `protocol_error`. The child
 stderr goes to `/dev/null`, its environment is empty and no source or input is on argv.
 The caller holds the absolute deadline. At the deadline, on any protocol error and when
 the caller dies, the owner kills the child by OS pid and reaps it before `run/2`
-returns. If the owner itself is killed from outside, `run/2` returns `process_exit`
+returns; when the exit report of the child has already arrived, the child is reaped and
+its pid, which the OS may reuse, is never signalled. If the owner itself is killed from outside, `run/2` returns `process_exit`
 and the child is not killed by OS pid: the Port closes with the owner and the child
 ends by its own backstops. An exit of the Port, such as a write into a closed child
 input, is a host outcome (`process_exit`, or `protocol_error` when bytes that are not
@@ -163,7 +164,10 @@ Granted names (the helpers and the bindings are in the next sections):
 Not granted: `pairs`, `next`, `coroutine`, `xpcall`, `load`, `require`, `package`,
 `os`, `io`, `debug`, `print`, `collectgarbage`, raw and metatable functions, random
 access, `dofile`. `tostring` accepts only scalar text, numbers, booleans and nil;
-`string.format` refuses `%p` and a non-scalar `%s`. Wrappers (`pcall`, `tostring`,
+`string.format` refuses `%p`, a non-scalar `%s`, and a non-finite number for `%s` and
+for the float conversions `%a %A %e %E %f %g %G` (a numeric string such as `'1e999'` too),
+whose C library text differs by platform; `%q` keeps the portable upstream literals
+`1e9999`, `-1e9999` and `(0/0)`, and a NUL byte ends a conversion as upstream reads it. Wrappers (`pcall`, `tostring`,
 `string.format`, and the allocating or dense-array functions) carry explicit versions
 in the descriptor; dense-array operations refuse sparse or mixed tables, and an
 argument that is not a table with an ordinary argument error.
@@ -171,7 +175,7 @@ argument that is not a table with an ordinary argument error.
 The **identity** is `policy-v4:sha256:<64 lowercase hex>` over the canonical JSON of the
 descriptor (sorted keys, sorted qualified names, wrapper versions, numeric and iteration
 rules, fixed maxima, framing version, the ten sorted helper descriptors
-`{"name", "version": 1}` and the bindings entry `{"mechanism_version": 1, "max_names": 64,
+`{"name", "version": 1}` and the bindings entry `{"mechanism_version": 2, "max_names": 64,
 "max_recorded": 256}`). The names of a request are operands, not part of the identity: the
 caller owns their identity. An unknown identity, including a `policy-v1:` or `policy-v2:`
 one, fails closed as `policy_mismatch`. The runtime identity
@@ -248,7 +252,10 @@ No value, two values or a value that a result would refuse (a function, a cycle,
 a hole, a non-finite number, depth 33) is an ordinary Lua error with a fixed message that
 `pcall` catches; such a call gets no index. An argument whose canonical JSON is over
 `value_bytes` is the sticky `value_size` stop. **Order inside one call:** one step for each
-byte of the canonical JSON of the argument; then the mode rule; then, for a returned value,
+byte of the canonical JSON of the argument (a plain argument visits no more table entries than
+it has bytes; an argument that is not plain data costs one step for each table entry that its
+check visited, or each byte written before the check failed, whichever is more, also inside
+`pcall`); then the mode rule; then, for a returned value,
 one step for each byte of its canonical JSON. A `steps` limit reached while the argument is
 charged is `steps`, not a pending call.
 
@@ -286,8 +293,14 @@ observations of listed scenarios, not a proof and not a security claim.
 2. **`counted_sticky_limits`** (`lua_sandbox_limits_test.exs`): exact boundary and
    boundary + 1 of counted steps and call depth with known sources, string and memory
    bombs, value size at the cap and cap + 1, initialization, parser and allocation
-   failures. Negative controls: an off-by-one step comparison, and no scoped allocation
-   cap.
+   failures. The cap of a capped library call applies to its buffer only: a call
+   (`string.format`, `table.concat`, `string.gsub`) that interns 3,000 new short strings
+   under `value_bytes` 1,024 returns normally, also inside `pcall`, 20,000 such strings stay
+   below the wall limit, and a format error of such a call is an error that `pcall` catches;
+   a buffer over the cap is still the sticky `value_size`, also inside `pcall`. Negative
+   controls: an off-by-one step comparison, no scoped allocation cap, the cap on every
+   allocation of the call as a sticky stop (the 3,000-string test fails), and as a stop only
+   after a failed call (the 20,000-string and format-error tests fail).
 3. **`no_catching_or_continuation`** (`lua_sandbox_sticky_test.exs`): each stop through
    nested `pcall`, handler errors, repeated catches and callbacks never yields a
    post-stop marker; `xpcall` and coroutines are unreachable; a stopped real child ends
@@ -417,6 +430,23 @@ repair of the test fakes adds two more (groups 25 and 26):
     the review reads the fakes.
 26. **`existing_behaviour`**: every existing test of the Piece passes unchanged, apart from the
     bodies of the fakes of group 25.
+27. **`argument_walk_is_metered`** (`lua_sandbox_bindings_test.exs`, 2 tests): a loop of
+    100,000 `pcall`s of a binding over a table of 20,000 entries that is not plain data (a
+    hole, a boolean key, a function as the last element) ends with `steps`, not `wall_time`;
+    the least `memory_bytes` of a run that passes an object of 4,000 keys to a binding is at
+    least 90 % of 4,000 key references (16 bytes each) over the same run without the call, so
+    the sorted keys are Lua memory. Negative control: the host without the charge of a refused
+    walk and with the keys in C memory fails both tests.
+28. **`string.format` text is portable** (two tests of group 4, `lua_sandbox_surface_test.exs`): `%s`, `%5s` and
+    each float conversion of `1/0`, `-1/0` and `0/0` (and of `'1e999'` for the float
+    conversions) is the error `format: value has no portable text`, caught by `pcall` and
+    `lua_error` uncaught; `%q` gives `1e9999`, `-1e9999` and `(0/0)`; finite values keep their
+    text; `%\0s`, `%\0p` and `%5\0s` are the upstream invalid-conversion error. Negative
+    control: the host without these checks fails both tests.
+29. **`reap_never_kills_a_reaped_child`** (`lua_sandbox_protocol_test.exs`): with the owner
+    suspended, the caller's death and then the child's exit report are queued; the owner drains
+    the report and calls no kill (a trace of `kill/1`). Negative control: `reap/2` without the
+    drain calls `kill/1` on the reaped pid.
 
 ## Limits
 
@@ -440,7 +470,10 @@ repair of the test fakes adds two more (groups 25 and 26):
   content allocation the guard cannot see; that shimmed buffer path is the only one
   that can create an external string in this host. The build compiles `lauxlib.c` with
   its one internal `lua_pushexternalstring` call renamed to a host shim that charges
-  the content length exactly before the string exists. The build refuses any revision
+  the content length exactly before the string exists. The same build renames its two
+  `lua_getallocf` calls, so the buffer box gets the host's box allocator: the per-call cap
+  of a capped library call applies to that allocator only, never to the string table,
+  the stack or other allocations of Lua itself. The build refuses any revision
   other than the pinned bytes, but a new Lua revision needs a new review of that
   coupling before the pin moves.
 * **Held strings:** `value_bytes` is enforced for a string when the run allocates it. A short
@@ -481,6 +514,52 @@ build or install step with `Mix.Project.deps_paths()[:lua_source]` and a build d
 outside that checkout. `examples/elzoo/lua_sandbox.exs` shows the call and evaluates 42.
 
 ## Changes
+
+- 2026-12-13 (breaking): the policy identity changes. The descriptor gives version 2 to
+  the six wrappers with a per-call cap (`string.char`, `string.format`, `string.gsub`,
+  `string.pack`, `string.rep`, `table.concat`) and to the bindings mechanism
+  (`mechanism_version`), because the two entries below change their behaviour.
+  `policy_version` stays 4. The identity moves from
+  `policy-v4:sha256:b06b538ec0354b6b0b46491a1194f0fc2cd1513e8cdc9fed1c4386250fd6288d` to
+  `policy-v4:sha256:97b53197f3f8780b6857acb1966bc637de7d1cb677ed22f217ab0de034f4270f`.
+  A request with the old identity, such as the replay of a run recorded before, is refused
+  as `policy_mismatch` before a Lua state exists (the fail-closed path). To move: take the
+  identity from `LuaSandbox.policy/0`, check a recorded run against the two entries below
+  (a non-finite `string.format` text, many refused binding calls, a large object passed to a
+  binding near `memory_bytes`), then run it again and record the new result under the new
+  identity. A frozen record that embeds the policy or runtime identity must be generated
+  again.
+
+- 2026-12-13: the per-call cap of a capped library call (`string.format`, `string.rep`,
+  `string.char`, `string.pack`, `table.concat`, `string.gsub`) applies only to the
+  growth of the call's buffer. Before, it applied to every allocation of the call, also to
+  the growth of Lua's string table, and the run ended with `value_size` (for example
+  3,000 results of `string.format('k%d', i)` under `value_bytes` 1,024). A buffer over
+  the cap is still the sticky `value_size` stop; other allocations of the call count
+  against `memory_bytes` only. `lauxlib.c` is also compiled with `lua_getallocf`
+  renamed, so the recorded build options differ. Not breaking: only runs that were
+  refused now pass.
+
+- 2026-12-13 (breaking): binding arguments are metered on every path, and
+  `string.format` refuses non-finite text.
+  - A binding argument that is not plain data now costs one step for each table entry
+    that its check visited (or each byte written before the check failed, whichever is
+    more), also inside `pcall`; before, such a call cost no step for the walk, so a
+    `pcall` loop over a large refused table ran until `wall_time`. A run that relied on
+    many refused binding calls can now end with `steps`. The charge of a plain argument is
+    unchanged (its byte count).
+  - The sorted keys of an object that a binding encodes are Lua memory (before: C memory
+    that `memory_bytes` did not count and that a Lua error did not free). A run near its
+    `memory_bytes` limit that passes large objects to a binding can now end with `memory`.
+  - `string.format` refuses a non-finite number for `%s` and the float conversions
+    (`%a %A %e %E %f %g %G`), with the error `format: value has no portable text`; before,
+    it returned the C library text (`inf`, `nan` or `-nan`, by platform). `%q` is
+    unchanged. A NUL byte in a conversion now gives the upstream invalid-conversion error,
+    not the error of the conversion letter after it or of a later conversion.
+  - The owner no longer sends `kill -KILL` to a child whose exit report it has already
+    received (its pid may be reused); no API change.
+  To move: check a value with `math.type` and a finite test before formatting it, pass
+  plain data to bindings, and raise `steps` or `memory_bytes` where a run needs it.
 
 - ELZ-467 (2026-12-02): `piece.json` now declares the OTP application
   `crypto` (`"applications": ["crypto"]`), so the install text of

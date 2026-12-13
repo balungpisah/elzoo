@@ -367,6 +367,14 @@ estimator_id: "recipe-test-bytes", estimator_version: 1}}`.
 
 ## Changes
 
+- 2026-12-13: the Lua sandbox changes its C host, its build options (`lauxlib.c` is also
+  compiled with `lua_getallocf` renamed) and its policy identity (version 2 of the six
+  wrappers with a per-call cap and of the bindings mechanism; `policy_version` stays 4).
+  The frozen Lua record of this Piece (`lua_module_call.etf`) embeds these identities, so
+  its bytes changed; the other values of the record are equal. A consumer that froze an
+  expected Lua record must generate it again under this build; the scripted inputs and
+  the harness are unchanged.
+
 - ELZ-426 (2026-11-27): the Lua sandbox that runs the Lua tools moves from PUC
   Lua 5.4.9 to PUC Lua 5.5.1, and its capability policy moves from version 3 to
   version 4. The frozen Lua record of this Piece (`lua_module_call.etf`) embeds

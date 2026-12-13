@@ -48,12 +48,16 @@ yourself: a consumer that already configured or started erlexec keeps its
 configuration, and the Piece then uses it as is. `cwd: nil` inherits the VM's
 working
 directory. The child's environment is `set` plus the
-`inherit` names present in the VM environment; everything else is unset. The
+`inherit` names present in the VM environment; everything else is unset. A
+name in `inherit` or `set` is non-empty UTF-8 without `=` or NUL. The
 child's stdin is `/dev/null`. stdout and stderr are merged into `output` in
 arrival order, bounded by `max_output_bytes` (`truncated: true` beyond it).
 
 `run/3` waits `queue_timeout_ms + run limit + grace + observation + 5 s`
-(`bounds/1` exposes the instance values); a shorter `await_ms` ends the wait
+(`bounds/1` exposes the instance values). `await_ms` is `nil` (that
+derived wait), `:infinity`, or an integer of 0..4_294_967_295 milliseconds,
+checked before the submit, else `{:error, {:invalid_spec, :await_ms}}` with no
+command dispatched. A shorter `await_ms` ends the wait
 early, cancels the run (acceptance only) and returns `{:error, {:no_result,
 ref}}`; the late result message still arrives, except when the owner is
 killed between retiring its registry row and sending the result (the declared
@@ -166,9 +170,19 @@ observation, unless the owner had already retired its registry row as finished,
 the step immediately before it sends the result: an owner killed after the send
 gives only that result, and one killed between the two steps gives none, so the
 caller's `run/3` wait ends with `{:error, {:no_result, ref}}` (a declared
-residual); if the Adapter dies, running owners finish and reply, queued
-callers' calls exit, and the restarted Adapter rebuilds its slots from the
-registry. If the VM exits, the port program's `finalize` stops every child.
+residual); if the Adapter dies, running owners finish and reply, and the
+restarted Adapter rebuilds its slots from the registry; requests in its queue are
+lost with it and get no answer, so a `run/3` waits for its bound (with
+`await_ms: :infinity`, without end). An observer of a dead owner starts on the
+Adapter's start signal, or when that Adapter ends first: with its registry row
+written it starts and the restarted Adapter counts it (and sends the signal again);
+without the row it ends, and the restarted Adapter observes the group from the
+owner's row. If the VM exits, the port program's `finalize` stops every child.
+
+Declared defect: after the owners' DynamicSupervisor restarts, the Adapter keeps
+its stale pid and crashes on its next dispatch. Requests still in its queue get
+no answer: a `submit/3` caller gets no result message, and `run/3` with
+`await_ms: :infinity` waits without end. Set a finite `await_ms`.
 
 ## Transition table and tests
 
@@ -189,6 +203,7 @@ registry. If the VM exits, the port program's `finalize` stops every child.
 | T20 | provider stops reporting | `unknown{no_exit_notification}` |
 | T21a/T21b | owner dies before / after `os_pid` is recorded | `unknown{owner_exit_before_registration}` / `unknown{owner_exit}` |
 | T22/T23 | Adapter dies / Adapter and owner die | result still delivered, slots rebuilt / group stopped by the provider |
+| T32 | Adapter killed between an observer's registry row and its start signal, or before the row | `unknown{owner_exit}` once, slot released |
 | T24/T25 | provider application stops / port program killed | group stopped and `unknown{port_closed}` / `unknown{port_closed, members}` with the orphan |
 | T26 | `pgrep` fails | `unknown{observation_failed}` |
 | T27/T28 | output bound / environment allowlist and cwd | `truncated: true` / only allowlisted names |
@@ -204,6 +219,19 @@ semantics. No Cure proof is claimed. Observations are finite and taken on
 macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
+
+- **2026-12-13 (breaking):** Request checks before dispatch and a recoverable observer start:
+  - `env.inherit` names follow the rule of `env.set` names (non-empty UTF-8 without `=`
+    or NUL). Before, such a name (for example `"A=B"` or `""`) was accepted at submit and
+    then crashed the run's Owner; now the submit returns `{:error, {:invalid_spec, :env}}`.
+  - `run/3` checks `await_ms` before the submit. Before, an invalid value (a negative,
+    too large or non-integer value other than `:infinity`) dispatched the command and then
+    raised in the wait; now `run/3` returns `{:error, {:invalid_spec, :await_ms}}` and
+    dispatches nothing. An explicit `await_ms: nil` now waits the derived bound.
+  - An observer of a dead owner whose Adapter died before it sent the start signal now
+    starts (or ends, if its registry row was not written); before, it waited without end,
+    the run got no result and its slot was never released. No API change.
+  To move: send valid names and `await_ms` values; handle the `:invalid_spec` errors.
 
 - **2026-12-10 (breaking):** Hardened request validation, secret redaction, monitor isolation,
   and deadline attribution:

@@ -62,12 +62,12 @@ defmodule Elzoo.LuaSandbox.Descriptor do
       },
       "wrappers" => %{
         "pcall" => 1,
-        "string.char" => 1,
-        "string.format" => 1,
-        "string.gsub" => 1,
-        "string.pack" => 1,
-        "string.rep" => 1,
-        "table.concat" => 1,
+        "string.char" => 2,
+        "string.format" => 2,
+        "string.gsub" => 2,
+        "string.pack" => 2,
+        "string.rep" => 2,
+        "table.concat" => 2,
         "table.insert" => 1,
         "table.move" => 1,
         "table.remove" => 1,
@@ -111,7 +111,7 @@ defmodule Elzoo.LuaSandbox.Descriptor do
         "version" => 1
       },
       "helpers" => Enum.map(Enum.sort(@helpers), &%{"name" => &1, "version" => 1}),
-      "bindings" => %{"mechanism_version" => 1, "max_names" => 64, "max_recorded" => 256}
+      "bindings" => %{"mechanism_version" => 2, "max_names" => 64, "max_recorded" => 256}
     }
   end
 

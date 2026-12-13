@@ -27,8 +27,13 @@ defmodule Elzoo.LuaSandbox.Build do
   # Lua 5.5.1 finishes a large luaL_Buffer as an external string: its content
   # stays in a separate raw allocation that the allocator string guard cannot
   # see. Renaming the one internal call of lauxlib.c makes it resolve to the
-  # host's charging shim instead of the public entry point.
-  @lauxlib_rename "-Dlua_pushexternalstring=elz_laux_pushexternalstring"
+  # host's charging shim instead of the public entry point. Renaming its two
+  # lua_getallocf calls gives the luaL_Buffer box the host's box allocator, the
+  # one place where the per-call cap of a capped library call applies.
+  @lauxlib_renames [
+    "-Dlua_pushexternalstring=elz_laux_pushexternalstring",
+    "-Dlua_getallocf=elz_laux_getallocf"
+  ]
   @scrub ~w(CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH COMPILER_PATH GCC_EXEC_PREFIX)
 
   # Computed from the descriptor module (no dependency on the public module).
@@ -36,7 +41,9 @@ defmodule Elzoo.LuaSandbox.Build do
 
   def host_sha256, do: @host_sha256
   def seed, do: @seed
-  def build_options, do: Enum.join(@library_flags, " ") <> "; lauxlib.c " <> @lauxlib_rename
+
+  def build_options,
+    do: Enum.join(@library_flags, " ") <> "; lauxlib.c " <> Enum.join(@lauxlib_renames, " ")
 
   @doc "Runtime identity the host reports for a successful run."
   def runtime_identity do
@@ -91,7 +98,7 @@ defmodule Elzoo.LuaSandbox.Build do
           object = Path.join(build, name <> ".o")
 
           object_flags =
-            if name == "lauxlib", do: flags ++ [@lauxlib_rename], else: flags
+            if name == "lauxlib", do: flags ++ @lauxlib_renames, else: flags
 
           case run(cc, object_flags ++ ["-c", Path.join(source, name <> ".c"), "-o", object]) do
             :ok -> {:ok, object}

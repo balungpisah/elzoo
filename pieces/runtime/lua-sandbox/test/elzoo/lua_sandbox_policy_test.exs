@@ -38,8 +38,26 @@ defmodule Elzoo.LuaSandboxPolicyTest do
              %{"name" => "time_unix_ms", "version" => 1}
            ]
 
+    # version 2: the per-call cap of these wrappers applies to their buffer only, string.format
+    # refuses non-finite text, and a binding argument is metered on every path
+    assert descriptor["wrappers"] == %{
+             "pcall" => 1,
+             "string.char" => 2,
+             "string.format" => 2,
+             "string.gsub" => 2,
+             "string.pack" => 2,
+             "string.rep" => 2,
+             "table.concat" => 2,
+             "table.insert" => 1,
+             "table.move" => 1,
+             "table.remove" => 1,
+             "table.sort" => 1,
+             "table.unpack" => 1,
+             "tostring" => 1
+           }
+
     assert descriptor["bindings"] == %{
-             "mechanism_version" => 1,
+             "mechanism_version" => 2,
              "max_names" => 64,
              "max_recorded" => 256
            }

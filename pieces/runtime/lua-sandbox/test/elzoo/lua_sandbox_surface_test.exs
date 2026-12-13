@@ -180,7 +180,7 @@ defmodule Elzoo.LuaSandboxSurfaceTest do
                Enum.sort(Map.keys(@helpers))
 
       assert descriptor["bindings"] == %{
-               "mechanism_version" => 1,
+               "mechanism_version" => 2,
                "max_names" => 64,
                "max_recorded" => 256
              }
@@ -578,6 +578,70 @@ defmodule Elzoo.LuaSandboxSurfaceTest do
 
       assert {:ok, %{value: "5%"}} =
                Helper.run(exe, Helper.function_source("return string.format('%d%%', 5)"))
+    end
+
+    test "string.format refuses a non-finite number for %s and the float conversions",
+         %{executable: exe} do
+      refusal = "format: value has no portable text"
+
+      # The C library writes these as "inf", "-inf", "nan" or "-nan", by platform.
+      for format <- ["%s", "%5s", "%a", "%A", "%e", "%E", "%f", "%g", "%G", "%.3f", "%10.2e"],
+          value <- ["1/0", "-1/0", "0/0", "'1e999'"],
+          value != "'1e999'" or format not in ["%s", "%5s"] do
+        source =
+          Helper.function_source(
+            "local ok, e = pcall(string.format, '#{format}', #{value}) return {ok, e}"
+          )
+
+        assert Helper.run(exe, source) |> elem(1) |> Map.get(:value) == [false, refusal],
+               "#{format} #{value}"
+
+        # uncaught, it is the ordinary Lua error
+        assert Helper.run(
+                 exe,
+                 Helper.function_source("return string.format('#{format}', #{value})")
+               ) == {:refused, :lua_error},
+               "#{format} #{value}"
+      end
+
+      # %q writes the fixed upstream literals, which are portable; a numeric string is text for %s
+      assert {:ok, %{value: ["1e9999", "-1e9999", "(0/0)", "1e999"]}} =
+               Helper.run(
+                 exe,
+                 Helper.function_source(
+                   "return {string.format('%q', 1/0), string.format('%q', -1/0), string.format('%q', 0/0), string.format('%s', '1e999')}"
+                 )
+               )
+
+      # finite floats and integers keep their text
+      assert {:ok, %{value: "2.5 0.500 1e+300 0x1p+0 7"}} =
+               Helper.run(
+                 exe,
+                 Helper.function_source(
+                   "return string.format('%s %.3f %g %a %d', 2.5, 0.5, 1e300, 1.0, 7)"
+                 )
+               )
+    end
+
+    test "string.format: a NUL byte in a conversion is not a flag, as upstream reads it",
+         %{executable: exe} do
+      # The host scan once took the NUL for a flag and checked the next letter (here %s of a
+      # table) as the conversion; upstream ends the conversion at the NUL. The host scan also
+      # once went on after the NUL and refused a later %f of infinity first.
+      for {format, value} <- [
+            {"%\\0s", "{}"},
+            {"%\\0p", "1"},
+            {"%5\\0s", "{}"},
+            {"%\\0%f", "1, 1/0"}
+          ] do
+        source =
+          Helper.function_source(
+            "local ok, e = pcall(string.format, '#{format}', #{value}) return {ok, e}"
+          )
+
+        assert {:ok, %{value: [false, message]}} = Helper.run(exe, source), format
+        assert message =~ ~r/^invalid conversion '%5?' to 'format'$/, format
+      end
     end
 
     test "other conversions that could print a table or function are errors of data", %{

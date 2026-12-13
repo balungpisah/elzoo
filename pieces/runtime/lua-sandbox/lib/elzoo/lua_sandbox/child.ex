@@ -144,6 +144,15 @@ defmodule Elzoo.LuaSandbox.Child do
   defp reap(port, os_pid) do
     until = System.monotonic_time(:millisecond) + @reap_ms
 
+    # An exit report already in the mailbox (the child ended while the owner took a stop,
+    # the caller's death or a protocol error) means the child is reaped: its pid may be
+    # reused, so it is never killed.
+    receive do
+      {^port, {:exit_status, _}} -> Process.put(:port_end, :reported)
+    after
+      0 -> :ok
+    end
+
     case {Process.get(:port_end), Port.info(port)} do
       {:reported, _} ->
         :ok

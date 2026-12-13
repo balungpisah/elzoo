@@ -379,7 +379,7 @@ defmodule Elzoo.LuaSandboxBindingsTest do
       assert descriptor["policy_version"] == 4
 
       assert descriptor["bindings"] == %{
-               "mechanism_version" => 1,
+               "mechanism_version" => 2,
                "max_names" => 64,
                "max_recorded" => 256
              }
@@ -1655,6 +1655,92 @@ defmodule Elzoo.LuaSandboxBindingsTest do
                {:host_outcome, :protocol_error}
 
       assert run.("junk", Helper.frame(pending) <> "x") == {:host_outcome, :protocol_error}
+    end
+  end
+
+  describe "argument_walk_is_metered" do
+    # The walk of a binding argument is charged on every path: a refused argument pays one
+    # step for each table entry visited, and a plain one its byte count as before.
+    test "a pcall loop over a large table that is not plain data ends with the steps stop",
+         %{executable: exe} do
+      for last <- ["t[n + 2] = 1", "t[true] = 1", "t[n] = function() end"] do
+        source = """
+        return function(n)
+          local t = {}
+          for i = 1, n do t[i] = 1 end
+          #{last}
+          for i = 1, 100000 do pcall(bindings.fetch, t) end
+          return 'marker'
+        end
+        """
+
+        # Not wall_time: each refused walk of 20,000 entries costs at least 20,000 steps.
+        assert data(exe, source, 20_000) == {:refused, :steps}, last
+      end
+    end
+
+    test "the sorted keys of an object argument are counted in memory_bytes",
+         %{executable: exe} do
+      keys = 4_000
+
+      source = fn call ->
+        """
+        return function(n)
+          local t = {}
+          for i = 1, n do t['k' .. i] = 1 end
+          #{call}
+          return 1
+        end
+        """
+      end
+
+      calls = %{mode: "replay", names: @replay_names, recorded: []}
+      without = least_memory(exe, source.(""), keys, calls)
+      with_call = least_memory(exe, source.("bindings.fetch(t)"), keys, calls)
+
+      assert {:pending_call, %{index: 0, name: "fetch", arguments: arguments}} =
+               Helper.run(
+                 exe,
+                 source.("bindings.fetch(t)"),
+                 keys,
+                 %{memory_bytes: with_call},
+                 calls
+               )
+
+      assert map_size(arguments) == keys
+
+      assert Helper.run(
+               exe,
+               source.("bindings.fetch(t)"),
+               keys,
+               %{memory_bytes: with_call - 1},
+               calls
+             ) ==
+               {:host_outcome, :memory}
+
+      # One key reference (a pointer and a length, 16 bytes) for each key, in Lua memory. The
+      # run without the call has a peak of its own while the table grows, so the bound is 90 %.
+      IO.puts(
+        "object argument of #{keys} keys: least memory #{without} without the call, #{with_call} with it"
+      )
+
+      assert with_call - without >= div(keys * 16 * 9, 10)
+    end
+  end
+
+  # The least memory_bytes at which the source runs to its end (a value or the pending call).
+  defp least_memory(exe, source, input, calls) do
+    least_memory(exe, source, input, calls, 1, 16_777_216)
+  end
+
+  defp least_memory(_exe, _source, _input, _calls, low, high) when low == high, do: low
+
+  defp least_memory(exe, source, input, calls, low, high) do
+    middle = div(low + high, 2)
+
+    case Helper.run(exe, source, input, %{memory_bytes: middle}, calls) do
+      {:host_outcome, :memory} -> least_memory(exe, source, input, calls, middle + 1, high)
+      _ -> least_memory(exe, source, input, calls, low, middle)
     end
   end
 end

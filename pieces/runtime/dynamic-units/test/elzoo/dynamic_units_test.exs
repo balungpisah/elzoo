@@ -2778,4 +2778,117 @@ defmodule Elzoo.DynamicUnitsTest do
     assert Process.alive?(d)
     assert :sys.get_state(d).available == false
   end
+
+  # Lost infrastructure answers what waits at once (one transition, mark_unavailable/1): a
+  # start that waits on a held callback, a stop that waits for that start's report and a
+  # route that wakes an absent identity get {:error, :unavailable} (nothing was sent), and a
+  # route with an outstanding barrier gets {:indeterminate, :delivery}, all well before the
+  # route barrier (5,000 ms) and the call limit (60,000 ms).
+  for lost <- [:registry, :supervisor] do
+    test "infrastructure_loss_answers_every_waiting_call: #{lost}", ctx do
+      registry = if unquote(lost) == :registry, do: RegistryA, else: RegistryB
+      p = pool(Map.put(ctx, :observer, self()), registry, max_children: 3)
+      d = p.directory
+      {:ok, unit} = DynamicUnits.start(d, "busy")
+      observer = self()
+
+      spawn(fn ->
+        send(observer, {:held_step, DurableUnit.step(unit, "busy", {:block, 1}, :infinity)})
+      end)
+
+      assert_receive {:evaluated, ^unit, _, {:block, 1}}, 30_000
+      timed_call(:sent, fn -> DynamicUnits.route(d, "busy", {:durable_unit_input, "late", 2}) end)
+
+      eventually(fn ->
+        {:messages, queued} = Process.info(unit, :messages)
+        Enum.any?(queued, &match?({:"$gen_call", _, :snapshot}, &1))
+      end)
+
+      probe(%{callback: :block})
+      timed_call(:start, fn -> DynamicUnits.start(d, "held") end)
+      assert_receive {:starting, "held", held}, 30_000
+      timed_call(:stop, fn -> DynamicUnits.stop(d, "held") end)
+      timed_call(:wake, fn -> DynamicUnits.route(d, "woken", {:durable_unit_input, "in", 4}) end)
+      assert_receive {:starting, "woken", woken}, 30_000
+
+      eventually(fn ->
+        state = :sys.get_state(d)
+
+        length(state.entries["held"].cancel) == 1 and length(state.entries["woken"].waiters) == 1 and
+          map_size(state.routes) == 1
+      end)
+
+      infrastructure =
+        if unquote(lost) == :registry, do: Process.whereis(p.registry), else: p.supervisor
+
+      Process.exit(infrastructure, :kill)
+
+      assert {{:error, :unavailable}, start_ms} = answer(:start, 2_000)
+      assert {{:error, :unavailable}, stop_ms} = answer(:stop, 2_000)
+      assert {{:error, :unavailable}, wake_ms} = answer(:wake, 2_000)
+      assert {{:indeterminate, :delivery}, sent_ms} = answer(:sent, 2_000)
+      refute_receive {:timed, _, _, _}, 100
+
+      IO.puts(
+        "infrastructure loss (#{unquote(lost)}): start #{start_ms} ms, stop #{stop_ms} ms, " <>
+          "waking route #{wake_ms} ms, sent route #{sent_ms} ms"
+      )
+
+      state = :sys.get_state(d)
+      assert state.available == false
+      assert state.entries == %{} and state.routes == %{} and state.monitors == %{}
+      assert state.helpers == %{} and state.pids == %{}
+      assert DynamicUnits.start(d, "held") == {:error, :unavailable}
+      # The held callbacks end; their late reports change nothing.
+      probe(%{callback: :ok})
+      send(held, :continue)
+      send(woken, :continue)
+      assert DynamicUnits.find(d, "held") == {:error, :unavailable}
+      assert Process.alive?(d)
+    end
+  end
+
+  # A call reads the supervisor and then drains the restart announcements of its identity. If
+  # the Registry is lost meanwhile, the drain makes the directory unavailable, and the call
+  # answers {:error, :unavailable}: a stop never reads the cleared entry as a confirmed
+  # absence, and a start, find or route starts nothing. The supervisor is suspended while the
+  # call waits for its children, so the announcement and the loss come before the reply.
+  for call <- [:stop, :start, :find, :route] do
+    test "infrastructure_loss_answers_every_waiting_call: #{call} during a drained announcement",
+         ctx do
+      p = pool(Map.put(ctx, :observer, self()), RegistryA, max_children: 3)
+      d = p.directory
+      {:ok, _unit} = DynamicUnits.start(d, "x")
+      generation = :sys.get_state(d).entries["x"].generation
+      other = spawn(fn -> receive do: (:stop -> :ok) end)
+      :erlang.suspend_process(p.supervisor)
+
+      try do
+        fun =
+          case unquote(call) do
+            :stop -> fn -> DynamicUnits.stop(d, "x") end
+            :start -> fn -> DynamicUnits.start(d, "x") end
+            :find -> fn -> DynamicUnits.find(d, "x") end
+            :route -> fn -> DynamicUnits.route(d, "x", {:durable_unit_input, "in", 1}) end
+          end
+
+        timed_call(unquote(call), fun)
+
+        eventually(fn ->
+          {:messages, queued} = Process.info(p.supervisor, :messages)
+          Enum.any?(queued, &match?({:"$gen_call", {^d, _}, :which_children}, &1))
+        end)
+
+        send(d, {:unit_started, "x", generation, other})
+        :ok = stop_supervised!(RegistryA)
+      after
+        :erlang.resume_process(p.supervisor)
+      end
+
+      assert {{:error, :unavailable}, _ms} = answer(unquote(call), 2_000)
+      assert Process.alive?(d)
+      assert :sys.get_state(d).available == false
+      send(other, :stop)
+    end
+  end
 end

@@ -25,8 +25,10 @@
 ** internal call resolves to `elz_laux_pushexternalstring` below, which charges
 ** the content length exactly before the string exists (the host itself uses
 ** no `lua_pushexternalstring` and accepts no bytecode, so no other external
-** string can exist). The build verifies the exact upstream bytes before it
-** compiles this file.
+** string can exist). The same file is compiled with `lua_getallocf` renamed to
+** `elz_laux_getallocf`, so the buffer box uses `box_alloc`, the one allocator
+** with the per-call cap of a capped library call. The build verifies the exact
+** upstream bytes before it compiles this file.
 **
 ** Build identity arrives as -D macros: ELZ_LUA_RELEASE, ELZ_LUA_REVISION,
 ** ELZ_HOST_SHA256, ELZ_BUILD_OPTIONS, ELZ_SEED and ELZ_POLICY_IDENTITY (each a
@@ -79,7 +81,7 @@ static struct {
   size_t live, mem_limit;
   size_t value_bytes;
   int armed;
-  size_t alloc_cap;
+  size_t alloc_cap; /* the box cap of the current capped library call, 0 outside one */
   long long steps, steps_limit;
   long long depth, depth_limit;
   unsigned poll_counter;
@@ -169,11 +171,16 @@ static void charge(lua_State *L, long long n);
 /* The reply writer uses a buf with L == NULL: it grows by realloc and charges
 ** nothing. helpers.json_encode uses a buf whose storage is one Lua userdata of
 ** exactly `limit` bytes (cap == limit, so it never grows) and L set: each put
-** charges its bytes before it writes them. */
+** charges its bytes before it writes them. The bindings set lua_keys: the sorted
+** keys of an object then live in a Lua userdata, as in helper mode, so memory_bytes
+** counts them and an error frees them. Every encoding counts the table entries
+** that it visits in visits. */
 typedef struct {
   char *b;
   size_t n, cap, limit;
   lua_State *L;
+  int lua_keys;
+  long long visits;
 } buf;
 
 enum { E_OK = 0, E_INVALID = 1, E_SIZE = 2 };
@@ -676,10 +683,6 @@ static void *host_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
       return NULL;
     }
   }
-  if (G.alloc_cap && nsize > G.alloc_cap) {
-    set_sticky(STOP_VALUE);
-    return NULL;
-  }
   if (nsize > old && (nsize - old > G.mem_limit || G.live + (nsize - old) > G.mem_limit)) {
     set_sticky(STOP_MEMORY);
     return NULL;
@@ -709,6 +712,34 @@ const char *elz_laux_pushexternalstring(lua_State *L, const char *s, size_t len,
     return NULL;
   }
   return lua_pushexternalstring(L, s, len, falloc, ud);
+}
+
+/* The allocator of the buffer library's box: the per-call cap of a capped library
+** call applies here only. A luaL_Buffer grows its box only when the bytes to add do
+** not fit, to the larger of 1.5 times its size and the content plus the bytes to add
+** plus one (newbuffsize in the pinned lauxlib.c). A growth over 2 * value_bytes + 8192
+** bytes therefore comes from content over value_bytes: either the content plus the
+** bytes to add is over the cap, or 1.5 times the old size is, and then the old size
+** (which the content plus the bytes to add passes) is over value_bytes. The growth
+** raises when it fails, so the refusal is the sticky value_size stop. Other allocations of
+** the call (the string table, the stack, a table) are Lua's own: some of them may
+** fail without harm (luaS_resize keeps the old table), and they count against the
+** memory limit only. Outside a capped call alloc_cap is 0 and the box allocator is
+** host_alloc. */
+static void *box_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
+  if (G.alloc_cap && nsize > G.alloc_cap) {
+    set_sticky(STOP_VALUE);
+    return NULL;
+  }
+  return host_alloc(ud, ptr, osize, nsize);
+}
+
+/* lauxlib.c is compiled with lua_getallocf renamed to this symbol. Its two calls
+** get the box allocator: resizebox (every growth and the release of a luaL_Buffer
+** box) and luaL_pushresult (the free function of a finished large buffer). */
+lua_Alloc elz_laux_getallocf(lua_State *L, void **ud) {
+  (void)lua_getallocf(L, ud);
+  return box_alloc;
 }
 
 
@@ -1347,15 +1378,28 @@ static void check_format(lua_State *L) {
       i++;
       continue;
     }
-    while (i < len && strchr("-+ #0123456789.", f[i])) i++;
+    /* the flag scan of upstream (strspn): an embedded NUL byte is not a flag */
+    while (i < len && f[i] != '\0' && strchr("-+ #0123456789.", f[i])) i++;
     if (i >= len) return; /* upstream reports the incomplete conversion */
     c = f[i++];
+    if (c == '\0') return; /* upstream reports the conversion that the NUL ends */
     arg++;
     if (c == 'p') luaL_error(L, "invalid conversion '%%p' to 'format'");
     if (c == 's' || c == 'q') {
       int t = lua_type(L, arg);
       if (t != LUA_TNIL && t != LUA_TBOOLEAN && t != LUA_TNUMBER && t != LUA_TSTRING && t != LUA_TNONE)
         luaL_error(L, "format: value has no portable text");
+      /* %s writes a float as the C library prints it ("nan", "-nan", "inf"); %q writes
+      ** the fixed upstream literals 1e9999, -1e9999 and (0/0), which are portable */
+      if (c == 's' && t == LUA_TNUMBER && !lua_isinteger(L, arg) && !isfinite(lua_tonumber(L, arg)))
+        luaL_error(L, "format: value has no portable text");
+    }
+    if (c == 'a' || c == 'A' || c == 'e' || c == 'E' || c == 'f' || c == 'g' || c == 'G') {
+      /* a float conversion of a non-finite number (also from a numeric string such as
+      ** "1e999") is the C library's text */
+      int isnum = 0;
+      lua_Number d = lua_tonumberx(L, arg, &isnum);
+      if (isnum && !isfinite(d)) luaL_error(L, "format: value has no portable text");
     }
   }
 }
@@ -1719,6 +1763,7 @@ static int enc_table(lua_State *L, int idx, int depth, buf *B) {
   lua_pop(L, 2);
   lua_pushnil(L);
   while (lua_next(L, idx)) {
+    B->visits++;
     /* helper mode: one step for each entry, and the bytes of a string key (value_bytes at most) */
     if (B->L) charge(L, 1);
     if (lua_type(L, -2) == LUA_TSTRING) {
@@ -1765,13 +1810,15 @@ static int enc_table(lua_State *L, int idx, int depth, buf *B) {
   }
   /* object: at least 5 bytes per member, so more members than that cannot fit */
   if (nstr > (B->limit / 5) + 1) return E_SIZE;
-  /* helper mode: the sorted keys live in a userdata (Lua memory, freed by an error too) */
-  if (B->L)
+  /* helper mode and the bindings: the sorted keys live in a userdata (Lua memory,
+  ** freed by an error too) */
+  if (B->L || B->lua_keys)
     keys = (keyref *)lua_newuserdatauv(L, (nstr ? nstr : 1) * sizeof(keyref), 0);
   else
     keys = (keyref *)xrealloc(NULL, (nstr ? nstr : 1) * sizeof(keyref));
   lua_pushnil(L);
   while (lua_next(L, idx)) {
+    B->visits++;
     keys[k].p = lua_tolstring(L, -2, &keys[k].n);
     k++;
     lua_pop(L, 1);
@@ -1787,7 +1834,7 @@ static int enc_table(lua_State *L, int idx, int depth, buf *B) {
     rc = enc_value(L, lua_gettop(L), depth + 1, B);
     lua_pop(L, 1);
   }
-  if (B->L)
+  if (B->L || B->lua_keys)
     lua_pop(L, 1);
   else
     free(keys);
@@ -1914,7 +1961,7 @@ static void audit_keys(lua_State *L, int idx, buf *B) {
 }
 
 static int audit_cf(lua_State *L) {
-  buf out = {0, 0, 0, 1u << 20, NULL}, consts = {0, 0, 0, 1u << 20, NULL}, names = {0, 0, 0, 1u << 20, NULL};
+  buf out = {0, 0, 0, 1u << 20, NULL, 0, 0}, consts = {0, 0, 0, 1u << 20, NULL, 0, 0}, names = {0, 0, 0, 1u << 20, NULL, 0, 0};
   int cfirst = 1, first = 1, env;
   size_t i;
   const char *libs[] = {"string", "table", "math", "helpers"};
@@ -2100,11 +2147,21 @@ static int check_calls(long calls) {
 /* Bindings: the global `bindings` of the modes data and replay          */
 /* ------------------------------------------------------------------ */
 
-/* Two host buffers of their own (L == NULL: they grow by realloc, charge nothing,
-** and stay valid for the whole run; they are never freed and never raise). The
-** argument of a call is encoded into argbuf (limit value_bytes); the measure of the
-** value that a call returns goes into retbuf (no limit). Neither is outbuf. */
+/* Host buffers of their own (L == NULL: they grow by realloc, charge nothing,
+** and stay valid for the whole run; they are never freed). The argument of a call
+** is encoded into argbuf (limit value_bytes); the measure of the value that a call
+** returns goes into retbuf (no limit). Neither is outbuf. The encodings into argbuf,
+** retbuf and cmpbuf set lua_keys, so the sorted keys of an object are Lua memory. */
 static buf argbuf, retbuf, cmpbuf, pendbuf;
+
+/* Encode the value at idx into one of the binding buffers. */
+static int enc_binding(lua_State *L, int idx, int depth, buf *B, size_t limit) {
+  B->n = 0;
+  B->limit = limit;
+  B->lua_keys = 1;
+  B->visits = 0;
+  return enc_value(L, idx, depth, B);
+}
 static long call_count;  /* binding calls so far, over the chunk and the function */
 static long next_record; /* node index of the record that the next call must match */
 static long pending_index;
@@ -2112,7 +2169,7 @@ static long pending_name; /* node index of the name of the pending call */
 
 /* The reply of the pending stop: the call that has no recorded result. Sorted keys. */
 __attribute__((noreturn)) static void reply_pending(void) {
-  buf r = {0, 0, 0, SIZE_MAX, NULL};
+  buf r = {0, 0, 0, SIZE_MAX, NULL, 0, 0};
   char tmp[32];
   int n = snprintf(tmp, sizeof tmp, "%ld", pending_index);
   PUT(&r, "{\"call\":{\"arguments\":");
@@ -2169,15 +2226,17 @@ static int b_call(lua_State *L) {
   int rc;
   if (G.sticky) return stop_raise(L);
   if (lua_gettop(L) != 1) return luaL_error(L, "bindings: expected one value");
-  argbuf.n = 0;
-  argbuf.limit = G.value_bytes;
-  rc = enc_value(L, 1, 0, &argbuf);
+  rc = enc_binding(L, 1, 0, &argbuf, G.value_bytes);
   if (rc == E_SIZE) {
     set_sticky(STOP_VALUE);
     return stop_raise(L);
   }
+  /* The walk is charged on every path, a refused argument too: one step for each byte
+  ** written or for each table entry visited, whichever is more. A plain argument never
+  ** visits more entries than it writes bytes, so its charge is its byte count (at most
+  ** value_bytes); an argument that is not plain data pays for the entries walked. */
+  charge(L, argbuf.visits > (long long)argbuf.n ? argbuf.visits : (long long)argbuf.n);
   if (rc != E_OK) return luaL_error(L, "bindings: value is not plain data");
-  charge(L, (long long)argbuf.n); /* one step for each byte; argbuf.n is at most value_bytes */
   if (calls_mode == MODE_REPLAY) {
     long nm, ar, re;
     if (call_count >= nrecorded) {
@@ -2199,10 +2258,8 @@ static int b_call(lua_State *L) {
     }
     /* the compare rule: push the recorded argument as a Lua value, encode it with the
     ** one canonical writer, and compare the bytes with the encoding of this call */
-    cmpbuf.n = 0;
-    cmpbuf.limit = SIZE_MAX;
     push_node(L, ar);
-    rc = enc_value(L, lua_gettop(L), 0, &cmpbuf);
+    rc = enc_binding(L, lua_gettop(L), 0, &cmpbuf, SIZE_MAX);
     lua_pop(L, 1);
     if (rc != E_OK || cmpbuf.n != argbuf.n || (argbuf.n > 0 && memcmp(cmpbuf.b, argbuf.b, argbuf.n) != 0)) {
       set_sticky(STOP_MISMATCH);
@@ -2211,9 +2268,7 @@ static int b_call(lua_State *L) {
     call_count++;
     next_record = nodes[next_record].next;
     push_node(L, re);
-    retbuf.n = 0;
-    retbuf.limit = SIZE_MAX;
-    rc = enc_value(L, lua_gettop(L), 0, &retbuf);
+    rc = enc_binding(L, lua_gettop(L), 0, &retbuf, SIZE_MAX);
     if (rc != E_OK) return luaL_error(L, "bindings: value is not plain data");
     charge(L, (long long)retbuf.n);
     return 1;
@@ -2229,9 +2284,7 @@ static int b_call(lua_State *L) {
   lua_rawset(L, -3);
   /* the returned value is charged one step for each byte of its canonical JSON; it
   ** wraps an argument of up to 32 containers, so the measure starts one level up */
-  retbuf.n = 0;
-  retbuf.limit = SIZE_MAX;
-  rc = enc_value(L, lua_gettop(L), -1, &retbuf);
+  rc = enc_binding(L, lua_gettop(L), -1, &retbuf, SIZE_MAX);
   if (rc != E_OK) return luaL_error(L, "bindings: value is not plain data");
   charge(L, (long long)retbuf.n);
   return 1;
@@ -2380,7 +2433,7 @@ int main(int argc, char **argv) {
   if (enc_status == E_SIZE) reply_refused("value_size");
   if (enc_status != E_OK) reply_refused("invalid_result");
   {
-    buf r = {0, 0, 0, SIZE_MAX, NULL};
+    buf r = {0, 0, 0, SIZE_MAX, NULL, 0, 0};
     PUT(&r, "{\"runtime\":" RUNTIME_JSON ",\"status\":\"ok\",\"value\":");
     buf_put(&r, outbuf.b ? outbuf.b : "null", outbuf.n);
     PUT(&r, "}");

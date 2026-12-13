@@ -72,7 +72,15 @@ Invalid identity is `{:error, :invalid_identity}`; malformed route tuple/ID is
 `{:error, :capacity}`; known start/stop/restart uncertainty is `{:error, :busy}`.
 Callback or child-init failure is `{:error, :start_failed}`, without arbitrary
 provider diagnostics. Lost infrastructure is `{:error, :unavailable}` and needs
-a fresh caller-owned subtree. No child is stolen or failed recovery retried.
+a fresh caller-owned subtree. When the directory sees the loss (the exit of its
+Registry or child supervisor, or a call to either that fails), it answers at
+once every waiting start, every waiting stop and every route that waits for a
+wake with `{:error, :unavailable}`, and every route whose message may be sent
+with `{:indeterminate, :delivery}`; then it refuses every call. A call that sees the
+loss while it reads the supervisor (a restart announcement of its identity, drained
+before the decision, finds the infrastructure lost) also answers `{:error, :unavailable}`:
+the cleared directory is no confirmed absence, so a stop never answers `:ok` and a
+start or route starts nothing. No child is stolen or failed recovery retried.
 These pre-send errors refuse without delivery; after a send, barrier failure
 is indeterminate, not safe rejection.
 
@@ -185,8 +193,11 @@ a_waking_routes_delivery_survives_its_caller,
 a_replacement_starts_with_no_routes_of_the_old_unit,
 an_explicit_call_about_a_restarting_identity_and_an_unrelated_call,
 repeated_stops_of_one_living_caller_hold_one_record,
-a_cancelled_starts_child_announced_then_ended_terminally_is_busy and
-a_settlement_read_before_a_childs_exit_keeps_it. The test module writes down the
+a_cancelled_starts_child_announced_then_ended_terminally_is_busy,
+a_settlement_read_before_a_childs_exit_keeps_it and
+infrastructure_loss_answers_every_waiting_call (a killed Registry or child
+supervisor; every waiting call is answered within 2,000 ms; and a stop, start, find or
+route whose drained announcement meets a stopped Registry answers `{:error, :unavailable}`). The test module writes down the
 directory's state table for one identity: each state (absent; starting before
 the child's announcement, with or without a waiting stop; announced; first-answer
 barrier; live; reconciling; settling) against each event (start and stop calls,
@@ -243,6 +254,16 @@ diagnostics remain caller Logger policy and may include payloads. Copied source
 is Apache-2.0; rerun/adapt evidence after customization.
 
 ## Changes
+
+- 2026-12-13 (breaking): lost infrastructure answers every waiting call at once.
+  Before, a start or stop that waited (on a start in flight) and a route that
+  waited for a wake got no reply after the Registry or the child supervisor was
+  lost, and their call ended by the 60,000 ms limit with an exit; they now get
+  `{:error, :unavailable}` at once. A route whose barrier was outstanding now
+  gets `{:indeterminate, :delivery}` at once from the directory, not the later
+  answer of its route process. To move: handle `{:error, :unavailable}` as for
+  any call after the loss (reset the subtree), and expect
+  `{:indeterminate, :delivery}` for a route that was in flight.
 
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.
