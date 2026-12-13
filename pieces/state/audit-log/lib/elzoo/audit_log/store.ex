@@ -7,7 +7,7 @@ defmodule Elzoo.AuditLog.Store do
   Reads, capabilities and writes to unaudited tables (`put_checkpoint`, `ack`) delegate
   unchanged. `append` and `retain` attach a transaction-local `before_write` hook on the inner
   `Elzoo.DurableLog.Postgres` Store that sets `elzoo_audit.attribution` via
-  `set_config(..., true)` (`SET LOCAL`) inside the Store's write transaction, covering the exact
+  `pg_catalog.set_config(..., true)` (`SET LOCAL`) inside the Store's write transaction, covering the exact
   operation (stream and record digests for an append; stream and `through` for a retention).
   PostgreSQL clears the setting automatically on commit or rollback, eliminating session-level
   connection residue and extra checkout round-trips. Inside a caller's open transaction the
@@ -93,7 +93,7 @@ defmodule Elzoo.AuditLog.Store do
   def attribute_append!({__MODULE__, opts}, repo, stream, records) do
     covered = %{op: "append", stream: stream, digests: digests(records)}
     value = encode(Map.merge(opts.attribution, covered))
-    SQL.query!(repo, "SELECT set_config($1, $2, true)", [@setting, value], log: false)
+    SQL.query!(repo, "SELECT pg_catalog.set_config($1, $2, true)", [@setting, value], log: false)
     :ok
   end
 
