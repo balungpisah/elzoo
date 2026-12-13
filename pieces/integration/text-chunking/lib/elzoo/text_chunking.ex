@@ -180,7 +180,7 @@ defmodule Elzoo.TextChunking do
   # A repeated key is refused rather than resolved silently.
   defp int_option(opts, name, default, min, max) do
     case Keyword.get_values(opts, name) do
-      [] -> {:ok, default}
+      [] when is_integer(default) and default >= min and default <= max -> {:ok, default}
       [value] when is_integer(value) and value >= min and value <= max -> {:ok, value}
       _invalid -> {:error, {:invalid_option, name}}
     end

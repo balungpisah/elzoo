@@ -23,7 +23,7 @@ defmodule Elzoo.AiText.Anthropic.Usage do
 
   def convention, do: @convention
 
-  def from_raw(%{} = u) when map_size(u) > 0 do
+  def from_raw(%{} = u) when not is_struct(u) and map_size(u) > 0 do
     raw =
       %{
         input: amount(u["input_tokens"]),
@@ -32,9 +32,12 @@ defmodule Elzoo.AiText.Anthropic.Usage do
         output: amount(u["output_tokens"])
       }
       |> then(fn r ->
-        case get_in(u, ["output_tokens_details", "thinking_tokens"]) do
-          nil -> r
-          n -> Map.put(r, :reasoning, amount(n))
+        case Map.get(u, "output_tokens_details") do
+          %{"thinking_tokens" => n} = details when not is_struct(details) and not is_nil(n) ->
+            Map.put(r, :reasoning, amount(n))
+
+          _ ->
+            r
         end
       end)
 
@@ -55,13 +58,13 @@ defmodule Elzoo.AiText.Anthropic.Usage do
 
     breakdown =
       case detail do
-        %{} = d ->
+        %{} = d when not is_struct(d) ->
           for {ttl, key} <- [
                 {"5m", "ephemeral_5m_input_tokens"},
                 {"1h", "ephemeral_1h_input_tokens"}
               ],
               Map.has_key?(d, key),
-              do: %{ttl: ttl, amount: amount(d[key])}
+              do: %{ttl: ttl, amount: amount(Map.get(d, key))}
 
         _ ->
           nil
@@ -74,7 +77,7 @@ defmodule Elzoo.AiText.Anthropic.Usage do
         cond do
           # Both TTL fields present and no total: the breakdown is complete.
           total == nil and length(breakdown) == 2 -> breakdown
-          is_integer(total) and sum == total -> breakdown
+          is_integer(total) and sum === total -> breakdown
           # A partial breakdown without a matching total leaves writes unknown.
           true -> [%{ttl: "provider_default", amount: :unknown}]
         end
