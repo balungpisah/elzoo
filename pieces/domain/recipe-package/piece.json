@@ -5,9 +5,19 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "jason", "otp", "telemetry"],
-  "dependencies": ["domain/recipe-graph", "domain/recipe-config"],
-  "applications": ["crypto"],
+  "providers": [
+    "elixir",
+    "jason",
+    "otp",
+    "telemetry"
+  ],
+  "dependencies": [
+    "domain/recipe-graph",
+    "domain/recipe-config"
+  ],
+  "applications": [
+    "crypto"
+  ],
   "contract": "Pure bounded v1 recipe package as decoded plain JSON data: exact name, opaque version, canonical SHA-256 content identity, declarative needs and permissions, unchanged ready graph and settings descriptor, and bounded decoded skill frontmatter and Markdown. Encode returns the exact original map; fixed redacted refusals, no loading or authority.",
   "limits": [
     "Trusted source pinning and host-approved schema complexity remain host Needs; a matching content digest authenticates nobody and byte caps do not bound schema compiler work.",
@@ -15,17 +25,46 @@
     "No settings values, secret resolution, authorization, approval, runtime trust assignment, prompt construction or claim that package bodies fit a loaded request.",
     "Finite named scenarios, not a universal proof; forged checked internals are outside the interface. Telemetry is used only by tests."
   ],
-  "files": ["lib/elzoo/recipe_package.ex", "test/elzoo/recipe_package_test.exs", "examples/recipe_package.exs"],
+  "files": [
+    "lib/elzoo/recipe_package.ex",
+    "test/elzoo/recipe_package_test.exs",
+    "examples/recipe_package.exs"
+  ],
   "grounding": [
-    {"kind": "test", "file": "test/elzoo/recipe_package_test.exs", "claim": "Named groups manifest_identity_and_roundtrip, ready_graph_and_settings_reuse, skill_refusal_before_load, trust_and_bounds and redaction_and_no_effects exercise public identity/1 (canonical round-trip with decode/1, identity-key exclusion, UTF-8 vs UTF-16 key ordering, non-plain/struct/oversized refusals, and redaction/no-effects), content mutations, exact caps, actual ready API calls, fixed refusals, captured logs and traced effect absence, and the checked example. Temporary production mutations are negative controls; finite tests only."},
-    {"kind": "upstream", "provider": "jason", "reference": "https://hexdocs.pm/jason/Jason.html", "claim": "Pinned compact scalar JSON encoding; object keys are recursively sorted by UTF-8 binary order and list order is retained. Ready RecipeGraph and RecipeConfig interfaces own graph/schema validation unchanged."},
-    {"kind": "upstream", "provider": "otp", "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash/2", "claim": "OTP crypto.hash/2 supplies SHA-256 over canonical JSON iodata; no authentication is inferred."},
-    {"kind": "assumption", "claim": "The host independently resolves and pins a trusted package source, supplies approved schema complexity and secret-free declarations, and preserves caller-held checked values. Later loading owns total request bytes and runtime trust."
+    {
+      "kind": "test",
+      "file": "test/elzoo/recipe_package_test.exs",
+      "claim": "Named groups manifest_identity_and_roundtrip, ready_graph_and_settings_reuse, skill_refusal_before_load, trust_and_bounds and redaction_and_no_effects exercise public identity/1 (canonical round-trip with decode/1, identity-key exclusion, UTF-8 vs UTF-16 key ordering, non-plain/struct/oversized refusals, and redaction/no-effects), content mutations, exact caps, actual ready API calls, fixed refusals, captured logs and traced effect absence, and the checked example. Temporary production mutations are negative controls; finite tests only."
+    },
+    {
+      "kind": "upstream",
+      "provider": "jason",
+      "page": "Jason.html",
+      "claim": "Pinned compact scalar JSON encoding; object keys are recursively sorted by UTF-8 binary order and list order is retained. Ready RecipeGraph and RecipeConfig interfaces own graph/schema validation unchanged."
+    },
+    {
+      "kind": "upstream",
+      "provider": "otp",
+      "page": "apps/crypto/crypto.html#hash/2",
+      "claim": "OTP crypto.hash/2 supplies SHA-256 over canonical JSON iodata; no authentication is inferred."
+    },
+    {
+      "kind": "assumption",
+      "claim": "The host independently resolves and pins a trusted package source, supplies approved schema complexity and secret-free declarations, and preserves caller-held checked values. Later loading owns total request bytes and runtime trust."
     }
   ],
   "operations": {
-    "telemetry": {"status": "not_applicable", "contract": "Pure operands; no logs or telemetry emitted."},
-    "config": {"status": "not_applicable", "contract": "Intrinsic decoded data and fixed v1 bounds, no selectable settings."},
-    "control": {"status": "not_applicable", "contract": "No process, loading or lifecycle."}
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure operands; no logs or telemetry emitted."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "Intrinsic decoded data and fixed v1 bounds, no selectable settings."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No process, loading or lifecycle."
+    }
   }
 }

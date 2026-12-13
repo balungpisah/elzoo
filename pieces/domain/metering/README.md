@@ -3,7 +3,7 @@
 Retained usage observations with attributable corrections, and bounded totals per period, unit
 and source, or per period, provider, model, unit and source, in which an unknown amount is
 counted apart and never added as zero. One durable Piece in plain Elixir, Ecto and Postgrex
-over a consumer-owned Ecto Repo on PostgreSQL 19; its two tables are protected by the
+over a consumer-owned Ecto Repo on PostgreSQL; its two tables are protected by the
 `state/tenant-isolation` floor.
 
 Usage comes from `integration/ai-model` usage values that the host splits into observations,
@@ -183,7 +183,7 @@ and the duplicates they decide, stay equal.
 ## Evidence
 
 [test/elzoo/metering_test.exs](test/elzoo/metering_test.exs) runs on the worker's own
-disposable PostgreSQL 19 database (`ELZOO_TEST_DATABASE_URL`) with
+disposable PostgreSQL database (`ELZOO_TEST_DATABASE_URL`) with
 `DBConnection.ConnectionPool` Repos, in random schemas dropped afterwards. Every Piece call
 runs as the ELZ-285 application role (`SET ROLE` to `ELZOO_TEST_APP_ROLE` on every connection)
 with only the grants above; the tests fail, not skip, without that variable. Finite

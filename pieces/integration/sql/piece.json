@@ -9,7 +9,8 @@
     "ecto_sql",
     "postgrex",
     "elixir",
-    "otp"
+    "otp",
+    "postgresql"
   ],
   "dependencies": [
     "state/event-log",
@@ -49,7 +50,11 @@
     "test/support/durable_log_postgres_test_helper.exs"
   ],
   "grounding": [
-    {"kind": "test", "file": "test/elzoo/durable_log_postgres_prefix_identity_test.exs", "claim": "ELZ-568 exercises the optional migration, runtime privileges, identity stability across append and rollback, invalidation after committed mutation and retention, marker failure, concurrent snapshots, and indexed above-head reads."},
+    {
+      "kind": "test",
+      "file": "test/elzoo/durable_log_postgres_prefix_identity_test.exs",
+      "claim": "ELZ-568 exercises the optional migration, runtime privileges, identity stability across append and rollback, invalidation after committed mutation and retention, marker failure, concurrent snapshots, and indexed above-head reads."
+    },
     {
       "kind": "test",
       "file": "test/elzoo/durable_log_postgres_test.exs",
@@ -58,48 +63,46 @@
     {
       "kind": "monitor",
       "file": "test/elzoo/durable_log_postgres_test.exs",
-      "claim": "Local step-4 test observation: PostgreSQL 14.24, fsync=on, synchronous_commit=on. Test prints actual settings; not a production or all-execution claim."
+      "claim": "Local step-4 test observation: pinned PostgreSQL, fsync=on, synchronous_commit=on. Test prints actual settings; not a production or all-execution claim."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "page": "Ecto.Adapters.SQL.html",
       "claim": "Ecto SQL transaction, SQL and consumer Repo integration are upstream contracts, including nested Repo.transaction joining the caller's transaction and the process-local Repo.in_transaction?/0."
     },
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://hexdocs.pm/postgrex/Postgrex.html",
+      "page": "Postgrex.html",
       "claim": "Postgrex protocol, connection and error behavior are upstream contracts."
     },
     {
       "kind": "upstream",
-      "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/current/tutorial-transactions.html",
-      "claim": "PostgreSQL transaction atomicity, all-or-nothing commit, is an upstream server contract reached through Postgrex, not a local proof."
+      "provider": "postgresql",
+      "claim": "PostgreSQL transaction atomicity, all-or-nothing commit, is an upstream server contract reached through Postgrex, not a local proof.",
+      "page": "tutorial-transactions.html"
     },
     {
       "kind": "upstream",
-      "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/current/transaction-iso.html",
-      "claim": "PostgreSQL transaction isolation, uniqueness and row locking are upstream server contracts reached through Postgrex, not local proofs."
+      "provider": "postgresql",
+      "claim": "PostgreSQL transaction isolation, uniqueness and row locking are upstream server contracts reached through Postgrex, not local proofs.",
+      "page": "transaction-iso.html"
     },
     {
       "kind": "upstream",
-      "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/current/wal.html",
-      "claim": "PostgreSQL commit durability through the write-ahead log, fsync and crash recovery are upstream server contracts reached through Postgrex, not local proofs."
+      "provider": "postgresql",
+      "claim": "PostgreSQL commit durability through the write-ahead log, fsync and crash recovery are upstream server contracts reached through Postgrex, not local proofs.",
+      "page": "wal.html"
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation, exceptions and BEAM execution are upstream contracts, not proved here."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "OTP GenServer, process lifecycle and crypto APIs are upstream contracts; no disk durability or exactly-once guarantee."
     },
     {

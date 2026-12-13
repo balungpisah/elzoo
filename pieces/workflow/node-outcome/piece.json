@@ -5,8 +5,13 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["cure", "elixir"],
-  "dependencies": ["workflow/pattern-step"],
+  "providers": [
+    "cure",
+    "elixir"
+  ],
+  "dependencies": [
+    "workflow/pattern-step"
+  ],
   "contract": "Pure rule for one settled graph node: the outcome routes of the node from decoded links, and follow, proceed or fail-the-Run for one of the nine action outcome classes; no execution, graph walk or retry.",
   "limits": [
     "One node and one outcome at a time; fixed bounds of 10,000 links, nine routes and 128-byte IDs; the only error is invalid_input.",
@@ -51,7 +56,6 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure compilation, Boolean decisions and equality checking; compiler soundness is not locally proved."
     },
     {

@@ -84,11 +84,10 @@ permissions. The migration checks ownership and privileges of the role and its
 memberships. Keep the runtime role unable to create objects in the schema,
 write the marker, truncate records, change triggers or set
 `session_replication_role`. The migration also refuses `CREATEROLE` on the
-runtime role or its memberships. PostgreSQL 15 allows roles with that attribute
+runtime role or its memberships. PostgreSQL allows roles with that attribute
 to grant membership in other nonsuperuser roles.
 The definer trigger updates the qualified marker using a fixed search path.
 Its PUBLIC execution privilege is revoked.
-[PostgreSQL 15 role attributes](https://www.postgresql.org/docs/current/role-attributes.html)
 
 To exercise the migration's inherited and assumable grant cases on a disposable
 test database, set `ELZOO_TEST_ADMIN_DATABASE_URL` to an administrator connection
@@ -109,8 +108,6 @@ readers and discard folds before a restore, rewind, visibility change or
 switch to a different authoritative Store. Trigger bypass by a privileged
 operator and corruption outside PostgreSQL mutation processing are outside
 the capability. The read relies on PostgreSQL's snapshot and lock semantics.
-[PostgreSQL MVCC caveats](https://www.postgresql.org/docs/current/mvcc-caveats.html)
-[PostgreSQL locking](https://www.postgresql.org/docs/current/sql-lock.html)
 
 ## Changes
 

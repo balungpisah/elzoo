@@ -5,7 +5,10 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["cure", "elixir"],
+  "providers": [
+    "cure",
+    "elixir"
+  ],
   "dependencies": [
     "domain/recipe-graph",
     "workflow/pattern-step",
@@ -44,7 +47,6 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure compilation, Boolean decisions and equality checking; compiler soundness is not locally proved."
     },
     {

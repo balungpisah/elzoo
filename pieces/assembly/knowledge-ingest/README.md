@@ -1,7 +1,7 @@
 # assembly/knowledge-ingest
 
 One durable Assembly in plain Elixir, Ecto and Postgrex over a consumer-owned Ecto Repo on
-PostgreSQL 19. It takes one pinned `state/artifact` version of a tenant's document and runs it
+PostgreSQL. It takes one pinned `state/artifact` version of a tenant's document and runs it
 through `integration/document-parse`, `integration/text-chunking`, `integration/ai-embedding`
 (through the `delivery/effect-intent` owner) and `integration/search-data` as bounded Oban jobs
 over `integration/jobs`. It keeps a durable ingest record, staged chunks and counted embedding
@@ -267,7 +267,7 @@ a superuser or `BYPASSRLS` role ignores them.
 
 ## Grounding, operations and limits
 
-- Tests (`test/elzoo/*.exs`) on a disposable PostgreSQL 19 with pgvector, a real Oban
+- Tests (`test/elzoo/*.exs`) on a disposable PostgreSQL with pgvector, a real Oban
   instance (drained, so no real backoff, snooze or wait runs, except group 6, which runs the
   queue and a Lifeline that meets the Lifeline Need, with the orphaned job's `attempted_at`
   moved back past `rescue_after`), a scripted provider that counts its calls and a real

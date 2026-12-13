@@ -266,7 +266,7 @@ The room checks none of these Needs:
 
 ## Evidence
 
-`mix test pieces/delivery/room/test` runs on the worker's disposable PostgreSQL 19
+`mix test pieces/delivery/room/test` runs on the worker's disposable PostgreSQL
 (`ELZOO_TEST_DATABASE_URL`): the real engine through the run-engine test helper's `fixture/1`
 (one Run per link, created and begun in its Run owner by the test's `start` Need), the real
 mailbox in random schemas dropped afterwards with every mailbox call as the application role

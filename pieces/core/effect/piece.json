@@ -36,13 +36,11 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on the pinned implementation and documented contract; not a local correctness proof."
     },
     {

@@ -113,7 +113,8 @@ sandbox policy, resource-limit guarantee or production artifact packaging.
 The host is test support only; no public Elixir API or runtime Piece is added.
 
 `registry/providers.json` records direct provider versions/licenses and is
-checked against mix.lock and .tool-versions. Each ready bundle records its
+checked against mix.lock, .tool-versions and the PostgreSQL service images in
+.github/workflows/symbolic-check.yml. Each ready bundle records its
 own usage/evidence in piece.json; [LEDGER.md](../LEDGER.md) is generated from
 those records. Libraries are installed by Mix/OTP, never copied as Elzoo-owned
 implementations. Elzoo-owned copied sources use Apache-2.0.

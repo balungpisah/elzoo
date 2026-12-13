@@ -34,13 +34,11 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation, exceptions and BEAM execution are upstream contracts, not proved here."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "OTP GenServer, process lifecycle and crypto APIs are upstream contracts; no disk durability or exactly-once guarantee."
     },
     {

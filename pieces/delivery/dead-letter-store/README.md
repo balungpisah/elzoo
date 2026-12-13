@@ -1,7 +1,7 @@
 # delivery/dead-letter-store
 
 Retained `delivery/dead-letter` records in one Piece-owned table under the
-`state/tenant-isolation` floor, over a consumer-owned Ecto Repo on PostgreSQL 19. A record
+`state/tenant-isolation` floor, over a consumer-owned Ecto Repo on PostgreSQL. A record
 is stored once per `(tenant, source, message_id)` and stays open until it is resolved once as
 `:replayed` or `:discarded`. Open records are read through bounded pages and counts. Resolved
 records are deleted later by `purge/3`. The Piece stores no payload (a dead-letter record has
@@ -184,7 +184,7 @@ but does not set.
 ## Evidence
 
 [test/elzoo/dead_letter_store_test.exs](test/elzoo/dead_letter_store_test.exs) runs on the
-worker's own disposable PostgreSQL 19 database (`ELZOO_TEST_DATABASE_URL`) behind a
+worker's own disposable PostgreSQL database (`ELZOO_TEST_DATABASE_URL`) behind a
 fail-closed target guard. It uses `DBConnection.ConnectionPool` Repos, not the Sandbox, in
 random schemas dropped afterwards. The application connections `SET ROLE` to
 `ELZOO_TEST_APP_ROLE` with only the grants above. The tests fail, not skip, when that variable

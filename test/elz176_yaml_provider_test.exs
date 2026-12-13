@@ -364,10 +364,10 @@ defmodule Elzoo.Elz176YamlProviderTest do
     assert provider["version"] == @yaml_elixir_version
     assert provider["license"] == "MIT"
 
-    assert String.starts_with?(
-             provider["reference"],
+    refute Map.has_key?(provider, "reference")
+
+    assert Elzoo.Registry.docs_root(provider) ==
              "https://hexdocs.pm/yaml_elixir/#{@yaml_elixir_version}/"
-           )
 
     path = Path.join(Mix.Project.deps_paths()[:yaml_elixir], "hex_metadata.config")
     {:ok, metadata} = :file.consult(String.to_charlist(path))
@@ -381,7 +381,10 @@ defmodule Elzoo.Elz176YamlProviderTest do
     assert provider["url"] == @yamerl_url
     assert provider["revision"] == @yamerl_revision
     assert provider["override"] == true
-    assert provider["reference"] == "https://github.com/balungpisah/yamerl/tree/#{@yamerl_revision}"
+    refute Map.has_key?(provider, "reference")
+
+    assert Elzoo.Registry.docs_root(provider) ==
+             "https://github.com/balungpisah/yamerl/tree/#{@yamerl_revision}"
 
     path = Mix.Project.deps_paths()[:yamerl]
     {head, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: path)

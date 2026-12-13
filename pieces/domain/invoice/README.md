@@ -1,6 +1,6 @@
 # domain/invoice
 
-Numbered invoices of one currency in PostgreSQL 19 over a consumer-owned Ecto Repo (ELZ-367,
+Numbered invoices of one currency in PostgreSQL over a consumer-owned Ecto Repo (ELZ-367,
 Wave 9 owner answer Q11 A). An **invoice** is a document of usage, fee and adjustment
 **lines** for one billing account. It is drafted, then **finalized** with the next number of
 its **series** (gapless, never reused), then paid by **payment applications** up to its
@@ -227,7 +227,7 @@ records what it is given. A gapless number means no gap among committed finaliza
 series. No tax, discount, rendering, delivery to a customer or multi-currency invoice. The
 `state/tenant-isolation` limits apply, and READ COMMITTED is a consumer Need that the Piece
 checks and cannot set. Concurrency and row-security evidence are finite scenarios on one local
-PostgreSQL 19, not proofs. The full list is in [piece.json](piece.json).
+PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 
 ## Changes
 

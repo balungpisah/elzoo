@@ -55,13 +55,11 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure compiler/kernel through the core/envelope dependency for DeliveryResult schema validation; not a local proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned Elixir/OTP Task.Supervisor async_nolink/:brutal_kill, GenServer and :crypto SHA-256 semantics; OTP stop is not business cancellation."
     },
     {

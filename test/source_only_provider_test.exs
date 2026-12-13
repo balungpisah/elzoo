@@ -12,7 +12,8 @@ defmodule Elzoo.SourceOnlyProviderTest do
     root = Path.join(ctx.destination, "source")
     File.mkdir!(root)
 
-    for file <- ~w(mix.lock .tool-versions LICENSE NOTICE registry/providers.json) do
+    for file <-
+          ~w(mix.lock .tool-versions LICENSE NOTICE registry/providers.json .github/workflows/symbolic-check.yml) do
       target = Path.join(root, file)
       File.mkdir_p!(Path.dirname(target))
       File.cp!(Path.join(@root, file), target)

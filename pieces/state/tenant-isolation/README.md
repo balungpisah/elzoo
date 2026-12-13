@@ -1,6 +1,6 @@
 # state/tenant-isolation
 
-A database-enforced tenant floor under consumer tables in PostgreSQL 19. A query that forgets
+A database-enforced tenant floor under consumer tables in PostgreSQL. A query that forgets
 its tenant filter returns no other tenant's row, and a write of another tenant's row fails with
 SQLSTATE 42501. It is one Adapter over a consumer-owned Ecto Repo with three parts: a migration
 helper that installs two setting readers and protects a table, a transaction helper that sets
@@ -122,7 +122,7 @@ same arguments and identifier rule as `protect/2` (else the same `ArgumentError`
 | `:floor_changed` | the floor's server deparse of USING or WITH CHECK differs from what `protect/2` creates for these arguments |
 
 `:floor_changed` compares `pg_get_expr` of the table's (and every inheriting child/partition's)
-floor against the canonical PostgreSQL 19 expression constructed from `pg_catalog` metadata under
+floor against the canonical PostgreSQL expression constructed from `pg_catalog` metadata under
 `SET LOCAL search_path = pg_catalog` and `SET LOCAL quote_all_identifiers = 'off'`, without
 creating any temporary table (so `verify/3` works on read-only standbys, inside
 `SET TRANSACTION READ ONLY`, and without `TEMP` privileges). It supports `text`,
@@ -160,7 +160,7 @@ for PUBLIC); without it every query of a protected table fails with 42501 and `v
 ## Evidence
 
 [test/elzoo/tenant_isolation_test.exs](test/elzoo/tenant_isolation_test.exs) runs on the
-worker's own disposable PostgreSQL 19 database (`ELZOO_TEST_DATABASE_URL`) behind a fail-closed
+worker's own disposable PostgreSQL database (`ELZOO_TEST_DATABASE_URL`) behind a fail-closed
 target guard, in random schemas dropped afterwards, connected as the owner with `FORCE`, as a
 role that must not bypass row security. Finite scenarios, not proofs; row-level security,
 `set_config` and savepoint semantics are PostgreSQL's.

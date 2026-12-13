@@ -74,19 +74,18 @@
     {
       "kind": "upstream",
       "provider": "req_llm",
-      "reference": "https://hexdocs.pm/req_llm/readme.html",
+      "page": "readme.html",
       "claim": "req_llm Anthropic request encoding, model resolution, authentication and version headers and the documented provider-callback API prepare_request/4 plus Req.request/1; observations of the pinned version (probe transcripts in the task work record), not guarantees."
     },
     {
       "kind": "upstream",
       "provider": "llm_db",
-      "reference": "https://hexdocs.pm/llm_db/",
       "claim": "llm_db model metadata used by req_llm for model resolution and reasoning encoding."
     },
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/Req.Request.html",
+      "page": "Req.Request.html",
       "claim": "Req response and error steps, Req.Request.halt/2 and the :plug test transport."
     },
     {

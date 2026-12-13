@@ -153,19 +153,18 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure compilation, conversion checking and audit; native Int ops coincide with the inductive Int on BEAM bignums per Std.Int. Not a local soundness proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/GenServer.html",
+      "page": "GenServer.html",
       "claim": "GenServer.call/2 default 5000 ms timeout and exit semantics; Supervisor :temporary restart semantics."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP process mailbox serialization, :sys.suspend/resume in tests, and :crypto.strong_rand_bytes/1 for incarnations (uniqueness is probabilistic, not proved)."
     },
     {

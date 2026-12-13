@@ -4,7 +4,7 @@ Facts, preferences and summaries about a tenant, a space, an end user or a bot, 
 immutable scoped records with provenance, written only through a host policy, recalled within
 bounds in the candidate shape of `workflow/context-selection`, and forgotten or erased on
 request. One durable Piece in plain Elixir, Ecto and Postgrex over a consumer-owned Ecto Repo on
-PostgreSQL 19; its three tables are protected by the `state/tenant-isolation` floor.
+PostgreSQL; its three tables are protected by the `state/tenant-isolation` floor.
 
 A scope is a tagged value of the record, and the write policy is the pure `check_write/2` of
 this Piece, which `write/4` runs before every write (they absorb the plan's handles
@@ -416,7 +416,7 @@ duplicates they decide and the approvals that name them stay equal.
   IS NOT NULL` has the definition its selection needs, and the planner uses it where it is
   cheaper: on the analyzed fixture of 3,000 records (1,000 expired and 1,000 live of the
   tenant) the selection reads only that index, at most `max_batch + 1` rows. On a small table
-  it may not: with 300 records expiring together and `max_batch` 256, PostgreSQL 19 chose a
+  it may not: with 300 records expiring together and `max_batch` 256, PostgreSQL chose a
   sequential scan and a sort. So this is an observed plan, not a guarantee; the tests check
   that the index exists in exactly that definition after `install/1` and after
   `upgrade_current/1`. `upgrade_current/1` creates it only where no index of that name exists,
@@ -434,7 +434,7 @@ duplicates they decide and the approvals that name them stay equal.
 ## Evidence
 
 [test/elzoo/memory_record_test.exs](test/elzoo/memory_record_test.exs) runs on the worker's own
-disposable PostgreSQL 19 database (`ELZOO_TEST_DATABASE_URL`) with
+disposable PostgreSQL database (`ELZOO_TEST_DATABASE_URL`) with
 `DBConnection.ConnectionPool` Repos, not the Sandbox, in random schemas dropped afterwards.
 Every Piece call runs as the ELZ-285 application role (`SET ROLE` to `ELZOO_TEST_APP_ROLE` on
 every connection) with only the grants above; the tests fail, not skip, without that variable.

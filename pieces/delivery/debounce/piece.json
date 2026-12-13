@@ -68,19 +68,16 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned Cure compiler and runtime representation."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned Elixir binary, UTF-8 validation and public Process API behavior."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "The example relies on OTP timer message delivery and monotonic-time behavior."
     },
     {

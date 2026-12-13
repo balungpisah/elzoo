@@ -1,7 +1,7 @@
 # delivery/durable-mailbox
 
 Durable mail to an address, and the **continuation chain** of the address's Runs. One durable
-Piece in plain Elixir, Ecto and Postgrex over a consumer-owned Ecto Repo on PostgreSQL 19; its
+Piece in plain Elixir, Ecto and Postgrex over a consumer-owned Ecto Repo on PostgreSQL; its
 three tables are protected by the `state/tenant-isolation` floor.
 
 - Only declared mail is written: a message whose name the binding's declaration does not list,
@@ -355,7 +355,7 @@ violation of `rollover/3` to a result: it is `:unavailable`.
 ## Evidence
 
 [test/elzoo/durable_mailbox_test.exs](test/elzoo/durable_mailbox_test.exs) runs on the worker's
-own disposable PostgreSQL 19 database (`ELZOO_TEST_DATABASE_URL`) with
+own disposable PostgreSQL database (`ELZOO_TEST_DATABASE_URL`) with
 `DBConnection.ConnectionPool` Repos, not the Sandbox, in random schemas dropped afterwards.
 Every Piece call runs as the ELZ-285 application role (`SET ROLE` to `ELZOO_TEST_APP_ROLE` on
 every connection) with only the grants above; the tests fail, not skip, without that variable.

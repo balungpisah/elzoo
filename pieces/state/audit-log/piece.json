@@ -11,7 +11,8 @@
     "postgrex",
     "jason",
     "elixir",
-    "otp"
+    "otp",
+    "postgresql"
   ],
   "dependencies": [
     "integration/sql",
@@ -59,25 +60,24 @@
     {
       "kind": "upstream",
       "provider": "carbonite",
-      "reference": "https://hexdocs.pm/carbonite/Carbonite.html",
+      "page": "Carbonite.html",
       "claim": "Carbonite tables, excluded_columns, and xact check refusing a change without its transaction row are upstream behavior, read from source and exercised by finite tests; Elzoo installs an immediate AFTER trigger body without override_mode."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "page": "Ecto.Adapters.SQL.html",
       "claim": "Ecto SQL Repo.transaction/2, SQL.query!/4, and migrations run the Store write transaction (with transaction-local SET LOCAL attribution via :before_write) and DDL."
     },
     {
       "kind": "upstream",
-      "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/current/sql-createtrigger.html",
-      "claim": "PostgreSQL 19 immediate BEFORE/AFTER trigger timing, SECURITY DEFINER with a fixed search_path, transaction-local pg_catalog.set_config(..., true) and transaction atomicity are upstream server contracts reached through Postgrex."
+      "provider": "postgresql",
+      "claim": "PostgreSQL immediate BEFORE/AFTER trigger timing, SECURITY DEFINER with a fixed search_path, transaction-local pg_catalog.set_config(..., true) and transaction atomicity are upstream server contracts reached through Postgrex.",
+      "page": "sql-createtrigger.html"
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation and BEAM process exit semantics; the DBConnection ConnectionPool disconnect of a connection whose holder process exited is upstream behavior (observed in the killed-holder tests)."
     },
     {

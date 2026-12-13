@@ -1,6 +1,6 @@
 # integration/webhook-out
 
-Signed outbound events to tenant endpoints over a consumer-owned Ecto Repo on PostgreSQL 19,
+Signed outbound events to tenant endpoints over a consumer-owned Ecto Repo on PostgreSQL,
 under the `state/tenant-isolation` floor. A tenant registers HTTPS **endpoints** for named
 events. The host **enqueues** an event once, and the Piece writes one **delivery** per endpoint
 that listens for that name. Each send is one POST signed with the
@@ -334,7 +334,7 @@ secret as well as by `webhook-id`.
 ## Evidence
 
 [test/elzoo/webhook_out_test.exs](test/elzoo/webhook_out_test.exs) runs on the worker's own
-disposable PostgreSQL 19 database (`ELZOO_TEST_DATABASE_URL`) behind a fail-closed target guard.
+disposable PostgreSQL database (`ELZOO_TEST_DATABASE_URL`) behind a fail-closed target guard.
 It uses `DBConnection.ConnectionPool` Repos, not the Sandbox, in a random schema dropped
 afterwards. The application connections `SET ROLE` to `ELZOO_TEST_APP_ROLE` with only the grants
 above. The effect-intent owners run on the volatile Memory Store, acknowledged with

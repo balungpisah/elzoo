@@ -5,7 +5,10 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["cure", "elixir"],
+  "providers": [
+    "cure",
+    "elixir"
+  ],
   "dependencies": [],
   "contract": "Pure validation of exact immutable version-1 trigger declarations, including exact version: 1, plus order-independent selection from a whole bounded snapshot with fixed refusal precedence: host scope, event schema, list/count, every declaration, duplicate IDs, then selection. Separate host-supplied tenant/source and declared event schema id/version select zero, one checked immutable target/revision, or ambiguity. Bounded errors do not echo values and make no confidentiality claim about caller-owned maps. The copied source closure declares existing cure and elixir providers, with no new provider or pin changes. No payload-derived tenant/source trust, authentication, authorization, lookup, loading, persistence or Run creation; revision-fenced mutation is a later checked command.",
   "limits": [
@@ -33,13 +36,11 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Pinned Cure nominal String and structural equality implement the pure selection decision; compiler soundness is not locally proved."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir maps, binaries and proper-list pattern matching support exact plain-map, UTF-8, byte-bound and bounded-list validation."
     },
     {

@@ -37,28 +37,28 @@
     {
       "kind": "upstream",
       "provider": "text_chunker",
-      "reference": "https://hexdocs.pm/text_chunker/TextChunker.html",
+      "page": "TextChunker.html",
       "claim": "TextChunker.split/2 with the default RecursiveChunk strategy of the pinned text_chunker: split points, byte ranges in TextChunker.Chunk, grapheme measure and the overlap behaviour it states as not guaranteed; named, not proved, and re-checked at runtime by the Recipe."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP crypto SHA-256 for the source and chunk digests."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/String.html",
+      "page": "String.html",
       "claim": "Elixir String.valid?/1 for UTF-8 validation and String.length/1 for grapheme counts."
     },
     {
       "kind": "assumption",
-      "claim": "U1: every chunk text_chunker 1.0.1 returns has at most chunk_size graphemes. The chunk-count pre-check relies on it; checked over the seeded test corpus only; the post-check on the actual result stays the sole authority."
+      "claim": "U1: every chunk text_chunker returns has at most chunk_size graphemes. The chunk-count pre-check relies on it; checked over the seeded test corpus only; the post-check on the actual result stays the sole authority."
     },
     {
       "kind": "assumption",
-      "claim": "U2: the chunks text_chunker 1.0.1 returns together cover every byte of the source. The chunk-count pre-check relies on it; checked over the seeded test corpus only and not promised to callers."
+      "claim": "U2: the chunks text_chunker returns together cover every byte of the source. The chunk-count pre-check relies on it; checked over the seeded test corpus only and not promised to callers."
     },
     {
       "kind": "assumption",

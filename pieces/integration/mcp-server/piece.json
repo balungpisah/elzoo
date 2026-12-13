@@ -5,7 +5,16 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "adapter",
-  "providers": ["ex_mcp", "plug", "plug_cowboy", "req", "jason", "jose", "elixir", "otp"],
+  "providers": [
+    "ex_mcp",
+    "plug",
+    "plug_cowboy",
+    "req",
+    "jason",
+    "jose",
+    "elixir",
+    "otp"
+  ],
   "dependencies": [
     "integration/token-verify",
     "domain/authorization",
@@ -32,7 +41,9 @@
     "test/elzoo/mcp_server_test.exs",
     "test/support/mcp_server_test_helper.exs"
   ],
-  "applications": ["crypto"],
+  "applications": [
+    "crypto"
+  ],
   "grounding": [
     {
       "kind": "test",
@@ -42,13 +53,13 @@
     {
       "kind": "upstream",
       "provider": "ex_mcp",
-      "reference": "https://hexdocs.pm/ex_mcp/ExMCP.HttpPlug.html",
+      "page": "ExMCP.HttpPlug.html",
       "claim": "ex_mcp as read at the pinned version: ExMCP.HttpPlug answers and halts, resolves a one-arity handler_opts with the conn after the body is read, bounds the body by body_limit (413), starts one unlinked handler process per request and stops it afterwards, bounds each handler call by handler_call_timeout (-32603 handler_timeout), maps an error reason containing unknown tool to -32602, merges _meta into handler-mode arguments and does not check arguments against inputSchema; resolves one-arity tenant_id and principal_id per request, binds a legacy session to them at initialize and answers a request or DELETE with other values 404 -32600; scopes the cancellation of a sessionless (modern-era) request to that principal_id and tenant_id (ExMCP.MessageProcessor, read, not tested); opens a subscriptions/listen stream only for a modern-era request whose one Mcp-Method header equals the body's method; answers a GET without the legacy SSE transport 404."
     },
     {
       "kind": "upstream",
       "provider": "plug",
-      "reference": "https://hexdocs.pm/plug/Plug.Router.html#forward/2",
+      "page": "Plug.Router.html#forward/2",
       "claim": "Plug forward passes init_opts to the target Plug and strips the mount prefix into script_name."
     },
     {
@@ -64,7 +75,9 @@
     "config": {
       "status": "supported",
       "contract": "Construction-time new/1 with exactly verifier ({:jwt, JwtConfig} or {:api_key, ApiKeyConfig}), clock, policy, authority, bots, start, result, call_timeout_ms 1..60,000, optional poll_interval_ms 10..5,000 (default 250) and body_limit 1,024..1,048,576 (default 131,072); anything else is {:error, :invalid}. The Plug applies the host's init triple on each request; no hot update of its own.",
-      "evidence": ["test/elzoo/mcp_server_test.exs"]
+      "evidence": [
+        "test/elzoo/mcp_server_test.exs"
+      ]
     },
     "control": {
       "status": "not_applicable",

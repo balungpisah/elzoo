@@ -148,7 +148,7 @@ defmodule Elzoo.CureConsumerCase do
   def database_free_groups, do: @database_free_groups
   def database_free_group(name), do: Map.fetch!(@database_free_groups, name)
   def consumer_test_modules, do: @consumer_test_modules
-  def postgres_providers, do: ~w(postgrex ecto_sql oban)
+  def postgres_providers, do: ~w(postgrex ecto_sql oban postgresql)
 
   # ELZ-218: the text of the `test/test_helper.exs` of a copied consumer, in one place. A default
   # `assert_receive` asserts that a message arrives, not a time, so the consumer gets 5,000 ms as

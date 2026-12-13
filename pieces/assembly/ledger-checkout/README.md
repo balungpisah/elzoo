@@ -4,7 +4,7 @@
 wallet through steps that each belong to a ready Piece, `domain/payment-lifecycle` (the charge),
 `domain/invoice` (the invoice payment) and `domain/journal` (the posts), plus an optional host
 **allowance** step for a top-up. It keeps its own durable log in plain Ecto and Postgrex tables
-on PostgreSQL 19 under the `state/tenant-isolation` floor (owner answer Q10 A: there is no
+on PostgreSQL under the `state/tenant-isolation` floor (owner answer Q10 A: there is no
 `workflow/saga` Piece). It names no payment provider (Q9 D): the charge's provider is
 payment-lifecycle's provider Need, which the host gives.
 

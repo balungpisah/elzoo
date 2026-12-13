@@ -5,9 +5,19 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "jason", "jsv", "otp"],
-  "dependencies": ["core/payload-schema", "workflow/tool-registry"],
-  "applications": ["crypto"],
+  "providers": [
+    "elixir",
+    "jason",
+    "jsv",
+    "otp"
+  ],
+  "dependencies": [
+    "core/payload-schema",
+    "workflow/tool-registry"
+  ],
+  "applications": [
+    "crypto"
+  ],
   "contract": "Pure resolution of a recipe's declared module functions (name and version) against at most 256 caller-supplied manifests (name, version, description, arguments and result schemas, cost, permissions) with every reason given at once; a check of the arguments of a call and of its result through core/payload-schema, refusals located by function name and structural path; a SHA-256 identity of the resolved manifests; one workflow/tool-registry source. No call of a module, no Lua, no process, no discovery.",
   "limits": [
     "No claim that a function exists or behaves as its manifest says: the manifests are the host's statement. A schema check says that a value has the declared form, not that a call is allowed or succeeded.",
@@ -24,16 +34,51 @@
     "examples/elzoo/lua_binding.exs"
   ],
   "grounding": [
-    {"kind": "test", "file": "test/elzoo/lua_binding_test.exs", "claim": "Eight named groups: resolve_at_load, arguments_located, results_checked_before_return, identity_changes_with_the_manifest, registry_source, names_fit_the_sandbox, bounds_and_redaction, bindings_are_plain; temporary acceptance of a wrong version, a temporary skipped result check and a temporary built schema kept in an entry are negative controls (groups resolve_at_load, results_checked_before_return and bindings_are_plain fail). Finite scenarios, not a universal proof."},
-    {"kind": "upstream", "provider": "jsv", "reference": "https://hexdocs.pm/jsv/JSV.html", "claim": "Schema and argument or result checks reuse ready core/payload-schema with pinned JSV, draft 2020-12, no casting; the source reuses ready workflow/tool-registry unchanged."},
-    {"kind": "upstream", "provider": "jason", "reference": "https://hexdocs.pm/jason/Jason.html", "claim": "Scalar and string encoding inside the private canonical JSON (keys sorted by bytes) of the identity."},
-    {"kind": "upstream", "provider": "otp", "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html", "claim": "SHA-256 of OTP crypto for the identity."},
-    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/", "claim": "Pinned Elixir immutable maps, lists, binaries and anchored regular expressions."},
-    {"kind": "assumption", "claim": "The host supplies truthful manifests, one for each function that a module really offers, with schemas that it approved; an Adapter binding for each alias of the source; a caller that checks the arguments before it dispatches a call and the result before it records it for the replay; and, for workflow/recipe-check, the permissions and the estimate of each manifest with a unit equal to the unit of that check."}
+    {
+      "kind": "test",
+      "file": "test/elzoo/lua_binding_test.exs",
+      "claim": "Eight named groups: resolve_at_load, arguments_located, results_checked_before_return, identity_changes_with_the_manifest, registry_source, names_fit_the_sandbox, bounds_and_redaction, bindings_are_plain; temporary acceptance of a wrong version, a temporary skipped result check and a temporary built schema kept in an entry are negative controls (groups resolve_at_load, results_checked_before_return and bindings_are_plain fail). Finite scenarios, not a universal proof."
+    },
+    {
+      "kind": "upstream",
+      "provider": "jsv",
+      "page": "JSV.html",
+      "claim": "Schema and argument or result checks reuse ready core/payload-schema with pinned JSV, draft 2020-12, no casting; the source reuses ready workflow/tool-registry unchanged."
+    },
+    {
+      "kind": "upstream",
+      "provider": "jason",
+      "page": "Jason.html",
+      "claim": "Scalar and string encoding inside the private canonical JSON (keys sorted by bytes) of the identity."
+    },
+    {
+      "kind": "upstream",
+      "provider": "otp",
+      "page": "apps/crypto/crypto.html",
+      "claim": "SHA-256 of OTP crypto for the identity."
+    },
+    {
+      "kind": "upstream",
+      "provider": "elixir",
+      "claim": "Pinned Elixir immutable maps, lists, binaries and anchored regular expressions."
+    },
+    {
+      "kind": "assumption",
+      "claim": "The host supplies truthful manifests, one for each function that a module really offers, with schemas that it approved; an Adapter binding for each alias of the source; a caller that checks the arguments before it dispatches a call and the result before it records it for the replay; and, for workflow/recipe-check, the permissions and the estimate of each manifest with a unit equal to the unit of that check."
+    }
   ],
   "operations": {
-    "telemetry": {"status": "not_applicable", "contract": "Pure functions emit no observations; the caller owns instrumentation."},
-    "config": {"status": "not_applicable", "contract": "Intrinsic operands and fixed bounds only; no selectable settings."},
-    "control": {"status": "not_applicable", "contract": "No process or lifecycle; bindings are caller-owned plain data."}
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure functions emit no observations; the caller owns instrumentation."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "Intrinsic operands and fixed bounds only; no selectable settings."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No process or lifecycle; bindings are caller-owned plain data."
+    }
   }
 }
