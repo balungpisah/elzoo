@@ -163,8 +163,10 @@ when creation was refused or unknown; it is present on every outcome.
 
 The declaration (operation `cancel`, schema `elzoo/ai-batch-cancel` v1,
 `idempotency_key` = the caller's cancel identity, at most 120 bytes) carries
-`{"version": 1, "job_ref": {...}}`. The intent identity joins the provider job id
-and the cancel identity, so one cancel identity names one job. Outcomes:
+`{"version": 1, "job_ref": {...}}` (provider job id 1..256 bytes, the one bound that submit,
+`status`, `results` and cancel share). The intent identity joins the provider job id
+and the cancel identity, so one cancel identity names one job; when the joined form
+exceeds the 256 bytes of an intent identity part, the job id is named by its SHA-256. Outcomes:
 `{:cancelled, job_state}` (the provider acknowledged), `{:refused, reason,
 %{retry_after}}` or `{:unknown, reason}`; a timeout or connection loss after the
 request was sent is `unknown`, never "not cancelled". A status observation of

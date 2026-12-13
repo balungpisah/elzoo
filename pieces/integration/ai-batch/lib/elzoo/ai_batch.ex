@@ -16,6 +16,8 @@ defmodule Elzoo.AiBatch do
   @submit_schema "elzoo/ai-batch-submission"
   @cancel_schema "elzoo/ai-batch-cancel"
   @max_bigint 9_223_372_036_854_775_807
+  # The one bound on a provider job id, at submit, at a job reference and at cancel.
+  @max_provider_job_id_bytes 256
   @mib 1_048_576
   @options [
     :submit_binding,
@@ -60,6 +62,9 @@ defmodule Elzoo.AiBatch do
 
   def results_reasons,
     do: @read_reasons ++ [:malformed_page, :result_line_limit, :result_scan_limit]
+
+  @doc "The byte bound of a provider job id: submit, `status/2`, `results/4` and cancel share it."
+  def max_provider_job_id_bytes, do: @max_provider_job_id_bytes
 
   @doc """
   Builds the trusted Config. Options: `submit_binding` and `cancel_binding`
@@ -349,9 +354,10 @@ defmodule Elzoo.AiBatch do
   `cancel`, command schema `elzoo/ai-batch-cancel` version 1, `idempotency_key`
   the caller's cancel identity (1..120 bytes), payload
   `{"version": 1, "job_ref": {"provider", "provider_job_id", "submitted_at"}}`
-  naming a job of this provider (job id 1..128 bytes). The intent identity's
+  naming a job of this provider (job id 1..256 bytes). The intent identity's
   request reference joins the job id and the cancel identity, so one cancel
-  identity names one job. Returns `{:ok, %{key, identity, arguments, deadline}}`,
+  identity names one job; when that joined form exceeds the 256 bytes of an
+  intent identity part, the job id is named by its SHA-256. Returns `{:ok, %{key, identity, arguments, deadline}}`,
   `{:error, {:refused, :invalid_request, %{retry_after: nil}}}` or
   `{:error, :declaration}`.
   """
@@ -365,13 +371,7 @@ defmodule Elzoo.AiBatch do
         {:ok, job_ref, canonical} ->
           id = job_ref.provider_job_id
 
-          identity = [
-            c.tenant,
-            b.provider_account,
-            b.id,
-            b.operation,
-            "#{byte_size(id)}:#{id}:#{ref}"
-          ]
+          identity = [c.tenant, b.provider_account, b.id, b.operation, cancel_ref(id, ref)]
 
           {:ok,
            %{
@@ -392,6 +392,18 @@ defmodule Elzoo.AiBatch do
   end
 
   def admit_cancel(_, _), do: {:error, :declaration}
+
+  # The request reference of a cancel identity: the length-prefixed job id joined to the cancel
+  # identity. A job id over 128 bytes can make that form longer than an intent identity part
+  # allows; then the job id is named by its SHA-256 instead. The digest form begins with a
+  # letter and the length-prefixed form with a digit, so the two forms never meet.
+  defp cancel_ref(id, ref) do
+    plain = "#{byte_size(id)}:#{id}:#{ref}"
+
+    if Elzoo.EffectIntent.Binding.text?(plain),
+      do: plain,
+      else: "sha256:" <> Submission.sha256(id) <> ":" <> ref
+  end
 
   @doc false
   def cancel_arguments(%Config{} = c, payload)
@@ -414,7 +426,7 @@ defmodule Elzoo.AiBatch do
   defp job_ref(c, %{} = ref) do
     with {:ok, ref} <- Job.validate_ref(ref),
          true <- ref.provider == c.provider.capabilities().provider,
-         true <- byte_size(ref.provider_job_id) <= 128 do
+         true <- byte_size(ref.provider_job_id) <= @max_provider_job_id_bytes do
       {:ok, ref}
     else
       _ -> {:error, :invalid_request}

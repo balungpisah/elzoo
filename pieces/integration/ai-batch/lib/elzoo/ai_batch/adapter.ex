@@ -245,9 +245,10 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
   defp submitted(result) do
     case result do
       {:ok, %{provider_job_id: id, orphans: orphans}} ->
-        if orphans?(orphans) and Elzoo.AiModel.text?(id, 256),
-          do: {:ok, id, orphans},
-          else: {:failure, :malformed_response, %{orphans: valid_orphans(orphans)}}
+        if orphans?(orphans) and
+             Elzoo.AiModel.text?(id, Elzoo.AiBatch.max_provider_job_id_bytes()),
+           do: {:ok, id, orphans},
+           else: {:failure, :malformed_response, %{orphans: valid_orphans(orphans)}}
 
       {:failure, tag, meta} when is_map(meta) ->
         {:failure, Adapter.provider_tag(tag), meta}
@@ -332,7 +333,7 @@ defmodule Elzoo.AiBatch.CancelAdapter do
 
   def validate(bytes, @schema) when is_binary(bytes) do
     with {:ok, %{"version" => 1, "job_ref" => %{"provider_job_id" => id}}} <- Jason.decode(bytes),
-         true <- Elzoo.AiModel.text?(id, 128) do
+         true <- Elzoo.AiModel.text?(id, Elzoo.AiBatch.max_provider_job_id_bytes()) do
       :ok
     else
       _ -> {:error, :schema}

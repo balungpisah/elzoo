@@ -100,8 +100,8 @@ defmodule Elzoo.AiBatchTest do
     {pid, a, status, delivery}
   end
 
-  defp cancel(c, ctx, ref \\ "cancel-1") do
-    {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, ref, 10_000))
+  defp cancel(c, ctx, ref \\ "cancel-1", job \\ @job) do
+    {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(job, ref, 10_000))
     pid = owner(c.cancel_binding, c, a, ctx)
     {:ok, :dispatched} = Intent.advance(pid, :dispatch)
     status = settled(pid)
@@ -504,7 +504,7 @@ defmodule Elzoo.AiBatchTest do
     refute other.key == a.key
 
     # Refusals at cancel admission.
-    for job <- [%{@job | provider: "other"}, %{@job | provider_job_id: String.duplicate("j", 129)}] do
+    for job <- [%{@job | provider: "other"}, %{@job | provider_job_id: String.duplicate("j", 257)}] do
       assert {:error, {:refused, :invalid_request, _}} =
                AiBatch.admit_cancel(c, Conformance.cancel_declaration(job, "x", 10_000))
     end
@@ -513,6 +513,103 @@ defmodule Elzoo.AiBatchTest do
     c = config(ctx, respond: fn :cancel, _ -> {:failure, :not_found, %{}} end)
     {_, _, _, delivery} = cancel(c, ctx, "cancel-404")
     assert {:outcome, _, {:refused, :not_found, %{retry_after: nil}}} = delivery
+  end
+
+  test "H7 one provider job id bound of 256 bytes: a job id submit accepts is pollable, readable and cancellable; 257 bytes is refused at each (submit, status, results, cancel)",
+       ctx do
+    assert AiBatch.max_provider_job_id_bytes() == 256
+
+    for n <- [128, 129, 256, 257] do
+      id = String.duplicate("j", n)
+      job = %{@job | provider_job_id: id}
+      ok? = n <= 256
+
+      # submit: the provider's job id becomes the delivered job reference, or the
+      # answer is malformed.
+      c = config(ctx, respond: fn :submit, _ -> {:ok, %{provider_job_id: id, orphans: []}} end)
+      {_, _, _, delivery} = submit(c, ctx, submission(), "sub-#{n}")
+
+      if ok? do
+        assert {:outcome, _, {:submitted, %{job_ref: %{provider_job_id: ^id}}}} = delivery
+      else
+        assert {:outcome, _, {:unknown, :malformed_response, %{orphans: []}}} = delivery
+      end
+
+      flush()
+
+      # status and results take that job reference.
+      c =
+        config(ctx,
+          respond: fn
+            :status, ^id -> {:ok, :running}
+            :results, {^id, %{cursor: 0}} -> {:ok, %{lines: [], done: false}}
+          end
+        )
+
+      if ok? do
+        assert {:ok, %{state: :running}} = AiBatch.status(c, job)
+        assert {:ok, %{items: [], next: 0}} = AiBatch.results(c, job, 0, join(c))
+      else
+        assert {:error, :invalid_request} = AiBatch.status(c, job)
+        assert {:error, :invalid_request} = AiBatch.results(c, job, 0, join(c))
+        assert calls(:status) == 0 and calls(:results) == 0
+      end
+
+      flush()
+
+      # cancel: admission, the Adapter's validation of the stored arguments and the
+      # provider call.
+      c = config(ctx, respond: fn :cancel, ^id -> {:ok, :ending} end)
+      declaration = Conformance.cancel_declaration(job, "cancel-#{n}", 10_000)
+      schema = Elzoo.AiBatch.CancelAdapter.schema()
+
+      if ok? do
+        {:ok, a} = AiBatch.admit_cancel(c, declaration)
+        assert Elzoo.AiBatch.CancelAdapter.validate(a.arguments, schema) == :ok
+
+        # The intent identity's request reference: the joined form while it fits the 256 bytes
+        # of an identity part, else the job id's digest.
+        plain = "#{n}:#{id}:cancel-#{n}"
+
+        expected =
+          if byte_size(plain) <= 256,
+            do: plain,
+            else: "sha256:" <> Submission.sha256(id) <> ":cancel-#{n}"
+
+        assert List.last(a.identity) == expected
+        assert n == 256 == String.starts_with?(expected, "sha256:")
+
+        {_, _, status, delivery} = cancel(c, ctx, "cancel-#{n}-run", job)
+        assert Conformance.check_write(:cancel_accepted, delivery, calls(:cancel)) == :ok
+        assert {:Confirmed, 1} = status.phase
+      else
+        assert {:error, {:refused, :invalid_request, _}} = AiBatch.admit_cancel(c, declaration)
+
+        arguments =
+          Elzoo.AiText.Request.canonical(%{
+            "version" => 1,
+            "job_ref" => %{"provider" => "test", "provider_job_id" => id, "submitted_at" => 1}
+          })
+
+        assert Elzoo.AiBatch.CancelAdapter.validate(arguments, schema) == {:error, :schema}
+      end
+
+      flush()
+    end
+
+    # A job id of 128 bytes with the longest cancel identity (120 bytes) keeps the joined form,
+    # as before the bound was widened.
+    id = String.duplicate("j", 128)
+    long_ref = String.duplicate("r", 120)
+    c = config(ctx)
+
+    {:ok, a} =
+      AiBatch.admit_cancel(
+        c,
+        Conformance.cancel_declaration(%{@job | provider_job_id: id}, long_ref, 10_000)
+      )
+
+    assert List.last(a.identity) == "128:#{id}:#{long_ref}"
   end
 
   ## status
