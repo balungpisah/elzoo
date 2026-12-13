@@ -52,6 +52,9 @@ defmodule Elzoo.Checkpoint do
   def canonical_bytes(c), do: Codec.checkpoint_bytes(c)
   def valid?(c), do: Codec.checkpoint_valid?(c)
 
+  # A tail longer than this many full 1,000-row pages is refused with
+  # {:error, :tail_too_long}: a deterministic bound, never retried as
+  # :unavailable. Take a checkpoint (or retain) to shorten the tail.
   @max_tail_pages 10_000
 
   def recover(store, stream, fold, version, decode) do
@@ -175,7 +178,7 @@ defmodule Elzoo.Checkpoint do
     end
   end
 
-  defp read_tail(_store, _stream, _from, _acc, 0), do: {:error, :unavailable}
+  defp read_tail(_store, _stream, _from, _acc, 0), do: {:error, :tail_too_long}
 
   defp read_tail(store, stream, from, acc, pages) do
     case Log.read(store, stream, from, 1_000) do

@@ -57,6 +57,53 @@ defmodule Elzoo.CheckpointTest do
     end
   end
 
+  # Every read answers a full 1,000-row page one sequence further on, below a
+  # far head, with no checkpoint, so the tail never ends; reads are counted.
+  defmodule EndlessStore do
+    @moduledoc false
+    @filler List.duplicate(:filler, 999)
+    @head %{revision: 1_000_000_000, low_water: 0}
+    def store(counter), do: {__MODULE__, %{counter: counter}}
+    def capabilities(_), do: %{append_visibility: :atomic}
+    def head(_, _), do: {:ok, @head}
+    def latest_checkpoint(_, _, _), do: {:ok, :none}
+
+    def read({_, %{counter: counter}}, _stream, from, 1_000) do
+      :counters.add(counter, 1, 1)
+      {:ok, [%{sequence: from} | @filler], @head}
+    end
+  end
+
+  test "a tail that fills 10,000 full pages is {:error, :tail_too_long}, also for a Writer start" do
+    counter = :counters.new(1, [])
+    store = EndlessStore.store(counter)
+
+    assert {:error, :tail_too_long} =
+             Checkpoint.recover(store, "s", Map.put(fold(), :limits, @limits), 1, &decode/1)
+
+    assert :counters.get(counter, 1) == 10_000
+
+    Process.flag(:trap_exit, true)
+
+    hook = %{
+      fold_version: 1,
+      decode: &decode/1,
+      recover: &Checkpoint.recover/5,
+      take: &Checkpoint.take/4
+    }
+
+    assert {:error, {:storage, :tail_too_long}} =
+             Writer.start_link(
+               store: store,
+               stream: "s",
+               fold: fold(),
+               limits: @limits,
+               checkpoint: hook
+             )
+
+    assert :counters.get(counter, 1) == 20_000
+  end
+
   setup do
     pid = start_supervised!({Memory, fold: fold(), limits: @limits})
     %{store: Memory.store(pid, %{fold: fold()})}
