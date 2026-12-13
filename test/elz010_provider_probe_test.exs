@@ -309,7 +309,7 @@ defmodule Elzoo.Elz010ProviderProbeTest do
     assert P.effects(running.id) == [{1, "attempt-1", "start"}]
   end
 
-  test "O8 snooze does not consume an Oban attempt (Oban 2.24.2 snooze_job inc attempt -1)" do
+  test "O8 snooze does not consume an Oban attempt (pinned Oban snooze_job inc attempt -1)" do
     oban(O8)
     {:ok, job} = Oban.insert(O8, SnoozeOnce.new(%{}))
     P.poll(fn -> P.job(job.id).state == "scheduled" end)

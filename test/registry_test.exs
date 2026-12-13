@@ -21,6 +21,10 @@ defmodule Elzoo.RegistryTest do
       File.cp_r!(Path.join(@root, file), Path.join(path, file))
     end
 
+    workflow = ".github/workflows/symbolic-check.yml"
+    File.mkdir_p!(Path.dirname(Path.join(path, workflow)))
+    File.cp!(Path.join(@root, workflow), Path.join(path, workflow))
+
     path
   end
 
@@ -420,9 +424,11 @@ defmodule Elzoo.RegistryTest do
             %{
               "kind" => "upstream",
               "provider" => "req",
-              "reference" => "https://hexdocs.pm/req/Req.html",
+              "page" => "Req.html",
               "claim" => "Req request steps."
-            }
+            },
+            %{"kind" => "type", "file" => "lib/sample.ex", "claim" => "Checked boundary types."},
+            %{"kind" => "assumption", "claim" => "External caller supplies a valid URL."}
           ],
           "operations" =>
             Map.new(
@@ -435,11 +441,11 @@ defmodule Elzoo.RegistryTest do
     end
 
     defp version_places do
-      upstream = 1
-
       [
-        {"piece.json grounding[1].reference", ["grounding", Access.at(upstream), "reference"]},
-        {"piece.json grounding[1].claim", ["grounding", Access.at(upstream), "claim"]},
+        {"piece.json grounding[0].claim", ["grounding", Access.at(0), "claim"]},
+        {"piece.json grounding[1].claim", ["grounding", Access.at(1), "claim"]},
+        {"piece.json grounding[2].claim", ["grounding", Access.at(2), "claim"]},
+        {"piece.json grounding[3].claim", ["grounding", Access.at(3), "claim"]},
         {"piece.json contract", ["contract"]},
         {"piece.json limits[0]", ["limits", Access.at(0)]},
         {"piece.json operations.control.contract", ["operations", "control", "contract"]},
@@ -447,24 +453,33 @@ defmodule Elzoo.RegistryTest do
       ]
     end
 
-    # Each planted value is caught by exactly one rule, so disabling that rule fails its row.
+    # Each planted value is caught by its rule across every checked field and README prose.
     @planted [
-      {"versioned hexdocs.pm path", "see https://hexdocs.pm/logger/1.20.4/Logger.html here",
-       "hexdocs.pm/logger/1.20.4"},
-      {"pinned repository ref", "see https://github.com/jlouis/fuse/tree/2.5.0 here",
-       "github.com/jlouis/fuse/tree/2.5.0"},
-      {"pinned repository ref", "see https://gitlab.com/group/tool/-/blob/abcdef1234567/x.ex",
-       "gitlab.com/group/tool/-/blob/abcdef1234567"},
-      {"pinned repository ref", "see https://github.com/owner/repo/releases/tag/v1.2.3",
-       "github.com/owner/repo/releases/tag/v1.2.3"},
-      {"versioned PostgreSQL docs path",
-       "see https://www.postgresql.org/docs/16/explicit-locking.html", "postgresql.org/docs/16/"},
+      {"provider documentation URL", "see https://hexdocs.pm/req/Req.html here", "hexdocs.pm/"},
+      {"provider documentation URL", "see https://hexdocs.pm/logger/1.20.4/Logger.html here",
+       "hexdocs.pm/"},
+      {"provider documentation URL", "see https://hex.pm/packages/ranch/2.5.0 here", "hex.pm/"},
+      {"provider documentation URL", "see https://www.erlang.org/doc/apps/erts/ here",
+       "www.erlang.org/doc/"},
+      {"provider documentation URL", "see https://www.erlang.org/docs/29/apps/erts/ here",
+       "www.erlang.org/docs/"},
+      {"provider documentation URL",
+       "see https://www.postgresql.org/docs/current/explicit-locking.html",
+       "www.postgresql.org/docs/"},
+      {"provider documentation URL", "see https://www.postgresql.org/docs/16/explicit-locking.html",
+       "www.postgresql.org/docs/"},
+      {"provider documentation URL", "see https://github.com/cure-lang/cure-lang here",
+       "github.com/cure-lang/cure-lang"},
+      {"provider documentation URL", "see https://github.com/balungpisah/yamerl here",
+       "github.com/balungpisah/yamerl"},
+      {"provider documentation URL", "see https://github.com/lua/lua here", "github.com/lua/lua"},
       {"provider version", "reached through Postgrex 0.22.4 only", "Postgrex 0.22.4"},
       {"provider version", "the `ecto_sql` 3.14.0 Repo", "`ecto_sql` 3.14.0"},
       {"provider version", "Ecto SQL 3.15.0 transactions", "Ecto SQL 3.15.0"},
-      {"provider version", "DBConnection 2.10.2 raises", "DBConnection 2.10.2"},
-      {"provider version", "transport is Finch 0.24.0", "Finch 0.24.0"},
       {"provider version", "pinned req@0.7.5 steps", "req@0.7.5"},
+      {"provider version", "against req_llm: 1.32.0 snapshot", "req_llm: 1.32.0"},
+      {"provider version", "uses **Postgrex** 0.23.0 here", "**Postgrex** 0.23.0"},
+      {"provider version", "fixture req-llm-1.30.0-bodies.json", "req-llm-1.30.0"},
       {"provider version", "the added Need is the telemetry library (1.4.3)",
        "telemetry library (1.4.3"},
       {"provider version", "reached through Postgrex (0.23.0) only", "Postgrex (0.23.0"},
@@ -473,6 +488,17 @@ defmodule Elzoo.RegistryTest do
       {"provider version", "pinned OTP29.1.2 semantics", "OTP29.1.2"},
       {"provider version", "Pgvector0.4.2 float32 encoding", "Pgvector0.4.2"},
       {"provider version", "the ecto_sql3.15.0 transactions", "ecto_sql3.15.0"},
+      {"provider version", "uses Postgrex `0.23.0` here", "Postgrex `0.23.0"},
+      {"provider version", "with Oban 2.24.2 workers", "Oban 2.24.2"},
+      {"provider version", "pinned req_llm 1.32.0 snapshot", "req_llm 1.32.0"},
+      {"provider version", "Pinned Cure 0.40.0 checks", "Cure 0.40.0"},
+      {"PostgreSQL version", "on PostgreSQL 19 tables", "PostgreSQL 19"},
+      {"PostgreSQL version", "on PostgreSQL 16 or later", "PostgreSQL 16"},
+      {"PostgreSQL version", "using **PostgreSQL**: 17 rows", "**PostgreSQL**: 17"},
+      {"PostgreSQL version", "Finite PostgreSQL19/vector scenarios", "PostgreSQL19"},
+      {"PostgreSQL version", "tested on Postgres 19 nodes", "Postgres 19"},
+      {"PostgreSQL version", "with PG 19 indexes", "PG 19"},
+      {"PostgreSQL version", "image pg19 container", "pg19"},
       {"provider revision", "compiled by Cure commit 20824806 here", "Cure commit 20824806"},
       {"provider revision", "built by `cure` `208248063d64e621782cd26dd30698ee42850a89`",
        "`cure` `208248063d64e621782cd26dd30698ee42850a89`"},
@@ -481,18 +507,15 @@ defmodule Elzoo.RegistryTest do
       {"provider revision", "built at Cure fork commit 20824806", "Cure fork commit 20824806"},
       {"provider revision", "pinned as Cure@20824806", "Cure@20824806"},
       {"provider revision", "built from lua-source 20824806", "lua-source 20824806"},
-      # A revision other than today's pin, in parentheses or brackets after the name.
       {"provider revision", "Pinned Cure (`20824806…`, a fork) compilation", "Cure (`20824806"},
       {"provider revision", "built from Lua [7a1b2c3d] sources", "Lua [7a1b2c3d"},
-      {"provider version", "uses Postgrex `0.23.0` here", "Postgrex `0.23.0"},
-      {"versioned hex.pm package path", "see https://hex.pm/packages/other/1.2.3",
-       "hex.pm/packages/other/1.2.3"},
       {"pinned dependency tuple", ~s(add {:req_llm, "== 1.32.0"} to deps), ~s({:req_llm, "== 1.32)},
+      {"pinned dependency tuple", ~s(add {:finch, "== 0.25.0"} to deps), ~s({:finch, "== 0.25)},
       {"pinned dependency tuple", ~s(add {:jason, "~> 1.4"} to deps), ~s({:jason, "~> 1.4)},
       {"locked package checksum", "Hex checksum `#{@lock_checksum}`", @lock_checksum}
     ]
 
-    test "every rule rejects a planted version in every checked place", %{guard: guard} do
+    test "every rule rejects a planted version or doc URL in every checked place", %{guard: guard} do
       for {rule, text, match} <- @planted, {place, path} <- version_places() do
         {piece, readme} =
           if path == :readme,
@@ -509,19 +532,19 @@ defmodule Elzoo.RegistryTest do
       end
     end
 
-    test "standards, non-provider products, non-provider SHAs, other kinds and Changes pass",
+    test "standards, SQLSTATE codes, transitive names, non-provider URLs and Changes pass",
          %{guard: guard} do
       allowed = [
         "RFC 9110, HTTP/1.1, TLS 1.3, OAuth 2.0, JSON-RPC 2.0, MCP 2025-11-25 and OpenSSL 3.5",
-        "PostgreSQL 16 or later; measured on PostgreSQL 19.0",
+        "PostgreSQL (25001) and SQLSTATE 42501 are five-digit codes, not versions",
+        "MIME 1.0 and TOML 1.0 are standards, not declared providers in providers.json",
         "the pgvector PostgreSQL extension (0.8.x or later)",
         "OTP29 and jose1 are labels, not versions; the Cure (fork) compilation",
         "openai/openai-openapi commit 59f5565459caae84f43c49a738248cf2b268a70f",
         "copied from repository baseline `2b3c3fc763eb8eef0d4d4cfbe694098ea83de217`",
-        "https://hexdocs.pm/elixir/GenServer.html and https://github.com/cure-lang/cure-lang",
-        "https://www.postgresql.org/docs/current/explicit-locking.html",
-        "https://github.com/cure-lang/cure-lang/blob/HEAD/lib/cure.ex",
-        "library: \"floki <pinned version>\"; the pinned cure, elixir and otp providers",
+        "https://github.com/balungpisah/elzoo/issues/165 and https://json-schema.org/draft/2020-12/schema",
+        "https://cloud.google.com/storage/docs/interoperability and https://platform.claude.com/docs/en/api/overview",
+        "library: \"floki <pinned version>\"; the pinned cure, elixir, otp and postgresql providers",
         "policy version 4, schema version 1.2 and a 1,048,576-byte bound",
         "Cure effaced the tag; zz#{@cure_prefix}zz and #{@cure_prefix}ab are other tokens",
         "{:req_llm, \"== <pinned version>\"} and the pinned `ex_mcp`"
@@ -532,16 +555,6 @@ defmodule Elzoo.RegistryTest do
                  Elzoo.Registry.validate_version_free!(version_piece([{path, text}]), "", guard)
       end
 
-      other_kinds =
-        version_piece([
-          {["grounding"],
-           [
-             %{"kind" => "type", "file" => "a.ex", "claim" => "Cure 0.40.0 type-checks it"},
-             %{"kind" => "test", "file" => "a_test.exs", "claim" => "at 20824806 Postgrex 0.22.4"},
-             %{"kind" => "assumption", "claim" => "https://hexdocs.pm/jason/1.4.5/Jason.html"}
-           ]}
-        ])
-
       readme = """
       # core/sample
 
@@ -550,28 +563,29 @@ defmodule Elzoo.RegistryTest do
       ## Changes
 
       - Moved from PUC Lua 5.4.9 (revision `312b9efaa1061c2c4cad08554dbc1351c3270eef`) to
-        Lua 5.5.1, Postgrex 0.23.0 and https://hexdocs.pm/jason/1.4.5/Jason.html.
+        Lua 5.5.1, Postgrex 0.23.0, PostgreSQL 19 and https://hexdocs.pm/jason/1.4.5/Jason.html.
 
       ### Older
 
       - Cure commit 20824806, OTP29.1.2.
       """
 
-      assert :ok == Elzoo.Registry.validate_version_free!(other_kinds, readme, guard)
+      assert :ok == Elzoo.Registry.validate_version_free!(version_piece(), readme, guard)
 
       error =
         assert_raise ArgumentError, fn ->
           Elzoo.Registry.validate_version_free!(
-            other_kinds,
+            version_piece(),
             readme <> "\n## Usage\n\nCall it on Oban 2.24.2.\n",
             guard
           )
         end
 
-      assert error.message =~ ~s(provider version in core/sample README.md line 28: "Oban 2.24.2")
+      assert error.message =~
+               ~r/provider version in core\/sample README\.md line \d+: "Oban 2\.24\.2"/
     end
 
-    test "the registry loader applies the guard to manifests and READMEs" do
+    test "the registry loader applies the guard to manifests, all grounding kinds and READMEs" do
       root = fixture()
       manifest = "pieces/integration/json/piece.json"
       readme = Path.join(root, "pieces/integration/json/README.md")
@@ -580,22 +594,32 @@ defmodule Elzoo.RegistryTest do
       change_json(root, manifest, fn piece ->
         Map.update!(piece, "grounding", fn claims ->
           Enum.map(claims, fn claim ->
-            if claim["kind"] == "upstream",
-              do: Map.put(claim, "reference", "https://hexdocs.pm/jason/1.4.5/Jason.html"),
+            if claim["kind"] == "test",
+              do: Map.put(claim, "claim", "Tested against req_llm 1.32.0 and Oban 2.24.2."),
               else: claim
           end)
         end)
       end)
 
       assert_raise ArgumentError,
-                   ~r/versioned hexdocs.pm path in integration\/json piece.json grounding\[\d+\].reference/,
+                   ~r/provider version in integration\/json piece\.json grounding\[\d+\]\.claim/,
                    fn -> Elzoo.Registry.load!(root) end
 
       File.write!(Path.join(root, manifest), original)
       File.write!(readme, File.read!(readme) <> "\nEncoded by Jason 1.4.5.\n")
 
       assert_raise ArgumentError,
-                   ~r/provider version in integration\/json README.md line \d+: "Jason 1.4.5"/,
+                   ~r/provider version in integration\/json README\.md line \d+: "Jason 1\.4\.5"/,
+                   fn -> Elzoo.Registry.load!(root) end
+
+      File.write!(
+        readme,
+        File.read!(Path.join(@root, "pieces/integration/json/README.md")) <>
+          "\nSee https://hexdocs.pm/jason/Jason.html.\n"
+      )
+
+      assert_raise ArgumentError,
+                   ~r/provider documentation URL in integration\/json README\.md line \d+/,
                    fn -> Elzoo.Registry.load!(root) end
     end
   end
@@ -619,96 +643,245 @@ defmodule Elzoo.RegistryTest do
     end
   end
 
-  test "a provider reference names its own package and pinned version or revision" do
-    check = fn id, reference ->
-      Elzoo.Registry.validate_provider!(
-        @root,
-        {id, Map.put(@providers[id], "reference", reference)}
-      )
+  test "provider docs roots and upstream URLs are derived from providers.json" do
+    registry = Elzoo.Registry.load!(@root)
+
+    for {id, provider} <- registry.providers do
+      refute Map.has_key?(provider, "reference"), "#{id} must not store a literal reference"
     end
 
-    version = &@providers[&1]["version"]
-    revision = &@providers[&1]["revision"]
-    repository = &String.replace_suffix(@providers[&1]["url"], ".git", "")
-    zeros = String.duplicate("0", 40)
-    # 0.0.0 and an all-zero revision can never be a real pin.
-    for {id, reference, expected} <- [
-          {"jason", "https://hexdocs.pm/jason/0.0.0/Jason.html", ~r/pinned version: jason/},
-          {"jason", "https://hexdocs.pm/jason/Jason.html", ~r/pinned version: jason/},
-          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}.1/", ~r/pinned version: jason/},
-          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html?v=1",
-           ~r/pinned version: jason/},
-          # The pin must be in the path: a fragment is not read, a query is refused.
-          {"jason", "https://hexdocs.pm/jason/Jason.html##{version.("jason")}",
-           ~r/pinned version: jason/},
-          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html?v=1#decode/2",
-           ~r/pinned version: jason/},
-          {"jason", "https://github.com/michalmuskala/jason", ~r/pinned version: jason/},
-          # A repository tag does not tie the version to the package: any repository can carry it.
-          {"jason", "https://github.com/michalmuskala/jason/tree/v#{version.("jason")}",
-           ~r/pinned version: jason/},
-          {"fuse", "https://github.com/jlouis/fuse/tree/#{version.("fuse")}",
-           ~r/pinned version: fuse/},
-          {"fuse", "https://github.com/someone/other/tree/#{version.("fuse")}",
-           ~r/pinned version: fuse/},
-          {"jason", "https://hexdocs.pm/other/#{version.("jason")}/Other.html",
-           ~r/names another package: jason/},
-          {"jason", "https://hexdocs.pm/jasonx/#{version.("jason")}/",
-           ~r/names another package: jason/},
-          {"ranch", "https://hex.pm/packages/ranch/0.0.0", ~r/pinned version: ranch/},
-          {"ranch", "https://hex.pm/packages/ranch/#{version.("ranch")}/extra",
-           ~r/pinned version: ranch/},
-          {"ranch", "https://hex.pm/packages/other/#{version.("ranch")}",
-           ~r/names another package: ranch/},
-          {"elixir", "https://hexdocs.pm/elixir/0.0.0/", ~r/pinned version: elixir/},
-          {"elixir", "https://hexdocs.pm/elixir/", ~r/pinned version: elixir/},
-          {"otp", "https://github.com/erlang/otp", ~r/pinned version: otp/},
-          {"otp", "https://hexdocs.pm/stdlib/", ~r/names another package: otp/},
-          {"cure", "#{repository.("cure")}/tree/#{zeros}", ~r/pinned revision: cure/},
-          # The revision anywhere but as the ref of the locked repository does not pin it.
-          {"cure", "#{repository.("cure")}##{revision.("cure")}", ~r/pinned revision: cure/},
-          {"cure", "#{repository.("cure")}?ref=#{revision.("cure")}", ~r/pinned revision: cure/},
-          {"cure", "#{repository.("cure")}/blob/main/lib/cure.ex##{revision.("cure")}",
-           ~r/pinned revision: cure/},
-          {"cure", "#{repository.("cure")}/blob/#{revision.("cure")}/lib/cure.ex?plain=1#L10",
-           ~r/pinned revision: cure/},
-          {"cure", "#{repository.("cure")}/tree/main/#{revision.("cure")}",
-           ~r/pinned revision: cure/},
-          {"cure", "#{repository.("cure")}/tree/#{revision.("cure")}0", ~r/pinned revision: cure/},
-          {"cure", "https://github.com/someone/cure-lang/tree/#{revision.("cure")}",
-           ~r/pinned revision: cure/},
-          {"yamerl", "https://github.com/yakaz/yamerl/tree/#{revision.("yamerl")}",
-           ~r/pinned revision: yamerl/},
-          {"lua_source", repository.("lua_source"), ~r/pinned revision: lua_source/}
-        ] do
-      assert_raise ArgumentError, expected, fn -> check.(id, reference) end
-    end
+    assert Elzoo.Registry.docs_root(registry.providers["jason"]) ==
+             "https://hexdocs.pm/jason/#{@providers["jason"]["version"]}/"
 
-    for {id, reference} <- [
-          {"fuse", "https://hex.pm/packages/fuse/#{version.("fuse")}"},
-          {"ranch", "https://hex.pm/packages/ranch/#{version.("ranch")}/"},
-          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html"},
-          {"elixir", "https://hexdocs.pm/elixir/#{version.("elixir")}/GenServer.html"},
-          {"otp", "https://www.erlang.org/doc/apps/erts/"},
-          {"cure", "#{repository.("cure")}/commit/#{revision.("cure")}"},
-          {"cure", "#{repository.("cure")}/blob/#{revision.("cure")}/lib/cure.ex"},
-          # A fragment after a checked path is an anchor in the pinned page or file.
-          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html#decode/2"},
-          {"cure", "#{repository.("cure")}/blob/#{revision.("cure")}/lib/cure.ex#L10"},
-          {"ranch", "https://hex.pm/packages/ranch/#{version.("ranch")}#versions"},
-          {"lua_source", "#{repository.("lua_source")}/tree/#{revision.("lua_source")}"}
-        ] do
-      check.(id, reference)
-    end
+    assert Elzoo.Registry.docs_root(registry.providers["ranch"]) ==
+             "https://hex.pm/packages/ranch/#{@providers["ranch"]["version"]}"
 
+    assert Elzoo.Registry.docs_root(registry.providers["fuse"]) ==
+             "https://hex.pm/packages/fuse/#{@providers["fuse"]["version"]}"
+
+    assert Elzoo.Registry.docs_root(registry.providers["cure"]) ==
+             "https://github.com/cure-lang/cure-lang/tree/#{@providers["cure"]["revision"]}"
+
+    assert Elzoo.Registry.docs_root(registry.providers["elixir"]) ==
+             "https://hexdocs.pm/elixir/#{@providers["elixir"]["version"]}/"
+
+    otp_major = @providers["otp"]["version"] |> String.split(".", parts: 2) |> hd()
+
+    assert Elzoo.Registry.docs_root(registry.providers["otp"]) ==
+             "https://www.erlang.org/docs/#{otp_major}/"
+
+    assert Elzoo.Registry.docs_root(registry.providers["postgresql"]) ==
+             "https://www.postgresql.org/docs/#{@providers["postgresql"]["version"]}/"
+
+    assert Elzoo.Registry.upstream_url(registry, %{
+             "provider" => "jason",
+             "page" => "Jason.html#decode/2"
+           }) ==
+             "https://hexdocs.pm/jason/#{@providers["jason"]["version"]}/Jason.html#decode/2"
+
+    assert Elzoo.Registry.upstream_url(registry, %{"provider" => "cure"}) ==
+             "https://github.com/cure-lang/cure-lang/tree/#{@providers["cure"]["revision"]}"
+
+    assert Elzoo.Registry.upstream_url(registry, %{
+             "provider" => "cure",
+             "page" => "lib/cure.ex#L10"
+           }) ==
+             "https://github.com/cure-lang/cure-lang/blob/#{@providers["cure"]["revision"]}/lib/cure.ex#L10"
+
+    assert Elzoo.Registry.upstream_url(registry, %{
+             "provider" => "postgresql",
+             "page" => "explicit-locking.html#LOCKING-ROWS"
+           }) ==
+             "https://www.postgresql.org/docs/#{@providers["postgresql"]["version"]}/explicit-locking.html#LOCKING-ROWS"
+
+    assert_raise ArgumentError, ~r/no HexDocs pages/, fn ->
+      Elzoo.Registry.upstream_url(registry, %{"provider" => "fuse", "page" => "fuse.html"})
+    end
+  end
+
+  test "providers.json refuses literal reference, validates hexdocs flag and pins postgresql to CI images" do
     root = fixture()
+    file = "registry/providers.json"
+    original = File.read!(Path.join(root, file))
 
     change_json(
       root,
-      "registry/providers.json",
-      &put_in(&1, ["providers", "jason", "reference"], "https://hexdocs.pm/jason/0.0.0/")
+      file,
+      &put_in(&1, ["providers", "jason", "reference"], "https://hexdocs.pm/jason/")
     )
 
-    assert_raise ArgumentError, ~r/pinned version: jason/, fn -> Elzoo.Registry.load!(root) end
+    assert_raise ArgumentError, ~r/provider reference must be derived, not declared: jason/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    File.write!(Path.join(root, file), original)
+    change_json(root, file, &put_in(&1, ["providers", "ranch", "hexdocs"], "no"))
+
+    assert_raise ArgumentError, ~r/provider hexdocs: ranch/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    File.write!(Path.join(root, file), original)
+    change_json(root, file, &put_in(&1, ["providers", "cure", "hexdocs"], false))
+
+    assert_raise ArgumentError, ~r/provider hexdocs only applies to hex providers: cure/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    File.write!(Path.join(root, file), original)
+    change_json(root, file, &put_in(&1, ["providers", "postgresql", "version"], "18"))
+
+    assert_raise ArgumentError,
+                 ~r/postgresql pin mismatch with \.github\/workflows\/symbolic-check\.yml: postgresql/,
+                 fn ->
+                   Elzoo.Registry.load!(root)
+                 end
+
+    File.write!(Path.join(root, file), original)
+    workflow = Path.join(root, ".github/workflows/symbolic-check.yml")
+    original_workflow = File.read!(workflow)
+
+    # Registry-qualified pgvector images with the pinned major pass; drifted ones fail closed.
+    qualified_ok =
+      Regex.replace(
+        ~r/^(\s*image:\s*)(pgvector\/pgvector:[^\s#'"\n]+)/m,
+        original_workflow,
+        "\\1docker.io/\\2",
+        global: false
+      )
+
+    refute qualified_ok == original_workflow
+    File.write!(workflow, qualified_ok)
+    assert Elzoo.Registry.load!(root).providers["postgresql"]["version"] == "19"
+
+    # Drift in even one of the 7 service images fails closed, including quoted and qualified YAML values.
+    for {prefix, quote} <- [{"", ""}, {"", "\""}, {"", "'"}, {"docker.io/", ""}] do
+      drifted =
+        Regex.replace(
+          ~r/^(\s*image:\s*)([^\s#'"\n]+-pg)19(-[^\s#'"\n]+)/m,
+          original_workflow,
+          "\\1#{quote}#{prefix}\\218\\3#{quote}",
+          global: false
+        )
+
+      refute drifted == original_workflow
+      File.write!(workflow, drifted)
+
+      assert_raise ArgumentError,
+                   ~r/postgresql pin mismatch with \.github\/workflows\/symbolic-check\.yml: postgresql/,
+                   fn ->
+                     Elzoo.Registry.load!(root)
+                   end
+    end
+
+    # Removing all service images fails closed too.
+    File.write!(workflow, "name: empty\n")
+
+    assert_raise ArgumentError, ~r/no PostgreSQL service images/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+  end
+
+  test "upstream grounding enforces closed keys and validates relative page paths" do
+    root = fixture()
+    manifest = "pieces/integration/json/piece.json"
+    original = File.read!(Path.join(root, manifest))
+
+    # Refuses legacy "reference" key or unknown keys such as "app".
+    for extra <- [%{"reference" => "https://hexdocs.pm/jason/Jason.html"}, %{"app" => "logger"}] do
+      File.write!(Path.join(root, manifest), original)
+
+      change_json(root, manifest, fn piece ->
+        Map.update!(piece, "grounding", fn claims ->
+          Enum.map(claims, fn claim ->
+            if claim["kind"] == "upstream", do: Map.merge(claim, extra), else: claim
+          end)
+        end)
+      end)
+
+      assert_raise ArgumentError, ~r/unsupported keys/, fn -> Elzoo.Registry.load!(root) end
+    end
+
+    # Valid anchor with '?' in Elixir predicate name passes.
+    File.write!(Path.join(root, manifest), original)
+
+    change_json(root, manifest, fn piece ->
+      Map.update!(piece, "grounding", fn claims ->
+        Enum.map(claims, fn claim ->
+          if claim["kind"] == "upstream",
+            do: Map.put(claim, "page", "Jason.html#valid?/2"),
+            else: claim
+        end)
+      end)
+    end)
+
+    assert Elzoo.Registry.load!(root).entries["integration/json"]["status"] == "ready"
+
+    # Malformed or prefixed page values are refused.
+    for bad_page <- [
+          "",
+          "https://hexdocs.pm/jason/Jason.html",
+          "//hexdocs.pm/jason/Jason.html",
+          "/Jason.html",
+          "../other/Other.html",
+          "%2e%2e/1.0.0/Jason.html",
+          "./Jason.html",
+          "Jason.html?v=1",
+          "Jason.html?v=1#decode/2",
+          "#decode/2",
+          "Jason.html#",
+          "Jason.html#a#b",
+          "Jason.html with space",
+          "1.4.5/Jason.html",
+          "19/explicit-locking.html",
+          "current/explicit-locking.html",
+          "doc/apps/erts/erlang.html",
+          "docs/29/apps/erts/erlang.html",
+          "tree/abc1234/lib/cure.ex",
+          "blob/abc1234/lib/cure.ex",
+          "23592b0e6c6b00f60e219424c80b72b70d4cb5e5/lib/cure.ex",
+          "hexdocs.pm/jason/Jason.html"
+        ] do
+      File.write!(Path.join(root, manifest), original)
+
+      change_json(root, manifest, fn piece ->
+        Map.update!(piece, "grounding", fn claims ->
+          Enum.map(claims, fn claim ->
+            if claim["kind"] == "upstream", do: Map.put(claim, "page", bad_page), else: claim
+          end)
+        end)
+      end)
+
+      assert_raise ArgumentError, fn -> Elzoo.Registry.load!(root) end
+    end
+
+    # Page is refused on a hexdocs: false provider (fuse).
+    cb_manifest = "pieces/delivery/circuit-breaker/piece.json"
+
+    change_json(root, cb_manifest, fn piece ->
+      Map.update!(piece, "grounding", fn claims ->
+        Enum.map(claims, fn claim ->
+          if claim["kind"] == "upstream" and claim["provider"] == "fuse",
+            do: Map.put(claim, "page", "fuse.html"),
+            else: claim
+        end)
+      end)
+    end)
+
+    File.write!(Path.join(root, manifest), original)
+
+    assert_raise ArgumentError, ~r/upstream page not allowed for provider without HexDocs/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+  end
+
+  test "malformed operations fail with operations error before version-free checks run" do
+    root = fixture()
+    manifest = "pieces/integration/json/piece.json"
+    change_json(root, manifest, &Map.put(&1, "operations", "invalid"))
+
+    assert_raise ArgumentError, ~r/declare telemetry\/config\/control applicability/, fn ->
+      Elzoo.Registry.load!(root)
+    end
   end
 end

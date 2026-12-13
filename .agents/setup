@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares an Amp orb (Debian 12/13) for `mix setup` / `mix check`, mirroring the hosted CI
-# (.github/workflows/symbolic-check.yml): the pinned OTP and Elixir, PostgreSQL 19 with pgvector
-# and the disposable elzoo_test database, and the pinned MinIO with the elzoo-test bucket. It also
+# (.github/workflows/symbolic-check.yml): the pinned OTP and Elixir, the pinned PostgreSQL major
+# with pgvector and the disposable elzoo_test database, and the pinned MinIO with the elzoo-test bucket. It also
 # prepares the Gleam UI spike (.github/workflows/symbolic-gleam.yml): Node, Gleam and Playwright Chromium.
 # Idempotent: a warm run only re-checks each step and reruns `mix setup`.
 set -euo pipefail
@@ -10,7 +10,6 @@ OTP_VERSION=29.2
 OTP_SHA256=903bfd16b09b1e37eab92b22d838672fd07f1c7ea859dece4146f0b3e408894c
 ELIXIR_VERSION=1.20.5
 ELIXIR_SHA256=f424d6f0bb710a1d4898f2645d8ad6cab3f5eab8d71848c0dda2579d3a8e8a06
-PG_MAJOR=19
 # Must match scripts/ci-minio.py.
 MINIO_VERSION=RELEASE.2025-09-07T16-13-09Z
 MINIO_SHA256=7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f
@@ -21,6 +20,8 @@ NODE_VERSION=26.13.1
 NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PG_MAJOR="$(awk '/"postgresql":/,/}/ { if (match($0, /"version"[[:space:]]*:[[:space:]]*"[0-9]+"/)) { s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print s; exit } }' "$repo_root/registry/providers.json")"
+[ -n "$PG_MAJOR" ] || { echo "could not read postgresql version from registry/providers.json" >&2; exit 1; }
 tools="$HOME/.local/elzoo"
 otp_dir="$tools/otp-$OTP_VERSION"
 elixir_dir="$tools/elixir-$ELIXIR_VERSION"

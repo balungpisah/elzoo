@@ -366,7 +366,11 @@ defmodule Elzoo.RunApprovalRelease do
           else: {:refused, :attachment_conflict}
 
       c.kind == :child_result and is_integer(c.child_completion_revision) and
-          get_in(run.children, [c.child_run_id, :settled]) == c.child_completion_revision ->
+        is_binary(c.child_run_id) and
+          match?(
+            %{settled: rev} when rev == c.child_completion_revision,
+            Map.get(run.children, c.child_run_id)
+          ) ->
         {:unchanged, :duplicate}
 
       true ->
@@ -763,7 +767,7 @@ defmodule Elzoo.RunApprovalRelease do
          true <- row.stream == stream and row.sequence == seq,
          true <- row.digest == Log.digest(row),
          {:ok, data} <- Model.decode_term(row.payload, limits().max_record_bytes),
-         true <- is_map(data) do
+         true <- is_map(data) and not is_struct(data) do
       {:ok, data}
     else
       _ -> {:error, :evidence}

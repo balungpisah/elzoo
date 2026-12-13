@@ -31,7 +31,7 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/Map.html",
+      "page": "Map.html",
       "claim": "Uses Elixir Map re-wrap and ordinary Enum/Stream; delegates Envelope/Port validation to unchanged dependencies."
     },
     {

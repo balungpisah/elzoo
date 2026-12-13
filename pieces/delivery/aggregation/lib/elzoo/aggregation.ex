@@ -215,25 +215,34 @@ defmodule Elzoo.Aggregation do
   defp close(join, outcome), do: %{join | closed: true, outcome: outcome}
 
   defp record_input(join, branch_id, input) do
-    now = join.now.()
+    case read_clock(join) do
+      {:ok, now} ->
+        record = join.branches[branch_id]
+        late? = join.closed or (match?({:result, _}, input) and past_deadline?(join, now))
 
-    if not is_integer(now) do
-      {:error, :invalid_clock}
-    else
-      record = join.branches[branch_id]
-      late? = join.closed or (match?({:result, _}, input) and past_deadline?(join, now))
+        cond do
+          late? ->
+            {:ok, put_in(join.branches[branch_id], mark_late(record, now))}
 
-      cond do
-        late? ->
-          {:ok, put_in(join.branches[branch_id], mark_late(record, now))}
+          too_large?(input, join) ->
+            {:error, :too_large}
 
-        too_large?(input, join) ->
-          {:error, :too_large}
+          true ->
+            {:ok, put_in(join.branches[branch_id], merge_record(record, input, now))}
+        end
 
-        true ->
-          {:ok, put_in(join.branches[branch_id], merge_record(record, input, now))}
-      end
+      :error ->
+        {:error, :invalid_clock}
     end
+  end
+
+  defp read_clock(join) do
+    case join.now.() do
+      now when is_integer(now) and now >= 0 -> {:ok, now}
+      _ -> :error
+    end
+  catch
+    _, _ -> :error
   end
 
   defp too_large?({:result, result}, join) do
@@ -563,7 +572,7 @@ defmodule Elzoo.Aggregation do
   end
 
   defp check_now(now) do
-    if is_integer(now), do: :ok, else: {:error, :invalid_now}
+    if is_integer(now) and now >= 0, do: :ok, else: {:error, :invalid_now}
   end
 
   defp check_join(%{

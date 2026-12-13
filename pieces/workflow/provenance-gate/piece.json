@@ -45,7 +45,7 @@
     {
       "kind": "type",
       "file": "cure/elzoo/provenance_gate.cure",
-      "claim": "Pinned Cure 0.40.0 checks closed input and result types and totality with fatal warnings."
+      "claim": "Pinned Cure checks closed input and result types and totality with fatal warnings."
     },
     {
       "kind": "test",

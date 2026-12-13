@@ -99,13 +99,11 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure compiler/kernel."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned Elixir/OTP integer, list and BEAM semantics."
     },
     {
@@ -121,7 +119,9 @@
     "config": {
       "status": "supported",
       "contract": "Positive integer window and max_senders validated by new/2 and fixed in state at construction; no hot reconfiguration.",
-      "evidence": ["test/elzoo/windowed_idempotency_test.exs"]
+      "evidence": [
+        "test/elzoo/windowed_idempotency_test.exs"
+      ]
     },
     "control": {
       "status": "not_applicable",

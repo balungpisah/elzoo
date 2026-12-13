@@ -41,13 +41,13 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/Task.Supervisor.html#start_child/3",
+      "page": "Task.Supervisor.html#start_child/3",
       "claim": "Pinned Elixir Task.Supervisor.start_child/3 (the child is spawned inside the supervisor's start call, before its reply; max_children refusal), terminate_child/2 (synchronous removal, {:error, :not_found} for a removed child), GenServer.whereis/1 (atom, {:global, _}, {:via, _, _}, and {name, node} returned unchanged for another node), DynamicSupervisor child termination that waits for each child's end on its stop, Task processes that log nothing for a {:shutdown, _} exit, and the $ancestors, $initial_call ({:supervisor, Task.Supervisor, 1}) and $callers dictionary keys."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/erts/erlang.html#spawn_monitor/1",
+      "page": "apps/erts/erlang.html#spawn_monitor/1",
       "claim": "Pinned OTP spawn_monitor/1, links, monitors, trap_exit, Process.exit/2 with :kill, erlang:process_info/2 with {dictionary, Key}, and per-sender signal order."
     },
     {

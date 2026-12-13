@@ -40,7 +40,7 @@
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/Req.html",
+      "page": "Req.html",
       "claim": "Relies on the pinned Req into: function contract (wire chunks after framing, {:cont, acc} or {:halt, acc}), receive_timeout per chunk and request_timeout through Finch, tested after each socket read returns."
     }
   ],

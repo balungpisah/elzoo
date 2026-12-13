@@ -88,7 +88,6 @@
     {
       "kind": "upstream",
       "provider": "llm_db",
-      "reference": "https://hexdocs.pm/llm_db/",
       "claim": "llm_db LLMDB.model/2 resolves Anthropic model ids and aliases from the snapshot packaged inside the library, with no network."
     },
     {

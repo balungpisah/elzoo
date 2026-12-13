@@ -212,19 +212,16 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure compilation, reduction checking and runtime semantics, not a local soundness proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation, exceptions, exit trapping and BEAM execution are upstream contracts, not proved here."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "OTP GenServer, Supervisor, Task.Supervisor, links/monitors and :persistent_term semantics are upstream contracts; no exactly-once or disk durability guarantee."
     },
     {

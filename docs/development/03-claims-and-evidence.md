@@ -45,10 +45,12 @@ the fixture detects that failure; it does not prove every failure is detected.
 
 ## External assumptions
 
-Record exact versions and contracts for Cure, Elixir, OTP and maintained
-libraries. Exact provider versions and revisions are recorded once in
-`registry/providers.json` (and exported to `LEDGER.md` and consumer receipts);
-Piece manifests and READMEs name the provider and use version-free references.
+Record exact versions and contracts for Cure, Elixir, OTP, PostgreSQL and
+maintained libraries. Exact provider versions and revisions are recorded once in
+`registry/providers.json` (and exported to `LEDGER.md` and consumer receipts,
+which carry the derived pinned documentation URLs); Piece manifests name the
+provider and optional relative `page`, and Piece READMEs state upstream
+contracts in prose without provider versions or provider documentation URLs.
 Test this repository's translation and failure handling at the
 Adapter boundary. An undocumented/version-sensitive behavior is an assumption,
 not a local law by repetition.

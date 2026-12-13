@@ -4,7 +4,7 @@ Bounded UTF-8 text from untrusted document bytes (ELZ-333). A pure Piece in plai
 bytes of the closed media-type set `text/plain`, `text/markdown` and `text/html` give text
 of 1..1 MiB, with the raw SHA-256 of the input and of the text and a parser identity, that
 [`integration/text-chunking`](../text-chunking/README.md) takes as its source. HTML is
-parsed by [`floki`](https://hexdocs.pm/floki/Floki.html) (MIT) with its bundled
+parsed by `floki` (MIT) with its bundled
 `Floki.HTMLParser.Mochiweb`. No I/O, clock, process, storage, network, transcoding or model
 call; no URL is fetched, no external entity is resolved and no script runs.
 

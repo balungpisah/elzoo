@@ -72,19 +72,18 @@
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP crypto SHA-256 and HMAC-SHA-256; SHA-256 collision resistance is assumed, not proved."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned compilation of the reused ELZ-079 outcome decision; not a local proof of the compiler."
     },
     {
       "kind": "upstream",
       "provider": "jsv",
-      "reference": "https://hexdocs.pm/jsv/JSV.html",
+      "page": "JSV.html",
       "claim": "jsv schema build and validation through the text interface's Schema module for tool proposals and structured output, as exercised in the listed scenarios."
     },
     {

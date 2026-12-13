@@ -5,8 +5,16 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "jason", "jsv", "telemetry"],
-  "dependencies": ["core/payload-schema", "integration/secrets"],
+  "providers": [
+    "elixir",
+    "jason",
+    "jsv",
+    "telemetry"
+  ],
+  "dependencies": [
+    "core/payload-schema",
+    "integration/secrets"
+  ],
   "contract": "Pure check of tenant settings against a caller-supplied version 1 descriptor (id, revision, input Port, closed-object draft 2020-12 schema, at most 64 secret names) through the ready core/payload-schema; a secret setting is only an exact 1..128-byte ref/scope reference, never resolved. Success returns the original settings; fixed bounds and fixed redacted failures; no defaults, coercion, store or resolver.",
   "limits": [
     "Host-approved schema complexity and truthful immutable meaning per (id, revision, version) are host Needs; no digest, registry, timeout or CPU/memory isolation.",
@@ -28,19 +36,18 @@
     {
       "kind": "upstream",
       "provider": "jsv",
-      "reference": "https://hexdocs.pm/jsv/JSV.html",
+      "page": "JSV.html",
       "claim": "Schema compilation and validation through the ready core/payload-schema build/2 and check/3, reused unchanged."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Default compact JSON encoding supplies the descriptor and settings byte counts after the representation and depth checks."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir String.valid?/1, byte_size/1 and exact term comparison decide names, identifiers and the reference schema shape."
     },
     {
@@ -49,8 +56,17 @@
     }
   ],
   "operations": {
-    "telemetry": {"status": "not_applicable", "contract": "No logs or telemetry emitted; the caller owns instrumentation."},
-    "config": {"status": "not_applicable", "contract": "Descriptor and settings are data operands of each call and the bounds are fixed; no ambient settings."},
-    "control": {"status": "not_applicable", "contract": "No process, lifecycle or settings execution."}
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "No logs or telemetry emitted; the caller owns instrumentation."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "Descriptor and settings are data operands of each call and the bounds are fixed; no ambient settings."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No process, lifecycle or settings execution."
+    }
   }
 }

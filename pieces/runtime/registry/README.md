@@ -16,8 +16,8 @@ This directory is a source bundle. See [consumption instructions](../../../docs/
 ## Grounding
 
 - **test**: The named scenarios in this ExUnit file are executable evidence, not universal proofs. `test/elzoo/registry_recipe_test.exs`
-- **upstream**: Relies on the pinned provider implementation and public contract. https://hexdocs.pm/elixir/
-- **upstream**: Relies on the pinned provider implementation and public contract. https://www.erlang.org/doc/
+- **upstream** (`elixir`): Relies on the pinned Elixir standard library.
+- **upstream** (`otp`): Relies on the pinned Erlang/OTP runtime and standard library.
 
 ## Limits
 

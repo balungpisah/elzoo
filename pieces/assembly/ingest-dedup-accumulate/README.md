@@ -19,9 +19,9 @@ This directory is a source bundle. See [consumption instructions](../../../docs/
 - **type**: The pinned Cure compiler checks this source before emitting its BEAM. `cure/elzoo/core.cure`
 - **type**: The pinned Cure compiler checks this source before emitting its BEAM. `cure/elzoo/extension.cure`
 - **test**: The named scenarios in this ExUnit file are executable evidence, not universal proofs. `test/elzoo/runtime_test.exs`
-- **upstream**: Relies on the pinned provider implementation and public contract. https://github.com/cure-lang/cure-lang
-- **upstream**: Relies on the pinned provider implementation and public contract. https://hexdocs.pm/elixir/
-- **upstream**: Relies on the pinned provider implementation and public contract. https://www.erlang.org/doc/
+- **upstream** (`cure`): Relies on the pinned Cure compiler and standard library.
+- **upstream** (`elixir`): Relies on the pinned Elixir standard library.
+- **upstream** (`otp`): Relies on the pinned Erlang/OTP runtime and standard library.
 
 ## Limits
 

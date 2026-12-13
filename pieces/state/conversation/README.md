@@ -159,7 +159,7 @@ second answer or a repeated identical row is damage. A stream with
 The owner keeps, while it lives, each message ID with its kind and the SHA-256
 of its payload, and each input with its Run and whether it is answered. Its
 memory and its start time grow with the conversation. Measured on one local
-development machine (the OTP pinned at the time, PostgreSQL 19.0) at ELZ-419 with 1,000-row owner
+development machine (the OTP and PostgreSQL pinned at the time) at ELZ-419 with 1,000-row owner
 pages and 100,000 input messages written through one owner, in three runs of
 `test/elzoo/conversation_store_test.exs`
 (each run prints its numbers; the slowest PostgreSQL run shared the database

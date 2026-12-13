@@ -44,7 +44,6 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned provider implementation and public contract."
     }
   ],

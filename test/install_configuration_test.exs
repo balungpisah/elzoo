@@ -179,7 +179,9 @@ defmodule Elzoo.InstallConfigurationTest do
        ~r/not a declared provider/},
       {"platform provider", [item.("config :elixir, ansi_enabled: false")],
        ~r/not a declared provider/},
-      {"duplicate line", [item.(@line), item.(@line)], ~r/duplicate install_configuration line/}
+      {"duplicate line", [item.(@line), item.(@line)], ~r/duplicate install_configuration line/},
+      {"conflicting intra-piece value", [item.(@line), item.("config :req_llm, load_dotenv: true")],
+       ~r/install_configuration disagrees on :req_llm :load_dotenv/}
     ]
 
     for {_name, field, message} <- refusals do

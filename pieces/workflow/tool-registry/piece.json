@@ -5,9 +5,20 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["cure", "elixir", "jason", "jsv", "otp"],
-  "dependencies": ["core/payload-schema", "integration/ai-text"],
-  "applications": ["crypto"],
+  "providers": [
+    "cure",
+    "elixir",
+    "jason",
+    "jsv",
+    "otp"
+  ],
+  "dependencies": [
+    "core/payload-schema",
+    "integration/ai-text"
+  ],
+  "applications": [
+    "crypto"
+  ],
   "contract": "Pure resolution of a model-proposed tool name over a caller-supplied snapshot of at most 64 untrusted descriptors from declared sources: deterministic ai-text-grammar alias per source and name, SHA-256 version of the canonical descriptor without trust, model-facing description fill and cut, one argument check through core/payload-schema's bounded Elzoo.PayloadSchema.Untrusted checker (refusal order: :invalid_source, :too_many_tools, :invalid_descriptor, :invalid_trust, :alias_collision; descriptor schemas are bounded in JSON depth/size, restricted to draft 2020-12 or omitted $schema, and compiled exclusively inside Untrusted.build/1; compile_schema/1 + check/3 allow reusing the compiled untrusted validator; a refused check is validator_disagreement with the unchanged argument bounds of PayloadSchema.check/3, then invalid_schema, schema_mismatch or budget_exceeded); resolved, changed, removed (latest listing only), ambiguous or unknown, never the first match. Source kind comes only from the caller; finding a tool grants no permission. No listing, dispatch, long-lived process, clock or storage (each bounded build or check starts a short-lived, unlinked guard with a linked worker, both ended before it returns, and a wall-clock backstop timer).",
   "limits": [
     "No claim about the current tool set of a source: a change or removal after the last listing is not detected and the tool still resolves; removed covers the latest listing of a source only.",
@@ -23,22 +34,85 @@
     "examples/tool_registry.exs"
   ],
   "grounding": [
-    {"kind": "proof", "file": "cure/elzoo/tool_registry.cure", "symbol": "live_differs_changed", "claim": "A live name with a differing held version is Changed for every removed and many operand."},
-    {"kind": "proof", "file": "cure/elzoo/tool_registry.cure", "symbol": "not_live_removed", "claim": "A not-live removed name is Removed for every differs and many operand."},
-    {"kind": "proof", "file": "cure/elzoo/tool_registry.cure", "symbol": "not_live_ambiguous", "claim": "A not-live, not-removed name owned on two or more sources is Ambiguous for every differs operand."},
-    {"kind": "proof", "file": "cure/elzoo/tool_registry.cure", "symbol": "not_live_unknown", "claim": "A not-live, not-removed name owned on fewer than two sources is Unknown for every differs operand."},
-    {"kind": "type", "file": "cure/elzoo/tool_registry.cure", "claim": "Pinned Cure checks types and totality of the production resolution decision; the source audit finds no axioms, holes, unresolved, unaudited, opaque or unproved-total definitions."},
-    {"kind": "test", "file": "test/elzoo/tool_registry_test.exs", "claim": "Named groups covering resolution, alias grammar/bound, refresh, descriptor bounds, untrusted cycles/fan-out budget refusal, cast-keyword refusal, draft-2020-12 dialect narrowing, >64-tool fast fail, depth/size fast fail, compile_schema/1 + check/3 reuse, and refusal precedence (:invalid_descriptor before :invalid_trust). Finite scenarios, not a universal proof."},
-    {"kind": "upstream", "provider": "cure", "reference": "https://github.com/cure-lang/cure-lang", "claim": "Pinned Cure compilation, reduction checking and BEAM decision semantics; compiler soundness not locally proved."},
-    {"kind": "upstream", "provider": "jsv", "reference": "https://hexdocs.pm/jsv/JSV.html", "claim": "Argument and schema checks reuse ready core/payload-schema with pinned JSV, no casting: argument bounds through PayloadSchema.check/3, descriptor schemas through direct draft-2020-12 dialect validation plus Elzoo.PayloadSchema.Untrusted.build/1."},
-    {"kind": "upstream", "provider": "jason", "reference": "https://hexdocs.pm/jason/Jason.html", "claim": "Scalar encoding inside the ready ai-text canonical encoding used for the version digest."},
-    {"kind": "upstream", "provider": "otp", "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html", "claim": "SHA-256 of OTP crypto for the version and the alias suffix."},
-    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/", "claim": "Pinned Elixir immutable maps, lists and byte-wise binary operations."},
-    {"kind": "assumption", "claim": "The host supplies a truthful source set and source kinds, complete listings, approval of each listed source (its discovery schemas are not reviewed: their complexity is bounded by the untrusted checker's budget, not approved), a record of each listing and outcome before use, the map from callables to real bindings, and authority, approval and budget checks for every action."}
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/tool_registry.cure",
+      "symbol": "live_differs_changed",
+      "claim": "A live name with a differing held version is Changed for every removed and many operand."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/tool_registry.cure",
+      "symbol": "not_live_removed",
+      "claim": "A not-live removed name is Removed for every differs and many operand."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/tool_registry.cure",
+      "symbol": "not_live_ambiguous",
+      "claim": "A not-live, not-removed name owned on two or more sources is Ambiguous for every differs operand."
+    },
+    {
+      "kind": "proof",
+      "file": "cure/elzoo/tool_registry.cure",
+      "symbol": "not_live_unknown",
+      "claim": "A not-live, not-removed name owned on fewer than two sources is Unknown for every differs operand."
+    },
+    {
+      "kind": "type",
+      "file": "cure/elzoo/tool_registry.cure",
+      "claim": "Pinned Cure checks types and totality of the production resolution decision; the source audit finds no axioms, holes, unresolved, unaudited, opaque or unproved-total definitions."
+    },
+    {
+      "kind": "test",
+      "file": "test/elzoo/tool_registry_test.exs",
+      "claim": "Named groups covering resolution, alias grammar/bound, refresh, descriptor bounds, untrusted cycles/fan-out budget refusal, cast-keyword refusal, draft-2020-12 dialect narrowing, >64-tool fast fail, depth/size fast fail, compile_schema/1 + check/3 reuse, and refusal precedence (:invalid_descriptor before :invalid_trust). Finite scenarios, not a universal proof."
+    },
+    {
+      "kind": "upstream",
+      "provider": "cure",
+      "claim": "Pinned Cure compilation, reduction checking and BEAM decision semantics; compiler soundness not locally proved."
+    },
+    {
+      "kind": "upstream",
+      "provider": "jsv",
+      "page": "JSV.html",
+      "claim": "Argument and schema checks reuse ready core/payload-schema with pinned JSV, no casting: argument bounds through PayloadSchema.check/3, descriptor schemas through direct draft-2020-12 dialect validation plus Elzoo.PayloadSchema.Untrusted.build/1."
+    },
+    {
+      "kind": "upstream",
+      "provider": "jason",
+      "page": "Jason.html",
+      "claim": "Scalar encoding inside the ready ai-text canonical encoding used for the version digest."
+    },
+    {
+      "kind": "upstream",
+      "provider": "otp",
+      "page": "apps/crypto/crypto.html",
+      "claim": "SHA-256 of OTP crypto for the version and the alias suffix."
+    },
+    {
+      "kind": "upstream",
+      "provider": "elixir",
+      "claim": "Pinned Elixir immutable maps, lists and byte-wise binary operations."
+    },
+    {
+      "kind": "assumption",
+      "claim": "The host supplies a truthful source set and source kinds, complete listings, approval of each listed source (its discovery schemas are not reviewed: their complexity is bounded by the untrusted checker's budget, not approved), a record of each listing and outcome before use, the map from callables to real bindings, and authority, approval and budget checks for every action."
+    }
   ],
   "operations": {
-    "telemetry": {"status": "not_applicable", "contract": "Pure functions emit no observations; the caller owns instrumentation."},
-    "config": {"status": "not_applicable", "contract": "Intrinsic operands and fixed bounds only; no selectable settings."},
-    "control": {"status": "not_applicable", "contract": "No long-lived process or lifecycle: each bounded build or check starts a short-lived, unlinked guard with a worker linked to it, ended before the call returns, and arms a wall-clock backstop timer; the snapshot is caller-owned plain data."}
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure functions emit no observations; the caller owns instrumentation."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "Intrinsic operands and fixed bounds only; no selectable settings."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No long-lived process or lifecycle: each bounded build or check starts a short-lived, unlinked guard with a worker linked to it, ended before the call returns, and arms a wall-clock backstop timer; the snapshot is caller-owned plain data."
+    }
   }
 }

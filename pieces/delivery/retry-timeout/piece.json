@@ -121,19 +121,16 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned provider compilation or runtime semantics, not a local proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned provider compilation or runtime semantics, not a local proof."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "Relies on pinned provider compilation or runtime semantics, not a local proof."
     },
     {

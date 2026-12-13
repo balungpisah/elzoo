@@ -133,19 +133,17 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned Cure compiler, kernel, Std.Equivalent.trans and audit."
     },
     {
       "kind": "upstream",
       "provider": "decimal",
-      "reference": "https://hexdocs.pm/decimal/Decimal.html",
+      "page": "Decimal.html",
       "claim": "Relies on the Decimal struct fields (sign, coef, exp), Decimal.new/3 exact construction and the rounding-mode names; Decimal arithmetic rounds to the process context and is not used for conversion. G3 comparison with ex_money 6.3.0 was made during catalogue research and is not part of the Piece source; ex_money behaviour is compared, not proved."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned Elixir/OTP integer arithmetic (div/rem truncation), Regex and binaries, and compile-time module attributes for the registry."
     },
     {

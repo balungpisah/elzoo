@@ -66,13 +66,13 @@
     {
       "kind": "upstream",
       "provider": "req_llm",
-      "reference": "https://hexdocs.pm/req_llm/readme.html",
+      "page": "readme.html",
       "claim": "req_llm ReqLLM.Providers.LMStudio.prepare_request/4 for a model %{provider: :lmstudio, id: id} outside the catalogue: POST <base_url>/chat/completions with authorization Bearer <api_key>, the default Chat Completions encoding of messages, image_url data: parts, function tools, tool_choice, stop, temperature, top_p, max_tokens and the response_format provider option, and the finch option it sets on the prepared request; observations of the pinned version by probe, not guarantees."
     },
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/Req.Request.html",
+      "page": "Req.Request.html",
       "claim": "Req Req.Request.drop_options/2, Req.merge/2 option validation, the refusal of connect_options beside finch, response and error steps, Req.Request.halt/2 and the :plug and :adapter test transports."
     },
     {

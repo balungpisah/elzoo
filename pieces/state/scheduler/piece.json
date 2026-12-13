@@ -71,25 +71,21 @@
     {
       "kind": "upstream",
       "provider": "crontab",
-      "reference": "https://hexdocs.pm/crontab/",
       "claim": "Crontab.CronExpression.Parser.parse/1 and Crontab.Scheduler.get_next_run_dates/2 (public API, five-field minute resolution) evaluate local slots; the Piece adds timezone mapping and the refusal policy — the evaluator itself is upstream's contract. Oban's internal Oban.Cron.Expression was evaluated and rejected: @moduledoc false (not public API) and no ambiguity/gap semantics for the DST contract."
     },
     {
       "kind": "upstream",
       "provider": "tz",
-      "reference": "https://hexdocs.pm/tz/",
       "claim": "Tz.TimeZoneDatabase implements Calendar.TimeZoneDatabase including :ambiguous and :gap period classification; DateTime.from_naive/3 and shift_zone/3 are the pinned Elixir contract used for local->UTC mapping. No global time_zone_database is configured."
     },
     {
       "kind": "upstream",
       "provider": "oban",
-      "reference": "https://hexdocs.pm/oban/",
       "claim": "Oban unique-job advisory uniqueness, insert/state_by_id/cancel semantics and job states are upstream contracts; integration/jobs (ELZ-010) already wraps them — the scheduler relies on that boundary, not on Oban directly."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Calendar.TimeZoneDatabase callbacks, DateTime.from_naive/3, System.system_time/1 and Jason encoding are platform contracts, not proved here."
     },
     {

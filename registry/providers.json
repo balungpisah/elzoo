@@ -9,7 +9,6 @@
       "version": "5.5.1",
       "revision": "7579fc9d7ed90240487251dfb69168f8e64e9294",
       "url": "https://github.com/lua/lua.git",
-      "reference": "https://github.com/lua/lua/tree/7579fc9d7ed90240487251dfb69168f8e64e9294",
       "license": "MIT"
     },
     "cure": {
@@ -19,70 +18,66 @@
       "runtime": false,
       "revision": "23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "url": "https://github.com/cure-lang/cure-lang.git",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "license": "MIT"
     },
     "jason": {
       "source": "hex",
       "package": "jason",
       "version": "1.4.5",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
       "license": "Apache-2.0"
     },
     "req": {
       "source": "hex",
       "package": "req",
       "version": "0.7.5",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
       "license": "Apache-2.0"
     },
     "req_s3": {
       "source": "hex",
       "package": "req_s3",
       "version": "0.2.5",
-      "reference": "https://hexdocs.pm/req_s3/0.2.5/ReqS3.html",
       "license": "Apache-2.0"
     },
     "ecto_sql": {
       "source": "hex",
       "package": "ecto_sql",
       "version": "3.15.0",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
       "license": "Apache-2.0"
     },
     "postgrex": {
       "source": "hex",
       "package": "postgrex",
       "version": "0.23.0",
-      "reference": "https://hexdocs.pm/postgrex/0.23.0/Postgrex.html",
       "license": "Apache-2.0"
     },
     "oban": {
       "source": "hex",
       "package": "oban",
       "version": "2.24.2",
-      "reference": "https://hexdocs.pm/oban/2.24.2/Oban.html",
       "license": "Apache-2.0"
     },
     "elixir": {
       "source": "platform",
       "tool": "elixir",
       "version": "1.20.5",
-      "reference": "https://hexdocs.pm/elixir/1.20.5/",
       "license": "Apache-2.0"
     },
     "otp": {
       "source": "platform",
       "tool": "erlang",
       "version": "29.2",
-      "reference": "https://www.erlang.org/doc/",
       "license": "Apache-2.0"
+    },
+    "postgresql": {
+      "source": "platform",
+      "tool": "postgresql",
+      "version": "19",
+      "license": "PostgreSQL"
     },
     "decimal": {
       "source": "hex",
       "package": "decimal",
       "version": "3.2.1",
-      "reference": "https://hexdocs.pm/decimal/3.2.1/Decimal.html",
       "license": "Apache-2.0"
     },
     "erlexec": {
@@ -90,29 +85,27 @@
       "package": "erlexec",
       "version": "2.6.8",
       "runtime": false,
-      "system_env": {"REBUILD_ERLEXEC": "1"},
-      "reference": "https://hexdocs.pm/erlexec/2.6.8/exec.html",
+      "system_env": {
+        "REBUILD_ERLEXEC": "1"
+      },
       "license": "BSD-2-Clause"
     },
     "telemetry": {
       "source": "hex",
       "package": "telemetry",
       "version": "1.4.3",
-      "reference": "https://hexdocs.pm/telemetry/1.4.3/telemetry.html",
       "license": "Apache-2.0"
     },
     "prometheus": {
       "source": "hex",
       "package": "prometheus",
       "version": "6.1.3",
-      "reference": "https://hexdocs.pm/prometheus/6.1.3/",
       "license": "MIT"
     },
     "ddskerl": {
       "source": "hex",
       "package": "ddskerl",
       "version": "0.4.3",
-      "reference": "https://hexdocs.pm/ddskerl/0.4.3/",
       "license": "Apache-2.0"
     },
     "swoosh": {
@@ -120,224 +113,194 @@
       "package": "swoosh",
       "version": "1.31.0",
       "runtime": false,
-      "reference": "https://hexdocs.pm/swoosh/1.31.0/Swoosh.Adapters.SMTP.html",
       "license": "MIT"
     },
     "gen_smtp": {
       "source": "hex",
       "package": "gen_smtp",
       "version": "1.3.0",
-      "reference": "https://hexdocs.pm/gen_smtp/1.3.0/",
       "license": "BSD-2-Clause"
     },
     "ranch": {
       "source": "hex",
       "package": "ranch",
       "version": "2.5.0",
-      "reference": "https://hex.pm/packages/ranch/2.5.0",
-      "license": "ISC"
+      "license": "ISC",
+      "hexdocs": false
     },
     "idna": {
       "source": "hex",
       "package": "idna",
       "version": "8.0.0",
-      "reference": "https://hexdocs.pm/idna/8.0.0/",
       "license": "MIT"
     },
     "carbonite": {
       "source": "hex",
       "package": "carbonite",
       "version": "0.17.0",
-      "reference": "https://hexdocs.pm/carbonite/0.17.0/Carbonite.html",
       "license": "Apache-2.0"
     },
     "text_chunker": {
       "source": "hex",
       "package": "text_chunker",
       "version": "1.0.1",
-      "reference": "https://hexdocs.pm/text_chunker/1.0.1/TextChunker.html",
       "license": "MIT"
     },
     "req_llm": {
       "source": "hex",
       "package": "req_llm",
       "version": "1.32.0",
-      "reference": "https://hexdocs.pm/req_llm/1.32.0/ReqLLM.html",
       "license": "Apache-2.0"
     },
     "llm_db": {
       "source": "hex",
       "package": "llm_db",
       "version": "2026.11.6",
-      "reference": "https://hexdocs.pm/llm_db/2026.11.6/",
       "license": "Apache-2.0"
     },
     "jsv": {
       "source": "hex",
       "package": "jsv",
       "version": "0.28.3",
-      "reference": "https://hexdocs.pm/jsv/0.28.3/JSV.html",
       "license": "Apache-2.0"
     },
     "abnf_parsec": {
       "source": "hex",
       "package": "abnf_parsec",
       "version": "2.1.0",
-      "reference": "https://hexdocs.pm/abnf_parsec/2.1.0/",
       "license": "MIT"
     },
     "texture": {
       "source": "hex",
       "package": "texture",
       "version": "2.0.0",
-      "reference": "https://hexdocs.pm/texture/2.0.0/",
       "license": "Apache-2.0"
     },
     "zoi": {
       "source": "hex",
       "package": "zoi",
       "version": "0.19.0",
-      "reference": "https://hexdocs.pm/zoi/0.19.0/",
       "license": "Apache-2.0"
     },
     "splode": {
       "source": "hex",
       "package": "splode",
       "version": "0.3.3",
-      "reference": "https://hexdocs.pm/splode/0.3.3/",
       "license": "MIT"
     },
     "server_sent_events": {
       "source": "hex",
       "package": "server_sent_events",
       "version": "1.1.0",
-      "reference": "https://hexdocs.pm/server_sent_events/1.1.0/",
       "license": "MIT"
     },
     "websockex": {
       "source": "hex",
       "package": "websockex",
       "version": "0.5.2",
-      "reference": "https://hexdocs.pm/websockex/0.5.2/",
       "license": "MIT"
     },
     "dotenvy": {
       "source": "hex",
       "package": "dotenvy",
       "version": "1.2.1",
-      "reference": "https://hexdocs.pm/dotenvy/1.2.1/",
       "license": "Apache-2.0"
     },
     "plug": {
       "source": "hex",
       "package": "plug",
       "version": "1.20.5",
-      "reference": "https://hexdocs.pm/plug/1.20.5/",
       "license": "Apache-2.0"
     },
     "plug_crypto": {
       "source": "hex",
       "package": "plug_crypto",
       "version": "2.2.1",
-      "reference": "https://hexdocs.pm/plug_crypto/2.2.1/",
       "license": "Apache-2.0"
     },
     "castore": {
       "source": "hex",
       "package": "castore",
       "version": "1.0.22",
-      "reference": "https://hexdocs.pm/castore/1.0.22/",
       "license": "Apache-2.0"
     },
     "cowboy": {
       "source": "hex",
       "package": "cowboy",
       "version": "2.22.0",
-      "reference": "https://hexdocs.pm/cowboy/2.22.0/",
       "license": "ISC"
     },
     "cowboy_telemetry": {
       "source": "hex",
       "package": "cowboy_telemetry",
       "version": "0.4.0",
-      "reference": "https://hexdocs.pm/cowboy_telemetry/0.4.0/",
       "license": "Apache-2.0"
     },
     "cowlib": {
       "source": "hex",
       "package": "cowlib",
       "version": "2.23.0",
-      "reference": "https://hexdocs.pm/cowlib/2.23.0/",
       "license": "ISC"
     },
     "ex_json_schema": {
       "source": "hex",
       "package": "ex_json_schema",
       "version": "0.11.5",
-      "reference": "https://hexdocs.pm/ex_json_schema/0.11.5/",
       "license": "MIT"
     },
     "ex_mcp": {
       "source": "hex",
       "package": "ex_mcp",
       "version": "1.8.2",
-      "reference": "https://hexdocs.pm/ex_mcp/1.8.2/ExMCP.Client.html",
       "license": "MIT"
     },
     "jose": {
       "source": "hex",
       "package": "jose",
       "version": "1.11.13",
-      "reference": "https://hexdocs.pm/jose/1.11.13/",
       "license": "MIT"
     },
     "mint_web_socket": {
       "source": "hex",
       "package": "mint_web_socket",
       "version": "1.0.6",
-      "reference": "https://hexdocs.pm/mint_web_socket/1.0.6/",
       "license": "Apache-2.0"
     },
     "plug_cowboy": {
       "source": "hex",
       "package": "plug_cowboy",
       "version": "2.9.0",
-      "reference": "https://hexdocs.pm/plug_cowboy/2.9.0/",
       "license": "Apache-2.0"
     },
     "pgvector": {
       "source": "hex",
       "package": "pgvector",
       "version": "0.4.2",
-      "reference": "https://hexdocs.pm/pgvector/0.4.2/",
       "license": "MIT"
     },
     "crontab": {
       "source": "hex",
       "package": "crontab",
       "version": "1.2.1",
-      "reference": "https://hexdocs.pm/crontab/1.2.1/",
       "license": "MIT"
     },
     "fuse": {
       "source": "hex",
       "package": "fuse",
       "version": "2.5.0",
-      "reference": "https://hex.pm/packages/fuse/2.5.0",
-      "license": "MIT"
+      "license": "MIT",
+      "hexdocs": false
     },
     "tz": {
       "source": "hex",
       "package": "tz",
       "version": "0.28.4",
-      "reference": "https://hexdocs.pm/tz/0.28.4/",
       "license": "Apache-2.0"
     },
     "yaml_elixir": {
       "source": "hex",
       "package": "yaml_elixir",
       "version": "2.13.0",
-      "reference": "https://hexdocs.pm/yaml_elixir/2.13.0/YamlElixir.html",
       "license": "MIT"
     },
     "yamerl": {
@@ -346,7 +309,6 @@
       "version": "0.10.0",
       "url": "https://github.com/balungpisah/yamerl.git",
       "revision": "4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f",
-      "reference": "https://github.com/balungpisah/yamerl/tree/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f",
       "license": "BSD-2-Clause",
       "override": true
     },
@@ -354,7 +316,6 @@
       "source": "hex",
       "package": "floki",
       "version": "0.38.5",
-      "reference": "https://hexdocs.pm/floki/0.38.5/Floki.html",
       "license": "MIT"
     }
   }

@@ -43,19 +43,19 @@
     {
       "kind": "upstream",
       "provider": "floki",
-      "reference": "https://hexdocs.pm/floki/Floki.html#parse_document/2",
+      "page": "Floki.html#parse_document/2",
       "claim": "floki Floki.parse_document/2 with html_parser: Floki.HTMLParser.Mochiweb: {:ok, tree} | {:error, String.t()}; tree nodes are text binaries, {tag, attributes, children}, {:comment, text} and {:pi, name, attributes} (names can be charlists); tag and attribute names lower-cased bytewise; the floki root wrapper; whitespace-only text nodes dropped; title, textarea, script and style read as raw text; entity decoding of text nodes. Named, not proved; the shapes and behaviours the Piece relies on are pinned by its tests."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/String.html",
+      "page": "String.html",
       "claim": "Elixir String.valid?/1 for UTF-8 validation, String.replace/3 for CR LF and String.downcase/2 with :ascii for case-insensitive matches."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP crypto SHA-256 for the source and text digests; :binary.match/2 for the byte scans."
     },
     {

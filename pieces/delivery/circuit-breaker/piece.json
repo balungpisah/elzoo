@@ -93,31 +93,27 @@
     {
       "kind": "upstream",
       "provider": "fuse",
-      "reference": "https://github.com/jlouis/fuse",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
+      "page": "telemetry.html",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {

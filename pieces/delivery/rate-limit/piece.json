@@ -5,8 +5,12 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir"],
-  "dependencies": ["delivery/backpressure"],
+  "providers": [
+    "elixir"
+  ],
+  "dependencies": [
+    "delivery/backpressure"
+  ],
   "contract": "Pure all-or-nothing admission over a caller-held state with an injected now_ms: one admission takes cost tokens from a per-tenant and a per-principal token bucket (whole-interval integer refill capped at capacity, no refill when the clock goes back) and one in-flight slot from a global and a per-tenant fair-share delivery/backpressure bound, or takes nothing and returns the unchanged state with the first refusing bound in the order keys, slots, tenant_slots, tenant_rate, principal_rate and, for a rate bound, the exact milliseconds until a retry could pass; release frees exactly the two slots of a live ticket once. At most max_keys buckets of each kind and per-tenant Backpressure states; a full bucket whose tenant has no live ticket is dropped to make room, oldest last_ms first. Fixed error atoms; no queue, process, clock, telemetry or log.",
   "limits": [
     "One caller-held state that the host serializes: no distributed or multi-node limit and no persistence across restarts (a restart starts full). No queue, waiting, weighted fairness or priority; Oban fair queuing stays consumer queue and partition configuration. Costs are the host's estimate.",
@@ -27,7 +31,6 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned Elixir integer arithmetic, map and term ordering semantics, not a local proof."
     },
     {
@@ -43,7 +46,9 @@
     "config": {
       "status": "supported",
       "contract": "Construction-time options are tenant_rate, principal_rate, max_in_flight, tenant_in_flight, max_keys, and optional tenant_max_principals (1..max_keys, defaults to max_keys), validated by new/1 with {:error, :config}; there is no hot update, and changed limits are a new state.",
-      "evidence": ["test/elzoo/rate_limit_test.exs"]
+      "evidence": [
+        "test/elzoo/rate_limit_test.exs"
+      ]
     },
     "control": {
       "status": "not_applicable",

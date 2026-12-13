@@ -5,8 +5,16 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "adapter",
-  "providers": ["elixir", "otp", "jose", "jason"],
-  "dependencies": ["domain/principal", "integration/secrets"],
+  "providers": [
+    "elixir",
+    "otp",
+    "jose",
+    "jason"
+  ],
+  "dependencies": [
+    "domain/principal",
+    "integration/secrets"
+  ],
   "contract": "Offline, caller-timed verification into a domain/principal: a compact JWS bearer token of at most 8,192 bytes, header alg EdDSA or RS256 with a kid and no jwk, jku, x5u, x5c, x5t, x5t#S256, crit or b64, verified only by the configured key its kid names with that key's own algorithm through jose verify_strict; strict duplicate-free claims, exact issuer and audience, exp, iat and nbf with 0..300 s leeway, then one host subject Need and an epoch check with auth_epoch equal to iat; or a prefixed API key whose canonical 32-byte secret is compared by HMAC-SHA-256 under a digest-key Credential with :crypto.hash_equals before revocation, expiry and the epoch check. Fixed failure atoms, fixed-message ArgumentError for malformed configuration, redacted configs; no network, clock, key fetch, log or telemetry.",
   "limits": [
     "No JWKS fetch or key rotation, single-use jti, ES256 or other algorithms, JWE, OIDC ceremony, refresh, session store or identity provider; the host pins public keys and owns account linking through the subject Need.",
@@ -21,7 +29,9 @@
     "lib/elzoo/token_verify.ex",
     "test/elzoo/token_verify_test.exs"
   ],
-  "applications": ["crypto"],
+  "applications": [
+    "crypto"
+  ],
   "grounding": [
     {
       "kind": "test",
@@ -31,19 +41,19 @@
     {
       "kind": "upstream",
       "provider": "jose",
-      "reference": "https://hexdocs.pm/jose/JOSE.JWS.html",
+      "page": "JOSE.JWS.html",
       "claim": "Pinned jose: JOSE.JWS.peek_protected/1, JOSE.JWK.from_map/1 and JOSE.JWS.verify_strict/3 with a one-element algorithm list returning {true, raw payload, jws} only for a valid signature by that key; refusal of alg none and of an HS256 token keyed with the RSA public PEM, and its honouring of b64 false without crit, are held by drift tests at this version."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash_equals/2",
+      "page": "apps/crypto/crypto.html#hash_equals/2",
       "claim": "OTP crypto HMAC-SHA-256 (:crypto.mac/4) and constant-time :crypto.hash_equals/2 for equal-length binaries."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html#decode/2",
+      "page": "Jason.html#decode/2",
       "claim": "Pinned ordered-object decoding preserves object pairs for the recursive duplicate-key check and decodes integers and floats as distinct types."
     },
     {
@@ -59,7 +69,9 @@
     "config": {
       "status": "supported",
       "contract": "Construction-time jwt_config (exactly issuer, audience, 1..16 pinned keys, leeway_s 0..300, subject Need) and api_key_config (exactly prefix, digest_key Need, lookup Need), validated with a fixed-message ArgumentError; time is a per-call operand. No hot update or global setting.",
-      "evidence": ["test/elzoo/token_verify_test.exs"]
+      "evidence": [
+        "test/elzoo/token_verify_test.exs"
+      ]
     },
     "control": {
       "status": "not_applicable",

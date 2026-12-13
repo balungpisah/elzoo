@@ -8,6 +8,7 @@ defmodule Elzoo.Registry do
   # could add a manifest-owned field (files, providers, applications, install_configuration, ...) that
   # validate_piece!/5 never checks; the Registry refuses it.
   @catalogue_keys ~w(id summary disposition phase status manifest reason coverage)
+  @upstream_keys ~w(kind provider claim page)
 
   def load!(root \\ File.cwd!()) do
     root = Path.expand(root)
@@ -77,6 +78,58 @@ defmodule Elzoo.Registry do
 
     Enum.map(order, &Map.fetch!(registry.entries, &1))
   end
+
+  @doc """
+  Derive the pinned documentation root URL for one provider row from `registry/providers.json`.
+  Docs roots are derived from package, version, revision or platform tool — never stored as a
+  second hand-kept URL.
+  """
+  def docs_root(%{
+        "source" => "hex",
+        "package" => package,
+        "version" => version,
+        "hexdocs" => false
+      }),
+      do: "https://hex.pm/packages/#{package}/#{version}"
+
+  def docs_root(%{"source" => "hex", "package" => package, "version" => version}),
+    do: "https://hexdocs.pm/#{package}/#{version}/"
+
+  def docs_root(%{"source" => "git", "url" => url, "revision" => revision}),
+    do: "#{String.replace_suffix(url, ".git", "")}/tree/#{revision}"
+
+  def docs_root(%{"source" => "platform", "tool" => "elixir", "version" => version}),
+    do: "https://hexdocs.pm/elixir/#{version}/"
+
+  def docs_root(%{"source" => "platform", "tool" => "erlang", "version" => version}) do
+    major = version |> String.split(".", parts: 2) |> hd()
+    "https://www.erlang.org/docs/#{major}/"
+  end
+
+  def docs_root(%{"source" => "platform", "tool" => "postgresql", "version" => version}),
+    do: "https://www.postgresql.org/docs/#{version}/"
+
+  def docs_root(provider),
+    do: fail!("cannot derive documentation root for provider: #{inspect(provider)}")
+
+  @doc """
+  Compose the pinned documentation URL for one upstream grounding entry against a loaded registry
+  (or directly from a provider map and optional relative page).
+  """
+  def upstream_url(%{providers: providers}, %{"provider" => id} = claim),
+    do: upstream_url(Map.fetch!(providers, id), Map.get(claim, "page"))
+
+  def upstream_url(%{} = provider, nil), do: docs_root(provider)
+
+  def upstream_url(%{"source" => "hex", "hexdocs" => false}, page) when is_binary(page),
+    do: fail!("provider has no HexDocs pages: #{inspect(page)}")
+
+  def upstream_url(%{"source" => "git", "url" => url, "revision" => revision}, page)
+      when is_binary(page),
+      do: "#{String.replace_suffix(url, ".git", "")}/blob/#{revision}/#{page}"
+
+  def upstream_url(%{} = provider, page) when is_binary(page),
+    do: docs_root(provider) <> page
 
   def ledger(registry) do
     rows =
@@ -249,12 +302,7 @@ defmodule Elzoo.Registry do
               )
 
         "upstream" ->
-          ensure!(claim["provider"] in piece["providers"], "undeclared upstream provider: #{id}")
-
-          ensure!(
-            is_binary(claim["reference"]) and String.starts_with?(claim["reference"], "https://"),
-            "missing upstream reference: #{id}"
-          )
+          validate_upstream_claim!(id, piece, providers, claim)
 
         "assumption" ->
           :ok
@@ -282,29 +330,96 @@ defmodule Elzoo.Registry do
       end
     end)
 
-    validate_version_free!(piece, File.read!(readme), guard)
     validate_operations!(piece)
+    validate_version_free!(piece, File.read!(readme), guard)
   end
 
-  @platform_names ~w(elixir otp erlang cure lua)
+  defp validate_upstream_claim!(id, piece, providers, claim) do
+    case Enum.sort(Map.keys(claim) -- @upstream_keys) do
+      [] ->
+        :ok
+
+      extra ->
+        fail!("upstream grounding in #{id} has unsupported keys: " <> Enum.join(extra, ", "))
+    end
+
+    ensure!(claim["provider"] in piece["providers"], "undeclared upstream provider: #{id}")
+
+    if Map.has_key?(claim, "page") do
+      validate_page!(id, Map.fetch!(providers, claim["provider"]), claim["page"])
+    end
+  end
+
+  defp validate_page!(id, provider, page) do
+    ensure!(
+      provider["hexdocs"] != false,
+      "upstream page not allowed for provider without HexDocs: #{id}"
+    )
+
+    ensure!(is_binary(page) and page != "", "invalid upstream page: #{id}")
+
+    ensure!(
+      not Regex.match?(~r/[\s\x00-\x1f\x7f]/, page) and
+        not String.contains?(page, ["://", "\\"]) and
+        not String.starts_with?(page, "/"),
+      "invalid upstream page #{inspect(page)}: #{id}"
+    )
+
+    {path, fragment} =
+      case String.split(page, "#", parts: 2) do
+        [p] -> {p, nil}
+        [p, f] -> {p, f}
+      end
+
+    ensure!(
+      not String.contains?(path, "?"),
+      "invalid upstream page #{inspect(page)}: #{id}"
+    )
+
+    segments = String.split(path, "/")
+
+    ensure!(
+      path != "" and
+        Regex.match?(~r/\A[A-Za-z0-9._~!$&'()*+,;=:@\/-]+\z/, path) and
+        Enum.all?(segments, &(&1 not in ["", ".", ".."])),
+      "invalid upstream page path #{inspect(page)}: #{id}"
+    )
+
+    ensure!(
+      is_nil(fragment) or (fragment != "" and not String.contains?(fragment, "#")),
+      "invalid upstream page anchor #{inspect(page)}: #{id}"
+    )
+
+    ensure!(
+      not Regex.match?(
+        ~r/\A(?:v?\d+(?:\.\d+)*\/|v?\d+\.\d+|(?=[0-9a-f]*\d)[0-9a-f]{7,40}(?:\/|\z)|(?:tree|blob|commit|current|doc|docs)(?:\/|\z))/i,
+        path
+      ),
+      "upstream page must not start with a version, revision or doc-root prefix #{inspect(page)}: #{id}"
+    )
+  end
+
+  @platform_names ~w(elixir otp erlang cure lua postgresql)
 
   @doc """
-  Build the version-free guard from registry/providers.json and mix.lock. Exact provider versions
-  and revisions live once in registry/providers.json (exported to LEDGER.md and consumer
-  receipts); a Piece names the provider and links version-free references.
+  Build the version-free guard from registry/providers.json and mix.lock. Exact provider versions,
+  revisions and documentation roots live once in registry/providers.json (exported to LEDGER.md
+  and consumer receipts); Piece manifests and READMEs name the provider without copying versions
+  or provider documentation URLs.
   """
   def version_guard(root, providers) do
     lock = File.read!(source!(root, "mix.lock"))
-    locked = Regex.scan(~r/^\s*"([a-z0-9_]+)":/m, lock, capture: :all_but_first)
+    locked = Regex.scan(~r/^\s*"([a-z0-9_]+)":/m, lock, capture: :all_but_first) |> List.flatten()
 
-    packages =
-      Map.keys(providers) ++
-        Enum.flat_map(Map.values(providers), &List.wrap(&1["package"])) ++ List.flatten(locked)
+    declared_packages =
+      Map.keys(providers) ++ Enum.flat_map(Map.values(providers), &List.wrap(&1["package"]))
 
-    names = (packages ++ @platform_names) |> spellings() |> alternation()
+    names = (declared_packages ++ @platform_names) |> spellings() |> alternation()
 
     dependencies =
-      packages |> Enum.filter(&Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, &1)) |> alternation()
+      (declared_packages ++ locked)
+      |> Enum.filter(&Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, &1))
+      |> alternation()
 
     git = for {id, %{"source" => "git"} = provider} <- providers, do: {id, provider}
 
@@ -314,6 +429,27 @@ defmodule Elzoo.Registry do
       |> Kernel.++(if Map.has_key?(providers, "lua_source"), do: ["lua"], else: [])
       |> spellings()
       |> alternation()
+
+    git_repos =
+      git
+      |> Enum.map(fn {_, provider} ->
+        provider["url"]
+        |> String.replace_suffix(".git", "")
+        |> String.replace_prefix("https://", "")
+        |> String.replace_prefix("http://", "")
+      end)
+      |> alternation()
+
+    provider_doc_pattern =
+      [
+        "hexdocs\\.pm(?:/|\\b)",
+        "hex\\.pm(?:/|\\b)",
+        "(?:www\\.)?erlang\\.org/docs?(?:/|\\b)",
+        "(?:www\\.)?postgresql\\.org/docs(?:/|\\b)",
+        if(git_repos != "", do: "(?:#{git_repos})(?:[/?#]|\\b)")
+      ]
+      |> Enum.filter(& &1)
+      |> Enum.join("|")
 
     revisions =
       git
@@ -332,27 +468,25 @@ defmodule Elzoo.Registry do
     sha = "(?=[0-9a-f]*\\d)[0-9a-f]{7,40}"
 
     [
-      {"versioned hexdocs.pm path", ~r/hexdocs\.pm\/[\w-]+\/v?\d+\.\d+[\w.-]*/i},
-      {"versioned hex.pm package path", ~r/hex\.pm\/packages\/[\w-]+\/v?\d+\.\d+[\w.-]*/i},
-      {"pinned repository ref",
-       Regex.compile!(
-         "(?:github|gitlab)\\.com/[\\w.-]+/[\\w.-]+/(?:-/)?(?:tree|blob|commit|releases/tag)/(?:#{sha}|v?\\d+\\.\\d+(?:\\.\\d+)?)(?![\\w])",
-         "i"
-       )},
-      {"versioned PostgreSQL docs path", ~r/postgresql\.org\/docs\/\d+\//i},
+      {"provider documentation URL", Regex.compile!(provider_doc_pattern, "i")},
       {"provider version",
        Regex.compile!(
-         "(?<![\\w-])`?(?:#{names})`?(?:\\s+(?:library|package))?(?:\\s+\\(?|/|@)`?#{version}",
+         "(?<![\\w-])(?:\\*\\*|`)?(?:#{names})(?:\\*\\*|`)?(?:\\s+(?:library|package))?(?:\\s*[:\\-/@]\\s*|\\s+\\(?)(?:\\*\\*|`)?#{version}",
          "i"
        )},
       # A name joined to its version ("OTP29.1.2", "Pgvector0.4.2"); a bare integer suffix is no version.
       {"provider version", Regex.compile!("(?<![\\w-])(?:#{names})#{version}", "i")},
+      # PostgreSQL versions are often written as a bare 1-2 digit major ("PostgreSQL 19",
+      # "PostgreSQL19", "Postgres 19", "PG 19", "pg19"); 5-digit SQLSTATE codes such as
+      # "PostgreSQL (25001)" are not matched.
+      {"PostgreSQL version",
+       ~r{(?<![\w-])(?:\*\*|`)?(?:postgresql|postgres(?!ql|x)|pg)(?:\*\*|`)?(?:\s+(?:server|major|version))?(?:\s*[:\-/@]\s*|\s+\(?|)(?:\*\*|`)?v?[1-9]\d?(?:\.\d+)*(?![\w]|\.\d)}i},
       {"pinned dependency tuple",
        Regex.compile!("\\{:(?:#{dependencies}),\\s*\"(?:==|~>|>=)?\\s*v?\\d+\\.\\d+", "i")},
       git_names != "" &&
         {"provider revision",
          Regex.compile!(
-           "(?<![\\w-])`?(?:#{git_names})`?(?:\\s+(?:commit|revision|fork))*(?:\\s+|@|/)[(\\[]?`?#{sha}`?(?![\\w])",
+           "(?<![\\w-])(?:\\*\\*|`)?(?:#{git_names})(?:\\*\\*|`)?(?:\\s+(?:commit|revision|fork))*(?:\\s*[:\\-/@]\\s*|\\s+)[(\\[]?(?:\\*\\*|`)?#{sha}(?:\\*\\*|`)?(?![\\w])",
            "i"
          )},
       revisions != "" &&
@@ -377,10 +511,10 @@ defmodule Elzoo.Registry do
   end
 
   @doc """
-  Refuse an exact upstream version or revision in a Piece's upstream grounding (reference and
-  claim), contract, limits, operations contracts, or README text outside its `## Changes` section. The rule is
-  unconditional: a value equal to today's pin is refused too, so no copy can go stale at the
-  next bump. Standards, non-provider products and non-upstream grounding kinds are not checked.
+  Refuse exact provider versions, revisions, or provider documentation URLs in a Piece's contract,
+  limits, all grounding claims (and upstream page), operations contracts, or README text outside
+  its `## Changes` section. The rule is unconditional: a value equal to today's pin is refused
+  too, so no copy can go stale at the next bump.
   """
   def validate_version_free!(piece, readme, guard) do
     id = piece["id"]
@@ -390,12 +524,12 @@ defmodule Elzoo.Registry do
         Enum.with_index(piece["limits"], &{"limits[#{&2}]", &1}) ++
         (piece["grounding"]
          |> Enum.with_index()
-         |> Enum.filter(fn {claim, _} -> claim["kind"] == "upstream" end)
          |> Enum.flat_map(fn {claim, index} ->
-           [
-             {"grounding[#{index}].reference", claim["reference"]},
-             {"grounding[#{index}].claim", claim["claim"]}
-           ]
+           base = [{"grounding[#{index}].claim", claim["claim"]}]
+
+           if claim["kind"] == "upstream" and is_binary(claim["page"]),
+             do: [{"grounding[#{index}].page", claim["page"]} | base],
+             else: base
          end)) ++
         Enum.map(
           @faces,
@@ -473,7 +607,7 @@ defmodule Elzoo.Registry do
           |> Enum.map(&get_in(providers, [&1, "package"]))
           |> Enum.filter(&is_binary/1)
 
-        Enum.each(items, fn item ->
+        Enum.reduce(items, %{}, fn item, seen ->
           ensure!(
             is_map(item) and Enum.sort(Map.keys(item)) == ["line", "reason"],
             "install_configuration item needs exactly line and reason: #{id}"
@@ -483,11 +617,27 @@ defmodule Elzoo.Registry do
           single_line!(item["reason"], "install_configuration reason: #{id}")
 
           case configuration_settings(item["line"]) do
-            {:ok, {app, _}} ->
+            {:ok, {app, settings}} ->
               ensure!(
                 Atom.to_string(app) in packages,
                 "install_configuration configures #{app}, not a declared provider: #{id}"
               )
+
+              Enum.reduce(settings, seen, fn {key, value}, seen ->
+                case Map.fetch(seen, {app, key}) do
+                  :error ->
+                    Map.put(seen, {app, key}, value)
+
+                  {:ok, ^value} ->
+                    seen
+
+                  {:ok, other} ->
+                    fail!(
+                      "install_configuration disagrees on #{inspect(app)} #{inspect(key)}: " <>
+                        "#{inspect(other)} vs #{inspect(value)}: #{id}"
+                    )
+                end
+              end)
 
             {:error, reason} ->
               fail!("invalid install_configuration line (#{reason}): #{id}")
@@ -620,11 +770,20 @@ defmodule Elzoo.Registry do
     nonempty!(provider["version"], "provider version: #{id}")
     nonempty!(provider["license"], "provider license: #{id}")
 
-    for option <- ~w(runtime compile app override) do
+    ensure!(
+      not Map.has_key?(provider, "reference"),
+      "provider reference must be derived, not declared: #{id}"
+    )
+
+    for option <- ~w(runtime compile app override hexdocs) do
       ensure!(
         not Map.has_key?(provider, option) or is_boolean(provider[option]),
         "provider #{option}: #{id}"
       )
+    end
+
+    if Map.has_key?(provider, "hexdocs") do
+      ensure!(provider["source"] == "hex", "provider hexdocs only applies to hex providers: #{id}")
     end
 
     if Map.has_key?(provider, "system_env") do
@@ -638,11 +797,6 @@ defmodule Elzoo.Registry do
         "provider system_env: #{id}"
       )
     end
-
-    ensure!(
-      String.starts_with?(provider["reference"] || "", "https://"),
-      "provider reference: #{id}"
-    )
 
     lock = File.read!(source!(root, "mix.lock"))
     package = provider["package"]
@@ -661,12 +815,15 @@ defmodule Elzoo.Registry do
           "provider lock mismatch: #{id}"
         )
 
-        pinned_reference!(id, provider["reference"], package, provider["version"], false)
-
       "git" ->
         ensure!(
           is_binary(package) and Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, package),
           "invalid package: #{id}"
+        )
+
+        ensure!(
+          is_binary(provider["url"]) and String.starts_with?(provider["url"], "https://"),
+          "invalid git url: #{id}"
         )
 
         ensure!(
@@ -684,69 +841,85 @@ defmodule Elzoo.Registry do
           "provider lock mismatch: #{id}"
         )
 
-        # The path names the locked repository at the exact revision. A fragment after that path (an
-        # anchor such as #L10) is allowed and not read; a query is refused. So a revision only in the
-        # fragment, in a query or in another repository does not pin the reference.
-        repository = Regex.escape(String.replace_suffix(provider["url"], ".git", ""))
-        revision = Regex.escape(provider["revision"])
-
-        ensure!(
-          Regex.match?(
-            ~r{\A#{repository}/(?:tree|commit|blob)/#{revision}(?:/[^?#]*)?\z},
-            without_fragment(provider["reference"])
-          ),
-          "provider reference does not name its pinned revision: #{id}"
-        )
-
       "platform" ->
-        tool = provider["tool"]
-        ensure!(tool in ~w(elixir erlang), "invalid platform: #{id}")
-        pins = File.read!(source!(root, ".tool-versions"))
+        case provider["tool"] do
+          tool when tool in ~w(elixir erlang) ->
+            ensure!(
+              Regex.match?(~r/\A\d+(?:\.\d+)*\z/, provider["version"]),
+              "invalid platform version: #{id}"
+            )
 
-        ensure!(
-          Regex.match?(~r/^#{tool} #{Regex.escape(provider["version"])}(?:-otp-\d+)?$/m, pins),
-          "platform pin mismatch: #{id}"
-        )
+            pins = File.read!(source!(root, ".tool-versions"))
 
-        pinned_reference!(id, provider["reference"], tool, provider["version"], true)
+            ensure!(
+              Regex.match?(~r/^#{tool} #{Regex.escape(provider["version"])}(?:-otp-\d+)?$/m, pins),
+              "platform pin mismatch: #{id}"
+            )
+
+          "postgresql" ->
+            ensure!(
+              Regex.match?(~r/\A[1-9]\d?\z/, provider["version"]),
+              "invalid postgresql major version: #{id}"
+            )
+
+            ensure!(
+              match?({:ok, _}, Application.ensure_all_started(:yaml_elixir)),
+              "cannot start yaml_elixir to verify .github/workflows/symbolic-check.yml: #{id}"
+            )
+
+            workflow = File.read!(source!(root, ".github/workflows/symbolic-check.yml"))
+
+            parsed =
+              case YamlElixir.read_from_string(workflow) do
+                {:ok, %{} = doc} -> doc
+                _ -> fail!("cannot parse .github/workflows/symbolic-check.yml: #{id}")
+              end
+
+            images =
+              case parsed["jobs"] do
+                %{} = jobs ->
+                  Enum.flat_map(jobs, fn
+                    {_, %{"services" => %{} = services}} ->
+                      for {svc_name, %{"image" => image}} <- services,
+                          is_binary(image) and
+                            (svc_name == "postgres" or
+                               Regex.match?(
+                                 ~r/\A(?:[^\/]+\/)*(?:pgvector\/pgvector:|postgres(?::|@|\z))/,
+                                 image
+                               )),
+                          do: image
+
+                    _ ->
+                      []
+                  end)
+
+                _ ->
+                  []
+              end
+
+            ensure!(
+              images != [],
+              "no PostgreSQL service images in .github/workflows/symbolic-check.yml: #{id}"
+            )
+
+            major = Regex.escape(provider["version"])
+
+            expected =
+              ~r/\A(?:[^\/]+\/)*(?:pgvector\/pgvector:[^\s]*-pg#{major}(?:-|@|\z)|postgres:#{major}(?:-|\.|@|\z))/
+
+            ensure!(
+              Enum.all?(images, &Regex.match?(expected, &1)),
+              "postgresql pin mismatch with .github/workflows/symbolic-check.yml: #{id}"
+            )
+
+          _ ->
+            fail!("invalid platform: #{id}")
+        end
 
       _ ->
         fail!("invalid provider source: #{id}")
     end
   end
-
-  # A Hex provider's reference is the documentation or package page of its own package at its
-  # pinned version (hexdocs.pm/<package>/<version>/... or hex.pm/packages/<package>/<version>);
-  # a repository URL is not, because it does not tie the version to the package. Only a platform
-  # provider may link unversioned documentation, and not on hexdocs.pm, hex.pm or a repository host.
-  # The path is checked; a fragment after it (an anchor such as #decode/2) is allowed and not read.
-  defp pinned_reference!(id, reference, package, version, unversioned_ok?) do
-    reference = without_fragment(reference)
-    package = Regex.escape(package)
-    version = Regex.escape(version)
-    hexdocs = ~r{\Ahttps://hexdocs\.pm/#{package}/#{version}(?:/[^?#]*)?\z}
-    hexpm = ~r{\Ahttps://hex\.pm/packages/#{package}/#{version}/?\z}
-    other_package = ~r{\Ahttps://(?:hexdocs\.pm|hex\.pm/packages)/(?!#{package}(?:[/?#]|\z))[^/?#]}
-
-    pinned_host =
-      ~r{\Ahttps://(?:[\w-]+\.)*(?:hexdocs\.pm|hex\.pm|github\.com|gitlab\.com)(?:[/?#:]|\z)}i
-
-    cond do
-      Regex.match?(hexdocs, reference) or Regex.match?(hexpm, reference) ->
-        :ok
-
-      Regex.match?(other_package, reference) ->
-        fail!("provider reference names another package: #{id}")
-
-      unversioned_ok? and not Regex.match?(pinned_host, reference) ->
-        :ok
-
-      true ->
-        fail!("provider reference does not name its pinned version: #{id}")
-    end
-  end
-
-  defp without_fragment(reference), do: reference |> String.split("#", parts: 2) |> hd()
 
   defp visit!(registry, id, active, {seen, order}) do
     ensure!(id not in active, "piece dependency cycle: #{Enum.join([id | active], " -> ")}")

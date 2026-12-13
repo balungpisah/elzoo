@@ -5,8 +5,18 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "otp", "jason"],
-  "dependencies": ["state/lease", "state/event-log", "delivery/effect-intent", "workflow/pattern-step", "workflow/budget"],
+  "providers": [
+    "elixir",
+    "otp",
+    "jason"
+  ],
+  "dependencies": [
+    "state/lease",
+    "state/event-log",
+    "delivery/effect-intent",
+    "workflow/pattern-step",
+    "workflow/budget"
+  ],
   "contract": "One Run's serialized leased resource: one active use and bounded FIFO, immutable intent dispatch through EffectIntent, neutral PatternStep inputs, lost-on-recovery cleanup without reopen, pause/deadline policy and one total-lifetime Budget settlement; host-authorized evidence and physical fencing required.",
   "limits": [
     "No real provider, ownership transfer, Run engine, authentication or authorization engine; the trusted host supplies exact-action approval, typed name grants and binding/owner correspondence.",
@@ -30,19 +40,19 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/GenServer.html",
+      "page": "GenServer.html",
       "claim": "Relies on GenServer serialization and call exit/timeout semantics; Process.send_after delivers renewal/deadline messages without a delivery-latency guarantee."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/erts/erlang.html#send_after/3",
+      "page": "apps/erts/erlang.html#send_after/3",
       "claim": "OTP process mailbox and timer semantics; no physical cancellation or cross-node clock guarantee inferred."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Retained resource records (Store record version 1, JSON payload version 1 with the complete state or version 2 with a state patch) use JSON objects, arrays, string tags and explicit base64 bytes through the existing JSON implementation."
     },
     {
@@ -58,12 +68,16 @@
     "config": {
       "status": "supported",
       "contract": "Lifetime-static resource identity, deadline, positive rate, required nonnegative max_waiting, default stay or close pause policy, admitted budget reference/generation and immutable cleanup descriptor; exact settings required on recovery, no hot reconfiguration.",
-      "evidence": ["test/elzoo/run_resource_test.exs"]
+      "evidence": [
+        "test/elzoo/run_resource_test.exs"
+      ]
     },
     "control": {
       "status": "supported",
       "contract": "Trusted command/2 serializes action admission, Run end, pause/continue/tick, current-intent dispatch, provider observations and events; renews ownership, commits decisions/receipts, distinguishes refusal and unknown outcomes. Host authority, activation, reconciliation and physical fencing remain Needs; no rearm, transfer or implicit cancellation.",
-      "evidence": ["test/elzoo/run_resource_test.exs"]
+      "evidence": [
+        "test/elzoo/run_resource_test.exs"
+      ]
     }
   }
 }

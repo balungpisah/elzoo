@@ -5,8 +5,12 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir"],
-  "dependencies": ["workflow/pattern-step"],
+  "providers": [
+    "elixir"
+  ],
+  "dependencies": [
+    "workflow/pattern-step"
+  ],
   "contract": "Pure stall verdict over 1..256 recorded v1 pattern-step entries of one Run: repeated identical actions at the caller's count, then no non-wake input within the caller's idle bound unless an open ask or host-listed approval wait is in the window; stops nothing.",
   "limits": [
     "Sees only the window: an open ask or approval wait whose request is outside it is not recognised; the caller sizes the window.",
@@ -27,7 +31,6 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir exact term equality and integer arithmetic; ready PatternStep decode/open/accept validation and settlement are reused unchanged."
     },
     {
@@ -36,7 +39,10 @@
     }
   ],
   "operations": {
-    "telemetry": {"status": "not_applicable", "contract": "Pure verdict emits no observations; the caller owns instrumentation."},
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure verdict emits no observations; the caller owns instrumentation."
+    },
     "config": {
       "status": "supported",
       "contract": "Per call, no default, no hot reconfiguration: limits.repeats (integer count, 2..256, identical actions that are a stall) and limits.idle_ms (positive integer ms, compared as now_ms - last >= idle_ms); the 256-entry window bound is fixed.",
@@ -44,6 +50,9 @@
         "test/elzoo/stall_detect_test.exs"
       ]
     },
-    "control": {"status": "not_applicable", "contract": "No process or lifecycle; the caller decides what to do with a verdict."}
+    "control": {
+      "status": "not_applicable",
+      "contract": "No process or lifecycle; the caller decides what to do with a verdict."
+    }
   }
 }

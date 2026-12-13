@@ -21,7 +21,7 @@ Postgrex.Types.define(MyApp.Types,
 # Consumer Repo configuration: types: MyApp.Types
 ```
 
-PostgreSQL 19 with the pgvector PostgreSQL extension (0.8.x or later) is an operator-provided Need. Its extension-owned
+PostgreSQL with the pgvector PostgreSQL extension (0.8.x or later) is an operator-provided Need. Its extension-owned
 `vector` type and cosine operator must be visible through every Repo connection's
 search_path. A catalog entry alone does not establish availability. The helper
 checks the visible type's extension ownership and the extension-owned visible
@@ -97,7 +97,7 @@ request = %{tenant: tenant, text: "quick \"brown fox\" -dog", k: 20,
 
 `text` is 1..4096 bytes of valid UTF-8 without NUL, parsed with `websearch_to_tsquery`, so no
 query syntax error is possible. A text that PostgreSQL finds too complex to parse (for example
-a run of 33 or more `-`: SQLSTATE 54000 "tsquery is too complex" on PostgreSQL 16.16, the
+a run of 33 or more `-`: SQLSTATE 54000 "tsquery is too complex" on PostgreSQL, the
 internal error XX000 "tsquery stack too small" on 16.15 and earlier) is
 `{:error, :invalid_request}`, not `unavailable`, so a host does not retry it. The other keys and bounds are those of `query/2`. Tenant and
 permitted sources apply in the `WHERE` before ranking; rows match by `@@` and order by

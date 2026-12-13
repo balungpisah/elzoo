@@ -89,19 +89,18 @@
     {
       "kind": "upstream",
       "provider": "jsv",
-      "reference": "https://hexdocs.pm/jsv/JSV.html",
+      "page": "JSV.html",
       "claim": "jsv JSON Schema draft 2020-12 and draft-07 build and validate through core/payload-schema's Untrusted checker without remote resolution, as exercised in the listed scenarios."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned compilation and nullary-sum erasure; not a local proof of the compiler."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
+      "page": "apps/crypto/crypto.html",
       "claim": "OTP crypto HMAC-SHA-256, constant-time hash_equals/2, and SHA-256."
     },
     {

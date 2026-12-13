@@ -34,7 +34,7 @@ documented provider callbacks). The **location** of the encoded body, the
 request's `:json` option, is not documented ("intermediate maps ... are not
 contracts by themselves"). It is guarded by a drift test that compares item
 `params` and headers for a fixed corpus with the pinned snapshot
-`test/fixtures/anthropic/req-llm-1.30.0-item-bodies.json` and fails on any change.
+`test/fixtures/anthropic/req-llm-item-bodies.json` and fails on any change.
 The root `mix.exs` pins `{:req_llm, "== <pinned version>"}` (the version in
 `registry/providers.json`, matching `mix.lock`), and the drift test guards future
 lock updates.

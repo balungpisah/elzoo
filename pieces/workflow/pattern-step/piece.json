@@ -5,8 +5,12 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["cure"],
-  "dependencies": ["core/port"],
+  "providers": [
+    "cure"
+  ],
+  "dependencies": [
+    "core/port"
+  ],
   "contract": "Exact v1/v2 pattern-step maps and pure per-request action settlement; no runtime or payload-schema validation.",
   "limits": [
     "Closed v1/v2 kind sets and 1..64 unique actions per request; no Run-wide identity registry.",
@@ -47,7 +51,6 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure compilation, Boolean decisions and equality checking; compiler soundness is not locally proved."
     },
     {

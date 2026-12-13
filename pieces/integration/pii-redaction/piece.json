@@ -5,7 +5,10 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "otp"],
+  "providers": [
+    "elixir",
+    "otp"
+  ],
   "dependencies": [],
   "contract": "Pure redact/2 of one valid UTF-8 text of 0..65,536 bytes: listed kinds known (exact bytes of 0..64 host values of 1..256 bytes), email (ASCII local part 1..64, 2..127 labels of 1..63 bytes, domain at most 253 bytes, last label 2..63 letters, maximal span), card (13..19 digits, contiguous or one separator kind, Luhn, whole run) and phone (+ and 8..15 digits, no digit before the +, whole run). Fixed order: shape (malformed), rewrite of each input [pii: to [pii_:, candidates on the rewritten text with leftmost start, then longer span, then kind order known, email, card, phone, non-overlapping left to right, more than 256 findings (too_many), then in tokenize mode one call of the injected vault Need per distinct {kind, span} in first-occurrence order whose raise, throw, exit, malformed result or ref outside 1..64 bytes of [A-Za-z0-9_-] is unavailable with no partial text, and replacement by [pii:kind] (mask) or [pii:kind:ref] (tokenize). Findings are per-kind counts with no span; fixed error atoms; linear scanners; no I/O, clock, process, telemetry, log or rehydration.",
   "limits": [
@@ -29,13 +32,13 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/String.html#valid?/2",
+      "page": "String.html#valid?/2",
       "claim": "Relies on pinned Elixir String.valid?/1, binary pattern matching and try/catch of errors, throws and exits."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/stdlib/binary.html#match/3",
+      "page": "apps/stdlib/binary.html#match/3",
       "claim": "Relies on OTP binary:match/3 returning the leftmost match of a compiled pattern list and, of several matches at that position, the longest; the known-value selection depends on it. Also binary:matches/2 and binary:replace/4."
     },
     {
@@ -51,7 +54,9 @@
     "config": {
       "status": "supported",
       "contract": "Per call, no default and no hot reconfiguration: mode, known values and, in tokenize mode, the vault Need, refused whole when malformed. Bounds are fixed Contract constants.",
-      "evidence": ["test/elzoo/pii_redaction_test.exs"]
+      "evidence": [
+        "test/elzoo/pii_redaction_test.exs"
+      ]
     },
     "control": {
       "status": "not_applicable",

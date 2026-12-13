@@ -5,7 +5,10 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir", "jason"],
+  "providers": [
+    "elixir",
+    "jason"
+  ],
   "dependencies": [
     "workflow/pattern-step",
     "workflow/untrusted-content",
@@ -36,13 +39,12 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir immutable maps, term equality and :erlang.term_to_binary/2 sizes; the ready Contracts of workflow/pattern-step, workflow/untrusted-content and assembly/run-engine are reused unchanged."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Pinned Jason compact encoding measures the window, summary, context, rule state and carry bounds, as core/payload-schema measures payloads."
     },
     {
@@ -51,8 +53,17 @@
     }
   ],
   "operations": {
-    "telemetry": {"status": "not_applicable", "contract": "Pure step emits no observations; the engine owns instrumentation."},
-    "config": {"status": "not_applicable", "contract": "The rule, bounds and members are intrinsic start operands; host rules are a new/1 operand; no ambient settings."},
-    "control": {"status": "not_applicable", "contract": "No independent process; cancel and run_ended are pattern inputs, not operational commands."}
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure step emits no observations; the engine owns instrumentation."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "The rule, bounds and members are intrinsic start operands; host rules are a new/1 operand; no ambient settings."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No independent process; cancel and run_ended are pattern inputs, not operational commands."
+    }
   }
 }

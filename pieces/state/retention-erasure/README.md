@@ -1,6 +1,6 @@
 # state/retention-erasure
 
-A per-subject personal-data vault in PostgreSQL 19 whose erasure makes the subject's data
+A per-subject personal-data vault in PostgreSQL whose erasure makes the subject's data
 unreadable (ELZ-279, [issue #643](https://github.com/balungpisah/elzoo/issues/643)). Personal
 data lives in the vault, sealed under one key per subject; command, event and audit logs carry
 only the vault's opaque references. Erasing a subject destroys its key and its entries in one
@@ -242,7 +242,7 @@ and KEK Need are vault operands, and there is no process.
 
 [test/elzoo/retention_erasure_test.exs](test/elzoo/retention_erasure_test.exs) (legacy unscoped
 mode) and [test/elzoo/retention_erasure_scoped_test.exs](test/elzoo/retention_erasure_scoped_test.exs)
-(Format-2 tenant-scoped mode) run on the worker's own disposable PostgreSQL 19 database
+(Format-2 tenant-scoped mode) run on the worker's own disposable PostgreSQL database
 (`ELZOO_TEST_DATABASE_URL`, plus `ELZOO_TEST_APP_ROLE` for scoped non-owner non-`BYPASSRLS`
 role verification) behind fail-closed target guards, in random schemas dropped afterwards:
 
@@ -315,7 +315,7 @@ role verification) behind fail-closed target guards, in random schemas dropped a
    `put/4` and `erase/3` while `fetch/3` and `status/3` succeed, KEK rotation (`v1` -> `v2`) and
    KEK faults, `Inspect` redaction, and `AppLogRepo` debug-log secrecy (zero tenant, subject,
    plaintext, ref, KEK, `set_config`, or `elzoo_vault` table names logged).
-8. Barrier-controlled concurrent `put/4` and `erase/3` races on PostgreSQL 19 with lock waits
+8. Barrier-controlled concurrent `put/4` and `erase/3` races on PostgreSQL with lock waits
    observed in `pg_stat_activity`, cross-tenant lock non-interference on identical subjects, and
    20 free races leaving 0 keys and 0 entries.
 

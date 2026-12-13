@@ -5,17 +5,29 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "adapter",
-  "providers": ["ecto_sql", "postgrex", "elixir", "otp"],
-  "dependencies": ["integration/encryption", "integration/secrets", "state/tenant-isolation"],
-  "applications": ["crypto"],
-  "contract": "Per-subject personal-data vault over a consumer-owned Ecto Repo on PostgreSQL 19 with two strictly mode-bound interfaces: (1) legacy unscoped mode (Migration.install/1, vault/1, put/3, fetch/2, erase/2, status/2) over three unscoped tables with Format-1 AADs (entry aad = v1_ ref, key wrap aad = <<version::64, subject::binary>>), READ COMMITTED enforcement on writes, FOR UPDATE subject locking, and composite FK (subject, key_version); (2) additive Format-2 tenant-scoped mode (Migration.install_scoped/1 failing closed via pg_catalog.to_regclass/1 if any vault table exists in prefix, installing state/tenant-isolation readers and forced elzoo_tenant_floor RLS with space_column: nil on all three tables; Migration.verify_scoped/2; scoped_vault/1; put/4, fetch/3, erase/3, status/3) executing each operation inside one Elzoo.TenantIsolation.transact/3 transaction with Format-2 length-prefixed tenant-bound AADs (elzoo.vault.entry.v2 and elzoo.vault.key.v2). Cross-mode calls, malformed inputs and a handle whose repo or prefix fails the constructors' rules (checked again on every call, so a handle vault/1 or scoped_vault/1 did not build never reaches SQL; both constructors refuse a repo of nil, true or false) return {:error, :malformed}, then open caller transactions return {:error, :in_transaction}, both before any query or Need call. Fixed atoms, no telemetry; never touches elzoo_log_records.",
+  "providers": [
+    "ecto_sql",
+    "postgrex",
+    "elixir",
+    "otp",
+    "postgresql"
+  ],
+  "dependencies": [
+    "integration/encryption",
+    "integration/secrets",
+    "state/tenant-isolation"
+  ],
+  "applications": [
+    "crypto"
+  ],
+  "contract": "Per-subject personal-data vault over a consumer-owned Ecto Repo on PostgreSQL with two strictly mode-bound interfaces: (1) legacy unscoped mode (Migration.install/1, vault/1, put/3, fetch/2, erase/2, status/2) over three unscoped tables with Format-1 AADs (entry aad = v1_ ref, key wrap aad = <<version::64, subject::binary>>), READ COMMITTED enforcement on writes, FOR UPDATE subject locking, and composite FK (subject, key_version); (2) additive Format-2 tenant-scoped mode (Migration.install_scoped/1 failing closed via pg_catalog.to_regclass/1 if any vault table exists in prefix, installing state/tenant-isolation readers and forced elzoo_tenant_floor RLS with space_column: nil on all three tables; Migration.verify_scoped/2; scoped_vault/1; put/4, fetch/3, erase/3, status/3) executing each operation inside one Elzoo.TenantIsolation.transact/3 transaction with Format-2 length-prefixed tenant-bound AADs (elzoo.vault.entry.v2 and elzoo.vault.key.v2). Cross-mode calls, malformed inputs and a handle whose repo or prefix fails the constructors' rules (checked again on every call, so a handle vault/1 or scoped_vault/1 did not build never reaches SQL; both constructors refuse a repo of nil, true or false) return {:error, :malformed}, then open caller transactions return {:error, :in_transaction}, both before any query or Need call. Fixed atoms, no telemetry; never touches elzoo_log_records.",
   "limits": [
     "Dead tuples, WAL and backups keep wrapped subject keys until PostgreSQL reclaims them. A copied wrapped key unwraps while its KEK version exists (its key ID is elzoo-vault-kek, not the subject): destroying the old KEK version after the backup retention period finishes the erasure, and that is the host's duty.",
     "No subject-key rotation (one key version should seal fewer than 2^32 envelopes, as integration/encryption states), no KEK re-wrap, no artifact or object tombstones, no retention schedule, and no migration or reseal path from legacy unscoped rows to scoped tables. Legacy vault/1 tables have no tenant column or RLS (the host namespaces subjects); scoped_vault/1 enforces single-level tenant RLS (space_column: nil) via state/tenant-isolation and has no space column.",
     "log: false silences the Logger on every vault query and on legacy vault/1 transactions (BEGIN, COMMIT, ROLLBACK); scoped_vault/1 operations execute inside Elzoo.TenantIsolation.transact/3, whose set_config statements pass log: false while its BEGIN/COMMIT/ROLLBACK transaction boundaries follow the consumer Repo's log level. In both modes, the consumer Repo's query telemetry event still receives tenants, subjects, refs, envelopes and wrapped keys as parameters.",
     "No memory erasure of keys or plaintext in the VM; the KEK Need is called synchronously inside put/3 and put/4 transactions while the subject row lock is held (fetch/3 releases its transaction before unwrapping), and the host bounds it.",
     "An :unavailable result can be an unknown outcome when the connection is lost during COMMIT: erase/2 and erase/3 are idempotent and the host retries until :ok; a put may have stored an entry whose ref the caller never received, which stays sealed until the subject is erased.",
-    "Finite listed scenarios on one local PostgreSQL 19, including barrier-controlled races and non-BYPASSRLS role checks; not proofs of confidentiality, atomicity, isolation or erasure."
+    "Finite listed scenarios on one local PostgreSQL, including barrier-controlled races and non-BYPASSRLS role checks; not proofs of confidentiality, atomicity, isolation or erasure."
   ],
   "files": [
     "lib/elzoo/retention_erasure.ex",
@@ -28,12 +40,12 @@
     {
       "kind": "test",
       "file": "test/elzoo/retention_erasure_test.exs",
-      "claim": "Listed legacy unscoped scenarios on the worker's own disposable PostgreSQL 19 database behind a fail-closed target guard, in random schemas dropped afterwards: 1 round trip of 0-, 1- and 65,536-byte plaintexts for 1- and 128-byte subjects, one key version 1 per subject and raw rows without plaintext or key bytes; 2 erasure (other subject still opens, a later put is erased and calls no Need, a pre-erase envelope copy gives no_key over the current key rows, the copied wrapped key unwraps until its KEK version is destroyed, erase of an absent subject); 3 envelope and wrapped-key swaps give invalid or unavailable; 4 barrier-controlled first-put and put/erase races with lock waits observed, including an erase-first race on an absent subject (one key row, no key or entry left); 5 KEK Need faults and counted calls; 6 shape, bounds, in_transaction, non-READ-COMMITTED isolation, composite FK enforcement, and unreachable Repo; 7 secrecy of results, messages, Inspect and captured logs (no BEGIN, COMMIT or ROLLBACK logged). Finite scenarios, not proofs."
+      "claim": "Listed legacy unscoped scenarios on the worker's own disposable PostgreSQL database behind a fail-closed target guard, in random schemas dropped afterwards: 1 round trip of 0-, 1- and 65,536-byte plaintexts for 1- and 128-byte subjects, one key version 1 per subject and raw rows without plaintext or key bytes; 2 erasure (other subject still opens, a later put is erased and calls no Need, a pre-erase envelope copy gives no_key over the current key rows, the copied wrapped key unwraps until its KEK version is destroyed, erase of an absent subject); 3 envelope and wrapped-key swaps give invalid or unavailable; 4 barrier-controlled first-put and put/erase races with lock waits observed, including an erase-first race on an absent subject (one key row, no key or entry left); 5 KEK Need faults and counted calls; 6 shape, bounds, in_transaction, non-READ-COMMITTED isolation, composite FK enforcement, and unreachable Repo; 7 secrecy of results, messages, Inspect and captured logs (no BEGIN, COMMIT or ROLLBACK logged). Finite scenarios, not proofs."
     },
     {
       "kind": "test",
       "file": "test/elzoo/retention_erasure_scoped_test.exs",
-      "claim": "Listed Format-2 tenant-scoped scenarios on PostgreSQL 19 running through a verified non-owner, non-BYPASSRLS application role (ELZOO_TEST_APP_ROLE) with least-privilege grants: 1 role guard, verify_scoped/2, and round trip across 0..65,536-byte plaintexts and 1..128-byte UTF-8 tenants/subjects with Format-1 AAD rejection; 2 cross-tenant RLS isolation (raw SELECT returns 0 rows, RLS bypass/cross-tenant writes denied, independent keys and erasures per tenant); 3 Format-2 cryptographic binding beyond RLS (cross-tenant entry envelope swap fails :invalid even with identical 32-byte subject key, subject, and ref; cross-tenant wrapped-key swap fails :unavailable; length-prefixed tenant prevents ab+cd vs a+bcd boundary collisions; same-tenant swaps, tampered ciphertext, composite FK cascade); 4 Migration.install_scoped/1 fail-closed to_regclass guard against legacy installs, single pre-existing vault tables, and repeated installs, plus compatibility when TenantIsolation.Migration.install/1 ran first; 5 Migration.verify_scoped/2 positive and negative controls (NO FORCE, DISABLE RLS, dropped floor, tampered floor, dropped/narrowed elzoo_tenant_allow) independently on all three vault tables, erase/3 rollback when DELETE is hidden by a narrowed permissive policy, Ecto dynamic Repo routing via get_dynamic_repo/0 across verify_scoped/2 and all scoped ops, immunity to hostile search_path operator shadowing and quote_all_identifiers = 'on' while preserving caller settings, open SET TRANSACTION READ ONLY caller-transaction savepoint preservation and error recovery (AppRepo and DynamicAppRepo), tampered reader function, superuser :bypass_role, unstarted/unreachable Repo, and invalid args; 6 strict cross-mode :malformed refusal and validation precedence before in_transaction?() or KEK calls; 7 caller-owned transaction refusal, REPEATABLE READ refusal on writes with read success, KEK rotation and faults, Inspect redaction and debug log secrecy (zero tenant, subject, plaintext, ref, KEK, set_config, or table names logged); 8 barrier-controlled concurrent put/4 and erase/3 races plus cross-tenant lock non-interference. Finite scenarios, not proofs."
+      "claim": "Listed Format-2 tenant-scoped scenarios on PostgreSQL running through a verified non-owner, non-BYPASSRLS application role (ELZOO_TEST_APP_ROLE) with least-privilege grants: 1 role guard, verify_scoped/2, and round trip across 0..65,536-byte plaintexts and 1..128-byte UTF-8 tenants/subjects with Format-1 AAD rejection; 2 cross-tenant RLS isolation (raw SELECT returns 0 rows, RLS bypass/cross-tenant writes denied, independent keys and erasures per tenant); 3 Format-2 cryptographic binding beyond RLS (cross-tenant entry envelope swap fails :invalid even with identical 32-byte subject key, subject, and ref; cross-tenant wrapped-key swap fails :unavailable; length-prefixed tenant prevents ab+cd vs a+bcd boundary collisions; same-tenant swaps, tampered ciphertext, composite FK cascade); 4 Migration.install_scoped/1 fail-closed to_regclass guard against legacy installs, single pre-existing vault tables, and repeated installs, plus compatibility when TenantIsolation.Migration.install/1 ran first; 5 Migration.verify_scoped/2 positive and negative controls (NO FORCE, DISABLE RLS, dropped floor, tampered floor, dropped/narrowed elzoo_tenant_allow) independently on all three vault tables, erase/3 rollback when DELETE is hidden by a narrowed permissive policy, Ecto dynamic Repo routing via get_dynamic_repo/0 across verify_scoped/2 and all scoped ops, immunity to hostile search_path operator shadowing and quote_all_identifiers = 'on' while preserving caller settings, open SET TRANSACTION READ ONLY caller-transaction savepoint preservation and error recovery (AppRepo and DynamicAppRepo), tampered reader function, superuser :bypass_role, unstarted/unreachable Repo, and invalid args; 6 strict cross-mode :malformed refusal and validation precedence before in_transaction?() or KEK calls; 7 caller-owned transaction refusal, REPEATABLE READ refusal on writes with read success, KEK rotation and faults, Inspect redaction and debug log secrecy (zero tenant, subject, plaintext, ref, KEK, set_config, or table names logged); 8 barrier-controlled concurrent put/4 and erase/3 races plus cross-tenant lock non-interference. Finite scenarios, not proofs."
     },
     {
       "kind": "test",
@@ -47,26 +59,26 @@
     },
     {
       "kind": "upstream",
-      "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS",
-      "claim": "PostgreSQL 19 row locks (FOR UPDATE serializes per-subject put/erase transactions and conflicts with the row lock of INSERT ... ON CONFLICT DO UPDATE), INSERT ... ON CONFLICT DO NOTHING with RETURNING, read-committed snapshots per statement, composite foreign keys, forced row-level security, pg_catalog.to_regclass/1 and clock_timestamp() are upstream server contracts reached through Postgrex."
+      "provider": "postgresql",
+      "claim": "PostgreSQL row locks (FOR UPDATE serializes per-subject put/erase transactions and conflicts with the row lock of INSERT ... ON CONFLICT DO UPDATE), INSERT ... ON CONFLICT DO NOTHING with RETURNING, read-committed snapshots per statement, composite foreign keys, forced row-level security, pg_catalog.to_regclass/1 and clock_timestamp() are upstream server contracts reached through Postgrex.",
+      "page": "explicit-locking.html#LOCKING-ROWS"
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "page": "Ecto.Adapters.SQL.html",
       "claim": "Ecto SQL Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query!/4 with log: false and migration execute/1 are upstream behavior; DBConnection raises for an unreachable pool."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#strong_rand_bytes/1",
+      "page": "apps/crypto/crypto.html#strong_rand_bytes/1",
       "claim": "OTP crypto:strong_rand_bytes/1 supplies the 32-byte subject keys and the 16 random bytes of each ref."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/Kernel.SpecialForms.html#try/1",
+      "page": "Kernel.SpecialForms.html#try/1",
       "claim": "Elixir catch semantics for the KEK Need and Repo failures, String.valid?/1 and the utf8 binary pattern for tenants and subjects, Regex anchors for prefixes and refs, Base.url_encode64/2."
     },
     {

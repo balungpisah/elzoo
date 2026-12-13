@@ -30,13 +30,11 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "Relies on pinned provider implementation and public contract; our boundary translation is tested, not the upstream implementation proved."
     }
   ],

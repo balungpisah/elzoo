@@ -5,14 +5,27 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["cure", "jason", "ecto_sql", "postgrex", "elixir", "otp"],
-  "dependencies": ["state/event-log", "domain/authorization", "integration/sql"],
-  "applications": ["crypto"],
+  "providers": [
+    "cure",
+    "jason",
+    "ecto_sql",
+    "postgrex",
+    "elixir",
+    "otp"
+  ],
+  "dependencies": [
+    "state/event-log",
+    "domain/authorization",
+    "integration/sql"
+  ],
+  "applications": [
+    "crypto"
+  ],
   "contract": "One caller-supervised owner per conversation appends immutable, self-contained input, input-to-Run association and completed-answer records to the event-log stream conversation/<target_tenant>/<conversation_id> through the Store's head compare-and-set. Exact host-vouched DTOs; an identical record is {:ok, :already_present}; every other write follows the Cure decision table with today's refusal codes and precedence, and a refusal is decided only after reading the rows after the owner's head; a lost compare-and-set reads only the new rows and decides again, at most 9 attempts; an unknown append is resolved by its own nonce and bytes or by the identical record, never by the referenced input. check/2 decides ordered intents against a copy of the refreshed history without appending. Owner-free page/5 and tail/4 validate scope and grant before any Store call and every row they return. import_v1/3 migrates a version 1 field snapshot offline. No message cap; owner memory and start time grow with the conversation. No authentication, authorization, Run creation, retention or writer exclusivity.",
   "limits": [
     "IDs (actor, message, Run) are 1..128 valid UTF-8 bytes without NUL; text is 1..65,536 valid UTF-8 bytes, NUL allowed, kept byte for byte (hosts may keep a stricter bound of their own, as the wave 4 channel keeps 4,096). target_tenant and conversation_id are segments of 1..64 bytes of [A-Za-z0-9._-], never . or .. (state/artifact's segment rule), so a stream name is at most 142 bytes.",
     "Records are the kinds conversation_input, conversation_association and conversation_answer at row schema_version 1. A payload is a JSON object with the kind's keys in declared order and Jason default escaping, accepted only when it re-encodes to the same bytes. The worst-case payload is 396,360 bytes (72 + 6 * (4 * 128 + 65,536)); the owner and import_v1/3 refuse a Store whose limits.max_record_bytes is below it with {:error, :unsupported_store}, and page/5 and tail/4 refuse it with {:error, :invalid_request}, also on an empty stream.",
-    "Start and owner catch-up after another writer read at most 169 rows per Store read, bounding valid encoded payloads per read to at most 66,984,840 bytes (within 67,108,864; 170 worst-case rows would be 67,381,200); this does not bound Store framing, decoding allocations, or the owner's message-ID index. Start validates the whole stream once: contiguous from 1, stream, kind, version, exact payload, digest and the cross-history decisions. low_water > 0 or any failing row is {:error, :damaged}. The owner keeps each message ID with its kind and content digest and each input with its Run and answered flag, so its memory and start time grow with the conversation (three local runs of 100,000 messages at ELZ-419 with 1,000-row owner pages: about 22-28 MB; start 1.3-1.5 s on PostgreSQL 19 and 6.6-7.7 s on the Memory Store).",
+    "Start and owner catch-up after another writer read at most 169 rows per Store read, bounding valid encoded payloads per read to at most 66,984,840 bytes (within 67,108,864; 170 worst-case rows would be 67,381,200); this does not bound Store framing, decoding allocations, or the owner's message-ID index. Start validates the whole stream once: contiguous from 1, stream, kind, version, exact payload, digest and the cross-history decisions. low_water > 0 or any failing row is {:error, :damaged}. The owner keeps each message ID with its kind and content digest and each input with its Run and answered flag, so its memory and start time grow with the conversation (three local runs of 100,000 messages at ELZ-419 with 1,000-row owner pages: about 22-28 MB; start 1.3-1.5 s on PostgreSQL and 6.6-7.7 s on the Memory Store).",
     "Owner calls time out after 30,000 ms unless the call passes another positive timeout. A timed-out or interrupted write is {:unknown, :unresolved} and may still commit; a check's timeout is one deadline that also covers validating and encoding its intents in the caller, and a timed-out check is {:error, :timeout}. Only the identical operation is retried.",
     "A refresh (check/2, an append after a lost compare-and-set, or a write before it refuses) that cannot read the Store returns {:error, :unavailable}; one that finds a failing row returns {:error, :damaged}; nothing is appended and the owner keeps its last validated model. {:error, :contended} follows 9 lost compare-and-sets in one call; {:error, :rejected} reports a definite Store rejection.",
     "page/5 and tail/4 take the scope %{tenant, actor, resources} with at most 64 granted IDs and a limit or count of 1..1,000, validated before any Store call. page makes one Store call and tail two. The worst-case payload of one row is 396,360 bytes so callers can choose limit or count. A missing or invalid row, a nonzero low_water in an observed head or a pruned read is {:error, :damaged}. Provider work inside the Store is not claimed bounded.",
@@ -51,37 +64,34 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "The pinned Cure compiler checks types and totality of the conversation decision table; compiler soundness is not locally proved."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/Jason.html",
+      "page": "Jason.html",
       "claim": "Jason encodes the payloads as ordered objects with default escaping and decodes them as ordered objects with copied strings; a decoding failure or a payload that does not re-encode to the same bytes is damage."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "The owner is an Elixir GenServer: start_link/1 returns the {:error, reason} that init/1 returns, and GenServer.call/3 exits on its timeout, which the Piece maps to its timeout results."
     },
     {
       "kind": "upstream",
       "provider": "otp",
-      "reference": "https://www.erlang.org/doc/",
       "claim": "OTP gen_server semantics (an init error exits normally; a reply after the caller's timeout is not delivered to it) and crypto SHA-256 and strong random nonces are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "page": "Ecto.Adapters.SQL.html",
       "claim": "The PostgreSQL scenarios run the ready integration/sql Store through a test-owned Repo; they cover named scenarios on one local database only."
     },
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://hexdocs.pm/postgrex/Postgrex.html",
+      "page": "Postgrex.html",
       "claim": "The SQL Store's PostgreSQL driver behavior relies on the pinned Postgrex implementation and its public contract."
     },
     {
@@ -97,12 +107,16 @@
     "config": {
       "status": "supported",
       "contract": "Construction-time Store term (with its fold and limits) and target (target_tenant, conversation_id) of the owner, and a per-call owner timeout (default 30,000 ms); a change is a new owner, no hot reconfiguration.",
-      "evidence": ["test/elzoo/conversation_store_test.exs"]
+      "evidence": [
+        "test/elzoo/conversation_store_test.exs"
+      ]
     },
     "control": {
       "status": "supported",
       "contract": "The owner process under the caller's supervisor (OTP start and stop) and its three writes with exact results: committed at a sequence, already present, refused with a code, contended, unavailable, damaged, rejected or unknown; no pause or drain.",
-      "evidence": ["test/elzoo/conversation_store_test.exs"]
+      "evidence": [
+        "test/elzoo/conversation_store_test.exs"
+      ]
     }
   }
 }

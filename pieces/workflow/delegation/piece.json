@@ -5,8 +5,13 @@
   "coverage": "subset",
   "license": "Apache-2.0",
   "kind": "owned",
-  "providers": ["elixir"],
-  "dependencies": ["domain/principal", "domain/authorization"],
+  "providers": [
+    "elixir"
+  ],
+  "dependencies": [
+    "domain/principal",
+    "domain/authorization"
+  ],
   "contract": "Pure child-Run grant over trusted parent facts: refuses the whole request in order malformed, revoked (root, parent, child or any lineage bot), stale (an agent parent below the root's auth_epoch), depth over max_depth 1..8, cycle (the root's ID or a lineage bot), escalation past the parent's scopes or spaces, budget (not 1..budget_remaining) and version_change (a change without a recorded-action ref); then delegates the child from the root with domain/principal (one level), passes the parent's validated effective authority as the domain/authorization parent bound, the inherited or explicitly changed pin, depth, the lineage with the child and a parent-close rule (abandon, request_cancel by default, cancel); on_parent_close/1 maps each open child of an ended parent to abandon, one elzoo.delegation.cancel_requested v1 request, or an Attempt cancel. Errors are the fixed atoms malformed, revoked, stale, depth, cycle, escalation, budget and version_change, or {:principal, atom} with domain/principal's reason unchanged; none echoes an ID, scope or space. No I/O, clock, process, store, Run start, cancel or message.",
   "limits": [
     "Every fact is host-vouched (root, parent, authority, remaining budget, lineage, revocations, pin); the Piece checks their shape and consistency, not their truth.",
@@ -28,7 +33,6 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir term equality, list membership and String.valid?/1; ready domain/principal check/2 and delegate/2 and domain/authorization validate_authority/1 are reused unchanged."
     },
     {
@@ -37,8 +41,17 @@
     }
   ],
   "operations": {
-    "telemetry": {"status": "not_applicable", "contract": "Pure functions emit no observations and no logs; the host owns instrumentation."},
-    "config": {"status": "not_applicable", "contract": "Fixed Contract bounds (lineage 8, max_depth 1..8 as a per-call fact, 1024 revoked IDs, 256 children, 128-byte pin, 256-byte ref); every fact is a per-call operand, not a setting."},
-    "control": {"status": "not_applicable", "contract": "No process or lifecycle; revocation is a per-call fact and the host starts, cancels and messages Runs."}
+    "telemetry": {
+      "status": "not_applicable",
+      "contract": "Pure functions emit no observations and no logs; the host owns instrumentation."
+    },
+    "config": {
+      "status": "not_applicable",
+      "contract": "Fixed Contract bounds (lineage 8, max_depth 1..8 as a per-call fact, 1024 revoked IDs, 256 children, 128-byte pin, 256-byte ref); every fact is a per-call operand, not a setting."
+    },
+    "control": {
+      "status": "not_applicable",
+      "contract": "No process or lifecycle; revocation is a per-call fact and the host starts, cancels and messages Runs."
+    }
   }
 }

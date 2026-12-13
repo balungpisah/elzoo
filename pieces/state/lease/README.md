@@ -183,7 +183,7 @@ stamp (clock regression) refuses every operation except `seize`.
   audit clean, seven negative controls rejected in the named law.
 - `test/elzoo/lease_test.exs`: Memory scenarios LS1–LS21, LS25, LS27, the
   adapter-routed `confirm/2` owner seam, the law test and the OD-1a comparison
-  over synthetic catalog rows of PostgreSQL 17 and of 18 and later (ELZ-416);
+  over synthetic older and current PostgreSQL pg_constraint catalog rows (ELZ-416);
   `test/elzoo/lease_postgres_test.exs`: PostgreSQL scenarios incl. LS22
   (guard), LS23 (OD-1a, including post-mutation `confirm/2`), LS24 (OD-1b
   conformance K1–K11 over lease records on both harnesses), LS26, LS28,
