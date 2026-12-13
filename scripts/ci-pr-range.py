@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Validate the PR (or explicit dispatch) comparison range and check its diff for whitespace errors."""
+"""Validate the pull request comparison range and check its diff for whitespace errors.
+
+The workflow runs this only for a pull_request event, on the merge checkout: HEAD^1 is the base and HEAD^2 must be
+the exact pull request head given in INPUT_HEAD. Any other event is refused."""
 import os
 import re
 import subprocess
@@ -11,21 +14,13 @@ def git(*args):
 
 
 def main():
-    event = os.environ["GITHUB_EVENT_NAME"]
-    head = git("rev-parse", "HEAD")
-    if event == "pull_request":
-        base = git("rev-parse", "HEAD^1")
-        expected = os.environ.get("INPUT_HEAD", "")
-        if not re.fullmatch(r"[0-9a-f]{40}", expected) or git("rev-parse", "HEAD^2") != expected:
-            raise ValueError("pull request merge checkout must have the exact head as second parent")
-    elif event == "workflow_dispatch":
-        base, expected = os.environ.get("INPUT_BASE", ""), os.environ.get("INPUT_HEAD", "")
-        if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, expected)) or head != expected:
-            raise ValueError("dispatch requires full base and exact checked-out head SHAs")
-        if subprocess.run(["git", "merge-base", "--is-ancestor", base, head]).returncode:
-            raise ValueError("dispatch base must be an ancestor of the head")
-    else:
+    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
         raise ValueError("unexpected event")
+    head = git("rev-parse", "HEAD")
+    base = git("rev-parse", "HEAD^1")
+    expected = os.environ.get("INPUT_HEAD", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", expected) or git("rev-parse", "HEAD^2") != expected:
+        raise ValueError("pull request merge checkout must have the exact head as second parent")
     subprocess.run(["git", "diff", "--check", base, head], check=True)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"base={base}\n")
