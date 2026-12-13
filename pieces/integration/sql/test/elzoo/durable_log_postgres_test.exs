@@ -2157,6 +2157,68 @@ defmodule Elzoo.DurableLog.PostgresTest do
              Postgres.checkpoint_snapshot(s, "alias-stream", 1)
   end
 
+  defmodule HostileSearchPathRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  test "R9-1: put_checkpoint/2 returns malformed_reply on non-map inputs and read_acks/ack_batch qualify unnest and array types",
+       %{store: {Postgres, opts} = s} do
+    for bad <- [nil, :not_a_map, [], 42] do
+      assert {:indeterminate, %{operation: :put_checkpoint, cause: :malformed_reply}} =
+               Postgres.put_checkpoint(s, bad)
+    end
+
+    nonce = <<42::128>>
+    i1 = Elzoo.Outbox.new("r9-unnest", 1, 1, "sink", "payload-1", nonce)
+
+    assert {:committed, 1} =
+             Postgres.append(s, "r9-unnest", 0, [row(1, nonce, "r9-unnest")], [i1])
+
+    hostile = "r9_unnest_hostile_" <> Integer.to_string(System.unique_integer([:positive]))
+    hostile_ident = Postgres.identifier(hostile)
+    SQL.query!(TestRepo, "CREATE SCHEMA #{hostile_ident}", [])
+
+    try do
+      SQL.query!(
+        TestRepo,
+        "CREATE DOMAIN #{hostile_ident}.text AS pg_catalog.text CHECK (false)",
+        []
+      )
+
+      SQL.query!(
+        TestRepo,
+        "CREATE DOMAIN #{hostile_ident}.bytea AS pg_catalog.bytea CHECK (false)",
+        []
+      )
+
+      {:ok, hostile_repo_pid} =
+        HostileSearchPathRepo.start_link(
+          url: System.get_env("ELZOO_TEST_DATABASE_URL"),
+          pool_size: 2,
+          after_connect:
+            {Postgrex, :query!, ["SET search_path TO #{hostile_ident}, pg_catalog, public", []]},
+          log: false
+        )
+
+      try do
+        assert [[sp]] = SQL.query!(HostileSearchPathRepo, "SHOW search_path", []).rows
+        assert sp =~ hostile
+        hs = {Postgres, %{opts | repo: HostileSearchPathRepo}}
+        i1_key = i1.idempotency_key
+
+        assert {:ok, %{^i1_key => %{state: :pending}}} =
+                 Postgres.read_acks(hs, [i1_key])
+
+        assert %{^i1_key => {:committed, 1}} =
+                 Outbox.ack_batch(hs, [{i1_key, <<99::128>>}])
+      after
+        Supervisor.stop(hostile_repo_pid)
+      end
+    after
+      SQL.query!(TestRepo, "DROP SCHEMA IF EXISTS #{hostile_ident} CASCADE", [])
+    end
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])
