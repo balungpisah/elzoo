@@ -405,7 +405,7 @@ and negative controls.
 
 ### Upstream contract
 
-Pinned Cure (`20824806…`, balungpisah fork of a004c335) compilation, kernel checking, totality checking and
+The pinned cure provider (a balungpisah fork) compilation, kernel checking, totality checking and
 runtime semantics, including builtin `Int` equality and order. Elixir
 and OTP execution, and GenServer call serialization in the test double.
 

@@ -58,7 +58,7 @@
       "kind": "upstream",
       "provider": "pgvector",
       "reference": "https://github.com/pgvector/pgvector-elixir",
-      "claim": "Pgvector0.4.2 float32 encoding, Postgrex extensions and Ecto vector type; server cosine distance is upstream behavior, not locally proved."
+      "claim": "Pgvector float32 encoding, Postgrex extensions and Ecto vector type; server cosine distance is upstream behavior, not locally proved."
     },
     {
       "kind": "upstream",

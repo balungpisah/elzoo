@@ -345,14 +345,14 @@ defmodule Elzoo.Registry do
          "(?<![\\w-])`?(?:#{names})`?(?:\\s+(?:library|package))?(?:\\s+\\(?|/|@)`?#{version}",
          "i"
        )},
-      {"provider version",
-       Regex.compile!("(?<![\\w-])(?:#{Enum.join(@platform_names, "|")})#{version}", "i")},
+      # A name joined to its version ("OTP29.1.2", "Pgvector0.4.2"); a bare integer suffix is no version.
+      {"provider version", Regex.compile!("(?<![\\w-])(?:#{names})#{version}", "i")},
       {"pinned dependency tuple",
        Regex.compile!("\\{:(?:#{dependencies}),\\s*\"(?:==|~>|>=)?\\s*v?\\d+\\.\\d+", "i")},
       git_names != "" &&
         {"provider revision",
          Regex.compile!(
-           "(?<![\\w-])`?(?:#{git_names})`?(?:\\s+(?:commit|revision|fork))*(?:\\s+|@|/)`?#{sha}`?(?![\\w])",
+           "(?<![\\w-])`?(?:#{git_names})`?(?:\\s+(?:commit|revision|fork))*(?:\\s+|@|/)[(\\[]?`?#{sha}`?(?![\\w])",
            "i"
          )},
       revisions != "" &&

@@ -694,7 +694,7 @@ REVIEWED = {
         "external PostgreSQL documentation URL planted as a guard test fixture, not a repository path",
     ("test/registry_test.exs", '"https://www.postgresql.org/docs/current/explicit-locking.html",'):
         "external PostgreSQL documentation URL in a guard test fixture, not a repository path",
-    ("test/registry_test.exs", 'assert error.message =~ ~s(provider version in core/sample README.md line 27: "Oban 2.24.2")'):
+    ("test/registry_test.exs", 'assert error.message =~ ~s(provider version in core/sample README.md line 28: "Oban 2.24.2")'):
         "expected text of the guard's error message for a synthetic Piece README, not a read",
     ("test/registry_test.exs", '~r/provider version in integration\\/json README.md line \\d+: "Jason 1.4.5"/,'):
         "expected text of the guard's error message for a Piece README in a fixture copy, not a read",

@@ -471,6 +471,8 @@ defmodule Elzoo.RegistryTest do
       {"provider version", "on Elixir v1.20 only", "Elixir v1.20"},
       {"provider version", "PUC Lua 5.5.1 process", "Lua 5.5.1"},
       {"provider version", "pinned OTP29.1.2 semantics", "OTP29.1.2"},
+      {"provider version", "Pgvector0.4.2 float32 encoding", "Pgvector0.4.2"},
+      {"provider version", "the ecto_sql3.15.0 transactions", "ecto_sql3.15.0"},
       {"provider revision", "compiled by Cure commit 20824806 here", "Cure commit 20824806"},
       {"provider revision", "built by `cure` `208248063d64e621782cd26dd30698ee42850a89`",
        "`cure` `208248063d64e621782cd26dd30698ee42850a89`"},
@@ -479,6 +481,9 @@ defmodule Elzoo.RegistryTest do
       {"provider revision", "built at Cure fork commit 20824806", "Cure fork commit 20824806"},
       {"provider revision", "pinned as Cure@20824806", "Cure@20824806"},
       {"provider revision", "built from lua-source 20824806", "lua-source 20824806"},
+      # A revision other than today's pin, in parentheses or brackets after the name.
+      {"provider revision", "Pinned Cure (`20824806…`, a fork) compilation", "Cure (`20824806"},
+      {"provider revision", "built from Lua [7a1b2c3d] sources", "Lua [7a1b2c3d"},
       {"provider version", "uses Postgrex `0.23.0` here", "Postgrex `0.23.0"},
       {"versioned hex.pm package path", "see https://hex.pm/packages/other/1.2.3",
        "hex.pm/packages/other/1.2.3"},
@@ -510,6 +515,7 @@ defmodule Elzoo.RegistryTest do
         "RFC 9110, HTTP/1.1, TLS 1.3, OAuth 2.0, JSON-RPC 2.0, MCP 2025-11-25 and OpenSSL 3.5",
         "PostgreSQL 16 or later; measured on PostgreSQL 19.0",
         "the pgvector PostgreSQL extension (0.8.x or later)",
+        "OTP29 and jose1 are labels, not versions; the Cure (fork) compilation",
         "openai/openai-openapi commit 59f5565459caae84f43c49a738248cf2b268a70f",
         "copied from repository baseline `2b3c3fc763eb8eef0d4d4cfbe694098ea83de217`",
         "https://hexdocs.pm/elixir/GenServer.html and https://github.com/cure-lang/cure-lang",
@@ -562,7 +568,7 @@ defmodule Elzoo.RegistryTest do
           )
         end
 
-      assert error.message =~ ~s(provider version in core/sample README.md line 27: "Oban 2.24.2")
+      assert error.message =~ ~s(provider version in core/sample README.md line 28: "Oban 2.24.2")
     end
 
     test "the registry loader applies the guard to manifests and READMEs" do
