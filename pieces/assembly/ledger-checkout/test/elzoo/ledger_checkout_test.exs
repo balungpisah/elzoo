@@ -402,10 +402,10 @@ defmodule Elzoo.LedgerCheckoutTest do
   end
 
   # A code upgrade of Elzoo.Money.Registry for the time of `fun`: its source is compiled again in
-  # memory with one more extract, the held one at a later version (EUR unchanged), so default/0
-  # is a new value that still holds every earlier version. The binding's journal value is not
-  # changed: it holds the earlier default, as after a hot code upgrade. The object code held
-  # before is loaded again after.
+  # memory with one more extract, the held newest one at the next day's version (EUR unchanged),
+  # so default/0 is a new value that still holds every earlier version. The binding's journal
+  # value is not changed: it holds the earlier default, as after a hot code upgrade. The object
+  # code held before is loaded again after and the upgraded code purged, so none stays.
   defp registry_upgrade(fun) do
     mods = [Money.Registry, Money.Registry.Checked]
     held = for m <- mods, do: :code.get_object_code(m)
@@ -414,20 +414,22 @@ defmodule Elzoo.LedgerCheckoutTest do
     text = File.read!(source)
     assert String.contains?(text, anchor)
 
-    later = ~S"""
+    earlier = Money.Registry.default()
+    next = next_version(earlier)
+
+    later = """
     @default Source.build!(
                Enum.map(@extracts, &File.read!/1) ++
                  [
                    String.replace(
                      File.read!(List.last(@extracts)),
-                     "\t" <> Path.basename(List.last(@extracts), ".tsv"),
-                     "\t2027-01-01"
+                     "\\t" <> Path.basename(List.last(@extracts), ".tsv"),
+                     "\\t#{next}"
                    )
                  ]
              )
     """
 
-    earlier = Money.Registry.default()
     conflict = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
 
@@ -436,18 +438,41 @@ defmodule Elzoo.LedgerCheckoutTest do
       refute Money.Registry.default() === earlier
 
       assert Money.Registry.versions(Money.Registry.default()) ==
-               Money.Registry.versions(earlier) ++ ["2027-01-01"]
+               Money.Registry.versions(earlier) ++ [next]
 
       fun.()
     after
       for {m, beam, path} <- held do
         :code.purge(m)
         {:module, ^m} = :code.load_binary(m, path, beam)
+        :code.purge(m)
       end
 
       Code.put_compiler_option(:ignore_module_conflict, conflict)
       assert Money.Registry.default() === earlier
     end
+  end
+
+  # The day after the newest version that `registry` holds, as an extract version.
+  defp next_version(registry),
+    do:
+      registry
+      |> Money.Registry.latest()
+      |> Date.from_iso8601!()
+      |> Date.add(1)
+      |> Date.to_iso8601()
+
+  # A registry of the held newest extract alone, at the next day's version: a valid custom
+  # registry that holds no version of the compiled default.
+  defp other_version_registry do
+    latest = Money.Registry.latest(Money.Registry.default())
+    dir = Money.Registry.module_info(:compile)[:source] |> to_string() |> Path.dirname()
+
+    Path.join([dir, "iso4217", latest <> ".tsv"])
+    |> File.read!()
+    |> String.replace("\t" <> latest, "\t" <> next_version(Money.Registry.default()))
+    |> List.wrap()
+    |> Money.Registry.build!()
   end
 
   # The queries the test process made since `mark`.
@@ -1798,6 +1823,85 @@ defmodule Elzoo.LedgerCheckoutTest do
                  ["checkout/cb/wallet", nil]
                ]
       end)
+    end
+
+    test "an upgrade after a stale holder's late wallet post on a :compensated checkout reopens it :compensating, never :needs_operator",
+         ctx do
+      id = "c-stale-up"
+      short = %{ctx.b | lease_ms: 150}
+      open!(short, top_up(id, to: "wallet:bob"))
+      charged!(%{ctx | b: short}, id)
+
+      # Hold the stale holder right after verify_step_lease commits for :wallet, before the post.
+      stale = held(short, id, [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, id)
+
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(ctx.b, id)
+
+      refund!(ctx, id, a)
+      assert resume(ctx.b, id) == {:ok, %{state: :compensated, wait: nil}}
+
+      {:ok, :applied} =
+        Journal.open_account(ctx.journal, "T1", %{
+          account_id: "wallet:bob",
+          currency: eur_currency(),
+          allow_negative: false
+        })
+
+      # The stale post runs and commits; the holder is held again after that commit, before its
+      # fenced record and the immediate reversal of the late effect.
+      Log.gate!([~r/elzoo_journal_postings/, "commit"], stale.pid)
+      send(stale.pid, :open)
+      assert_receive {:gated, pid}, 5_000
+      assert pid == stale.pid
+
+      registry_upgrade(fn ->
+        assert release(stale) == {:error, :unavailable}
+
+        journal = Journal.new(repo: AppRepo, prefix: ctx.p)
+        {:ok, b} = binding(AppRepo, ctx.p, ctx.lc, ctx.inv, journal)
+
+        assert %{state: :compensating} = get!(b, id)
+
+        assert %{state: :succeeded, result: :applied, failure: nil} = step(b, id, :wallet)
+        assert {:ok, %{checkout_ids: [^id], more: false}} = list(b, :open)
+
+        assert {:ok, %{minor_units: 100}} = Journal.balance(journal, "T1", "wallet:bob")
+        assert operations(ctx) == [["checkout/#{id}/wallet", nil]]
+
+        assert resume(b, id) == {:ok, %{state: :compensated, wait: nil}}
+        assert %{state: :compensated} = step(b, id, :wallet)
+
+        assert operations(ctx) == [
+                 ["checkout/#{id}/c/wallet", "checkout/#{id}/wallet"],
+                 ["checkout/#{id}/wallet", nil]
+               ]
+
+        balances = for a <- ["wallet:bob", "float"], do: Journal.balance(journal, "T1", a)
+        assert Enum.map(balances, fn {:ok, m} -> m.minor_units end) == [0, 0]
+      end)
+    end
+
+    test "a valid journal value whose registry refuses the stored currency is a definite :invalid: the wallet fails and the charge is refunded",
+         ctx do
+      open!(ctx.b, top_up("cv"))
+      charged!(ctx, "cv")
+
+      journal = Journal.new(repo: AppRepo, prefix: ctx.p, registry: other_version_registry())
+      assert Journal.valid?(journal)
+      {:ok, b} = binding(AppRepo, ctx.p, ctx.lc, ctx.inv, journal)
+
+      assert {:ok,
+              %{state: :compensating, wait: %{step: :charge, for: :refund_intent, admission: a}}} =
+               resume(b, "cv")
+
+      assert %{state: :failed, failure: :invalid, result: nil} = step(b, "cv", :wallet)
+      assert operations(ctx) == []
+
+      refund!(%{ctx | b: b}, "cv", a)
+      assert resume(b, "cv") == {:ok, %{state: :compensated, wait: nil}}
+      assert [{"comp/charge", 100, :succeeded}] = refunds(ctx, "cv")
     end
   end
 

@@ -82,7 +82,8 @@ Connect as a non-owner, non-`BYPASSRLS` role at READ COMMITTED.
   `resume/3`, `get/3` and `list_running/3` check the binding again by these rules on every
   call: a struct that `new/1` did not build is `{:error, :invalid}` before any query or call.
   So is a binding whose journal value a code upgrade of `Elzoo.Money.Registry` made stale (it
-  holds the earlier `default/0`): no step runs and nothing is recorded. The host builds the
+  holds the earlier `default/0`, or a custom checked registry whose code was purged): no step
+  runs and nothing is recorded. The host builds the
   journal value and the binding again with `new/1` and calls `resume/3`, which continues the
   same checkout.
 - `open(b, tenant, request)` stores the checkout `:running`, idempotent by `checkout_id`: an
@@ -288,10 +289,11 @@ own; the host owns the intents, the Needs and when to resume.
   charge's refund, a revoke Need that was unavailable) marked the step
   `compensation_failed` with `:unexpected` and the checkout `:needs_operator`, with the
   refund admission dropped. Now the first makes the step `compensated`, and the second (and a
-  reused Piece's `:in_transaction` or `:isolation`) makes the step `succeeded` and the
-  checkout `:compensating` again, so the host's next `resume/3` drives that compensation to
-  its end; any other answer still stops the checkout with `:unexpected`. What breaks: a `:compensated` checkout can
-  return to `:compensating` and be listed by `list_running/3` with `state: :open`, and a
+  reused Piece's `:in_transaction` or `:isolation`, or the journal's `:invalid` for a
+  journal value made stale during the call) makes the step `succeeded` and the checkout
+  `:compensating` again, so the host's next `resume/3` drives that compensation to its end;
+  any other answer still stops the checkout with `:unexpected`. What breaks: a
+  `:compensated` checkout can return to `:compensating` and be listed by `list_running/3` with `state: :open`, and a
   step can move from `failed` to `compensated` or `succeeded`. **To move:** resume every
   checkout that `list_running/3` lists, as before; a checkout that an earlier revision stopped
   `:needs_operator` with a `compensation_failed` step of reason `:unexpected` after
@@ -304,8 +306,8 @@ own; the host owns the intents, the Needs and when to resume.
   query or call, `new/1` included. Before, a struct updated with another value reached the
   steps, where for example a payments value of another Piece failed the charge definitely and
   compensated the checkout. With domain/journal's own check of the same date, a journal value
-  kept across a code upgrade of `Elzoo.Money.Registry` that changed `default/0` makes the
-  binding `:invalid` on every call, before any step; and the journal's `:invalid` for such a
+  kept across a code upgrade of `Elzoo.Money.Registry` that changed `default/0` (or that
+  purged the code of a custom checked registry) makes the binding `:invalid` on every call, before any step; and the journal's `:invalid` for such a
   value during a step is returned as `resume/3`'s own error with nothing recorded, never a
   step failure or a compensation. **To move:** build every binding with `new/1` and never
   update its fields; after a code upgrade of `Elzoo.Money.Registry`, build the journal value
