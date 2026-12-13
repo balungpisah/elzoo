@@ -2778,4 +2778,73 @@ defmodule Elzoo.DynamicUnitsTest do
     assert Process.alive?(d)
     assert :sys.get_state(d).available == false
   end
+
+  # Lost infrastructure answers what waits at once (one transition, mark_unavailable/1): a
+  # start that waits on a held callback, a stop that waits for that start's report and a
+  # route that wakes an absent identity get {:error, :unavailable} (nothing was sent), and a
+  # route with an outstanding barrier gets {:indeterminate, :delivery}, all well before the
+  # route barrier (5,000 ms) and the call limit (60,000 ms).
+  for lost <- [:registry, :supervisor] do
+    test "infrastructure_loss_answers_every_waiting_call: #{lost}", ctx do
+      registry = if unquote(lost) == :registry, do: RegistryA, else: RegistryB
+      p = pool(Map.put(ctx, :observer, self()), registry, max_children: 3)
+      d = p.directory
+      {:ok, unit} = DynamicUnits.start(d, "busy")
+      observer = self()
+
+      spawn(fn ->
+        send(observer, {:held_step, DurableUnit.step(unit, "busy", {:block, 1}, :infinity)})
+      end)
+
+      assert_receive {:evaluated, ^unit, _, {:block, 1}}, 30_000
+      timed_call(:sent, fn -> DynamicUnits.route(d, "busy", {:durable_unit_input, "late", 2}) end)
+
+      eventually(fn ->
+        {:messages, queued} = Process.info(unit, :messages)
+        Enum.any?(queued, &match?({:"$gen_call", _, :snapshot}, &1))
+      end)
+
+      probe(%{callback: :block})
+      timed_call(:start, fn -> DynamicUnits.start(d, "held") end)
+      assert_receive {:starting, "held", held}, 30_000
+      timed_call(:stop, fn -> DynamicUnits.stop(d, "held") end)
+      timed_call(:wake, fn -> DynamicUnits.route(d, "woken", {:durable_unit_input, "in", 4}) end)
+      assert_receive {:starting, "woken", woken}, 30_000
+
+      eventually(fn ->
+        state = :sys.get_state(d)
+
+        length(state.entries["held"].cancel) == 1 and length(state.entries["woken"].waiters) == 1 and
+          map_size(state.routes) == 1
+      end)
+
+      infrastructure =
+        if unquote(lost) == :registry, do: Process.whereis(p.registry), else: p.supervisor
+
+      Process.exit(infrastructure, :kill)
+
+      assert {{:error, :unavailable}, start_ms} = answer(:start, 2_000)
+      assert {{:error, :unavailable}, stop_ms} = answer(:stop, 2_000)
+      assert {{:error, :unavailable}, wake_ms} = answer(:wake, 2_000)
+      assert {{:indeterminate, :delivery}, sent_ms} = answer(:sent, 2_000)
+      refute_receive {:timed, _, _, _}, 100
+
+      IO.puts(
+        "infrastructure loss (#{unquote(lost)}): start #{start_ms} ms, stop #{stop_ms} ms, " <>
+          "waking route #{wake_ms} ms, sent route #{sent_ms} ms"
+      )
+
+      state = :sys.get_state(d)
+      assert state.available == false
+      assert state.entries == %{} and state.routes == %{} and state.monitors == %{}
+      assert state.helpers == %{} and state.pids == %{}
+      assert DynamicUnits.start(d, "held") == {:error, :unavailable}
+      # The held callbacks end; their late reports change nothing.
+      probe(%{callback: :ok})
+      send(held, :continue)
+      send(woken, :continue)
+      assert DynamicUnits.find(d, "held") == {:error, :unavailable}
+      assert Process.alive?(d)
+    end
+  end
 end

@@ -94,7 +94,7 @@ defmodule Elzoo.DynamicUnits do
         {:reply, {:error, :invalid_message}, state}
 
       not available?(state) ->
-        {:reply, {:error, :unavailable}, %{state | available: false}}
+        {:reply, {:error, :unavailable}, mark_unavailable(state)}
 
       true ->
         try do
@@ -103,9 +103,9 @@ defmodule Elzoo.DynamicUnits do
             {reply, state} -> {:reply, reply, state}
           end
         rescue
-          ArgumentError -> {:reply, {:error, :unavailable}, %{state | available: false}}
+          ArgumentError -> {:reply, {:error, :unavailable}, mark_unavailable(state)}
         catch
-          :exit, _ -> {:reply, {:error, :unavailable}, %{state | available: false}}
+          :exit, _ -> {:reply, {:error, :unavailable}, mark_unavailable(state)}
         end
     end
   end
@@ -192,10 +192,10 @@ defmodule Elzoo.DynamicUnits do
             {_, state} = sleep(state, identity, nil)
             {:noreply, state}
           catch
-            :exit, _ -> {:noreply, %{state | available: false}}
+            :exit, _ -> {:noreply, mark_unavailable(state)}
           end
         else
-          {:noreply, state}
+          {:noreply, mark_unavailable(state)}
         end
 
       _ ->
@@ -206,7 +206,7 @@ defmodule Elzoo.DynamicUnits do
   def handle_info({:DOWN, ref, :process, pid, reason}, state) do
     if pid in state.infrastructure do
       # Infrastructure replacement requires a fresh subtree, never adoption.
-      {:noreply, %{state | available: false}}
+      {:noreply, mark_unavailable(state)}
     else
       case Map.pop(state.monitors, ref) do
         {{:unit, identity}, monitors} ->
@@ -504,13 +504,8 @@ defmodule Elzoo.DynamicUnits do
   end
 
   defp child_reported(state, identity, entry, {:error, reason}) do
-    reason =
-      cond do
-        # A start cancelled by a stop is busy, whatever its child start then reported.
-        entry.cancel != [] -> :busy
-        reason == :start_failed and not available?(state) -> :unavailable
-        true -> reason
-      end
+    # A start cancelled by a stop is busy, whatever its child start then reported.
+    reason = if entry.cancel != [], do: :busy, else: reason
 
     state = clear_helper(state, identity, false)
     drop(state, identity, {:error, reason})
@@ -708,7 +703,7 @@ defmodule Elzoo.DynamicUnits do
     {:noreply, state}
   end
 
-  defp reconciled(state, _identity, :unavailable), do: %{state | available: false}
+  defp reconciled(state, _identity, :unavailable), do: mark_unavailable(state)
 
   defp reconciled(state, identity, children) do
     entry = state.entries[identity]
@@ -745,43 +740,17 @@ defmodule Elzoo.DynamicUnits do
 
       entry.helper_retries >= @max_helper_retries ->
         # Bounded helper restart cap exceeded: fail closed and tear down the entry.
-        {state, stopped_ok?} =
-          if available?(state) do
-            case safe_whereis(state.registry, identity) do
-              {:ok, registered} ->
-                pids = Enum.uniq(Enum.filter([entry.pid | registered], &is_pid/1))
+        case stop_admission(state, identity, entry) do
+          :ok ->
+            waiting_reply =
+              if entry.phase == :starting, do: {:error, :start_failed}, else: {:error, :busy}
 
-                Enum.reduce(pids, {state, true}, fn pid, {acc_state, ok?} ->
-                  try do
-                    stop_child(acc_state, identity, entry.generation, pid)
-                    {acc_state, ok?}
-                  catch
-                    :exit, _ -> {%{acc_state | available: false}, false}
-                  end
-                end)
+            cancel_reply = if entry.phase == :settling, do: {:error, :busy}, else: :ok
+            {:noreply, drop(state, identity, waiting_reply, cancel_reply)}
 
-              :unavailable ->
-                {%{state | available: false}, false}
-            end
-          else
-            {%{state | available: false}, false}
-          end
-
-        waiting_reply =
-          cond do
-            not available?(state) -> {:error, :unavailable}
-            entry.phase == :starting -> {:error, :start_failed}
-            true -> {:error, :busy}
-          end
-
-        cancel_reply =
-          cond do
-            not stopped_ok? or not available?(state) -> {:error, :unavailable}
-            entry.phase == :settling -> {:error, :busy}
-            true -> :ok
-          end
-
-        {:noreply, drop(state, identity, waiting_reply, cancel_reply)}
+          :unavailable ->
+            {:noreply, mark_unavailable(state)}
+        end
 
       entry.phase == :starting ->
         # A barrier helper lost while its Unit may live: spawn a bounded replacement.
@@ -812,6 +781,27 @@ defmodule Elzoo.DynamicUnits do
 
       true ->
         {:noreply, state}
+    end
+  end
+
+  # Stops every child of this admission that the directory knows of and the registered one;
+  # :unavailable when the infrastructure is lost or a stop could not be confirmed.
+  defp stop_admission(state, identity, entry) do
+    with true <- available?(state),
+         {:ok, registered} <- safe_whereis(state.registry, identity) do
+      stopped =
+        for pid <- Enum.uniq(Enum.filter([entry.pid | registered], &is_pid/1)) do
+          try do
+            stop_child(state, identity, entry.generation, pid)
+            :ok
+          catch
+            :exit, _ -> :unavailable
+          end
+        end
+
+      if Enum.all?(stopped, &(&1 == :ok)) and available?(state), do: :ok, else: :unavailable
+    else
+      _ -> :unavailable
     end
   end
 
@@ -884,7 +874,7 @@ defmodule Elzoo.DynamicUnits do
     ref = make_ref()
     directory = self()
 
-    {_, mref} =
+    {worker, mref} =
       spawn_monitor(fn ->
         send(pid, message)
 
@@ -907,7 +897,7 @@ defmodule Elzoo.DynamicUnits do
         send(directory, {:route_done, ref, outcome})
       end)
 
-    route = %{from: from, identity: identity, unit: pid, mref: mref}
+    route = %{from: from, identity: identity, unit: pid, mref: mref, worker: worker}
 
     state = %{
       state
@@ -1193,11 +1183,33 @@ defmodule Elzoo.DynamicUnits do
       try do
         {:noreply, fun.()}
       catch
-        :exit, _ -> {:noreply, %{state | available: false}}
+        :exit, _ -> {:noreply, mark_unavailable(state)}
       end
     else
-      {:noreply, state}
+      {:noreply, mark_unavailable(state)}
     end
+  end
+
+  # The one transition to unavailable (lost infrastructure). Before the directory refuses
+  # every later call, it answers everything that still waits on it: each waiting start, stop
+  # and route that waits for a start gets {:error, :unavailable} (nothing was sent), and each
+  # route whose message may be sent gets {:indeterminate, :delivery}. Its helpers and route
+  # processes are stopped (a starter whose child start may be in flight ends by itself) and
+  # its timers and monitors cleared, so no caller waits for the call limit and no later
+  # report acts. Idempotent.
+  defp mark_unavailable(state) do
+    state =
+      Enum.reduce(Map.keys(state.entries), state, fn identity, st ->
+        drop(st, identity, {:error, :unavailable}, {:error, :unavailable})
+      end)
+
+    Enum.each(state.routes, fn {_ref, route} ->
+      Process.demonitor(route.mref, [:flush])
+      kill(route.worker)
+      if route.from, do: GenServer.reply(route.from, {:indeterminate, :delivery})
+    end)
+
+    %{state | available: false, entries: %{}, routes: %{}, monitors: %{}, helpers: %{}, pids: %{}}
   end
 
   defp refresh(state, identity) do
