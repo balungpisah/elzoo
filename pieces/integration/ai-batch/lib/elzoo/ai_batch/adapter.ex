@@ -335,10 +335,8 @@ defmodule Elzoo.AiBatch.CancelAdapter do
   def schema, do: @schema
 
   def validate(bytes, @schema) when is_binary(bytes) do
-    with {:ok, %{"version" => 1, "job_ref" => %{"provider_job_id" => id}}} <- Jason.decode(bytes),
-         true <- Elzoo.AiModel.text?(id, Elzoo.AiModel.Job.max_provider_job_id_bytes()) do
-      :ok
-    else
+    case Elzoo.AiBatch.decode_cancel_arguments(bytes) do
+      {:ok, _job_ref, ^bytes} -> :ok
       _ -> {:error, :schema}
     end
   end
@@ -349,7 +347,8 @@ defmodule Elzoo.AiBatch.CancelAdapter do
     with %{context: %Config{} = c, key: key, attempt_id: attempt_id} <- req,
          {:ok, b} <- Binding.load(c.cancel_binding, :cancel),
          true <- b.digest == req.binding,
-         {:ok, job_ref, _} <- Elzoo.AiBatch.cancel_arguments(c, req.arguments) do
+         {:ok, job_ref, canonical} <- Elzoo.AiBatch.cancel_arguments(c, req.arguments),
+         true <- canonical == req.arguments do
       case Elzoo.AiBatch.credential(c) do
         {:ok, secret} ->
           c |> exchange(job_ref.provider_job_id, secret) |> finish(c, key, attempt_id, job_ref)

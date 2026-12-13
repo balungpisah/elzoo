@@ -401,13 +401,30 @@ defmodule Elzoo.AiBatch do
   end
 
   @doc false
-  def cancel_arguments(%Config{} = c, payload)
+  def decode_cancel_arguments(payload)
       when is_binary(payload) and byte_size(payload) <= 4096 do
     with {:ok, %{"version" => 1, "job_ref" => %{} = r} = v} when map_size(v) == 2 <-
            Jason.decode(payload),
          true <- Enum.sort(Map.keys(r)) == ["provider", "provider_job_id", "submitted_at"],
-         {:ok, job_ref} <- job_ref(c, r) do
+         {:ok, job_ref} <-
+           Job.validate_ref(%{
+             provider: r["provider"],
+             provider_job_id: r["provider_job_id"],
+             submitted_at: r["submitted_at"]
+           }) do
       {:ok, job_ref, Elzoo.AiText.Request.canonical(v)}
+    else
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  def decode_cancel_arguments(_), do: {:error, :invalid_request}
+
+  @doc false
+  def cancel_arguments(%Config{} = c, payload) do
+    with {:ok, job_ref, canonical} <- decode_cancel_arguments(payload),
+         true <- job_ref.provider == c.provider.capabilities().provider do
+      {:ok, job_ref, canonical}
     else
       _ -> {:error, :invalid_request}
     end

@@ -598,6 +598,74 @@ defmodule Elzoo.AiBatchTest do
     end
   end
 
+  test "CancelAdapter.validate/2 rejects every malformed, oversized, or non-canonical cancel payload before admission" do
+    schema = Elzoo.AiBatch.CancelAdapter.schema()
+
+    valid =
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "job_ref" => %{"provider" => "test", "provider_job_id" => "job-1", "submitted_at" => 1}
+      })
+
+    assert Elzoo.AiBatch.CancelAdapter.validate(valid, schema) == :ok
+
+    bad_payloads = [
+      # Missing provider or submitted_at
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "job_ref" => %{"provider_job_id" => "job-1"}
+      }),
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "job_ref" => %{"provider" => "test", "provider_job_id" => "job-1"}
+      }),
+      # Negative or non-integer submitted_at
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "job_ref" => %{"provider" => "test", "provider_job_id" => "job-1", "submitted_at" => -1}
+      }),
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "job_ref" => %{"provider" => "test", "provider_job_id" => "job-1", "submitted_at" => "1"}
+      }),
+      # Oversized provider (> 64 bytes)
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "job_ref" => %{
+          "provider" => String.duplicate("p", 65),
+          "provider_job_id" => "job-1",
+          "submitted_at" => 1
+        }
+      }),
+      # Extra top-level or job_ref keys
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "extra" => true,
+        "job_ref" => %{"provider" => "test", "provider_job_id" => "job-1", "submitted_at" => 1}
+      }),
+      Elzoo.AiText.Request.canonical(%{
+        "version" => 1,
+        "job_ref" => %{
+          "provider" => "test",
+          "provider_job_id" => "job-1",
+          "submitted_at" => 1,
+          "extra" => true
+        }
+      }),
+      # Non-canonical JSON (key order / whitespace / duplicate keys)
+      ~s({"version":1,"job_ref":{"provider":"test","provider_job_id":"job-1","submitted_at":1}}),
+      " " <> valid,
+      ~s({"job_ref":{"provider":"test","provider_job_id":"job-1","provider_job_id":"job-2","submitted_at":1},"version":1}),
+      # Over 4096 bytes
+      String.duplicate(" ", 4097) <> valid
+    ]
+
+    for bad <- bad_payloads do
+      assert Elzoo.AiBatch.CancelAdapter.validate(bad, schema) == {:error, :schema},
+             "expected {:error, :schema} for #{inspect(bad)}"
+    end
+  end
+
   # The intent keys of two cancels, printed by admit_cancel/2 of the code before the job id bound
   # was widened (the base of this change, the same configuration as config/2): a job id of 5 bytes
   # with an 8-byte cancel identity, and a job id of 128 bytes with the longest cancel identity
