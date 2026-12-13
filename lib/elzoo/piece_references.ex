@@ -54,8 +54,6 @@ defmodule Elzoo.PieceReferences do
     end
   end
 
-  # Cure erases type-only imports from the BEAM, so a `use` line in the
-  # source counts as a reference of the module that the file declares.
   defp ownership_index(registry) do
     Enum.reduce(registry.entries, {%{}, %{}, %{}}, fn {id, piece}, index ->
       Enum.reduce(Map.get(piece, "files", []), index, fn file, {sources, cure_modules, uses} ->
@@ -66,17 +64,9 @@ defmodule Elzoo.PieceReferences do
             {Map.update(sources, path, [id], &[id | &1]), cure_modules, uses}
 
           ["cure" | _] ->
-            if Path.extname(file) == ".cure" do
-              source = File.read!(path)
-              [_, name] = Regex.run(~r/^\s*mod[ \t]+([\w.]+)/m, source)
-              used = for [_, use] <- Regex.scan(~r/^\s*use[ \t]+([\w.]+)/m, source), do: use
-              module = "Cure." <> name
-
-              {sources, Map.update(cure_modules, module, [id], &[id | &1]),
-               Map.update(uses, module, used, &(used ++ &1))}
-            else
-              {sources, cure_modules, uses}
-            end
+            if Path.extname(file) == ".cure",
+              do: index_cure(path, id, {sources, cure_modules, uses}),
+              else: {sources, cure_modules, uses}
 
           _ ->
             {sources, cure_modules, uses}
@@ -84,6 +74,48 @@ defmodule Elzoo.PieceReferences do
       end)
     end)
   end
+
+  defp index_cure(path, id, index) do
+    Enum.reduce(cure_modules!(path), index, fn {name, used}, {sources, cure_modules, uses} ->
+      module = "Cure." <> name
+
+      {sources, Map.update(cure_modules, module, [id], &[id | &1]),
+       Map.update(uses, module, used, &(used ++ &1))}
+    end)
+  end
+
+  # Parse with the pinned Cure parser, so that comments and string literals do
+  # not count and every `use` form does (`public use`, `use M.{...}`, `use M
+  # as A`). Cure erases type-only imports from the BEAM, so each `use` counts
+  # as a reference of the module that declares it.
+  defp cure_modules!(path) do
+    with {:ok, tokens} <- Cure.Compiler.Lexer.tokenize(File.read!(path), emit_events: false),
+         {:ok, ast} <- Cure.Compiler.Parser.parse(tokens, emit_events: false),
+         [_ | _] = modules <- cure_containers(ast) do
+      modules
+    else
+      _ -> raise ArgumentError, "Cure source declares no parsable module: #{path}"
+    end
+  end
+
+  defp cure_containers({:container, meta, children}) do
+    nested = Enum.flat_map(children, &cure_containers/1)
+
+    if meta[:container_type] == :module do
+      used =
+        for {:import, import, _} <- children,
+            import[:import_type] == :use,
+            is_binary(import[:source]),
+            do: import[:source]
+
+      [{meta[:name], used} | nested]
+    else
+      nested
+    end
+  end
+
+  defp cure_containers({:block, _, children}), do: Enum.flat_map(children, &cure_containers/1)
+  defp cure_containers(_), do: []
 
   defp ownership_violations(id, module, owners) do
     for other <- owners, other != id, do: message(id, module, other, "duplicate ownership")

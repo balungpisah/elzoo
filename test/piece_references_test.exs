@@ -171,6 +171,58 @@ defmodule Elzoo.PieceReferencesTest do
     assert :ok = PieceReferences.check!(direct, ctx.root)
   end
 
+  for {form, source} <- [
+        {"public use", "mod ReferenceFixture.WCure\n  public use ReferenceFixture.YCure\n"},
+        {"selective use", "mod ReferenceFixture.WCure\n  use ReferenceFixture.YCure.{f, g}\n"},
+        {"aliased use", "mod ReferenceFixture.WCure\n  use ReferenceFixture.YCure as Y\n"},
+        {"use in a second module",
+         "mod ReferenceFixture.WFirst\n  use Std.Option\n\n" <>
+           "mod ReferenceFixture.WCure\n  use ReferenceFixture.YCure\n"}
+      ] do
+    test "counts a Cure #{form} as a reference", ctx do
+      registry = cure_registry(ctx)
+      write(ctx.root, "w/cure/w.cure", unquote(source))
+      error = assert_raise ArgumentError, fn -> PieceReferences.check!(registry, ctx.root) end
+
+      assert error.message =~
+               ~s(w: :"Cure.ReferenceFixture.WCure" references :"Cure.ReferenceFixture.YCure" ) <>
+                 "(transitive-only Piece dependency; declare y in dependencies)"
+    end
+  end
+
+  test "ignores use text in Cure comments and string literals", ctx do
+    registry = cure_registry(ctx)
+
+    write(ctx.root, "w/cure/w.cure", """
+    mod ReferenceFixture.WCure
+      # use ReferenceFixture.YCure
+      fn s() -> String = "
+      use ReferenceFixture.YCure
+      "
+    """)
+
+    assert :ok = PieceReferences.check!(registry, ctx.root)
+  end
+
+  test "refuses a Cure source that declares no parsable module", ctx do
+    write(ctx.root, "w/cure/w.cure", "mod ReferenceFixture.WCure\n  fn f( = 1\n")
+    registry = put_in(ctx.registry, [:entries, "w"], piece("w", ["cure/w.cure"]))
+
+    assert_raise ArgumentError, ~r/Cure source declares no parsable module: .*w\.cure/, fn ->
+      PieceReferences.check!(registry, ctx.root)
+    end
+  end
+
+  defp cure_registry(ctx) do
+    write(ctx.root, "y/cure/y.cure", "mod ReferenceFixture.YCure\n  fn f() -> Int = 1\n")
+    compile(ctx.root, "y/beam/y_cure.ex", ~s(defmodule :"Cure.ReferenceFixture.YCure" do\nend))
+    compile(ctx.root, "w/beam/w_cure.ex", ~s(defmodule :"Cure.ReferenceFixture.WCure" do\nend))
+
+    ctx.registry
+    |> update_in([:entries, "y", "files"], &["cure/y.cure" | &1])
+    |> put_in([:entries, "w"], piece("w", ["cure/w.cure"], ["z"]))
+  end
+
   defp discard(root, module) do
     File.rm!(Path.join(root, Atom.to_string(module) <> ".beam"))
     :code.purge(module)
