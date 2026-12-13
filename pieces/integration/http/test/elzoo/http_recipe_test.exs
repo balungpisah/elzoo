@@ -83,6 +83,37 @@ defmodule Elzoo.HttpRecipeTest do
       assert System.monotonic_time(:millisecond) - started >= (@chunks - 1) * @gap_ms
       assert {:done, @chunks} = Task.await(server, 5_000)
     end
+
+    # The pinned Finch tests request_timeout only before a socket read, and accepts a read that
+    # returns only the end of the response. A body with no content-length that is not chunked
+    # ends when the server closes the connection.
+    test "a close-delimited end after request_timeout is a success within one receive_timeout" do
+      opts = [
+        retry: false,
+        redirect: false,
+        decode_body: false,
+        receive_timeout: 1_000,
+        request_timeout: 500,
+        into: BoundedBody.collector(1_024)
+      ]
+
+      # All body bytes at once, the close 900 ms later: after request_timeout (500 ms), inside
+      # the read that started before it (receive_timeout 1,000 ms).
+      {url, server} = close_delimited("abc", 900)
+      started = System.monotonic_time(:millisecond)
+      assert {:ok, %Req.Response{status: 200} = response} = Req.get(url, opts)
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert BoundedBody.body(response) == "abc"
+      assert elapsed >= 900 and elapsed < 500 + 1_000
+      assert :closed = Task.await(server, 5_000)
+
+      # The close 2,000 ms later: the read waits one receive_timeout, then the call is a timeout.
+      {url, server} = close_delimited("abc", 2_000)
+      started = System.monotonic_time(:millisecond)
+      assert {:error, %Req.TransportError{reason: :timeout}} = Req.get(url, opts)
+      assert System.monotonic_time(:millisecond) - started < 500 + 1_000 + 250
+      Task.await(server, 5_000)
+    end
   end
 
   describe "oversize body" do
@@ -160,6 +191,15 @@ defmodule Elzoo.HttpRecipeTest do
           {:error, _} -> {:halt, {:stopped, n - 1}}
         end
       end)
+    end)
+  end
+
+  # No content-length and not chunked: the body ends when the server closes, close_ms after it.
+  defp close_delimited(body, close_ms) do
+    respond(fn socket ->
+      :ok = :gen_tcp.send(socket, "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n" <> body)
+      Process.sleep(close_ms)
+      :closed
     end)
   end
 

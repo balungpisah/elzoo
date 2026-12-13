@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Set ELZOO_HTTP_URL to an endpoint you intend to call.
-# receive_timeout bounds the wait for each chunk; request_timeout bounds the whole
-# response; the collector halts the body transfer past 1 MiB.
+# receive_timeout bounds the wait for each chunk; request_timeout bounds the response
+# time, with at most one more receive_timeout at its end (so about 20 s here); the
+# collector halts the body transfer past 1 MiB.
 alias Elzoo.Http.BoundedBody
 
 request =

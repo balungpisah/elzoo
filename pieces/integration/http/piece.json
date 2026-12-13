@@ -11,12 +11,12 @@
     "otp"
   ],
   "dependencies": [],
-  "contract": "Use Req directly for an HTTP client request with explicit retry, redirect, body and timeout choices; Elzoo.Http.BoundedBody is a Req into: collector that keeps at most a byte cap of the response body and halts the transfer past it (on_overflow :discard drops the kept bytes, :keep_prefix keeps the bytes before the overflowing chunk), and request_timeout bounds the whole response where receive_timeout bounds only the wait for each chunk.",
+  "contract": "Use Req directly for an HTTP client request with explicit retry, redirect, body and timeout choices; Elzoo.Http.BoundedBody is a Req into: collector that keeps at most a byte cap of the response body and halts the transfer past it (on_overflow :discard drops the kept bytes, :keep_prefix keeps the bytes before the overflowing chunk), and request_timeout bounds the response time, with at most one more receive_timeout at its end, where receive_timeout bounds only the wait for each chunk.",
   "limits": [
     "Local HTTP success/503, a slow-drip body (each chunk inside receive_timeout, the whole body over request_timeout) and an oversize body (halted at the cap; the server stops sending long before the declared length) are tested against a loopback server.",
     "The cap counts wire body bytes after HTTP framing; on the into: path the pinned Req does not decompress (no accept-encoding is added and decompress_body skips the response), so a content-encoded body stays encoded and counts with its encoded size. A decompression the caller does on BoundedBody.body/1 is not covered by the bound. Headers, status and trailers are not counted.",
     "Under :discard nothing of an oversize body is kept; under :keep_prefix at most the cap is kept, and a first chunk over the cap keeps nothing. Chunk sizes are the transport's, so the halt comes after at most one chunk past the cap.",
-    "request_timeout is the whole-response timeout through Finch; on HTTP/1 Finch checks it between socket reads, so the error can come up to one receive_timeout later. Pool checkout and connect have their own timeouts.",
+    "request_timeout through the pinned Finch counts from the end of the request send, only while it waits on the socket, and is tested only before each socket read; a read that starts before the deadline can wait one more receive_timeout. A late read that returns body bytes is a timeout; a late read that returns only the end of the response (a connection close that ends a body with no content-length that is not chunked) is a success. So a call returns within about request_timeout plus one receive_timeout. Pool checkout and connect have their own timeouts.",
     "No server, SSE, WebSocket, SSRF policy, durable effects, circuit breaker or job integration is provided.",
     "Req brings Finch transitively; Elzoo does not expose a second independent HTTP abstraction."
   ],
@@ -30,7 +30,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/http_recipe_test.exs",
-      "claim": "Loopback rows: a real local request and its response, the example run against a local endpoint, a 503 kept as a response, a slow-drip body ended by request_timeout as a transport timeout before the body completes while receive_timeout alone lets it through, and an oversize body halted at the cap under :discard and :keep_prefix with the server stopping before the declared length; finite observations, not proofs."
+      "claim": "Loopback rows: a real local request and its response, the example run against a local endpoint, a 503 kept as a response, a slow-drip body ended by request_timeout as a transport timeout before the body completes while receive_timeout alone lets it through, a close-delimited body whose close comes after request_timeout accepted as a success inside one more receive_timeout and a transport timeout after it, and an oversize body halted at the cap under :discard and :keep_prefix with the server stopping before the declared length; finite observations, not proofs."
     },
     {
       "kind": "test",
@@ -41,7 +41,7 @@
       "kind": "upstream",
       "provider": "req",
       "reference": "https://hexdocs.pm/req/Req.html",
-      "claim": "Relies on the pinned Req into: function contract (wire chunks after framing, {:cont, acc} or {:halt, acc}), receive_timeout per chunk and request_timeout for the whole response through Finch."
+      "claim": "Relies on the pinned Req into: function contract (wire chunks after framing, {:cont, acc} or {:halt, acc}), receive_timeout per chunk and request_timeout through Finch, tested only before each socket read."
     }
   ],
   "operations": {
