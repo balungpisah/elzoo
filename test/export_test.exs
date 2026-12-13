@@ -24,6 +24,40 @@ defmodule Elzoo.ExportTest do
     assert File.read!(Path.join(ctx.destination, "mix.exs")) == project([], false)
   end
 
+  test "a destination inside the Elzoo checkout is refused; a sibling with the same name prefix is not",
+       ctx do
+    inside = Path.join(ctx.destination, "nested/app")
+    File.mkdir_p!(inside)
+    File.write!(Path.join(inside, "mix.exs"), project([], false))
+    checkout = %{ctx.registry | root: ctx.destination}
+
+    for {registry, destination} <- [
+          {ctx.registry, ctx.registry.root},
+          {ctx.registry, "."},
+          {checkout, ctx.destination},
+          {checkout, inside},
+          {checkout, Path.join(inside, "..")}
+        ] do
+      assert_raise ArgumentError, ~r/destination must be outside the Elzoo checkout/, fn ->
+        Elzoo.Export.plan!(registry, ["integration/json"], destination)
+      end
+    end
+
+    # The checkout reached as parent/elzoo, the consumer as parent/elzoo-consumer: a string prefix, not a
+    # path prefix.
+    parent = Path.join(ctx.destination, "parent")
+    File.mkdir_p!(parent)
+    elzoo = Path.join(parent, "elzoo")
+    File.ln_s!(ctx.registry.root, elzoo)
+    on_exit(fn -> File.rm(elzoo) end)
+    sibling = Path.join(parent, "elzoo-consumer")
+    File.mkdir!(sibling)
+    File.write!(Path.join(sibling, "mix.exs"), project([], false))
+    plan = Elzoo.Export.plan!(%{ctx.registry | root: elzoo}, ["integration/json"], sibling)
+    assert plan.destination == sibling
+    assert Map.has_key?(plan.files, plan.receipt)
+  end
+
   test "install guidance separates compiler lifecycle from tested library versions", ctx do
     plan = Elzoo.Export.plan!(ctx.registry, ["integration/cure-json"], ctx.destination)
     instructions = plan.files[plan.instructions]

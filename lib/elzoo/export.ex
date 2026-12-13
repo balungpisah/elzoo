@@ -5,6 +5,11 @@ defmodule Elzoo.Export do
 
   def plan!(registry, ids, destination) do
     destination = Path.expand(destination)
+    root = Path.split(registry.root)
+
+    if Enum.take(Path.split(destination), length(root)) == root,
+      do: raise(ArgumentError, "destination must be outside the Elzoo checkout: #{destination}")
+
     case File.lstat(destination) do
       {:ok, %{type: :directory}} -> :ok
       _ -> raise ArgumentError, "destination must be an existing directory created with mix new"

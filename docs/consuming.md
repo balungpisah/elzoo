@@ -85,6 +85,9 @@ mix elzoo.take integration/json integration/http --to ../my_app --dry-run
 mix elzoo.take integration/json integration/http --to ../my_app
 ```
 
+The destination must lie outside the Elzoo checkout: `mix elzoo.take` refuses
+the checkout itself and any directory inside it.
+
 For pure Cure composition and the working OTP example:
 
 ```sh
