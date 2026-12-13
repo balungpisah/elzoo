@@ -57,7 +57,9 @@ defmodule Elzoo.OsProcess.Result do
     extra = Map.keys(env) -- [:inherit, :set]
 
     with true <- extra == [] || {:error, {:invalid_spec, :env}},
-         {:ok, _} <- binaries(inherit, :env),
+         true <-
+           (is_list(inherit) and Enum.all?(inherit, &env_name?/1)) ||
+             {:error, {:invalid_spec, :env}},
          true <-
            (is_list(set) and Enum.all?(set, &name_value?/1)) || {:error, {:invalid_spec, :env}} do
       {:ok, %{inherit: inherit, set: set}}
@@ -66,10 +68,13 @@ defmodule Elzoo.OsProcess.Result do
 
   defp env(_), do: {:error, {:invalid_spec, :env}}
 
+  # One rule for the names of env.inherit and env.set: a non-empty UTF-8 name without "="
+  # or NUL, so the Owner never asks the VM environment for a name it cannot hold.
+  defp env_name?(n),
+    do: is_binary(n) and n != "" and String.valid?(n) and not String.contains?(n, ["=", "\0"])
+
   defp name_value?({n, v}),
-    do:
-      is_binary(n) and n != "" and String.valid?(n) and not String.contains?(n, ["=", "\0"]) and
-        is_binary(v) and String.valid?(v) and not String.contains?(v, "\0")
+    do: env_name?(n) and is_binary(v) and String.valid?(v) and not String.contains?(v, "\0")
 
   defp name_value?(_), do: false
 

@@ -48,12 +48,15 @@ yourself: a consumer that already configured or started erlexec keeps its
 configuration, and the Piece then uses it as is. `cwd: nil` inherits the VM's
 working
 directory. The child's environment is `set` plus the
-`inherit` names present in the VM environment; everything else is unset. The
+`inherit` names present in the VM environment; everything else is unset. A
+name in `inherit` or `set` is non-empty UTF-8 without `=` or NUL. The
 child's stdin is `/dev/null`. stdout and stderr are merged into `output` in
 arrival order, bounded by `max_output_bytes` (`truncated: true` beyond it).
 
 `run/3` waits `queue_timeout_ms + run limit + grace + observation + 5 s`
-(`bounds/1` exposes the instance values); a shorter `await_ms` ends the wait
+(`bounds/1` exposes the instance values); `await_ms` (`:infinity` or an
+integer of 0..4_294_967_295 milliseconds, checked before the submit, else
+`{:error, {:invalid_spec, :await_ms}}` with no command dispatched) ends the wait
 early, cancels the run (acceptance only) and returns `{:error, {:no_result,
 ref}}`; the late result message still arrives, except when the owner is
 killed between retiring its registry row and sending the result (the declared
@@ -168,7 +171,10 @@ gives only that result, and one killed between the two steps gives none, so the
 caller's `run/3` wait ends with `{:error, {:no_result, ref}}` (a declared
 residual); if the Adapter dies, running owners finish and reply, queued
 callers' calls exit, and the restarted Adapter rebuilds its slots from the
-registry. If the VM exits, the port program's `finalize` stops every child.
+registry. The instance supervisor is `:rest_for_one`: if the `DynamicSupervisor`
+of owners dies, its owners end with it (the provider stops their groups) and the
+Adapter restarts after it, as when the Adapter dies, and reports each such run
+`unknown{owner_exit}` after its observation. If the VM exits, the port program's `finalize` stops every child.
 
 ## Transition table and tests
 
@@ -204,6 +210,21 @@ semantics. No Cure proof is claimed. Observations are finite and taken on
 macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
+
+- **2026-12-13 (breaking):** Request checks before dispatch and a supervisor that restarts
+  the Adapter with its owners' supervisor:
+  - `env.inherit` names follow the rule of `env.set` names (non-empty UTF-8 without `=`
+    or NUL). Before, such a name (for example `"A=B"` or `""`) was accepted at submit and
+    then crashed the run's Owner; now the submit returns `{:error, {:invalid_spec, :env}}`.
+  - `run/3` checks `await_ms` before the submit. Before, an invalid value (a negative,
+    too large or non-integer value other than `:infinity`) dispatched the command and then
+    raised in the wait; now `run/3` returns `{:error, {:invalid_spec, :await_ms}}` and
+    dispatches nothing. An explicit `await_ms: nil` now waits the derived bound.
+  - The instance supervisor is `:rest_for_one` (before `:one_for_one`): a restart of the
+    owners' `DynamicSupervisor` also restarts the Adapter, so a submit after it starts a run
+    (before, the Adapter kept the dead supervisor's pid and crashed on that submit); requests
+    queued in the Adapter then end as when the Adapter dies.
+  To move: send valid names and `await_ms` values; handle the `:invalid_spec` errors.
 
 - **2026-12-10 (breaking):** Hardened request validation, secret redaction, monitor isolation,
   and deadline attribution:

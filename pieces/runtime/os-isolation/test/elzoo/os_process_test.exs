@@ -1261,4 +1261,82 @@ defmodule Elzoo.OsProcessTest do
     assert {:ok, %{status: :completed, exit_code: 143}} =
              OsProcess.run(sup, spec("self-term", []), max_run_ms: 400, await_ms: 5_000)
   end
+
+  test "H6 env.inherit names follow the env.set name rule: refused at submit, the Owner never crashes" do
+    sup = start()
+
+    for bad <- [["A=B"], [""], ["A\0B"], [<<0xFF>>], [:path], [1], "PATH"] do
+      assert {:error, {:invalid_spec, :env}} =
+               OsProcess.submit(sup, spec("exit", [0], %{env: %{inherit: bad}}), max_run_ms: 5_000),
+             inspect(bad)
+
+      assert {:error, {:invalid_spec, :env}} =
+               OsProcess.run(sup, spec("exit", [0], %{env: %{inherit: bad}}), max_run_ms: 5_000),
+             inspect(bad)
+    end
+
+    refute_receive {OsProcess, _, _}, 200
+    assert %{in_flight: 0, queued: 0} = OsProcess.snapshot(sup)
+
+    # a valid name still passes
+    assert {:ok, %{status: :completed, exit_code: 0}} =
+             OsProcess.run(sup, spec("exit", [0], %{env: %{inherit: ["PATH"]}}), max_run_ms: 5_000)
+  end
+
+  test "H6 run/3 checks await_ms before the submit: an invalid one dispatches no command" do
+    sup = start()
+    adapter = OsProcess.adapter(sup)
+
+    for bad <- [-1, 4_294_967_296, 1.5, "5", :bad] do
+      assert {:error, {:invalid_spec, :await_ms}} =
+               OsProcess.run(sup, spec("sleep", [30]), max_run_ms: 20_000, await_ms: bad),
+             inspect(bad)
+
+      assert %{in_flight: 0, queued: 0} = OsProcess.snapshot(sup)
+    end
+
+    refute_receive {OsProcess, _, _}, 200
+    assert OsProcess.adapter(sup) == adapter
+
+    # the accepted values: :infinity, an integer, and absent or nil (the derived bound)
+    for await <- [:infinity, 5_000, nil] do
+      assert {:ok, %{status: :completed, exit_code: 0}} =
+               OsProcess.run(sup, spec("exit", [0]), max_run_ms: 5_000, await_ms: await)
+    end
+  end
+
+  test "H6 the owners' DynamicSupervisor restarts with the Adapter: its owners are reported and a new run works" do
+    sup = start(observe_timeout_ms: 5_000)
+    {:ok, ref} = OsProcess.submit(sup, spec("sleep", [30]), max_run_ms: 20_000)
+    os_pid = os_pid_of(sup, ref)
+    adapter = OsProcess.adapter(sup)
+
+    owners =
+      Enum.find_value(Supervisor.which_children(sup), fn
+        {DynamicSupervisor, pid, _, _} -> pid
+        _ -> nil
+      end)
+
+    monitor = Process.monitor(owners)
+
+    capture_log(fn ->
+      Process.exit(owners, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^owners, :killed}, 2_000
+      assert %{status: :unknown, reason: :owner_exit, os_pid: ^os_pid} = result(ref)
+    end)
+
+    assert :ok = wait_empty(os_pid)
+
+    # :rest_for_one: the Adapter restarted with the new DynamicSupervisor (its recover/1 ran)
+    assert :ok =
+             wait_until(
+               fn -> is_pid(OsProcess.adapter(sup)) and OsProcess.adapter(sup) != adapter end,
+               2_000
+             )
+
+    assert {:ok, %{status: :completed, exit_code: 0}} =
+             OsProcess.run(sup, spec("exit", [0]), max_run_ms: 5_000)
+
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 2_000)
+  end
 end

@@ -37,7 +37,10 @@ defmodule Elzoo.OsProcess do
       {Adapter, config}
     ]
 
-    Supervisor.init(children, strategy: :one_for_one)
+    # :rest_for_one: a restart of the owners' DynamicSupervisor also restarts the Adapter, so
+    # the Adapter never holds the pid of a supervisor that is gone, and its recover/1 reports
+    # the owners that ended with that supervisor.
+    Supervisor.init(children, strategy: :rest_for_one)
   end
 
   @doc """
@@ -52,7 +55,9 @@ defmodule Elzoo.OsProcess do
 
   The wait is derived from the request: queue timeout + the admitted run limit (time to
   `deadline_unix_ms`, capped by `max_run_ms`) + the instance's grace and observation bounds
-  + 5 s. A caller may shorten it with `await_ms`; when the wait ends first, the run is
+  + 5 s. A caller may shorten it with `await_ms` (`:infinity` or an integer of
+  0..4_294_967_295 milliseconds; another value is `{:error, {:invalid_spec, :await_ms}}`
+  before any submit); when the wait ends first, the run is
   cancelled (acceptance only) and `{:error, {:no_result, ref}}` is returned; the late result
   message `{Elzoo.OsProcess, ref, result}` still arrives and must be consumed or ignored.
   Declared residual: an owner killed between retiring its run as finished and sending the
@@ -60,10 +65,15 @@ defmodule Elzoo.OsProcess do
   message arrives.
   """
   def run(sup, spec, opts) do
-    adapter = adapter(sup)
-
-    with {:ok, ref} <- GenServer.call(adapter, {:submit, spec, opts, self()}, :infinity) do
-      bound = Keyword.get_lazy(opts, :await_ms, fn -> await_bound(adapter, opts) end)
+    # await_ms is checked before the submit: an invalid one dispatches no command.
+    with :ok <- validate_await(opts),
+         adapter = adapter(sup),
+         {:ok, ref} <- GenServer.call(adapter, {:submit, spec, opts, self()}, :infinity) do
+      bound =
+        case Keyword.get(opts, :await_ms) do
+          nil -> await_bound(adapter, opts)
+          await_ms -> await_ms
+        end
 
       receive do
         {__MODULE__, ^ref, result} -> {:ok, result}
@@ -72,6 +82,21 @@ defmodule Elzoo.OsProcess do
           _ = GenServer.call(adapter, {:cancel, ref}, :infinity)
           {:error, {:no_result, ref}}
       end
+    end
+  end
+
+  # nil (absent), :infinity or an integer of 0..4_294_967_295 milliseconds. Options that
+  # are not a keyword list are refused by the submit.
+  defp validate_await(opts) do
+    if is_list(opts) and Keyword.keyword?(opts) do
+      case Keyword.get(opts, :await_ms) do
+        nil -> :ok
+        :infinity -> :ok
+        ms when is_integer(ms) and ms >= 0 and ms <= 4_294_967_295 -> :ok
+        _ -> {:error, {:invalid_spec, :await_ms}}
+      end
+    else
+      :ok
     end
   end
 
