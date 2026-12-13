@@ -131,10 +131,12 @@ defmodule Elzoo.Export do
   defp nearest_existing(path) do
     parent = Path.dirname(path)
 
+    # Only a directory starts the walk: `..` of a regular file does not resolve (enotdir), so a
+    # file, or a missing path under a file, steps up to its parent directory.
     case File.stat(path) do
-      {:ok, _} -> path
-      {:error, _} when parent == path -> path
-      {:error, _} -> nearest_existing(parent)
+      {:ok, %{type: :directory}} -> path
+      _ when parent == path -> path
+      _ -> nearest_existing(parent)
     end
   end
 
@@ -150,10 +152,20 @@ defmodule Elzoo.Export do
 
   defp identity!(path) do
     case File.stat(path) do
-      {:ok, stat} -> {stat.major_device, stat.minor_device, stat.inode}
+      {:ok, stat} -> directory_identity(stat, path)
       {:error, reason} -> raise ArgumentError, "cannot inspect #{path}: #{reason}"
     end
   end
+
+  # The identity is the device and inode where the file system reports an inode. OTP reports inode
+  # 0 on Windows (only the drive number is set), so there the identity is the expanded path text,
+  # compared without case; that fallback does not resolve junctions or symlinks.
+  @doc false
+  def directory_identity(%File.Stat{inode: inode} = stat, _path)
+      when is_integer(inode) and inode > 0,
+      do: {stat.major_device, stat.minor_device, inode}
+
+  def directory_identity(_stat, path), do: {:path, path |> Path.expand() |> String.downcase()}
 
   defp put_file!(files, path, bytes) do
     Registry.relative!(path)
@@ -371,7 +383,7 @@ defmodule Elzoo.Export do
   # without Git, or one placed inside an unrelated repository, records no revision.
   defp provenance(root) do
     with {top, 0} <- git(root, ["rev-parse", "--show-toplevel"]),
-         true <- same_directory?(String.trim(top), root),
+         true <- same_directory?(String.trim_trailing(top, "\n"), root),
          {sha, 0} <- git(root, ["rev-parse", "HEAD"]),
          {status, 0} <- git(root, ["status", "--porcelain"]) do
       {String.trim(sha), String.trim(status) != ""}
@@ -381,7 +393,11 @@ defmodule Elzoo.Export do
   end
 
   defp git(root, args) do
-    System.cmd("git", ["-C", root | args], stderr_to_stdout: true)
+    # An inherited GIT_DIR or GIT_WORK_TREE (as in a Git hook) would point -C at another repository.
+    System.cmd("git", ["-C", root | args],
+      stderr_to_stdout: true,
+      env: [{"GIT_DIR", nil}, {"GIT_WORK_TREE", nil}]
+    )
   rescue
     # System.cmd/3 raises when no git executable is on the PATH.
     ErlangError -> :unavailable
@@ -389,7 +405,7 @@ defmodule Elzoo.Export do
 
   defp same_directory?(left, right) do
     with {:ok, a} <- File.stat(left), {:ok, b} <- File.stat(right) do
-      {a.major_device, a.minor_device, a.inode} == {b.major_device, b.minor_device, b.inode}
+      directory_identity(a, left) == directory_identity(b, right)
     else
       _ -> false
     end

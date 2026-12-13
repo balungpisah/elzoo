@@ -36,7 +36,10 @@ defmodule Elzoo.ExportTest do
           {ctx.registry, "."},
           {checkout, ctx.destination},
           {checkout, inside},
-          {checkout, Path.join(inside, "..")}
+          {checkout, Path.join(inside, "..")},
+          # A regular file in the checkout, and a path under it, start the walk at its directory.
+          {ctx.registry, Path.join(ctx.registry.root, "mix.exs")},
+          {ctx.registry, Path.join(ctx.registry.root, "mix.exs/nested")}
         ] do
       assert_raise ArgumentError, ~r/destination must be outside the Elzoo checkout/, fn ->
         Elzoo.Export.plan!(registry, ["integration/json"], destination)
@@ -56,6 +59,31 @@ defmodule Elzoo.ExportTest do
     plan = Elzoo.Export.plan!(%{ctx.registry | root: elzoo}, ["integration/json"], sibling)
     assert plan.destination == sibling
     assert Map.has_key?(plan.files, plan.receipt)
+
+    # A regular file outside the checkout, or a path under it, is not a destination directory.
+    file = Path.join(sibling, "mix.exs")
+
+    for destination <- [file, Path.join(file, "nested")] do
+      assert_raise ArgumentError,
+                   ~r/destination must be an existing directory created with mix new/,
+                   fn ->
+                     Elzoo.Export.plan!(ctx.registry, ["integration/json"], destination)
+                   end
+    end
+  end
+
+  # OTP reports inode 0 on Windows, with only the drive number set. Directories on one drive must
+  # still differ, and two spellings of one directory must still match.
+  test "without inodes, directory identity is the expanded path, compared without case" do
+    stat = %File.Stat{type: :directory, major_device: 2, minor_device: 0, inode: 0}
+    id = &Elzoo.Export.directory_identity(stat, &1)
+    assert id.("/projects/elzoo") != id.("/projects/my_app")
+    assert id.("/projects/elzoo") == id.("/Projects/ELZOO/lib/..")
+    assert id.("/") == id.("/..")
+    posix = %File.Stat{type: :directory, major_device: 2, minor_device: 1, inode: 77}
+
+    assert Elzoo.Export.directory_identity(posix, "/a") ==
+             Elzoo.Export.directory_identity(posix, "/b")
   end
 
   # Path text does not decide containment: a symlink in the destination path, a symlinked root, or
@@ -181,7 +209,7 @@ defmodule Elzoo.ExportTest do
       try do
         receipt(ctx.registry, ctx.destination)
       after
-        System.put_env("PATH", path)
+        if path, do: System.put_env("PATH", path), else: System.delete_env("PATH")
       end
 
     assert receipt["revision"] == nil
