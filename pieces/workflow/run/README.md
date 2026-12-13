@@ -175,7 +175,7 @@ restored. These are finite tests, not universal proofs; no new Cure law is claim
   supervision; retention; old-owner/provider fencing and reconciliation of all
   outstanding writes before activation. Test host grants simulate these Needs,
   not establish real authentication or physical-send fencing.
-- **Upstream:** pinned Elixir 1.20.4 / OTP 29.1.2 serialization, monitoring, safe
+- **Upstream:** pinned Elixir/OTP serialization, monitoring, safe
   canonical ETF and crypto; ready Approval, Lease, Store and EffectIntent Contracts.
 - **Not claimed:** an engine, scheduler, wait/pause policy, exactly-once physical
   sends, transport cancellation, provider authentication, universal time/storage

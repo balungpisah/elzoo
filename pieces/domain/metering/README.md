@@ -20,7 +20,7 @@ Select `domain/metering` with `mix elzoo.take`; the dependency-closed copy is ow
 consuming application. See [consuming](../../../docs/consuming.md). Piece dependencies:
 `state/tenant-isolation` (the floor, its migration helper and `transact/3`) and
 `integration/ai-model` (`Elzoo.AiModel.Usage.units/0` and `ttls/0`). No Cure source.
-Providers: `ecto_sql` 3.14.0 and `postgrex` 0.23.0, `elixir`, `otp` (`:crypto` SHA-256); the
+Providers: `ecto_sql` and `postgrex`, `elixir`, `otp` (`:crypto` SHA-256); the
 tests also use `telemetry`. Exact versions and claim-level grounding are in
 [piece.json](piece.json).
 

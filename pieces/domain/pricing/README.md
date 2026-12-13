@@ -253,7 +253,7 @@ takes the difference the host would post.
   unchecked fails the options case; pricing a checked value under the default
   fails the checked-registry case. Finite scenarios, not universal proofs.
 - Upstream: pinned Cure; `domain/money` (`from_decimal/4`, `add/3`,
-  `subtract/3`, registry membership); Decimal 3.2.0 `Decimal.new/3` struct
+  `subtract/3`, registry membership); Decimal `Decimal.new/3` struct
   fields; pinned Elixir/OTP term order, `String.valid?/1` and `:crypto`
   SHA-256.
 

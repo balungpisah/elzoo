@@ -2,7 +2,7 @@
 
 Elzoo's bots as MCP tools (ELZ-363, Wave 9 owner answer Q4 A). A verified
 caller lists the bots it may run, and each `tools/call` is one Run with a
-bounded wait. Plain Elixir over the server side of the pinned `ex_mcp` 1.8.1
+bounded wait. Plain Elixir over the server side of the pinned `ex_mcp`
 (`ExMCP.HttpPlug`, Streamable HTTP) and the direct `plug`. The Piece is a Plug
 that the host mounts in its own router. It runs no server of its own, starts no
 Run and calls no engine: Run allocation and the pinned start are the host's
@@ -118,7 +118,7 @@ The server has a redacted `Inspect`.
    handler starts and with no Need beyond the token check. The same principal's
    requests work, also with a re-issued token, and its `DELETE` is 204. A
    modern-era request ignores session headers; with the identity set, ex_mcp
-   1.8.1 scopes its cancellation to the same principal and tenant (as read in
+   scopes its cancellation to the same principal and tenant (as read in
    its code, not tested here). A session ID still grants no tool: every
    request is verified and decided on its own token.
 
@@ -203,8 +203,8 @@ request without a token is HTTP 401.
   (each alone, or the kind from `principal_id`, fails its own case) and
   dropping the listen refusal (ex_mcp then answers `-32602`
   `subscription_filter_authorizer_required` instead of the Plug's `-32601`).
-- Upstream: `ex_mcp` 1.8.1 `ExMCP.HttpPlug` and handler-mode behaviour, and
-  Plug 1.20.3 `forward`, as read at the pinned versions.
+- Upstream: `ex_mcp` `ExMCP.HttpPlug` and handler-mode behaviour, and
+  Plug `forward`, as read at the pinned versions.
 
 ## Limits
 
@@ -216,7 +216,7 @@ request without a token is HTTP 401.
   5_000`, JSON-RPC `-32603` `handler_timeout`). The `clock` Need and the
   verifier's own Needs (`subject`, `lookup`, `digest_key`) run in the Plug
   before ex_mcp, so only the host's HTTP server bounds them.
-- Upstream observation at ex_mcp 1.8.1 on OTP 29.1.2: after a handler timeout,
+- Upstream observation at the pinned ex_mcp and OTP: after a handler timeout,
   ex_mcp stops the handler with a 1,000 ms timeout and catches only exits. If
   the handler ends within about a millisecond of that timeout,
   `proc_lib:stop/3` raises `timeout_value`, and the request ends as HTTP 500

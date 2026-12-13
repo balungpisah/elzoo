@@ -121,6 +121,9 @@ ID. It links usable source bundles and records the planned/deferred gaps.
 `registry/catalogue.json` owns inventory/phase/disposition, per-piece
 `piece.json` owns implementation/dependencies/grounding, and
 `registry/providers.json` owns provider identities and checked baseline pins.
+A catalogue entry may carry only `id`, `summary`, `disposition`, `phase`,
+`status`, `manifest`, `reason` and `coverage`; the Registry refuses any other
+key, because it merges a ready entry with its manifest.
 Do not maintain a second handwritten implementation-status table here.
 
 Ready entries are scoped subsets. Direct library recipes can be useful now

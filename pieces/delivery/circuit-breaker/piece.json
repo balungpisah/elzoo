@@ -17,7 +17,7 @@
     "delivery/retry-timeout",
     "delivery/time"
   ],
-  "contract": "Volatile single-owner first-failure circuit admission over fuse 2.5.0: cold probation, one recovery probe, holder/incarnation/epoch-bound one-use observations, retained expired probe fence, monotonic minimum cooldown and permanently latched provider-incarnation failure; bounded permit bookkeeping through unchanged Backpressure, no Effect, queue, retry or physical resource bound.",
+  "contract": "Volatile single-owner first-failure circuit admission over fuse: cold probation, one recovery probe, holder/incarnation/epoch-bound one-use observations, retained expired probe fence, monotonic minimum cooldown and permanently latched provider-incarnation failure; bounded permit bookkeeping through unchanged Backpressure, no Effect, queue, retry or physical resource bound.",
   "limits": [
     "Volatile local admission only; no durability, receipts, distributed recovery, exactly-once, replay safety or cross-owner physical-work guarantee. Circuit bookkeeping retirement does not release a Runner slot, cancel work or revoke an Effect.",
     "A hung live expired recovery holder may stall recovery indefinitely. Ledger bound does not bound OTP mailboxes, total VM memory or upstream reset timers under lifecycle churn.",
@@ -94,25 +94,25 @@
     {
       "kind": "upstream",
       "provider": "fuse",
-      "reference": "https://github.com/jlouis/fuse/tree/2.5.0",
+      "reference": "https://github.com/jlouis/fuse",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/1.4.2/telemetry.html",
+      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned provider compilation/runtime/API behavior named in README, not a local proof of the external implementation."
     },
     {

@@ -66,7 +66,7 @@ holds fails `validators_disagree`. The checked example
 `examples/output_repair.exs` shows a repair, the failure at the bound and an
 accept. Finite scenarios, not a universal proof.
 
-Upstream: Jason 1.4.5; jsv 0.27.0 through `core/payload-schema`. Assumptions:
+Upstream: Jason; jsv through `core/payload-schema`. Assumptions:
 the value that ai-text reports as valid is the decoding of `content` (both
 ready providers give this); the caller passes the ai-text result unchanged, the checked schema of the same
 schema object and a truthful `used`. An answer that matches the schema is not a

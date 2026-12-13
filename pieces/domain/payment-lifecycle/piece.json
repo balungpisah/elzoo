@@ -36,26 +36,26 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/explicit-locking.html",
-      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE), READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING, foreign keys, row-level security and SQLSTATE 42501 are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/explicit-locking.html",
+      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE), READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING, foreign keys, row-level security and SQLSTATE 42501 are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern, Regex and binary framing for the text rules and canonical bytes."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
-      "claim": "OTP 29.1.2 :crypto SHA-256 for the approval digest, HMAC-SHA256 and hash_equals/2 for the process-local seal of the Adapters' results, strong_rand_bytes/1 for the seal key."
+      "claim": "OTP :crypto SHA-256 for the approval digest, HMAC-SHA256 and hash_equals/2 for the process-local seal of the Adapters' results, strong_rand_bytes/1 for the seal key."
     },
     {
       "kind": "assumption",

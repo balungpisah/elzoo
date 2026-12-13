@@ -14,7 +14,7 @@ no recursive SQL, no hierarchy and no membership lookup in a policy.
 
 Select `state/tenant-isolation` with `mix elzoo.take`; the copy is owned by the consuming
 application. See [consuming](../../../docs/consuming.md). No Piece dependencies and no Cure
-source. Providers: `ecto_sql` 3.14.0 and `postgrex` 0.23.0 (the Repo, transactions and
+source. Providers: `ecto_sql` and `postgrex` (the Repo, transactions and
 migrations), `elixir`; the tests also use `jason` (Postgrex decodes JSON `EXPLAIN`) and
 `telemetry`. Exact versions and claim-level grounding are in [piece.json](piece.json).
 
@@ -90,7 +90,7 @@ still returns `{:ok, value}`, the clearing query fails in the aborted transactio
 raises; the transaction is rolled back either way.
 
 When `fun` swallowed a failed nested `repo.transact` and still returns `{:ok, value}`, the call
-returns `{:error, :rollback}`, as `transact/2` does. DBConnection 2.10.2 refuses the clearing
+returns `{:error, :rollback}`, as `transact/2` does. DBConnection refuses the clearing
 query on such an aborted transaction by disconnecting that connection (it logs an error and the
 pool reconnects); the helper then rolls back with `repo.rollback(:rollback)`. Under Sandbox the
 disconnect also ends the sandbox's own transaction, so the test's earlier writes are gone; the

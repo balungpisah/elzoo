@@ -13,7 +13,7 @@ as before.
 
 Copy this Piece and its declared dependency closure, which includes `state/tenant-isolation`
 also for a binding without the floor. Add the pinned providers
-listed in piece.json, including pgvector 0.4.2 (MIT), and configure the consumer Repo:
+listed in piece.json, including pgvector (MIT), and configure the consumer Repo:
 
 ```elixir
 Postgrex.Types.define(MyApp.Types,
@@ -21,7 +21,7 @@ Postgrex.Types.define(MyApp.Types,
 # Consumer Repo configuration: types: MyApp.Types
 ```
 
-PostgreSQL 19 with pgvector 0.8.x is an operator-provided Need. Its extension-owned
+PostgreSQL 19 with the pgvector PostgreSQL extension (0.8.x or later) is an operator-provided Need. Its extension-owned
 `vector` type and cosine operator must be visible through every Repo connection's
 search_path. A catalog entry alone does not establish availability. The helper
 checks the visible type's extension ownership and the extension-owned visible

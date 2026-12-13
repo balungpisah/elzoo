@@ -21,7 +21,7 @@
   ],
   "grounding": [
     {"kind": "test", "file": "test/elzoo/provider_data_policy_test.exs", "claim": "Listed scenarios pass: data_classes order, admission, decision order, policy and request shape with bounds at limit and limit + 1, text bounds and control characters on both sides, exact bytes, no echo. Three negative controls (secret refusal dropped, only the first request class checked, pii admitting internal) each failed a case of the admission or order groups. Finite scenarios, not a universal proof."},
-    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/1.20.4/", "claim": "Relies on pinned Elixir/OTP binary equality, String.valid?/1 and Regex Unicode matching."},
+    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/", "claim": "Relies on pinned Elixir/OTP binary equality, String.valid?/1 and Regex Unicode matching."},
     {"kind": "assumption", "claim": "The host tags each payload with its data classes, supplies the tenant's current policy, treats every result other than :allow as DENY, and holds provider region and retention claims as its own Needs."}
   ],
   "operations": {

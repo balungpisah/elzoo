@@ -28,14 +28,14 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/Task.Supervisor.html#async_nolink/3",
-      "claim": "Pinned Elixir 1.20.4 Task.Supervisor async_nolink, Task.shutdown(:brutal_kill), GenServer serialization and unique Registry name resolution."
+      "reference": "https://hexdocs.pm/elixir/Task.Supervisor.html#async_nolink/3",
+      "claim": "Pinned Elixir Task.Supervisor async_nolink, Task.shutdown(:brutal_kill), GenServer serialization and unique Registry name resolution."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/erts/erlang.html#send_after/4",
-      "claim": "Pinned OTP 29.1.2 process monitors, kill signals, absolute monotonic timers and cancellation; scheduling is not an exact-time delivery guarantee."
+      "claim": "Pinned OTP process monitors, kill signals, absolute monotonic timers and cancellation; scheduling is not an exact-time delivery guarantee."
     },
     {
       "kind": "assumption",

@@ -42,38 +42,38 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/sql-insert.html#SQL-ON-CONFLICT",
-      "claim": "PostgreSQL 16 INSERT ... ON CONFLICT DO NOTHING waiting for a concurrent inserter, UPDATE re-evaluating its WHERE on the newest row version under read committed, row locks visible in pg_locks, COLLATE \"C\" byte order, row-level security and transaction_isolation are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/sql-insert.html#SQL-ON-CONFLICT",
+      "claim": "PostgreSQL 16 INSERT ... ON CONFLICT DO NOTHING waiting for a concurrent inserter, UPDATE re-evaluating its WHERE on the newest row version under read committed, row locks visible in pg_locks, COLLATE \"C\" byte order, row-level security and transaction_isolation are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2, in_transaction?/0, Ecto.Adapters.SQL.query!/4 with log: false, migration execute/1 and the query telemetry event are upstream behavior; DBConnection raises for an unreachable pool."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2, in_transaction?/0, Ecto.Adapters.SQL.query!/4 with log: false, migration execute/1 and the query telemetry event are upstream behavior; DBConnection raises for an unreachable pool."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Pinned Jason encodes an ordered object without white space for the canonical record bytes; its decoder refuses integers of more than 1,024 digits, so the Piece does not decode with it."
     },
     {
       "kind": "upstream",
       "provider": "telemetry",
-      "reference": "https://hexdocs.pm/telemetry/1.4.2/telemetry.html",
+      "reference": "https://hexdocs.pm/telemetry/telemetry.html",
       "claim": "The tests attach to the Repo's query event to observe that no query runs inside a caller's transaction."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern, Regex anchors and Base.url_encode64/2 for the text, prefix and cursor rules."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
-      "claim": "OTP 29.1.2 :json.decode/1 reads the stored canonical record back with integers of any length; process, Task and ETS semantics used by the tests."
+      "claim": "OTP :json.decode/1 reads the stored canonical record back with integers of any length; process, Task and ETS semantics used by the tests."
     },
     {
       "kind": "assumption",

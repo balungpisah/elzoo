@@ -39,19 +39,19 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/ddl-rowsecurity.html",
-      "claim": "PostgreSQL 16 row-level security (ENABLE/FORCE, restrictive AND permissive composition, 42501 on WITH CHECK and row_security off), STABLE scalar subqueries planned as InitPlans, transaction-local set_config with savepoint release and rollback, and pg_get_expr deparse are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/ddl-rowsecurity.html",
+      "claim": "PostgreSQL 16 row-level security (ENABLE/FORCE, restrictive AND permissive composition, 42501 on WITH CHECK and row_security off), STABLE scalar subqueries planned as InitPlans, transaction-local set_config with savepoint release and rollback, and pg_get_expr deparse are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0, Ecto.Adapters.SQL.Sandbox savepoints, migration execute/1 and the query telemetry event that fires with log: false are upstream behavior; its dependency DBConnection 2.10.2 raises DBConnection.ConnectionError for an unreachable pool and refuses a statement in a transaction aborted by a failed nested transaction with the message \"transaction rolling back\" (observed in the tests)."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 results and rollback, in_transaction?/0, Ecto.Adapters.SQL.Sandbox savepoints, migration execute/1 and the query telemetry event that fires with log: false are upstream behavior; its dependency DBConnection raises DBConnection.ConnectionError for an unreachable pool and refuses a statement in a transaction aborted by a failed nested transaction with the message \"transaction rolling back\" (observed in the tests)."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern and Regex anchors for the text and identifier rules."
     },
     {

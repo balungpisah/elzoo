@@ -125,8 +125,8 @@ These belong to the transport, not to this Piece:
 - bound the response body and the connect and read time.
 
 The Level 3 consumer `integration/mcp-runtime` hands these addresses to the
-`:dns_resolver` option of the ex_mcp 1.8.1 HTTP transport. No fetch helper is
-built here: Req 0.7.5 with `connect_options: [hostname: h]` starts one Finch
+`:dns_resolver` option of the ex_mcp HTTP transport. No fetch helper is
+built here: Req with `connect_options: [hostname: h]` starts one Finch
 instance per distinct hostname and never stops it, so a Req-based guard would
 grow without bound on tenant-supplied hosts.
 

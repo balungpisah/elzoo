@@ -125,8 +125,8 @@ over intrinsic operands.
   `results_checked_before_return` and `bindings_are_plain` fail. Finite
   scenarios, not a universal proof.
 - Monitor: none.
-- Upstream: JSV 0.27.0 through `core/payload-schema`; `workflow/tool-registry`
-  for the source form; Jason 1.4.5 for the canonical encoding; SHA-256 of OTP
+- Upstream: JSV through `core/payload-schema`; `workflow/tool-registry`
+  for the source form; Jason for the canonical encoding; SHA-256 of OTP
   `:crypto`; pinned Elixir.
 - Assumption: the Needs above; the manifests are the host's statement.
 - Example: `examples/elzoo/lua_binding.exs` resolves two functions, builds the
