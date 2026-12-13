@@ -9,5 +9,9 @@
 # Amp orb portals
 /.amp/portals/*
 
+# Python bytecode of scripts/
+__pycache__/
+*.py[cod]
+
 # Disposable test services of scripts/worker-services.py (credentials)
 /.elzoo-services/

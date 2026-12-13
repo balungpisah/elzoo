@@ -381,23 +381,16 @@ defmodule Elzoo.CheckSelection do
   @doc """
   Small gate, first half (no Registry needed): the changed paths since `base` (commits, working tree and untracked
   files, as in affected mode) must all be in the Piece-only class of scripts/ci-change-class.py, the single allowlist
-  shared with the CI workflow. Returns `{:ok, %{pieces: ids, added: ids, comparison: text}}` or `{:error, reason}`:
-  the mode refuses, it never falls back to a narrower or a wider run. `added` holds the changed IDs that are no
-  ready ID at `base`: no `piece.json` there, or a status other than `ready` (ELZ-153).
+  shared with the CI workflow. Returns `{:ok, %{pieces: ids, comparison: text}}` or `{:error, reason}`: the mode
+  refuses, it never falls back to a narrower or a wider run.
   """
   def piece_changes(base, root \\ File.cwd!(), classify \\ &classify_piece_paths/1) do
     with {:ok, %{paths: paths, base: resolved, head: head}} <- changed_paths(root, base),
          :ok <- nonempty(paths),
          :ok <- no_special_modes(root, resolved),
          :ok <- no_special_entries(root, paths),
-         {:ok, ids} <- classify.(paths),
-         {:ok, added} <- not_ready_at_base(root, resolved, ids) do
-      {:ok,
-       %{
-         pieces: ids,
-         added: added,
-         comparison: "#{resolved} -> #{head} + working tree/untracked files"
-       }}
+         {:ok, ids} <- classify.(paths) do
+      {:ok, %{pieces: ids, comparison: "#{resolved} -> #{head} + working tree/untracked files"}}
     end
   end
 
@@ -405,10 +398,9 @@ defmodule Elzoo.CheckSelection do
   Small gate, second half: the tests of each changed Piece, of each ready Piece that depends on a changed one
   (transitively, the closure of affected mode), all ordinary root tests in `test/` and the per-ID consumers of
   the affected ready IDs. The aggregate consumer never runs here. A changed directory that is not a ready ID (a new
-  Piece) has no dependants and no consumer; its own tests run. A ready ID that the change adds (`added` of
-  `piece_changes/3`) and that is outside the inventory gets a copied consumer of its own, in which only its own
-  tests run (`new_piece_consumers`, ELZ-153). ELZ-463: so does every other changed ready ID outside the
-  inventory, also one that was ready at the base; a dependant gets none.
+  Piece) has no dependants and no consumer; its own tests run. Each changed ready ID outside the inventory, whether
+  or not it was ready at the base, gets a copied consumer of its own, in which only its own tests run
+  (`new_piece_consumers`, ELZ-153, ELZ-463); a dependant gets none.
   """
   def piece(registry, %{pieces: [_ | _] = ids} = changes, root \\ File.cwd!()) do
     ready = ready_ids(registry)
@@ -444,34 +436,6 @@ defmodule Elzoo.CheckSelection do
   # The changed ready IDs (ready at the head) that have no per-ID consumer in the inventory.
   defp own_consumers(changed_ready),
     do: changed_ready |> Enum.uniq() |> Enum.reject(&(&1 in @consumer_ids)) |> Enum.sort()
-
-  # ELZ-153: the changed IDs that are no ready ID in the base commit. `pieces/<id>/piece.json` is read from the
-  # commit itself: no such file, a file that is not JSON and a status other than `ready` all mean "not ready at
-  # the base". A Git failure refuses.
-  defp not_ready_at_base(root, base, ids) do
-    Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, added} ->
-      case ready_at_base?(root, base, "pieces/#{id}/piece.json") do
-        {:ok, true} -> {:cont, {:ok, added}}
-        {:ok, false} -> {:cont, {:ok, added ++ [id]}}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
-  end
-
-  # `git ls-tree` prints nothing and exits 0 for a path that the commit does not hold.
-  defp ready_at_base?(root, base, path) do
-    case git(root, ["ls-tree", "--full-tree", "-z", base, "--", path]) do
-      {:ok, ""} ->
-        {:ok, false}
-
-      {:ok, _} ->
-        with {:ok, bytes} <- git(root, ["show", "#{base}:#{path}"]),
-             do: {:ok, match?({:ok, %{"status" => "ready"}}, Jason.decode(bytes))}
-
-      error ->
-        error
-    end
-  end
 
   defp nonempty([]), do: {:error, "empty changed-path set"}
   defp nonempty(_), do: :ok

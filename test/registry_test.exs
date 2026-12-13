@@ -30,6 +30,32 @@ defmodule Elzoo.RegistryTest do
     File.write!(file, Jason.encode!(content))
   end
 
+  test "a catalogue row and its manifest must agree on every key they share" do
+    root = fixture()
+    catalogue = "registry/catalogue.json"
+    manifest = "pieces/core/operator/piece.json"
+    assert Elzoo.Registry.load!(root).entries["core/operator"]["status"] == "ready"
+
+    change_json(root, catalogue, fn index ->
+      Map.update!(index, "entries", fn entries ->
+        Enum.map(entries, fn entry ->
+          if entry["id"] == "core/operator", do: Map.put(entry, "status", "planned"), else: entry
+        end)
+      end)
+    end)
+
+    assert_raise ArgumentError, ~r/catalogue and manifest disagree on status: #{manifest}/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    File.cp!(Path.join(@root, catalogue), Path.join(root, catalogue))
+    change_json(root, manifest, &Map.put(&1, "summary", "a different summary"))
+
+    assert_raise ArgumentError, ~r/catalogue and manifest disagree on summary: #{manifest}/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+  end
+
   test "library-only selection stays independent of Cure; dependencies are ordered" do
     registry = Elzoo.Registry.load!(@root)
 

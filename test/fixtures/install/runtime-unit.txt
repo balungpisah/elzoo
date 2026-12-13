@@ -20,7 +20,7 @@ Additional OTP applications to include in extra_applications: [].
 These selected pieces need no Cure compiler and no Elzoo runtime application.
 
 Ensure test/test_helper.exs starts ExUnit, then run mix deps.get and mix test.
-Examples are under examples/elzoo/. Read the selected contracts in
+Examples are under examples/. Read the selected contracts in
 .elzoo/pieces/ before weaving these into application behavior. Package/OTP
 implementations remain upstream-owned; copied source is Apache-2.0 (see
 licenses/elzoo/LICENSE and NOTICE). This does not relicense your project.
