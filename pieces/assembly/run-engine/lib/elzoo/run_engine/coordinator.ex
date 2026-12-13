@@ -235,43 +235,56 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   def handle_call(:status, _, s) do
-    {state, s} = read_state(s)
-    c = state.control
+    case read_state_safe(s) do
+      {:ok, state, s} ->
+        c = state.control
 
-    slots =
-      Map.new(state.slots, fn {k, v} ->
-        {k, Map.take(v, [:action_id, :kind, :phase, :outcome, :verdict, :reconciliation])}
-      end)
+        slots =
+          Map.new(state.slots, fn {k, v} ->
+            {k, Map.take(v, [:action_id, :kind, :phase, :outcome, :verdict, :reconciliation])}
+          end)
 
-    joins =
-      Map.new(c.trackers, fn {k, v} -> {k, %{closed: v.join.closed, outcome: v.join.outcome}} end)
+        joins =
+          Map.new(c.trackers, fn {k, v} ->
+            {k, %{closed: v.join.closed, outcome: v.join.outcome}}
+          end)
 
-    {:reply,
-     {:ok,
-      %{
-        run_id: c.run_id,
-        attempt_id: c.attempt_id,
-        phase: c.lifecycle.phase,
-        outcome: c.lifecycle.outcome,
-        request_cap: c.cap,
-        request_count: c.count,
-        generation_closed: c.generation_closed,
-        stop_pending: c.stop_pending,
-        classification: c.classification,
-        slots: slots,
-        joins: joins,
-        reconciliation: s.halted
-      }}, s}
+        {:reply,
+         {:ok,
+          %{
+            run_id: c.run_id,
+            attempt_id: c.attempt_id,
+            phase: c.lifecycle.phase,
+            outcome: c.lifecycle.outcome,
+            request_cap: c.cap,
+            request_count: c.count,
+            generation_closed: c.generation_closed,
+            stop_pending: c.stop_pending,
+            classification: c.classification,
+            slots: slots,
+            joins: joins,
+            reconciliation: s.halted
+          }}, s}
+
+      {:error, :unavailable, s} ->
+        {:reply, {:error, :unavailable}, s}
+    end
   end
 
   # The committed lifecycle deadlines, from the same state that status/1 reads: the
   # Run deadline in every phase, the pause deadline only while paused.
   def handle_call(:deadlines, _, s) do
-    {state, s} = read_state(s)
-    life = state.control.lifecycle
-    pause = if life.phase == :paused, do: life.pause_deadline
+    case read_state_safe(s) do
+      {:ok, state, s} ->
+        life = state.control.lifecycle
+        pause = if life.phase == :paused, do: life.pause_deadline
 
-    {:reply, {:ok, %{phase: life.phase, run_deadline: life.run_deadline, pause_deadline: pause}}, s}
+        {:reply,
+         {:ok, %{phase: life.phase, run_deadline: life.run_deadline, pause_deadline: pause}}, s}
+
+      {:error, :unavailable, s} ->
+        {:reply, {:error, :unavailable}, s}
+    end
   end
 
   def handle_call({:result, scope, limits}, _, s) do
@@ -1373,8 +1386,8 @@ defmodule Elzoo.RunEngine.Coordinator do
                  DurableUnit.input_lookup_key(id)
                ]) do
             {:ok, %{kind: "input", payload: payload}} ->
-              case :erlang.binary_to_term(payload, [:safe]) do
-                {1, {^id, record}} -> record
+              case decode_input_payload(payload) do
+                {:ok, ^id, record} -> record
                 _ -> {:error, :unavailable}
               end
 
@@ -1424,25 +1437,81 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp keeps_keys?({module, _}),
     do: Code.ensure_loaded?(module) and function_exported?(module, :lookup, 3)
 
-  defp find_input_scan(store, stream, id, from) do
+  # Matches Elzoo.Checkpoint's @max_tail_pages (pieces/state/checkpoint/lib/elzoo/checkpoint.ex).
+  @max_tail_pages 10_000
+
+  defp find_input_scan(store, stream, id, from, page \\ 0)
+
+  defp find_input_scan(_store, _stream, _id, _from, page) when page >= @max_tail_pages,
+    do: {:error, :unavailable}
+
+  defp find_input_scan(store, stream, id, from, page) do
     case Elzoo.DurableLog.read(store, stream, from, 1_000) do
       {:ok, rows, %{low_water: 0}} ->
-        match =
-          Enum.find_value(rows, fn row ->
-            if row.kind == "input" do
-              {1, {input_id, record}} = :erlang.binary_to_term(row.payload, [:safe])
-              if input_id == id, do: record
-            end
-          end)
+        case scan_input_rows(rows, id) do
+          {:ok, record} ->
+            record
 
-        if match || length(rows) < 1_000,
-          do: match,
-          else: find_input_scan(store, stream, id, List.last(rows).sequence + 1)
+          {:error, :unavailable} = error ->
+            error
+
+          :not_found ->
+            if length(rows) < 1_000 do
+              nil
+            else
+              case List.last(rows) do
+                %{sequence: last} when is_integer(last) and last >= from ->
+                  find_input_scan(store, stream, id, last + 1, page + 1)
+
+                _ ->
+                  {:error, :unavailable}
+              end
+            end
+        end
 
       _ ->
         {:error, :unavailable}
     end
   end
+
+  defp scan_input_rows(rows, id) do
+    Enum.reduce_while(rows, :not_found, fn row, :not_found ->
+      if row.kind == "input" do
+        case decode_input_payload(row.payload) do
+          {:ok, ^id, record} -> {:halt, {:ok, record}}
+          {:ok, _, _} -> {:cont, :not_found}
+          :error -> {:halt, {:error, :unavailable}}
+        end
+      else
+        {:cont, :not_found}
+      end
+    end)
+  end
+
+  defp decode_input_payload(payload) when is_binary(payload) do
+    case :erlang.binary_to_term(payload, [:safe]) do
+      {1, {input_id, record}} when is_binary(input_id) and is_map(record) ->
+        {:ok, input_id, record}
+
+      _ ->
+        :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp decode_input_payload(_), do: :error
+
+  defp decode_request_payload(payload) when is_binary(payload) do
+    case :erlang.binary_to_term(payload, [:safe]) do
+      {1, {:request, request}} -> {:ok, request}
+      _ -> :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp decode_request_payload(_), do: :error
 
   defp find_input_fenced(s, id) do
     version = protocol_version(s)
@@ -3808,43 +3877,47 @@ defmodule Elzoo.RunEngine.Coordinator do
     do: {:error, :storage_unknown, %{s | halted: :storage_unknown, state: nil, decoded: %{}}}
 
   defp ack(s, item) do
-    {1, {:request, request}} = :erlang.binary_to_term(item.payload, [:safe])
-    {state, s} = read_state(s)
+    with {:ok, request} <- decode_request_payload(item.payload),
+         {:ok, state, s} <- read_state_safe(s) do
+      pending =
+        Enum.any?(state.slots, fn {{ordinal, _}, slot} ->
+          ordinal == request and
+            slot.phase in [:checking, :refusing, :allowed, :authorizing, :ready]
+        end)
 
-    pending =
-      Enum.any?(state.slots, fn {{ordinal, _}, slot} ->
-        ordinal == request and slot.phase in [:checking, :refusing, :allowed, :authorizing, :ready]
-      end)
+      if pending do
+        {:ok, s}
+      else
+        ack_nonce = :crypto.strong_rand_bytes(16)
 
-    if pending do
-      {:ok, s}
-    else
-      ack_nonce = :crypto.strong_rand_bytes(16)
+        case Outbox.ack(s.opts.store, item.idempotency_key, ack_nonce) do
+          {:committed, _} ->
+            {:ok, s}
 
-      case Outbox.ack(s.opts.store, item.idempotency_key, ack_nonce) do
-        {:committed, _} ->
-          {:ok, s}
+          {:indeterminate, _receipt} ->
+            request = Elzoo.DurableLog.Codec.ack_receipt(item.idempotency_key, ack_nonce)
 
-        {:indeterminate, _receipt} ->
-          request = Elzoo.DurableLog.Codec.ack_receipt(item.idempotency_key, ack_nonce)
+            case Elzoo.DurableLog.confirm_ack(s.opts.store, request) do
+              {:committed, _} -> {:ok, s}
+              _ -> {:ack_unknown, s}
+            end
 
-          case Elzoo.DurableLog.confirm_ack(s.opts.store, request) do
-            {:committed, _} -> {:ok, s}
-            _ -> {:ack_unknown, s}
-          end
+          {:conflict, _} ->
+            case Elzoo.DurableLog.Store.read(s.opts.store, :read_ack, [item.idempotency_key]) do
+              {:ok, %{state: :acked, idempotency_key: key}} when key == item.idempotency_key ->
+                {:ok, s}
 
-        {:conflict, _} ->
-          case Elzoo.DurableLog.Store.read(s.opts.store, :read_ack, [item.idempotency_key]) do
-            {:ok, %{state: :acked, idempotency_key: key}} when key == item.idempotency_key ->
-              {:ok, s}
+              _ ->
+                {:ack_unknown, s}
+            end
 
-            _ ->
-              {:ack_unknown, s}
-          end
-
-        _ ->
-          {:ack_unknown, s}
+          _ ->
+            {:ack_unknown, s}
+        end
       end
+    else
+      :error -> {:storage_unknown, s}
+      {:error, :unavailable, s} -> {:ack_unknown, s}
     end
   end
 
@@ -3972,29 +4045,45 @@ defmodule Elzoo.RunEngine.Coordinator do
     end
   end
 
-  defp read_state(%{halted: nil, state: state} = s) when not is_nil(state) do
-    if Process.alive?(s.unit), do: {state, held_work(s, state)}, else: read_state(%{s | state: nil})
-  end
-
   defp read_state(s) do
-    {state, s} = read_unit_state(s)
-    {state, held_work(s, state)}
+    {:ok, state, s} = read_state_safe(s)
+    {state, s}
   end
 
-  defp read_unit_state(s) do
+  defp read_state_safe(%{halted: nil, state: state} = s) when not is_nil(state) do
+    if Process.alive?(s.unit),
+      do: {:ok, state, held_work(s, state)},
+      else: read_state_safe(%{s | state: nil})
+  end
+
+  defp read_state_safe(s) do
+    case read_unit_state_safe(s) do
+      {:ok, state, s} -> {:ok, state, held_work(s, state)}
+      {:error, :unavailable, s} -> {:error, :unavailable, s}
+    end
+  end
+
+  defp read_unit_state_safe(s) do
     if Process.alive?(s.unit) do
       try do
         state = DurableUnit.snapshot(s.unit)
-        {state, if(is_nil(s.halted), do: %{s | state: state}, else: s)}
+        {:ok, state, if(is_nil(s.halted), do: %{s | state: state}, else: s)}
       catch
         # The Unit died between the liveness check and the call (for example
         # DynamicUnits.stop): answer the last committed durable state, the same
         # read a restarted Unit replays. A read never halts the engine; only an
         # uncertain write does (commit/3, current/1). Never cache the fallback.
-        :exit, _ -> {recover_snapshot(s), %{s | state: nil}}
+        :exit, _ -> recover_snapshot_safe(s)
       end
     else
-      {recover_snapshot(s), %{s | state: nil}}
+      recover_snapshot_safe(s)
+    end
+  end
+
+  defp recover_snapshot_safe(s) do
+    case recover_snapshot(s) do
+      {:ok, state} -> {:ok, state, %{s | state: nil}}
+      {:error, _} -> {:error, :unavailable, %{s | state: nil}}
     end
   end
 
@@ -4016,12 +4105,21 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp recover_snapshot(s) do
     {_, %{fold: fold}} = s.opts.store
 
-    recovered =
-      Elzoo.Checkpoint.recover(s.opts.store, s.opts.identity, fold, 1, fn bytes ->
-        {:ok, :erlang.binary_to_term(bytes, [:safe])}
-      end)
-
-    recovered.model.state
+    case Elzoo.Checkpoint.recover(s.opts.store, s.opts.identity, fold, 1, fn bytes ->
+           try do
+             {:ok, :erlang.binary_to_term(bytes, [:safe])}
+           rescue
+             ArgumentError -> {:error, :corrupt}
+           end
+         end) do
+      %{model: %{state: state}} when is_map(state) -> {:ok, state}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :unavailable}
+    end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    _, _ -> {:error, :unavailable}
   end
 
   defp snapshot_value(control), do: %{control: control}

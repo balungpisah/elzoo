@@ -10,7 +10,8 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
 
   def new({_, %{fold: fold}} = store) do
     control = ExUnit.Callbacks.start_supervised!({Agent, fn -> nil end}, id: make_ref())
-    {__MODULE__, %{store: store, control: control, fold: fold}}
+    head_control = ExUnit.Callbacks.start_supervised!({Agent, fn -> nil end}, id: make_ref())
+    {__MODULE__, %{store: store, control: control, head_control: head_control, fold: fold}}
   end
 
   def fail_next_scan({__MODULE__, %{control: control}}, fault, skip \\ 0),
@@ -20,6 +21,8 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
     do: Agent.update(control, fn _ -> %{fault: fault, persistent: true} end)
 
   def clear_fault({__MODULE__, %{control: control}}), do: Agent.update(control, fn _ -> nil end)
+
+  def fail_head({__MODULE__, %{head_control: hc}}, fault), do: Agent.update(hc, fn _ -> fault end)
 
   def armed?({__MODULE__, %{control: control}}), do: Agent.get(control, & &1) != nil
 
@@ -46,8 +49,98 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
   # A whole earlier page and its head, as the Store gave them: a complete older history.
   defp reply({:page, page}, _), do: page
 
+  defp reply(:corrupt_input_payload, {:ok, rows, head}) do
+    corrupted =
+      Enum.map(rows, fn
+        %{kind: "input"} = row -> %{row | payload: <<131, 0, 0>>}
+        row -> row
+      end)
+
+    {:ok, corrupted, %{head | low_water: 0}}
+  end
+
+  defp reply(:bad_input_shape, {:ok, rows, head}) do
+    corrupted =
+      Enum.map(rows, fn
+        %{kind: "input"} = row -> %{row | payload: :erlang.term_to_binary(:unexpected)}
+        row -> row
+      end)
+
+    {:ok, corrupted, %{head | low_water: 0}}
+  end
+
+  defp reply(:false_input_record, {:ok, rows, head}) do
+    corrupted =
+      Enum.map(rows, fn
+        %{kind: "input"} = row ->
+          %{row | payload: :erlang.term_to_binary({1, {"wake-false_input_record", false}})}
+
+        row ->
+          row
+      end)
+
+    {:ok, corrupted, %{head | low_water: 0}}
+  end
+
+  defp reply(:non_advancing_page, {:ok, _rows, head}) do
+    row = %{
+      kind: "input",
+      sequence: 0,
+      payload: :erlang.term_to_binary({1, {"other-id", %{kind: :protocol}}})
+    }
+
+    {:ok, List.duplicate(row, 1_000), %{head | low_water: 0}}
+  end
+
+  def capabilities(adapter), do: delegate(adapter, :capabilities, [])
+
+  def head({__MODULE__, %{head_control: hc}} = adapter, stream) do
+    case Agent.get(hc, & &1) do
+      nil -> delegate(adapter, :head, [stream])
+      fault -> fault
+    end
+  end
+
+  def read_at(adapter, stream, sequence), do: delegate(adapter, :read_at, [stream, sequence])
+  def pending(adapter, stream, limit), do: delegate(adapter, :pending, [stream, limit])
+  def read_ack(adapter, id), do: delegate(adapter, :read_ack, [id])
+
+  def latest_checkpoint(adapter, stream, version),
+    do: delegate(adapter, :latest_checkpoint, [stream, version])
+
+  def read_checkpoint(adapter, stream, sequence, version),
+    do: delegate(adapter, :read_checkpoint, [stream, sequence, version])
+
+  def read_maintenance(adapter, stream, operation),
+    do: delegate(adapter, :read_maintenance, [stream, operation])
+
+  def append(adapter, stream, expected, records, items),
+    do: delegate(adapter, :append, [stream, expected, records, items])
+
+  def put_checkpoint(adapter, checkpoint), do: delegate(adapter, :put_checkpoint, [checkpoint])
+
+  def retain(adapter, stream, expected, through, nonce),
+    do: delegate(adapter, :retain, [stream, expected, through, nonce])
+
+  def ack(adapter, id, nonce), do: delegate(adapter, :ack, [id, nonce])
+
+  def repair_torn_tail(adapter, stream, expected, staged, nonce),
+    do: delegate(adapter, :repair_torn_tail, [stream, expected, staged, nonce])
+
+  defp delegate({__MODULE__, %{store: {module, _} = store}}, operation, args),
+    do: apply(module, operation, [store | args])
+end
+
+defmodule Elzoo.RunEngineReadFailureTest.KeyedCorruptLookupStore do
+  @behaviour Elzoo.DurableLog.Store
+
+  def new({_, %{fold: fold}} = store), do: {__MODULE__, %{store: store, fold: fold}}
+
+  def lookup(_, _stream, _key), do: {:ok, %{kind: "input", payload: <<131, 0, 0>>}}
+
   def capabilities(adapter), do: delegate(adapter, :capabilities, [])
   def head(adapter, stream), do: delegate(adapter, :head, [stream])
+  def read(adapter, stream, from, limit), do: delegate(adapter, :read, [stream, from, limit])
   def read_at(adapter, stream, sequence), do: delegate(adapter, :read_at, [stream, sequence])
   def pending(adapter, stream, limit), do: delegate(adapter, :pending, [stream, limit])
   def read_ack(adapter, id), do: delegate(adapter, :read_ack, [id])
@@ -1849,5 +1942,72 @@ defmodule Elzoo.RunEngineReadFailureTest do
   defp stable_id(prefix, value) do
     bytes = :erlang.term_to_binary(value, [:deterministic, {:minor_version, 2}])
     prefix <> Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+  end
+
+  describe "corrupt_payload_and_recovery_guards" do
+    test "find_input_scan handles corrupt payloads, bad shapes, and non-advancing pages without crashing or looping" do
+      c = fixture()
+      {engine, store} = start_faulty(c)
+      assert {:ok, :applied} = send_input(engine)
+
+      for fault <- [
+            :corrupt_input_payload,
+            :bad_input_shape,
+            :false_input_record,
+            :non_advancing_page
+          ] do
+        id = "wake-#{fault}"
+        ReadFaultStore.fail_next_scan(store, fault)
+        assert {:error, :unavailable} = RunEngine.input(engine, id, wake(), verified())
+        assert Process.alive?(engine)
+        assert view(engine).reconciliation == nil
+        assert {:ok, :applied} = RunEngine.input(engine, id, wake(), verified())
+      end
+    end
+
+    test "find_input keyed lookup handles corrupt ETF payload without crashing" do
+      c = fixture()
+      store = Elzoo.RunEngineReadFailureTest.KeyedCorruptLookupStore.new(c.store)
+      engine = start(c, store: store)
+      # Commit one initial record via the Unit so head.revision > 0 and lookup/3 runs.
+      {:ok, unit} = DynamicUnits.find(c.directory, c.prefix)
+      assert {:ok, :applied} = DurableUnit.step(unit, "seed-1", run_view(0, 1))
+
+      assert {:error, :unavailable} = RunEngine.input(engine, "wake-keyed", wake(), verified())
+      assert Process.alive?(engine)
+      assert view(engine).reconciliation == nil
+    end
+
+    test "ack/2 halts cleanly with :storage_unknown on corrupt or unexpected Outbox.Item payload" do
+      for payload <- [<<131, 0, 0>>, :erlang.term_to_binary(:unexpected), :not_a_binary] do
+        c = fixture()
+        engine = start(c)
+        assert {:ok, :applied} = send_input(engine)
+
+        send(engine, %Elzoo.Outbox.Item{
+          idempotency_key: "corrupt-item",
+          payload: payload
+        })
+
+        assert {:ok, %{reconciliation: :storage_unknown}} = RunEngine.status(engine)
+        assert Process.alive?(engine)
+      end
+    end
+
+    test "status/1 and deadlines/1 return {:error, :unavailable} without crashing or halting when Unit is stopped and Checkpoint.recover fails" do
+      c = fixture()
+      {engine, store} = start_faulty(c)
+      assert {:ok, :applied} = send_input(engine)
+      assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+
+      ReadFaultStore.fail_head(store, {:error, :unavailable})
+      assert {:error, :unavailable} = RunEngine.status(engine)
+      assert {:error, :unavailable} = RunEngine.deadlines(engine)
+      assert Process.alive?(engine)
+
+      ReadFaultStore.fail_head(store, nil)
+      assert {:ok, %{reconciliation: nil}} = RunEngine.status(engine)
+      assert {:ok, %{run_deadline: _}} = RunEngine.deadlines(engine)
+    end
   end
 end
