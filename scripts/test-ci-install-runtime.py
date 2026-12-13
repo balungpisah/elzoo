@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.dont_write_bytecode = True
 SPEC = importlib.util.spec_from_file_location('runtime', Path(__file__).with_name('ci-install-runtime.py'))
 runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
