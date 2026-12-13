@@ -353,10 +353,13 @@ defmodule Elzoo.DurableLog.Writer do
   defp reread(state, {:ok, head}, rereads), do: from_head(state, head, rereads - 1)
   defp reread(_state, other, _rereads), do: other
 
+  # A stream longer than this many full 1,000-row pages is refused with
+  # :replay_too_long, a deterministic bound that is never reported as the
+  # transient :unavailable.
   @max_replay_pages 10_000
 
   defp read_replay(state, from, acc, pages \\ @max_replay_pages)
-  defp read_replay(_state, _from, _acc, 0), do: {:error, :unavailable}
+  defp read_replay(_state, _from, _acc, 0), do: {:error, :replay_too_long}
 
   defp read_replay(state, from, acc, pages) do
     with {:ok, rows, head} <- Log.read(state.store, state.stream, from, 1_000) do
