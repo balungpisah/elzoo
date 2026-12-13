@@ -380,16 +380,8 @@ def classify_piece_github(env, run=subprocess.run):
 def classify_github(env, run=subprocess.run):
     """For the workflow. A pull_request run checks out the merge of the head into the base: HEAD^1 is the
     base, HEAD^2 is the head. Any other event, or a HEAD that is not such a merge, is not documentation."""
-    if env.get("GITHUB_EVENT_NAME") != "pull_request":
-        return False
-    try:
-        parents = run(["git", "rev-list", "--parents", "-n1", "HEAD"], capture_output=True, text=True,
-                      timeout=60).stdout.split()
-        if len(parents) != 3 or not all(re.fullmatch(r"[0-9a-f]{40}", p) for p in parents):
-            return False
-        return classify_range(parents[1], parents[2], run)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    pair = merge_parents(env, run)
+    return False if pair is None else classify_range(pair[0], pair[1], run)
 
 
 def main(argv, env=None, out=print):

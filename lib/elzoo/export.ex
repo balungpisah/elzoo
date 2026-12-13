@@ -5,6 +5,10 @@ defmodule Elzoo.Export do
 
   def plan!(registry, ids, destination) do
     destination = Path.expand(destination)
+    root = registry.root |> Path.expand() |> Path.split()
+
+    if Enum.take(Path.split(destination), length(root)) == root,
+      do: raise(ArgumentError, "destination must be outside the Elzoo checkout: #{destination}")
 
     case File.lstat(destination) do
       {:ok, %{type: :directory}} -> :ok
@@ -315,7 +319,7 @@ defmodule Elzoo.Export do
 
     #{configuration_section(configuration)}#{compiler}
     Ensure test/test_helper.exs starts ExUnit, then run mix deps.get and mix test.
-    Examples are under examples/elzoo/. Read the selected contracts in
+    Examples are under examples/. Read the selected contracts in
     .elzoo/pieces/ before weaving these into application behavior. Package/OTP
     implementations remain upstream-owned; copied source is Apache-2.0 (see
     licenses/elzoo/LICENSE and NOTICE). This does not relicense your project.

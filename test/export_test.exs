@@ -24,6 +24,40 @@ defmodule Elzoo.ExportTest do
     assert File.read!(Path.join(ctx.destination, "mix.exs")) == project([], false)
   end
 
+  test "a destination inside the Elzoo checkout is refused; a sibling with the same name prefix is not",
+       ctx do
+    inside = Path.join(ctx.destination, "nested/app")
+    File.mkdir_p!(inside)
+    File.write!(Path.join(inside, "mix.exs"), project([], false))
+    checkout = %{ctx.registry | root: ctx.destination}
+
+    for {registry, destination} <- [
+          {ctx.registry, ctx.registry.root},
+          {ctx.registry, "."},
+          {checkout, ctx.destination},
+          {checkout, inside},
+          {checkout, Path.join(inside, "..")}
+        ] do
+      assert_raise ArgumentError, ~r/destination must be outside the Elzoo checkout/, fn ->
+        Elzoo.Export.plan!(registry, ["integration/json"], destination)
+      end
+    end
+
+    # The checkout reached as parent/elzoo, the consumer as parent/elzoo-consumer: a string prefix, not a
+    # path prefix.
+    parent = Path.join(ctx.destination, "parent")
+    File.mkdir_p!(parent)
+    elzoo = Path.join(parent, "elzoo")
+    File.ln_s!(ctx.registry.root, elzoo)
+    on_exit(fn -> File.rm(elzoo) end)
+    sibling = Path.join(parent, "elzoo-consumer")
+    File.mkdir!(sibling)
+    File.write!(Path.join(sibling, "mix.exs"), project([], false))
+    plan = Elzoo.Export.plan!(%{ctx.registry | root: elzoo}, ["integration/json"], sibling)
+    assert plan.destination == sibling
+    assert Map.has_key?(plan.files, plan.receipt)
+  end
+
   test "install guidance separates compiler lifecycle from tested library versions", ctx do
     plan = Elzoo.Export.plan!(ctx.registry, ["integration/cure-json"], ctx.destination)
     instructions = plan.files[plan.instructions]
@@ -867,17 +901,12 @@ defmodule Elzoo.ExportTest do
     shared = {:ok, ["mix.exs", "pieces/#{id}/piece.json"]}
     assert runs.(Elzoo.CheckSelection.for_changes(ctx.registry, shared)) == [id]
 
-    piece = &Elzoo.CheckSelection.piece(ctx.registry, %{pieces: &1, added: &2})
-    assert runs.(piece.([id], [id])) == [id]
-    assert runs.(piece.([other, id], [other, id])) == [id, other]
-
-    # ELZ-463: a changed Piece that was ready at the base gets one too.
-    assert runs.(piece.([other, id], [id])) == [id, other]
-    assert runs.(piece.([id], [])) == [id]
+    piece = &Elzoo.CheckSelection.piece(ctx.registry, %{pieces: &1})
+    assert runs.(piece.([id])) == [id]
+    assert runs.(piece.([other, id])) == [id, other]
 
     # An ID of the inventory and a directory that is not a ready ID get none, and neither does a dependant.
-    added = ["core/port", "family/not-a-ready-id"]
-    inventory = piece.(added, added)
+    inventory = piece.(["core/port", "family/not-a-ready-id"])
     assert inventory.affected -- Elzoo.CheckSelection.consumer_ids() != []
     assert runs.(inventory) == []
   end
@@ -930,7 +959,7 @@ defmodule Elzoo.ExportTest do
     alias Elzoo.CheckSelection, as: S
     selected = "state/audit-log"
     unselected = "state/artifact"
-    selection = S.piece(ctx.registry, %{pieces: [selected], added: []})
+    selection = S.piece(ctx.registry, %{pieces: [selected]})
     assert selected in selection.new_piece_consumers
     refute unselected in selection.affected
     refute unselected in S.consumer_ids()
