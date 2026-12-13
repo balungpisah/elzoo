@@ -887,9 +887,25 @@ defmodule Elzoo.DynamicUnitsTest do
     end
 
     cycle.("warm")
-    before = :erlang.system_info(:atom_count)
-    for index <- 1..20, do: cycle.("binary-#{index}")
-    assert :erlang.system_info(:atom_count) == before
+
+    ids =
+      for index <- 1..200 do
+        id = "dy7-binary-#{index}-#{System.unique_integer([:positive])}"
+        assert_raise ArgumentError, fn -> String.to_existing_atom(id) end
+        id
+      end
+
+    before_atoms = :erlang.system_info(:atom_count)
+    Enum.each(ids, cycle)
+    after_atoms = :erlang.system_info(:atom_count)
+
+    # A per-identity atom leak (direct or prefixed) adds >= 200 atoms; margin tolerates VM noise.
+    assert after_atoms - before_atoms < 100
+
+    Enum.each(ids, fn id ->
+      assert_raise ArgumentError, fn -> String.to_existing_atom(id) end
+    end)
+
     eventually(fn -> Registry.count(p.registry) == 0 end)
     assert :sys.get_state(d).entries == %{}
     assert {:monitors, monitors} = Process.info(d, :monitors)

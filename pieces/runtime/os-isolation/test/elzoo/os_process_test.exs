@@ -72,29 +72,12 @@ defmodule Elzoo.OsProcessTest do
 
   defp kill_pid(pid), do: System.cmd(@kill, ["-s", "KILL", "#{pid}"], stderr_to_stdout: true)
 
-  # The `exec-port` OS process of this BEAM: among `pgrep -f exec-port`, the pid whose parent chain
-  # (/proc/<pid>/stat) reaches this VM's OS pid. Exactly one pid qualifies.
+  # Only this VM's port program: its OS pid comes from the provider server's Port, never from a
+  # name match or Linux-only /proc walk, so it works on both macOS and Linux.
   defp exec_port_pid do
-    beam = String.to_integer(System.pid())
-    {out, 0} = System.cmd(@pgrep, ["-f", "exec-port"], stderr_to_stdout: true)
-
-    assert [pid] =
-             out
-             |> String.split("\n", trim: true)
-             |> Enum.map(&String.to_integer/1)
-             |> Enum.filter(&(beam in ancestors(&1)))
-
+    port = :sys.get_state(:exec) |> elem(1)
+    {:os_pid, pid} = :erlang.port_info(port, :os_pid)
     pid
-  end
-
-  defp ancestors(pid) do
-    with {:ok, stat} <- File.read("/proc/#{pid}/stat"),
-         [_state, ppid | _] <- stat |> String.split(") ") |> List.last() |> String.split(" "),
-         parent when parent > 0 <- String.to_integer(ppid) do
-      [parent | ancestors(parent)]
-    else
-      _ -> []
-    end
   end
 
   defp os_pid_of(sup, ref),
