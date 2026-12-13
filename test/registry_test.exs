@@ -741,13 +741,26 @@ defmodule Elzoo.RegistryTest do
     workflow = Path.join(root, ".github/workflows/symbolic-check.yml")
     original_workflow = File.read!(workflow)
 
-    # Drift in even one of the 7 service images fails closed, including quoted YAML values.
-    for quote <- ["", "\"", "'"] do
+    # Registry-qualified pgvector images with the pinned major pass; drifted ones fail closed.
+    qualified_ok =
+      Regex.replace(
+        ~r/^(\s*image:\s*)(pgvector\/pgvector:[^\s#'"\n]+)/m,
+        original_workflow,
+        "\\1docker.io/\\2",
+        global: false
+      )
+
+    refute qualified_ok == original_workflow
+    File.write!(workflow, qualified_ok)
+    assert Elzoo.Registry.load!(root).providers["postgresql"]["version"] == "19"
+
+    # Drift in even one of the 7 service images fails closed, including quoted and qualified YAML values.
+    for {prefix, quote} <- [{"", ""}, {"", "\""}, {"", "'"}, {"docker.io/", ""}] do
       drifted =
         Regex.replace(
           ~r/^(\s*image:\s*)([^\s#'"\n]+-pg)19(-[^\s#'"\n]+)/m,
           original_workflow,
-          "\\1#{quote}\\218\\3#{quote}",
+          "\\1#{quote}#{prefix}\\218\\3#{quote}",
           global: false
         )
 

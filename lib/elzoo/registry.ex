@@ -862,7 +862,11 @@ defmodule Elzoo.Registry do
               "invalid postgresql major version: #{id}"
             )
 
-            {:ok, _} = Application.ensure_all_started(:yaml_elixir)
+            ensure!(
+              match?({:ok, _}, Application.ensure_all_started(:yaml_elixir)),
+              "cannot start yaml_elixir to verify .github/workflows/symbolic-check.yml: #{id}"
+            )
+
             workflow = File.read!(source!(root, ".github/workflows/symbolic-check.yml"))
 
             parsed =
@@ -879,8 +883,10 @@ defmodule Elzoo.Registry do
                       for {svc_name, %{"image" => image}} <- services,
                           is_binary(image) and
                             (svc_name == "postgres" or
-                               String.starts_with?(image, "pgvector/pgvector:") or
-                               Regex.match?(~r/\A(?:[^\/]+\/)*postgres(?::|@|\z)/, image)),
+                               Regex.match?(
+                                 ~r/\A(?:[^\/]+\/)*(?:pgvector\/pgvector:|postgres(?::|@|\z))/,
+                                 image
+                               )),
                           do: image
 
                     _ ->
@@ -899,7 +905,7 @@ defmodule Elzoo.Registry do
             major = Regex.escape(provider["version"])
 
             expected =
-              ~r/\A(?:pgvector\/pgvector:[^\s]*-pg#{major}(?:-|@|\z)|(?:[^\/]+\/)*postgres:#{major}(?:-|\.|@|\z))/
+              ~r/\A(?:[^\/]+\/)*(?:pgvector\/pgvector:[^\s]*-pg#{major}(?:-|@|\z)|postgres:#{major}(?:-|\.|@|\z))/
 
             ensure!(
               Enum.all?(images, &Regex.match?(expected, &1)),
