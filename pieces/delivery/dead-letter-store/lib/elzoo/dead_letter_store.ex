@@ -9,9 +9,11 @@ defmodule Elzoo.DeadLetterStore do
   `count/2` counts them per source and `purge/3` deletes resolved records. The Piece stores no
   payload and dispatches nothing.
 
-  Each function checks shape, then the caller's open transaction, both before any query, and
-  then runs one transaction through `Elzoo.TenantIsolation.transact/3` whose first query refuses
-  any isolation level but read committed. Errors are fixed atoms that never echo an ID. Queries
+  Each function checks shape, the store's repo and prefix included (a store built or updated
+  outside `new/1` is refused like any other bad operand), then the caller's open transaction,
+  both before any query, and then runs one transaction through
+  `Elzoo.TenantIsolation.transact/3` whose first query refuses any isolation level but read
+  committed. Errors are fixed atoms that never echo an ID. Queries
   run with `log: false`.
   """
   alias Ecto.Adapters.SQL
@@ -36,7 +38,7 @@ defmodule Elzoo.DeadLetterStore do
   """
   def new(opts) do
     if Keyword.keyword?(opts) and Enum.sort(Keyword.keys(opts)) == [:prefix, :repo] and
-         is_atom(opts[:repo]) do
+         repo?(opts[:repo]) do
       %__MODULE__{repo: opts[:repo], prefix: Migration.prefix!(opts[:prefix])}
     else
       raise ArgumentError, Migration.message()
@@ -332,8 +334,14 @@ defmodule Elzoo.DeadLetterStore do
       is_binary(id) and byte_size(id) in 1..@max_message_id and String.valid?(id) and
         not String.contains?(id, <<0>>)
 
-  defp store?(%__MODULE__{repo: repo, prefix: prefix}), do: is_atom(repo) and is_binary(prefix)
+  # Checked on every call: the prefix is interpolated into SQL, so only the quoted form that
+  # new/1 builds passes, never a value put into the struct by other means.
+  defp store?(%__MODULE__{repo: repo, prefix: prefix}),
+    do: repo?(repo) and Migration.quoted?(prefix)
+
   defp store?(_), do: false
+
+  defp repo?(repo), do: is_atom(repo) and repo not in [nil, true, false]
 
   defp work_ref?(nil), do: true
   defp work_ref?(ref), do: is_binary(ref) and byte_size(ref) in 1..@max_work_ref

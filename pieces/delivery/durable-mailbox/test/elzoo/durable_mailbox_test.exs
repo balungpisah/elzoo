@@ -1296,8 +1296,29 @@ defmodule Elzoo.DurableMailboxTest do
           do: assert(result == {:error, :unavailable})
 
       assert MB.verify(missing) == {:error, {:chains, :not_enabled}}
-      # apply/3: the call is meant to break verify/1's type, so the compiler must not see it.
-      assert_raise FunctionClauseError, fn -> apply(MB, :verify, [%{repo: AppRepo, prefix: p}]) end
+      assert MB.verify(%{repo: AppRepo, prefix: p}) == {:error, :invalid}
+    end
+
+    test "verify/1 of a value that new/2 did not build is :invalid before any query",
+         %{mb: mb, p: p} do
+      id = {__MODULE__, make_ref()}
+      event = [:elzoo, :durable_mailbox, :app_repo, :query]
+      :telemetry.attach(id, event, &__MODULE__.forward_query/4, self())
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      forged =
+        for(
+          prefix <- [~s|"#{p}"|, ~s|#{p}"; DROP SCHEMA "#{p}" CASCADE; --|, "Bad", "", nil, :atom],
+          do: %{mb | prefix: prefix}
+        ) ++ for(repo <- [nil, true, false, "AppRepo"], do: %{mb | repo: repo})
+
+      for f <- forged ++ [%{repo: AppRepo, prefix: p}, :mailbox, nil],
+          do: assert(MB.verify(f) == {:error, :invalid})
+
+      refute_received {:query, _}
+      # The observer sees the queries of a valid call.
+      assert MB.verify(mb) == :ok
+      assert_received {:query, _}
     end
 
     test "install/1 refuses a bad prefix with one fixed message before any DDL" do

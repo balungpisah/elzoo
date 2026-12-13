@@ -132,8 +132,8 @@ Every function takes the binding, the tenant and one request map, except `new/2`
   in that order; `:ok` or `{:error, {table, reason}}` for the first failing one (`table` is
   `:chains`, `:links` or `:messages`, `reason` one of `verify/3`'s). No `:in_transaction`
   check: it also runs inside a caller's transaction, with the same result. A first argument that
-  is not a mailbox from `new/2` raises `FunctionClauseError`, and an identifier that
-  `verify/3` refuses raises its `ArgumentError`; neither is an error tuple.
+  `new/2` did not build (another term, or a mailbox whose repo or prefix fails the rules of
+  `new/2`) is `{:error, :invalid}` before any query, as for every other call.
 - `open(mailbox, tenant, %{chain_id, run_id, unit_identity, pin, carry})`: creates the chain
   with the binding's declaration identity and its first link (`seq` 1, `carry_kind: :opened`,
   `state: :live`). `{:ok, :applied}`; `{:ok, :duplicate}` for an equal request under the same
@@ -364,7 +364,7 @@ waiting in `pg_locks`. Finite scenarios, not proofs.
 
 ## Changes
 
-- 2026-12-13: `settle/3` names the claim it answers. `claim/3` returns `claim_seq` (the
+- 2026-12-13 (breaking): `settle/3` names the claim it answers. `claim/3` returns `claim_seq` (the
   message's count of pending-to-delivering steps), and `settle/3` requires a `claim_seq` key
   (an integer 0..2^63−1; without it the request is `{:error, :invalid}`) and is
   `:not_delivering` when it is not the message's. Before, a retried `:not_applied` settle whose
@@ -374,6 +374,12 @@ waiting in `pg_locks`. Finite scenarios, not proofs.
   new consumer migration on every schema that an earlier `install/1` made (see Migration),
   then pass `claim_seq` from each `claim/3` result to its `settle/3`. A delivery in flight
   across the upgrade is claimed again with `claim_seq` 0.
+
+- 2026-12-13 (breaking): `verify/1` checks the mailbox's repo and prefix like every other call.
+  A first argument that `new/2` did not build is now `{:error, :invalid}` before any query;
+  before, a non-mailbox raised `FunctionClauseError` and a mailbox with a bad prefix raised
+  `ArgumentError` from `Elzoo.TenantIsolation.verify/3`. How to move: match
+  `{:error, :invalid}` instead of rescuing those exceptions.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.

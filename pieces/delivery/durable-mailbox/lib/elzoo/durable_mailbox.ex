@@ -75,7 +75,11 @@ defmodule Elzoo.DurableMailbox do
   `Elzoo.TenantIsolation.verify/3` for the chains, links and messages tables: `:ok` or
   `{:error, {table, reason}}` for the first failing one. Runs inside a caller's transaction too.
   """
-  def verify(%__MODULE__{} = mailbox) do
+  def verify(mailbox) do
+    if mailbox?(mailbox), do: verify_tables(mailbox), else: {:error, :invalid}
+  end
+
+  defp verify_tables(mailbox) do
     floor = [prefix: mailbox.prefix, tenant_column: "tenant", space_column: nil]
 
     Enum.zip([:chains, :links, :messages], Migration.tables())

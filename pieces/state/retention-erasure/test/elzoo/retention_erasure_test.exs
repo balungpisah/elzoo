@@ -559,6 +559,54 @@ defmodule Elzoo.RetentionErasureTest do
       assert TestKek.calls(kek) == []
     end
 
+    test "a vault whose repo or prefix did not come from vault/1 is :malformed before any query",
+         %{p: p, v: v, kek: kek} do
+      ref = put!(v, "S", "x")
+      calls = length(TestKek.calls(kek))
+      test = self()
+      handler = "elz-forged-#{System.unique_integer()}"
+
+      :telemetry.attach(
+        handler,
+        [:elzoo, :retention_erasure, :test_repo, :query],
+        fn _, _, meta, _ -> if self() == test, do: send(test, {:query, meta.query}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      # The handle keeps the quoted schema vault/1 built; the unquoted name, which would be valid
+      # SQL, and an injected statement tail are refused like any other value.
+      forged =
+        for(
+          prefix <- [
+            p,
+            ~s|"#{p}".elzoo_vault_subjects --|,
+            ~s|"#{p}"; DROP SCHEMA "#{p}" CASCADE; --|,
+            ~s|"Bad"|,
+            ~s|""|,
+            "",
+            nil,
+            :atom
+          ],
+          do: %{v | prefix: prefix}
+        ) ++ for(repo <- [nil, true, false, "TestRepo"], do: %{v | repo: repo})
+
+      for f <- forged do
+        assert RE.put(f, "N", "y") == {:error, :malformed}
+        assert RE.fetch(f, ref) == {:error, :malformed}
+        assert RE.erase(f, "S") == {:error, :malformed}
+        assert RE.status(f, "S") == {:error, :malformed}
+      end
+
+      refute_received {:query, _}
+      assert length(TestKek.calls(kek)) == calls
+      assert RE.fetch(v, ref) == {:ok, "x"}
+      assert RE.status(v, "N") == {:ok, :absent}
+      # The observer sees the queries of a valid call.
+      assert_received {:query, _}
+    end
+
     test "boundary subjects and plaintexts that pass", %{v: v} do
       for s <- ["a", String.duplicate("a", 128), "a\u00A0b", "tenant:ü"] do
         ref = put!(v, s, :binary.copy("p", 65_536))
@@ -644,6 +692,9 @@ defmodule Elzoo.RetentionErasureTest do
             [repo: TestRepo, prefix: p, kek: need, extra: 1],
             [repo: TestRepo, prefix: p, kek: need, kek: need],
             [repo: "TestRepo", prefix: p, kek: need],
+            [repo: nil, prefix: p, kek: need],
+            [repo: true, prefix: p, kek: need],
+            [repo: false, prefix: p, kek: need],
             [repo: TestRepo, prefix: p, kek: fn _, _ -> :ok end],
             %{repo: TestRepo, prefix: p, kek: need},
             nil

@@ -63,11 +63,11 @@ defmodule Elzoo.DurableUnit do
             %{model | pending: {id, input}}
 
           {"result", {id, next}, {id, input}} ->
-            completed = Enum.take(model.completed ++ [{id, digest(input)}], -retention)
+            completed = Enum.take(model.completed ++ [{id, digest(input), :applied}], -retention)
             %{model | state: next, pending: nil, completed: completed}
 
           {"rejected", {id, _reason}, {id, input}} ->
-            completed = Enum.take(model.completed ++ [{id, digest(input)}], -retention)
+            completed = Enum.take(model.completed ++ [{id, digest(input), :rejected}], -retention)
             %{model | pending: nil, completed: completed}
         end
       end
@@ -190,14 +190,6 @@ defmodule Elzoo.DurableUnit do
 
       true ->
         case List.keyfind(state.model.completed, id, 0) do
-          {^id, hash} ->
-            reply =
-              if hash == digest(input),
-                do: {:ok, :duplicate},
-                else: {:error, :input_id_conflict}
-
-            {:ok, reply, state}
-
           nil ->
             case append_input(state, id, bytes, timeout) do
               {:ok, state} ->
@@ -206,8 +198,9 @@ defmodule Elzoo.DurableUnit do
                     offer_pass(state)
                     maybe_checkpoint(state, {:ok, :applied}, timeout)
 
+                  # Only applied transitions count toward checkpoint_every.
                   {:ok, :quarantined, state} ->
-                    maybe_checkpoint(state, {:error, :durable_unit_transition_failed}, timeout)
+                    {:ok, {:error, :durable_unit_transition_failed}, state}
 
                   stopped ->
                     stopped
@@ -219,9 +212,23 @@ defmodule Elzoo.DurableUnit do
               stopped ->
                 stopped
             end
+
+          completed ->
+            {:ok, completed_reply(completed, digest(input)), state}
         end
     end
   end
+
+  # A retained input ID answers by its recorded outcome; a different input is a collision.
+  # A checkpoint taken before outcomes were recorded holds {id, digest}: an applied result.
+  defp completed_reply({id, hash}, input_hash),
+    do: completed_reply({id, hash, :applied}, input_hash)
+
+  defp completed_reply({_, hash, _}, input_hash) when hash != input_hash,
+    do: {:error, :input_id_conflict}
+
+  defp completed_reply({_, _, :applied}, _), do: {:ok, :duplicate}
+  defp completed_reply({_, _, :rejected}, _), do: {:error, :durable_unit_transition_failed}
 
   defp append_input(state, id, bytes, timeout) do
     if state.lookup_supported? do
