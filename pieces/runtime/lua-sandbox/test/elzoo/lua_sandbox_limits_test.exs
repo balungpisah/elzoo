@@ -392,7 +392,7 @@ defmodule Elzoo.LuaSandboxLimitsTest do
       end
 
       # a two-gigabyte request is stopped before the allocation: Lua 5.5.1 sizes
-      # the pack buffer once, so the scoped allocation cap refuses it as value_size
+      # the pack buffer once, so the cap of the call's buffer refuses it as value_size
       # even below a small memory limit (5.4 grew the buffer and ended in memory)
       assert Helper.run(exe, "return function() return string.pack('c1000000000', 'a') end", nil, %{
                memory_bytes: 100_000
@@ -418,11 +418,11 @@ defmodule Elzoo.LuaSandboxLimitsTest do
              }) == {:refused, :value_size}
     end
 
-    test "a capped call whose string-table growth fails is no value stop: Lua keeps the table",
+    test "a capped call caps only its buffer: string-table growth is no value stop",
          %{executable: exe} do
       # Each new short string that a capped library call interns can grow the string table
-      # (8 bytes for each slot); a growth over the cap of the call fails, and Lua keeps the
-      # table as it was. 3,000 interned strings pass 2 * 1,024 + 8,192 bytes of slots.
+      # (8 bytes for each slot). The cap of the call (2 * 1,024 + 8,192 bytes) applies to the
+      # buffer of the call only; 3,000 interned strings need more slots than the cap.
       limits = %{value_bytes: 1_024}
 
       for make <- [
@@ -445,6 +445,33 @@ defmodule Elzoo.LuaSandboxLimitsTest do
                  exe,
                  Helper.function_source(
                    "local t = {} for i = 1, 3000 do t[i] = 'k' .. i end return {#t, t[3000]}"
+                 ),
+                 nil,
+                 limits
+               )
+
+      # A refused growth of the string table is no stop, but Lua does a full emergency
+      # collection before it gives up, at each new string. 20,000 strings then pass the wall
+      # limit of one second; with the table grown as usual they take a few milliseconds.
+      for make <- ["string.format('k%d', i)", "table.concat({'k', i})"] do
+        source =
+          Helper.function_source(
+            "local t = {} for i = 1, 20000 do t[i] = #{make} end return {#t, t[20000]}"
+          )
+
+        assert {:ok, %{value: [20000, "k20000"]}} = Helper.run(exe, source, nil, limits), make
+      end
+
+      # an ordinary error of a capped call is an error that pcall catches, also when the call
+      # interns a new string first (the '%s' of each new number)
+      assert {:ok, %{value: 3000}} =
+               Helper.run(
+                 exe,
+                 Helper.function_source(
+                   "local t, bad = {}, 0 for i = 1, 3000 do t[i] = string.format('k%d', i) " <>
+                     "local ok, e = pcall(string.format, '%s %z', i, 1) " <>
+                     "if not ok and e == \"invalid conversion '%z' to 'format'\" then bad = bad + 1 end " <>
+                     "end return bad"
                  ),
                  nil,
                  limits

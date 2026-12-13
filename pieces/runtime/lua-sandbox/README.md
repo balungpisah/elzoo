@@ -293,13 +293,14 @@ observations of listed scenarios, not a proof and not a security claim.
 2. **`counted_sticky_limits`** (`lua_sandbox_limits_test.exs`): exact boundary and
    boundary + 1 of counted steps and call depth with known sources, string and memory
    bombs, value size at the cap and cap + 1, initialization, parser and allocation
-   failures. A capped library call (`string.format`, `table.concat`, `string.gsub`) that
-   interns 3,000 new short strings under `value_bytes` 1,024 returns normally, also inside
-   `pcall`, though a growth of the string table over the cap failed; a buffer over the cap
-   that the call needs is still the sticky `value_size`, also inside `pcall`. Negative
-   controls: an off-by-one step comparison, no scoped allocation cap, the cap as a sticky
-   stop on every failed allocation (the string-table test fails), and no stop after a
-   failed capped call (the needed-buffer and pack tests fail).
+   failures. The cap of a capped library call applies to its buffer only: a call
+   (`string.format`, `table.concat`, `string.gsub`) that interns 3,000 new short strings
+   under `value_bytes` 1,024 returns normally, also inside `pcall`, 20,000 such strings stay
+   below the wall limit, and a format error of such a call is an error that `pcall` catches;
+   a buffer over the cap is still the sticky `value_size`, also inside `pcall`. Negative
+   controls: an off-by-one step comparison, no scoped allocation cap, the cap on every
+   allocation of the call as a sticky stop (the 3,000-string test fails), and as a stop only
+   after a failed call (the 20,000-string and format-error tests fail).
 3. **`no_catching_or_continuation`** (`lua_sandbox_sticky_test.exs`): each stop through
    nested `pcall`, handler errors, repeated catches and callbacks never yields a
    post-stop marker; `xpcall` and coroutines are unreachable; a stopped real child ends
@@ -469,7 +470,10 @@ repair of the test fakes adds two more (groups 25 and 26):
   content allocation the guard cannot see; that shimmed buffer path is the only one
   that can create an external string in this host. The build compiles `lauxlib.c` with
   its one internal `lua_pushexternalstring` call renamed to a host shim that charges
-  the content length exactly before the string exists. The build refuses any revision
+  the content length exactly before the string exists. The same build renames its two
+  `lua_getallocf` calls, so the buffer box gets the host's box allocator: the per-call cap
+  of a capped library call applies to that allocator only, never to the string table,
+  the stack or other allocations of Lua itself. The build refuses any revision
   other than the pinned bytes, but a new Lua revision needs a new review of that
   coupling before the pin moves.
 * **Held strings:** `value_bytes` is enforced for a string when the run allocates it. A short
@@ -511,12 +515,15 @@ outside that checkout. `examples/elzoo/lua_sandbox.exs` shows the call and evalu
 
 ## Changes
 
-- 2026-12-13: an allocation over the per-call cap of a capped library call is no longer a
-  stop by itself. Lua tolerates some failed allocations, such as the growth of its string
-  table, and the call then returns normally; before, the run ended with `value_size`
-  (for example 3,000 results of `string.format('k%d', i)` under `value_bytes` 1,024). A
-  capped call that fails after an allocation over the cap is still the sticky
-  `value_size` stop. Not breaking: only runs that were refused now pass.
+- 2026-12-13: the per-call cap of a capped library call (`string.format`, `string.rep`,
+  `string.char`, `string.pack`, `table.concat`, `string.gsub`) applies only to the
+  growth of the call's buffer. Before, it applied to every allocation of the call, also to
+  the growth of Lua's string table, and the run ended with `value_size` (for example
+  3,000 results of `string.format('k%d', i)` under `value_bytes` 1,024). A buffer over
+  the cap is still the sticky `value_size` stop; other allocations of the call count
+  against `memory_bytes` only. `lauxlib.c` is also compiled with `lua_getallocf`
+  renamed, so the recorded build options differ. Not breaking: only runs that were
+  refused now pass.
 
 - 2026-12-13 (breaking): binding arguments are metered on every path, and
   `string.format` refuses non-finite text.

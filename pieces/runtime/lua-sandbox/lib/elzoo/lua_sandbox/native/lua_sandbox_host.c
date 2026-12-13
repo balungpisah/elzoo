@@ -25,8 +25,10 @@
 ** internal call resolves to `elz_laux_pushexternalstring` below, which charges
 ** the content length exactly before the string exists (the host itself uses
 ** no `lua_pushexternalstring` and accepts no bytecode, so no other external
-** string can exist). The build verifies the exact upstream bytes before it
-** compiles this file.
+** string can exist). The same file is compiled with `lua_getallocf` renamed to
+** `elz_laux_getallocf`, so the buffer box uses `box_alloc`, the one allocator
+** with the per-call cap of a capped library call. The build verifies the exact
+** upstream bytes before it compiles this file.
 **
 ** Build identity arrives as -D macros: ELZ_LUA_RELEASE, ELZ_LUA_REVISION,
 ** ELZ_HOST_SHA256, ELZ_BUILD_OPTIONS, ELZ_SEED and ELZ_POLICY_IDENTITY (each a
@@ -79,8 +81,7 @@ static struct {
   size_t live, mem_limit;
   size_t value_bytes;
   int armed;
-  size_t alloc_cap;
-  int cap_hit; /* an allocation over alloc_cap failed in the current capped call */
+  size_t alloc_cap; /* the box cap of the current capped library call, 0 outside one */
   long long steps, steps_limit;
   long long depth, depth_limit;
   unsigned poll_counter;
@@ -682,13 +683,6 @@ static void *host_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
       return NULL;
     }
   }
-  if (G.alloc_cap && nsize > G.alloc_cap) {
-    /* Not a stop by itself: Lua tolerates some failed allocations (a string-table
-    ** resize, a stack shrink) and keeps going. The capped wrapper decides: an
-    ** allocation that the call needed raises, and that error is value_size. */
-    G.cap_hit = 1;
-    return NULL;
-  }
   if (nsize > old && (nsize - old > G.mem_limit || G.live + (nsize - old) > G.mem_limit)) {
     set_sticky(STOP_MEMORY);
     return NULL;
@@ -718,6 +712,30 @@ const char *elz_laux_pushexternalstring(lua_State *L, const char *s, size_t len,
     return NULL;
   }
   return lua_pushexternalstring(L, s, len, falloc, ud);
+}
+
+/* The allocator of the buffer library's box: the per-call cap of a capped library
+** call applies here only. A luaL_Buffer grows its box by doubling, so a buffer over
+** 2 * value_bytes + 8192 bytes holds more than one value can be; the growth raises
+** when it fails, so the refusal is the sticky value_size stop. Other allocations of
+** the call (the string table, the stack, a table) are Lua's own: some of them may
+** fail without harm (luaS_resize keeps the old table), and they count against the
+** memory limit only. Outside a capped call alloc_cap is 0 and the box allocator is
+** host_alloc. */
+static void *box_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
+  if (G.alloc_cap && nsize > G.alloc_cap) {
+    set_sticky(STOP_VALUE);
+    return NULL;
+  }
+  return host_alloc(ud, ptr, osize, nsize);
+}
+
+/* lauxlib.c is compiled with lua_getallocf renamed to this symbol. Its two calls
+** get the box allocator: resizebox (every growth and the release of a luaL_Buffer
+** box) and luaL_pushresult (the free function of a finished large buffer). */
+lua_Alloc elz_laux_getallocf(lua_State *L, void **ud) {
+  (void)lua_getallocf(L, ud);
+  return box_alloc;
 }
 
 
@@ -1436,20 +1454,9 @@ static int w_generic(lua_State *L) {
   lua_pushvalue(L, lua_upvalueindex(1));
   lua_insert(L, 1);
   saved = G.alloc_cap;
-  if (capped) {
-    G.alloc_cap = cap_value();
-    G.cap_hit = 0;
-  }
+  if (capped) G.alloc_cap = cap_value();
   st = lua_pcall(L, n, LUA_MULTRET, 0);
   G.alloc_cap = saved;
-  if (capped) {
-    /* Every allocation that the library needs raises when it fails (luaM_saferealloc_,
-    ** the luaL_Buffer box, lua_checkstack callers), so a call that returned normally
-    ** lost only tolerated growth. A call that failed after a refused allocation
-    ** is the sticky value_size stop, whatever error it raised. */
-    if (st != LUA_OK && G.cap_hit) set_sticky(STOP_VALUE);
-    G.cap_hit = 0;
-  }
   if (G.sticky) return stop_raise(L);
   if (st != LUA_OK) return lua_error(L);
   return lua_gettop(L);
