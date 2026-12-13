@@ -15,7 +15,8 @@
   ],
   "dependencies": [
     "integration/sql",
-    "delivery/effect-intent"
+    "delivery/effect-intent",
+    "state/event-log"
   ],
   "applications": [],
   "contract": "Transaction-local attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction (via :before_write SET LOCAL elzoo_audit.attribution); typed refusal of missing attribution at bind, immediate database refusal of uncovered writes once the migration is installed (no Carbonite override_mode bypass); exclusions; dated retention selection; bounded stream and unfiltered reads (max_changes 1..10000, returning {:error, {:page_too_large, tx_id}} for a single oversized transaction with read_transaction/4 change-ID pagination) through the migration's stream index on changes ((table_pk[2])::text, transaction_id). verify/3, read-only and always rolled back, binds the write path and Carbonite's configuration row to this version's triggers and five function bodies (including elzoo_capture_on(text)) and to one non-superuser audit owner that the calling role cannot act as; verify/4 with probe: true also shows the refusal of uncovered writes by effect in a transaction that is always rolled back.",
