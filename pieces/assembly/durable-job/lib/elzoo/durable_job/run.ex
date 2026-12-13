@@ -229,17 +229,20 @@ defmodule Elzoo.DurableJob.Run do
 
   defp run(_, kind, _), do: raise(ArgumentError, "inadmissible #{kind}")
 
-  defp valid_request?(%{
-         "job_key" => key,
-         "input" => input,
-         "max_attempts" => max,
-         "base_backoff_ms" => base,
-         "max_backoff_ms" => cap,
-         "deadline_ms" => deadline_ms
-       }) do
+  @doc false
+  def valid_request?(%{
+        "job_key" => key,
+        "input" => input,
+        "max_attempts" => max,
+        "base_backoff_ms" => base,
+        "max_backoff_ms" => cap,
+        "deadline_ms" => deadline_ms,
+        "submitted_ms" => submitted_ms
+      }) do
     job_key?(key) and is_list(input) and not List.improper?(input) and
       length(input) <= @max_inputs and Enum.all?(input, &int?/1) and
       is_integer(max) and max in 1..20 and is_integer(deadline_ms) and
+      is_integer(submitted_ms) and
       match?(
         {:ok, _},
         Elzoo.RetryTimeout.policy(
@@ -251,7 +254,7 @@ defmodule Elzoo.DurableJob.Run do
       )
   end
 
-  defp valid_request?(_), do: false
+  def valid_request?(_), do: false
 
   defp int?(v), do: is_integer(v) and abs(v) <= @int_bound
 end

@@ -556,8 +556,7 @@ defmodule Elzoo.DurableJob do
 
   defp decode_relay_request(payload) do
     request = Run.decode!(payload)
-    key = request["job_key"]
-    if Run.job_key?(key), do: {:ok, key, request}, else: :malformed
+    if Run.valid_request?(request), do: {:ok, request["job_key"], request}, else: :malformed
   rescue
     _ -> :malformed
   end
