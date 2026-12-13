@@ -618,6 +618,64 @@ defmodule Elzoo.RunApprovalReleaseTest do
     assert snapshot(restart(c, p)).effects["action"].classification == :settled
   end
 
+  test "function child_run_id and EZC1-decoded struct evidence are refused without crashing owner",
+       c do
+    p = owner(c)
+    create(p, c)
+    caller = self()
+
+    # 1. Non-3-arity and 3-arity function child_run_id must never be invoked by get_in/2.
+    assert {:refused, :child_completion} =
+             command(p, :child_result, %{
+               attempt_id: "attempt-1",
+               child_run_id: fn -> :ok end,
+               child_completion_revision: 1
+             })
+
+    assert {:refused, :child_completion} =
+             command(p, :child_result, %{
+               attempt_id: "attempt-1",
+               child_run_id: fn :get, _data, _next ->
+                 send(caller, :access_invoked)
+                 1
+               end,
+               child_completion_revision: 1
+             })
+
+    refute_receive :access_invoked, 10
+    assert Process.alive?(p)
+
+    # 2. EZC1-decoded struct evidence must be refused on both :complete and :effect_result.
+    struct_ref = committed_evidence(c, %URI{host: "example.invalid"})
+
+    assert {:refused, :completion_evidence} =
+             command(p, :complete, %{
+               attempt_id: "attempt-1",
+               outcome: :completed,
+               reason: nil,
+               evidence_ref: struct_ref
+             })
+
+    assert Process.alive?(p)
+
+    {key, ctx} = request(p)
+    approve(p, key)
+    assert {:ok, _, %{classification: :dispatched}} = dispatch(p, key, ctx)
+    assert_receive {:send_started, task, req}
+    send(task, :send)
+    assert_receive {:physical_send, ^req}
+
+    assert {:refused, :effect_evidence} =
+             command(p, :effect_result, %{
+               attempt_id: "attempt-1",
+               action_id: "action",
+               intent_key: req.key,
+               evidence_ref: struct_ref
+             })
+
+    assert Process.alive?(p)
+  end
+
   test "Reserved/send windows: settled effect evidence is immutable, also on a terminal Run", c do
     p = owner(c)
     create(p, c)
