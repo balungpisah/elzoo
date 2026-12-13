@@ -108,7 +108,12 @@ def fetch_asset(asset_id, token, get=http_get, sleep=time.sleep):
                     raise SystemExit("Gleam asset redirect to an unexpected host refused")
                 # Signed storage URL: no Authorization header goes to this host.
                 status, response_headers, body = get(location, {"User-Agent": USER_AGENT})
-        except (urllib.error.URLError, http.client.HTTPException, ValueError, TimeoutError, OSError) as error:
+        except ValueError as error:
+            raise SystemExit(f"Gleam asset download failed: {type(error).__name__}: {error}") from error
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
+            if attempt < ATTEMPTS:
+                sleep(2 ** attempt)
+                continue
             raise SystemExit(f"Gleam asset download failed: {type(error).__name__}: {error}") from error
         if status == 200:
             return body
