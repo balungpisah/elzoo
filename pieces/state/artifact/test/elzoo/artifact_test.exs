@@ -3086,6 +3086,118 @@ defmodule Elzoo.ArtifactTest do
     Elzoo.Artifact.CleanupScenarios.migration(m, fake)
   end
 
+  test "R9-7 invalid clock readings refuse before corrupting streams; retain propagates :caller_transaction; malformed opts and improper access lists refuse" do
+    {m, _fake} = fake_memory()
+    c = caller("clock-guard")
+    id = "clock-artifact"
+
+    assert {:ok, staged} = Artifact.stage(m.art, c, id, H.input("payload"))
+
+    for bad_clock <- [
+          fn -> -1 end,
+          fn -> nil end,
+          fn -> 9_223_372_036_854_775_808 end,
+          fn -> raise "boom" end
+        ] do
+      bad_art = %{m.art | clock: bad_clock}
+      assert {:error, :invalid} = Artifact.stage(bad_art, c, "bad-stage", H.input("x"))
+      assert {:error, :invalid} = Artifact.commit(bad_art, c, id, staged.version)
+
+      assert {:error, :invalid} =
+               Artifact.abort(bad_art, c, %{artifact_id: id, version: staged.version})
+
+      assert {:error, :invalid} = Artifact.reap(bad_art, c, id)
+
+      assert {:ok, %{deleted: [], complete: false, interrupted: :invalid}} =
+               Artifact.delete_all(bad_art, c, id)
+
+      assert {:error, :invalid} = Artifact.get(bad_art, c, id, staged.version)
+      assert {:error, :invalid} = Artifact.versions(bad_art, c, id)
+      assert {:error, :invalid} = Artifact.list(bad_art, c, 10, nil)
+
+      assert {:error, :invalid} =
+               Artifact.status(bad_art, c, %{artifact_id: id, version: staged.version})
+    end
+
+    # The stream remains intact and readable/committable with a healthy clock.
+    assert {:ok, committed} = Artifact.commit(m.art, c, id, staged.version)
+    assert committed.state == :committed
+
+    bad_art = %{m.art | clock: fn -> -1 end}
+    assert {:error, :invalid} = Artifact.head(bad_art, c, id)
+    assert {:error, :invalid} = Artifact.delete(bad_art, c, id, committed.version)
+    assert {:error, :invalid} = Artifact.new_version(bad_art, c, id, H.input("v2"))
+    assert {:ok, %{version: 1, state: :committed}} = Artifact.head(m.art, c, id)
+
+    # list/4 checks expiry against a clock reading taken after loading the index and head.
+    exp_id = "expiring-during-list"
+    exp_at = H.epoch() + 5_000
+
+    assert {:ok, _} =
+             Artifact.put(
+               m.art,
+               c,
+               exp_id,
+               Map.put(H.input("ephemeral"), :access_expires_at_unix_ms, exp_at)
+             )
+
+    list_hook = fn
+      :read, ["artifact-index/clock-guard", _, _] ->
+        TestClock.set(m.clock, exp_at)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    advancing = %{m.art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self(), list_hook)}
+    assert {:ok, %{entries: entries}} = Artifact.list(advancing, c, 10, nil)
+    refute Enum.any?(entries, &(&1.artifact_id == exp_id))
+    TestClock.set(m.clock, H.epoch())
+
+    # retain/4 propagates {:rejected, :caller_transaction} during compact/3
+    hook = fn
+      :retain, _ -> {:reply, {:rejected, :caller_transaction}}
+      _, _ -> :pass
+    end
+
+    wrapped = %{m.art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self(), hook)}
+    assert {:error, :caller_transaction} = Artifact.compact(wrapped, c, id)
+
+    # Improper principals/scopes lists and non-keyword/struct opts return typed errors instead of raising
+    assert {:error, :invalid} =
+             Artifact.stage(m.art, c, "imp1", %{
+               bytes: "x",
+               access: %{tenant: c.tenant, principals: ["alice" | :bad], scopes: :any}
+             })
+
+    assert {:error, :invalid} =
+             Artifact.stage(m.art, c, "imp2", %{
+               bytes: "x",
+               access: %{tenant: c.tenant, principals: :any, scopes: ["read" | :bad]}
+             })
+
+    assert {:error, :invalid} = Artifact.put(m.art, c, "imp3", H.input("x"), [1])
+
+    assert {:error, :invalid} =
+             Artifact.put(m.art, c, "imp4", H.input("x"), [{:deadline_ms, 100} | :bad])
+
+    assert {:error, {:invalid, :opts}} = Artifact.new([1])
+    assert {:error, {:invalid, :opts}} = Artifact.new(nil)
+
+    assert {:error, {:invalid, :fold}} =
+             Artifact.new(
+               store: {Elzoo.DurableLog.Memory, %URI{}},
+               object_store: m.art.object_store
+             )
+
+    assert {:error, {:invalid, :fold}} =
+             Artifact.new(store: {Elzoo.DurableLog.Memory, [1]}, object_store: m.art.object_store)
+
+    assert {:error, {:invalid, :object_opts}} =
+             Artifact.new(store: m.store, object_store: m.art.object_store, object_opts: [1])
+  end
+
   @tag :artifact_memory_history
   @tag timeout: 240_000
   test "bounded version histories agree with Memory and object bytes" do
