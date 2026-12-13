@@ -779,7 +779,7 @@ defmodule Elzoo.Invoice do
 
   # The level is the consumer's Need; transact/3 cannot set it.
   defp isolation(b) do
-    case rows(b, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end

@@ -244,7 +244,7 @@ defmodule Elzoo.MemoryRecord do
   # One tenant-scoped transaction whose first query refuses anything but READ COMMITTED.
   defp writing(memory, tenant, fun) do
     scoped(memory, tenant, fn repo, t ->
-      case query(repo, "SELECT current_setting('transaction_isolation')", []) do
+      case query(repo, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
         {:ok, %{rows: [["read committed"]]}} -> fun.(repo, t)
         {:ok, _} -> {:error, :isolation}
         {:error, _} -> {:error, :unavailable}
