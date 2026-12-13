@@ -596,7 +596,9 @@ defmodule Elzoo.PaymentLifecycle do
   # A stored body in the canonical form of event_bytes/1. A row written before the v2 format
   # (elzoo-payment-event/1, the amount as its versioned Codec bytes) is read as v2: its amount
   # field becomes the value bytes of the same alpha, numeric code, exponent and minor units, with
-  # no registry lookup, so no v1 writer is needed and the old snapshot need not be held.
+  # no registry lookup, so no v1 writer is needed and the old snapshot need not be held. A v1 row
+  # whose money field is not the Codec form (its version token not YYYY-MM-DD) is nil, so its
+  # redelivery is :conflict, as for any other stored body of other bytes.
   defp canonical_event(body) do
     case unframe(body) do
       {:ok, [@event_tag | _]} ->
@@ -604,17 +606,19 @@ defmodule Elzoo.PaymentLifecycle do
 
       {:ok, ["elzoo-payment-event/1", id, kind, payment_id, refund_id, state, amount, ref]} ->
         case String.split(amount, " ") do
-          ["elzoo-money/1", _version, alpha, numeric, exponent, units] ->
-            frame([
-              @event_tag,
-              id,
-              kind,
-              payment_id,
-              refund_id,
-              state,
-              Enum.join(["elzoo-money-value/1", alpha, numeric, exponent, units], " "),
-              ref
-            ])
+          ["elzoo-money/1", version, alpha, numeric, exponent, units] ->
+            if Regex.match?(~r/\A\d{4}-\d{2}-\d{2}\z/, version),
+              do:
+                frame([
+                  @event_tag,
+                  id,
+                  kind,
+                  payment_id,
+                  refund_id,
+                  state,
+                  Enum.join(["elzoo-money-value/1", alpha, numeric, exponent, units], " "),
+                  ref
+                ])
 
           _ ->
             nil

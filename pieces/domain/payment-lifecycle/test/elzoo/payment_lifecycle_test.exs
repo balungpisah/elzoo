@@ -682,6 +682,31 @@ defmodule Elzoo.PaymentLifecycleTest do
         assert event(ctx.lc, id, {:charge, "p1"}, :succeeded, {"EUR", 100}, "ch_x") ==
                  {:error, :conflict}
       end
+
+      # A v1 row of a refund event (a non-empty refund_id) under the earlier snapshot.
+      {:ok, c} = Money.parse("EUR", registry: registry, version: "2026-06-01")
+      {:ok, a} = Money.from_minor_units(c, 10, registry: registry)
+      {:ok, bytes} = Codec.encode(a, registry: registry)
+
+      v1 =
+        frame(["elzoo-payment-event/1", "ev-ref", "refund", "p1", "r1", "succeeded", bytes, "re_1"])
+
+      insert_event!(ctx.p, "ev-ref", "p1", v1, false)
+
+      assert event(ctx.lc, "ev-ref", {:refund, "p1", "r1"}, :succeeded, {"EUR", 10}, "re_1") ==
+               {:ok, %{duplicate: true, applied: false, state: nil, compensation: comp("p1")}}
+
+      assert event(ctx.lc, "ev-ref", {:refund, "p1", "r2"}, :succeeded, {"EUR", 10}, "re_1") ==
+               {:error, :conflict}
+
+      # A v1 row whose money field has a version token that is not a date is not the Codec form:
+      # its redelivery is a conflict, as for any stored body of other bytes.
+      bad = String.replace(bytes, " 2026-06-01 ", " 2026-6-1 ")
+      v1 = frame(["elzoo-payment-event/1", "ev-bad", "charge", "p1", "", "succeeded", bad, "ch_1"])
+      insert_event!(ctx.p, "ev-bad", "p1", v1, false)
+
+      assert event(ctx.lc, "ev-bad", {:charge, "p1"}, :succeeded, {"EUR", 10}) ==
+               {:error, :conflict}
     end
 
     test "a not-sent first attempt followed by a crash in the second send", ctx do
