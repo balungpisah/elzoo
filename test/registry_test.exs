@@ -350,12 +350,21 @@ defmodule Elzoo.RegistryTest do
     end
   end
 
+  # Pins come from the real registry, so these tests keep working after a provider bump.
+  @providers @root
+             |> Path.join("registry/providers.json")
+             |> File.read!()
+             |> Jason.decode!()
+             |> Map.fetch!("providers")
+  @lua_revision @providers["lua_source"]["revision"]
+  @cure_prefix String.slice(@providers["cure"]["revision"], 0, 8)
+  @lock_checksum ~r/"([0-9a-f]{64})"/
+                 |> Regex.run(File.read!(Path.join(@root, "mix.lock")), capture: :all_but_first)
+                 |> hd()
+
   describe "version-free grounding" do
     setup do
-      providers =
-        @root |> Path.join("registry/providers.json") |> File.read!() |> Jason.decode!()
-
-      %{guard: Elzoo.Registry.version_guard(@root, providers["providers"])}
+      %{guard: Elzoo.Registry.version_guard(@root, @providers)}
     end
 
     defp version_piece(changes \\ []) do
@@ -424,9 +433,17 @@ defmodule Elzoo.RegistryTest do
       {"provider revision", "compiled by Cure commit 20824806 here", "Cure commit 20824806"},
       {"provider revision", "built by `cure` `208248063d64e621782cd26dd30698ee42850a89`",
        "`cure` `208248063d64e621782cd26dd30698ee42850a89`"},
-      {"provider revision", "pinned to revision `7579fc9d7ed90240487251dfb69168f8e64e9294`",
-       "7579fc9d7ed90240487251dfb69168f8e64e9294"},
-      {"provider revision", "native == at 23592b0e stays neutral", "23592b0e"}
+      {"provider revision", "pinned to revision `#{@lua_revision}`", @lua_revision},
+      {"provider revision", "native == at #{@cure_prefix} stays neutral", @cure_prefix},
+      {"provider revision", "built at Cure fork commit 20824806", "Cure fork commit 20824806"},
+      {"provider revision", "pinned as Cure@20824806", "Cure@20824806"},
+      {"provider revision", "built from lua-source 20824806", "lua-source 20824806"},
+      {"provider version", "uses Postgrex `0.23.0` here", "Postgrex `0.23.0"},
+      {"versioned hex.pm package path", "see https://hex.pm/packages/other/1.2.3",
+       "hex.pm/packages/other/1.2.3"},
+      {"pinned dependency tuple", ~s(add {:req_llm, "== 1.32.0"} to deps), ~s({:req_llm, "== 1.32)},
+      {"pinned dependency tuple", ~s(add {:jason, "~> 1.4"} to deps), ~s({:jason, "~> 1.4)},
+      {"locked package checksum", "Hex checksum `#{@lock_checksum}`", @lock_checksum}
     ]
 
     test "every rule rejects a planted version in every checked place", %{guard: guard} do
@@ -458,7 +475,9 @@ defmodule Elzoo.RegistryTest do
         "https://www.postgresql.org/docs/current/explicit-locking.html",
         "https://github.com/cure-lang/cure-lang/blob/HEAD/lib/cure.ex",
         "library: \"floki <pinned version>\"; the pinned cure, elixir and otp providers",
-        "policy version 4, schema version 1.2 and a 1,048,576-byte bound"
+        "policy version 4, schema version 1.2 and a 1,048,576-byte bound",
+        "Cure effaced the tag; zz#{@cure_prefix}zz and #{@cure_prefix}ab are other tokens",
+        "{:req_llm, \"== <pinned version>\"} and the pinned `ex_mcp`"
       ]
 
       for text <- allowed, path <- Enum.map(version_places(), &elem(&1, 1)) -- [:readme] do
@@ -502,7 +521,7 @@ defmodule Elzoo.RegistryTest do
           )
         end
 
-      assert error.message =~ ~s(provider version in core/sample README.md line 25: "Oban 2.24.2")
+      assert error.message =~ ~s(provider version in core/sample README.md line 27: "Oban 2.24.2")
     end
 
     test "the registry loader applies the guard to manifests and READMEs" do
@@ -534,24 +553,48 @@ defmodule Elzoo.RegistryTest do
     end
   end
 
-  test "a provider reference names its own pinned version or revision" do
-    providers =
-      @root |> Path.join("registry/providers.json") |> File.read!() |> Jason.decode!()
+  test "a registry without git providers keeps a working guard" do
+    providers = Map.reject(@providers, fn {_, provider} -> provider["source"] == "git" end)
+    guard = Elzoo.Registry.version_guard(@root, providers)
+    refute Enum.any?(guard, fn {_, pattern} -> Regex.source(pattern) == "" end)
 
+    piece = %{
+      "id" => "core/sample",
+      "contract" => "One call through the pinned Req provider.",
+      "limits" => ["No retry."],
+      "grounding" => []
+    }
+
+    assert :ok == Elzoo.Registry.validate_version_free!(piece, "# core/sample\n", guard)
+
+    assert_raise ArgumentError, ~r/provider version in core\/sample piece.json contract/, fn ->
+      Elzoo.Registry.validate_version_free!(%{piece | "contract" => "Postgrex 0.22.4"}, "", guard)
+    end
+  end
+
+  test "a provider reference names its own package and pinned version or revision" do
     check = fn id, reference ->
-      provider = put_in(providers, ["providers", id, "reference"], reference)["providers"][id]
-      Elzoo.Registry.validate_provider!(@root, {id, provider})
+      Elzoo.Registry.validate_provider!(
+        @root,
+        {id, Map.put(@providers[id], "reference", reference)}
+      )
     end
 
+    version = &@providers[&1]["version"]
+    # 0.0.0 and an all-zero revision can never be a real pin.
     for {id, reference, expected} <- [
-          {"jason", "https://hexdocs.pm/jason/1.4.4/Jason.html", ~r/pinned version: jason/},
+          {"jason", "https://hexdocs.pm/jason/0.0.0/Jason.html", ~r/pinned version: jason/},
           {"jason", "https://hexdocs.pm/jason/Jason.html", ~r/pinned version: jason/},
           {"jason", "https://github.com/michalmuskala/jason", ~r/pinned version: jason/},
-          {"ranch", "https://hex.pm/packages/ranch/2.4.0", ~r/pinned version: ranch/},
-          {"fuse", "https://github.com/jlouis/fuse/tree/2.4.0", ~r/pinned version: fuse/},
-          {"elixir", "https://hexdocs.pm/elixir/1.20.4/", ~r/pinned version: elixir/},
-          {"cure",
-           "https://github.com/cure-lang/cure-lang/tree/208248063d64e621782cd26dd30698ee42850a89",
+          {"jason", "https://hexdocs.pm/other/#{version.("jason")}/Other.html",
+           ~r/names another package: jason/},
+          {"ranch", "https://hex.pm/packages/ranch/0.0.0", ~r/pinned version: ranch/},
+          {"ranch", "https://hex.pm/packages/other/#{version.("ranch")}",
+           ~r/names another package: ranch/},
+          {"fuse", "https://github.com/jlouis/fuse/tree/0.0.0", ~r/pinned version: fuse/},
+          {"elixir", "https://hexdocs.pm/elixir/0.0.0/", ~r/pinned version: elixir/},
+          {"elixir", "https://hexdocs.pm/elixir/", ~r/pinned version: elixir/},
+          {"cure", "https://github.com/cure-lang/cure-lang/tree/#{String.duplicate("0", 40)}",
            ~r/pinned revision: cure/},
           {"lua_source", "https://github.com/lua/lua", ~r/pinned revision: lua_source/}
         ] do
@@ -559,7 +602,8 @@ defmodule Elzoo.RegistryTest do
     end
 
     for {id, reference} <- [
-          {"fuse", "https://github.com/jlouis/fuse/tree/v2.5.0"},
+          {"fuse", "https://github.com/jlouis/fuse/tree/v#{version.("fuse")}"},
+          {"elixir", "https://hexdocs.pm/elixir/#{version.("elixir")}/GenServer.html"},
           {"otp", "https://www.erlang.org/doc/apps/erts/"}
         ] do
       check.(id, reference)
@@ -570,7 +614,7 @@ defmodule Elzoo.RegistryTest do
     change_json(
       root,
       "registry/providers.json",
-      &put_in(&1, ["providers", "jason", "reference"], "https://hexdocs.pm/jason/1.4.4/")
+      &put_in(&1, ["providers", "jason", "reference"], "https://hexdocs.pm/jason/0.0.0/")
     )
 
     assert_raise ArgumentError, ~r/pinned version: jason/, fn -> Elzoo.Registry.load!(root) end

@@ -281,21 +281,22 @@ defmodule Elzoo.Registry do
     lock = File.read!(source!(root, "mix.lock"))
     locked = Regex.scan(~r/^\s*"([a-z0-9_]+)":/m, lock, capture: :all_but_first)
 
-    names =
-      (Map.keys(providers) ++
-         Enum.flat_map(Map.values(providers), &List.wrap(&1["package"])) ++
-         List.flatten(locked) ++ @platform_names)
-      |> Enum.flat_map(fn name ->
-        [name | Enum.map(["", " ", ".", "-"], &String.replace(name, "_", &1))]
-      end)
-      |> alternation()
+    packages =
+      Map.keys(providers) ++
+        Enum.flat_map(Map.values(providers), &List.wrap(&1["package"])) ++ List.flatten(locked)
+
+    names = (packages ++ @platform_names) |> spellings() |> alternation()
+
+    dependencies =
+      packages |> Enum.filter(&Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, &1)) |> alternation()
 
     git = for {id, %{"source" => "git"} = provider} <- providers, do: {id, provider}
 
     git_names =
       git
       |> Enum.flat_map(fn {id, provider} -> [id | List.wrap(provider["package"])] end)
-      |> Kernel.++(["lua"])
+      |> Kernel.++(if Map.has_key?(providers, "lua_source"), do: ["lua"], else: [])
+      |> spellings()
       |> alternation()
 
     revisions =
@@ -304,27 +305,52 @@ defmodule Elzoo.Registry do
       |> Enum.flat_map(&[&1, String.slice(&1, 0, 8)])
       |> alternation()
 
+    checksums =
+      ~r/"([0-9a-f]{64})"/
+      |> Regex.scan(lock, capture: :all_but_first)
+      |> List.flatten()
+      |> alternation()
+
     version = "v?\\d+\\.\\d+(?:\\.\\d+)*(?![\\w]|\\.\\d)"
+    # A SHA has at least one digit, so an all-letter word such as "effaced" is not one.
+    sha = "(?=[0-9a-f]*\\d)[0-9a-f]{7,40}"
 
     [
       {"versioned hexdocs.pm path", ~r/hexdocs\.pm\/[\w-]+\/v?\d+\.\d+[\w.-]*/i},
+      {"versioned hex.pm package path", ~r/hex\.pm\/packages\/[\w-]+\/v?\d+\.\d+[\w.-]*/i},
       {"pinned repository ref",
-       ~r/(?:github|gitlab)\.com\/[\w.-]+\/[\w.-]+\/(?:-\/)?(?:tree|blob|commit|releases\/tag)\/(?:[0-9a-f]{7,40}|v?\d+\.\d+(?:\.\d+)?)(?![\w])/i},
+       Regex.compile!(
+         "(?:github|gitlab)\\.com/[\\w.-]+/[\\w.-]+/(?:-/)?(?:tree|blob|commit|releases/tag)/(?:#{sha}|v?\\d+\\.\\d+(?:\\.\\d+)?)(?![\\w])",
+         "i"
+       )},
       {"versioned PostgreSQL docs path", ~r/postgresql\.org\/docs\/\d+\//i},
       {"provider version",
        Regex.compile!(
-         "(?<![\\w-])`?(?:#{names})`?(?:\\s+(?:library|package))?(?:\\s+\\(?|/|@)#{version}",
+         "(?<![\\w-])`?(?:#{names})`?(?:\\s+(?:library|package))?(?:\\s+\\(?|/|@)`?#{version}",
          "i"
        )},
       {"provider version",
        Regex.compile!("(?<![\\w-])(?:#{Enum.join(@platform_names, "|")})#{version}", "i")},
-      {"provider revision",
-       Regex.compile!(
-         "(?<![\\w-])`?(?:#{git_names})`?(?:\\s+(?:commit|revision|fork))?\\s+`?[0-9a-f]{7,40}`?(?![\\w])",
-         "i"
-       )},
-      {"provider revision", Regex.compile!(revisions, "i")}
+      {"pinned dependency tuple",
+       Regex.compile!("\\{:(?:#{dependencies}),\\s*\"(?:==|~>|>=)?\\s*v?\\d+\\.\\d+", "i")},
+      git_names != "" &&
+        {"provider revision",
+         Regex.compile!(
+           "(?<![\\w-])`?(?:#{git_names})`?(?:\\s+(?:commit|revision|fork))*(?:\\s+|@|/)`?#{sha}`?(?![\\w])",
+           "i"
+         )},
+      revisions != "" &&
+        {"provider revision", Regex.compile!("(?<!\\w)(?:#{revisions})(?!\\w)", "i")},
+      checksums != "" &&
+        {"locked package checksum", Regex.compile!("(?<!\\w)(?:#{checksums})(?!\\w)", "i")}
     ]
+    |> Enum.filter(& &1)
+  end
+
+  defp spellings(names) do
+    Enum.flat_map(names, fn name ->
+      [name | Enum.map(["", " ", ".", "-"], &String.replace(name, "_", &1))]
+    end)
   end
 
   defp alternation(names) do
@@ -619,13 +645,7 @@ defmodule Elzoo.Registry do
           "provider lock mismatch: #{id}"
         )
 
-        ensure!(
-          reference_version(provider["reference"]) in [
-            {:versioned, provider["version"]},
-            {:versioned, "v" <> provider["version"]}
-          ],
-          "provider reference does not name its pinned version: #{id}"
-        )
+        pinned_reference!(id, provider["reference"], package, provider["version"], false)
 
       "git" ->
         ensure!(
@@ -663,30 +683,42 @@ defmodule Elzoo.Registry do
           "platform pin mismatch: #{id}"
         )
 
-        ensure!(
-          reference_version(provider["reference"]) in [
-            :unversioned,
-            {:versioned, provider["version"]},
-            {:versioned, "v" <> provider["version"]}
-          ],
-          "provider reference does not name its pinned version: #{id}"
-        )
+        pinned_reference!(id, provider["reference"], tool, provider["version"], true)
 
       _ ->
         fail!("invalid provider source: #{id}")
     end
   end
 
-  # The version segment of a hexdocs.pm, hex.pm package or repository tree/tag reference. A
-  # platform provider may link unversioned documentation (OTP); a Hex provider may not.
+  # A Hex documentation or package reference must name the provider's own package and its
+  # pinned version; a repository tree/tag reference its pinned version. Only a platform provider
+  # may link unversioned documentation outside hexdocs.pm and hex.pm (the OTP documentation).
+  defp pinned_reference!(id, reference, package, version, unversioned_ok?) do
+    pinned = "provider reference does not name its pinned version: #{id}"
+
+    case reference_version(reference) do
+      {:hex, ^package, segment} -> ensure!(segment in [version, "v" <> version], pinned)
+      {:hex, _, _} -> fail!("provider reference names another package: #{id}")
+      {:repository, segment} -> ensure!(segment in [version, "v" <> version], pinned)
+      :unversioned -> ensure!(unversioned_ok?, pinned)
+    end
+  end
+
   defp reference_version(reference) do
-    case Regex.run(
-           ~r{\Ahttps://(?:hexdocs\.pm/[\w-]+|hex\.pm/packages/[\w-]+|(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?(?:tree|blob|releases/tag))/([^/?#]+)},
-           reference,
-           capture: :all_but_first
-         ) do
-      [segment] -> {:versioned, segment}
-      nil -> :unversioned
+    hex = ~r{\Ahttps://(?:hexdocs\.pm|hex\.pm/packages)/([\w-]+)(?:/([^/?#]*))?}
+
+    repository =
+      ~r{\Ahttps://(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?(?:tree|blob|releases/tag)/([^/?#]+)}
+
+    cond do
+      match = Regex.run(hex, reference, capture: :all_but_first) ->
+        {:hex, hd(match), Enum.at(match, 1)}
+
+      match = Regex.run(repository, reference, capture: :all_but_first) ->
+        {:repository, hd(match)}
+
+      true ->
+        :unversioned
     end
   end
 
