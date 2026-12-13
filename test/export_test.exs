@@ -901,17 +901,12 @@ defmodule Elzoo.ExportTest do
     shared = {:ok, ["mix.exs", "pieces/#{id}/piece.json"]}
     assert runs.(Elzoo.CheckSelection.for_changes(ctx.registry, shared)) == [id]
 
-    piece = &Elzoo.CheckSelection.piece(ctx.registry, %{pieces: &1, added: &2})
-    assert runs.(piece.([id], [id])) == [id]
-    assert runs.(piece.([other, id], [other, id])) == [id, other]
-
-    # ELZ-463: a changed Piece that was ready at the base gets one too.
-    assert runs.(piece.([other, id], [id])) == [id, other]
-    assert runs.(piece.([id], [])) == [id]
+    piece = &Elzoo.CheckSelection.piece(ctx.registry, %{pieces: &1})
+    assert runs.(piece.([id])) == [id]
+    assert runs.(piece.([other, id])) == [id, other]
 
     # An ID of the inventory and a directory that is not a ready ID get none, and neither does a dependant.
-    added = ["core/port", "family/not-a-ready-id"]
-    inventory = piece.(added, added)
+    inventory = piece.(["core/port", "family/not-a-ready-id"])
     assert inventory.affected -- Elzoo.CheckSelection.consumer_ids() != []
     assert runs.(inventory) == []
   end
@@ -964,7 +959,7 @@ defmodule Elzoo.ExportTest do
     alias Elzoo.CheckSelection, as: S
     selected = "state/audit-log"
     unselected = "state/artifact"
-    selection = S.piece(ctx.registry, %{pieces: [selected], added: []})
+    selection = S.piece(ctx.registry, %{pieces: [selected]})
     assert selected in selection.new_piece_consumers
     refute unselected in selection.affected
     refute unselected in S.consumer_ids()
