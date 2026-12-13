@@ -1339,4 +1339,117 @@ defmodule Elzoo.OsProcessTest do
 
     assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 2_000)
   end
+
+  defp owners_of(sup) do
+    Enum.find_value(Supervisor.which_children(sup), fn
+      {DynamicSupervisor, pid, _, _} -> pid
+      _ -> nil
+    end)
+  end
+
+  test "queued requests lost with an Adapter restart are rejected{adapter_stopped}, once" do
+    sup =
+      start(max_concurrent: 1, queue_limit: 2, queue_timeout_ms: 30_000, observe_timeout_ms: 5_000)
+
+    {:ok, running} = OsProcess.submit(sup, spec("sleep", [30]), max_run_ms: 20_000)
+    os_pid = os_pid_of(sup, running)
+    test = self()
+
+    # a synchronous caller that waits without a bound, and an asynchronous submitter
+    spawn(fn ->
+      send(
+        test,
+        {:run, OsProcess.run(sup, spec("exit", [0]), max_run_ms: 5_000, await_ms: :infinity)}
+      )
+    end)
+
+    {:ok, queued} = OsProcess.submit(sup, spec("exit", [0]), max_run_ms: 5_000)
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).queued == 2 end, 2_000)
+    owners = owners_of(sup)
+
+    capture_log(fn ->
+      Process.exit(owners, :kill)
+      assert %{status: :rejected, reason: :adapter_stopped} = result(queued, 5_000)
+      assert_receive {:run, {:ok, %{status: :rejected, reason: :adapter_stopped}}}, 5_000
+      assert %{status: :unknown, reason: :owner_exit, os_pid: ^os_pid} = result(running)
+    end)
+
+    # nothing was dispatched, and each request has one answer
+    refute_receive {OsProcess, _, _}, 300
+    assert :ok = wait_empty(os_pid)
+
+    assert {:ok,
+            %{
+              "outcome" => "rejected",
+              "dispatch" => "not_dispatched",
+              "error_class" => "unavailable"
+            }, _} =
+             OsProcess.to_delivery_result(%{status: :rejected, reason: :adapter_stopped}, %{
+               "message_id" => "m"
+             })
+
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 2_000)
+    assert OsProcess.snapshot(sup).queued == 0
+    assert {:ok, %{status: :completed}} = OsProcess.run(sup, spec("exit", [0]), max_run_ms: 5_000)
+  end
+
+  # The Adapter is killed between the observer's registry row and its start signal (once).
+  test "an observer whose row is written before its Adapter dies still reports and frees its slot" do
+    once = :atomics.new(1, [])
+
+    hook = fn ->
+      if :atomics.add_get(once, 1, 1) == 1, do: Process.exit(self(), :kill)
+    end
+
+    sup =
+      start(max_concurrent: 1, observe_timeout_ms: 5_000, test_hooks: %{after_observer_row: hook})
+
+    {:ok, ref} = OsProcess.submit(sup, spec("sleep", [30]), max_run_ms: 20_000)
+    os_pid = os_pid_of(sup, ref)
+    %{owner: owner} = OsProcess.info(sup, ref)
+    adapter = OsProcess.adapter(sup)
+
+    capture_log(fn ->
+      Process.exit(owner, :kill)
+      assert %{status: :unknown, reason: :owner_exit, os_pid: ^os_pid} = result(ref, 10_000)
+    end)
+
+    assert OsProcess.adapter(sup) != adapter
+    refute_receive {OsProcess, ^ref, _}, 300
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 5_000)
+    assert {:ok, %{status: :completed}} = OsProcess.run(sup, spec("exit", [0]), max_run_ms: 5_000)
+  end
+
+  # The Adapter is killed after it spawned the observer and before the row (once): that
+  # observer is counted by nobody and ends; the restarted Adapter observes the group itself.
+  test "an observer whose row is not written when its Adapter dies ends, and the run reports once" do
+    once = :atomics.new(1, [])
+    test = self()
+
+    hook = fn ->
+      if :atomics.add_get(once, 1, 1) == 1 do
+        {:monitors, monitors} = Process.info(self(), :monitors)
+        for {:process, pid} <- monitors, do: send(test, {:observer, pid})
+        Process.exit(self(), :kill)
+      end
+    end
+
+    sup =
+      start(max_concurrent: 1, observe_timeout_ms: 5_000, test_hooks: %{before_observer_row: hook})
+
+    {:ok, ref} = OsProcess.submit(sup, spec("sleep", [30]), max_run_ms: 20_000)
+    os_pid = os_pid_of(sup, ref)
+    %{owner: owner} = OsProcess.info(sup, ref)
+
+    capture_log(fn ->
+      Process.exit(owner, :kill)
+      assert_receive {:observer, first}, 5_000
+      monitor = Process.monitor(first)
+      assert %{status: :unknown, reason: :owner_exit, os_pid: ^os_pid} = result(ref, 10_000)
+      assert_receive {:DOWN, ^monitor, :process, ^first, _}, 2_000
+    end)
+
+    refute_receive {OsProcess, ^ref, _}, 300
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 5_000)
+  end
 end
