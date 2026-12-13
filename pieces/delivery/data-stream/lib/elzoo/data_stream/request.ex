@@ -16,7 +16,7 @@ defmodule Elzoo.DataStream.Request do
          c = effect["command"],
          :ok <- exact(c, @command, ["correlation_id"]),
          true <-
-           c["version"] == 1 and c["schema_version"] == 1 and
+           c["version"] === 1 and c["schema_version"] === 1 and
              c["schema_id"] == "elzoo/anthropic-text-stream-request" and c["kind"] == "command",
          :ok <- exact(c["producer"], ~w(unit_id port_id), []),
          true <-
@@ -43,11 +43,14 @@ defmodule Elzoo.DataStream.Request do
          :ok <- ceiling(byte_size(body), 65_536),
          {:ok, _} <- Elzoo.Effect.decode(effect),
          deadline = mono + min(total, d - wall),
-         true <- d > wall and deadline > System.monotonic_time(:millisecond) do
+         :ok <-
+           if(d > wall and deadline > System.monotonic_time(:millisecond),
+             do: :ok,
+             else: {:error, :expired}
+           ) do
       {:ok, %{body: body, model: payload["model"], command: c, deadline: deadline}}
     else
       {:error, r} when r in [:too_large, :unsupported_feature, :expired] -> {:error, r}
-      false -> if(expired?(effect, wall), do: {:error, :expired}, else: {:error, :invalid_request})
       _ -> {:error, :invalid_request}
     end
   rescue
@@ -65,11 +68,6 @@ defmodule Elzoo.DataStream.Request do
       _ -> {:error, :schema}
     end
   end
-
-  defp expired?(%{"command" => %{"deadline_unix_ms" => d}}, wall),
-    do: is_integer(d) and d in 0..@max and d <= wall
-
-  defp expired?(_, _), do: false
 
   defp decode(b) do
     case JSON.decode(b) do
@@ -119,7 +117,7 @@ defmodule Elzoo.DataStream.Request do
   defp optional_system(m), do: if(Map.has_key?(m, "system"), do: content(m["system"]), else: :ok)
   defp ceiling(n, max), do: if(n <= max, do: :ok, else: {:error, :too_large})
 
-  defp exact(m, req, opt) when is_map(m) do
+  defp exact(m, req, opt) when is_map(m) and not is_struct(m) do
     cond do
       Enum.any?(Map.keys(m), &(&1 in @excluded and &1 not in req and &1 not in opt)) ->
         {:error, :unsupported_feature}
