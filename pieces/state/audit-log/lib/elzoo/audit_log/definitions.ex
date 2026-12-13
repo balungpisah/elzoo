@@ -16,17 +16,16 @@ defmodule Elzoo.AuditLog.Definitions do
   @setting "elzoo_audit.attribution"
 
   @doc "Every function: {name, argument types as `pg_proc.proargtypes` lists them by name}."
-  def functions,
-    do: [
-      {"elzoo_attribute", []},
-      {"capture_changes", []},
-      {"jsonb_redact_keys", ["jsonb", "_varchar"]},
-      {"set_transaction_id", []},
-      {"elzoo_capture_on", ["text"]}
-    ]
+  def functions do
+    Enum.map(function_specs(), fn {name, args, _definer?, _lang, _ret} ->
+      {name, Enum.map(args, fn {_ns, ty} -> ty end)}
+    end)
+  end
 
   @doc "The definer functions."
-  def definers, do: ["elzoo_attribute", "capture_changes", "elzoo_capture_on"]
+  def definers do
+    for {name, _args, true, _lang, _ret} <- function_specs(), do: name
+  end
 
   @doc """
   Expected catalog metadata for each of the five functions:

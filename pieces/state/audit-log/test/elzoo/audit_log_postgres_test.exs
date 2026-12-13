@@ -2893,13 +2893,13 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     assert verify_modes(c) == {:ok, :ok}
 
-    # 1. Helper proconfig hijack (set_transaction_id and jsonb_redact_keys)
+    # 1. Helper proconfig hijack (set_transaction_id and jsonb_redact_keys) and Migration.secure/1 repair
     ddl!(
       "ALTER FUNCTION #{c.carbonite}.set_transaction_id() SET search_path = #{shadow}, pg_catalog"
     )
 
     assert verify_modes(c) == @ns
-    ddl!("ALTER FUNCTION #{c.carbonite}.set_transaction_id() RESET search_path")
+    secure!(c)
     assert verify_modes(c) == {:ok, :ok}
 
     ddl!(
@@ -2908,17 +2908,14 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     assert verify_modes(c) == @ns
 
-    # Pinned pg_catalog, pg_temp is still accepted on a helper, while empty (after RESET) is default.
+    # Pinned pg_catalog, pg_temp is still accepted on a helper, while empty (after secure/1) is default.
     ddl!(
       "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) SET search_path = pg_catalog, pg_temp"
     )
 
     assert verify_modes(c) == {:ok, :ok}
 
-    ddl!(
-      "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) RESET search_path"
-    )
-
+    secure!(c)
     assert verify_modes(c) == {:ok, :ok}
 
     # 2. Helper altered to SECURITY DEFINER

@@ -340,8 +340,10 @@ listed scenarios do not establish universal behavior.
     `search_path = pg_catalog, pg_temp`), rejects duplicate `{name, qualified_args}` projections,
     and admits `EXECUTE` for the verifying role only on
     `elzoo_capture_on(pg_catalog.text)` (refusing overloads taking a non-`pg_catalog` `text`
-    type). **To move:** run `Elzoo.AuditLog.Migration.secure(carbonite_prefix)` as the audit
-    owner to restore helper attributes and remove any extra `elzoo_capture_on` overloads.
+    type). **To move:** drop each extra overload as the audit owner
+    (`DROP FUNCTION <carbonite>.elzoo_capture_on(<schema>.text)`), then run
+    `Elzoo.AuditLog.Migration.secure(carbonite_prefix)` as the audit owner to restore helper
+    attributes.
   - `Migration.stream_index_state/2` now pins `search_path` to `'pg_catalog, pg_temp'` instead
     of `'pg_catalog'`, so a session-local `pg_temp.text` object does not cause false
     `:stream_index_missing` refusals during `verify/3` or `add_stream_index/1`.
