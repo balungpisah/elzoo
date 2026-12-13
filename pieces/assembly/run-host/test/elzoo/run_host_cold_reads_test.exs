@@ -78,6 +78,41 @@ defmodule Elzoo.RunHostColdReadsTest do
       assert {:error, :history} =
                RunHost.read_transcript(host, :prune, scope(prune_spec), limits())
     end
+
+    test "R9-14 improper wake list and struct specs return typed errors without crashing Host or cold reads" do
+      env = memory()
+      {host, specs} = host(env, max_runs: 2)
+      stub = stub([answer("ok")])
+      valid = spec("r9-14", stub)
+
+      # Improper list in wake/2 and direct GenServer call must not crash the shared Host
+      assert {:error, :invalid_run_refs} = RunHost.wake(host, [:r1 | :r2])
+      assert {:error, :invalid_run_refs} = GenServer.call(host, {:wake, [:r1 | :r2]})
+      assert Process.alive?(host)
+
+      # Struct specs / nested struct fields refuse cleanly in start_run, read_result, and read_transcript
+      bad_specs = [
+        %URI{},
+        Map.put(valid, :gate, %URI{}),
+        Map.put(valid, :effect_intent, %URI{}),
+        Map.put(valid, :ai, %URI{}),
+        Map.put(valid, :ai, %{"elzoo.ai-text.request" => %URI{}}),
+        Map.put(valid, :bindings, %URI{}),
+        Map.put(valid, :provider_refs, %URI{}),
+        Map.put(valid, :budget, %URI{}),
+        Map.put(valid, :schemas, %URI{})
+      ]
+
+      for {bad, idx} <- Enum.with_index(bad_specs) do
+        ref = {:bad_spec, idx}
+        remember(specs, ref, bad)
+        assert {:error, :invalid_spec} = RunHost.start_run(host, ref, bad)
+        assert {:error, :invalid_spec} = RunHost.read_result(host, ref, scope(valid), limits())
+        assert {:error, :invalid_spec} = RunHost.read_transcript(host, ref, scope(valid), limits())
+      end
+
+      assert Process.alive?(host)
+    end
   end
 
   defp exercise_cold_reads(env) do
