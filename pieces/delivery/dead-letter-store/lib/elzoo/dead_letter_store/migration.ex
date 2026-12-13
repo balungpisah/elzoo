@@ -51,7 +51,7 @@ defmodule Elzoo.DeadLetterStore.Migration do
 
     # list/3 reads the open records of one source in (put_at_ms, message_id bytes) order.
     execute(
-      ~s|CREATE INDEX elzoo_dead_letters_open ON #{p}.#{@table} (tenant, source, state, put_at_ms, message_id COLLATE "C")|
+      ~s|CREATE INDEX elzoo_dead_letters_open ON #{p}.#{@table} (tenant, source, state, put_at_ms, message_id COLLATE pg_catalog."C")|
     )
 
     # purge/3 reads one tenant's resolved records in (resolved_at_ms, source bytes,
@@ -145,7 +145,7 @@ defmodule Elzoo.DeadLetterStore.Migration do
 
   defp resolved_index(p, mode),
     do:
-      ~s|CREATE INDEX#{mode} elzoo_dead_letters_resolved ON #{p}.#{@table} (tenant, resolved_at_ms, source COLLATE "C", message_id COLLATE "C") WHERE state = 'resolved'|
+      ~s|CREATE INDEX#{mode} elzoo_dead_letters_resolved ON #{p}.#{@table} (tenant, resolved_at_ms, source COLLATE pg_catalog."C", message_id COLLATE pg_catalog."C") WHERE state OPERATOR(pg_catalog.=) 'resolved'::pg_catalog.text|
 
   @doc false
   # The quoted schema name, shared with Elzoo.DeadLetterStore.new/1.

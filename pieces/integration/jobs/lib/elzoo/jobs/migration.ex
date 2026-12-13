@@ -57,16 +57,18 @@ defmodule Elzoo.Jobs.Migration do
 
     execute("""
     CREATE OR REPLACE FUNCTION #{q}.elzoo_record_job_completion()
-    RETURNS trigger
+    RETURNS pg_catalog.trigger
     LANGUAGE plpgsql
+    SECURITY INVOKER
+    SET search_path = pg_catalog, pg_temp
     AS $$
     BEGIN
       IF NEW.worker = '#{@worker}'
          AND pg_catalog.jsonb_typeof(NEW.args->'job_key') = 'string'
          AND NEW.args->>'queue' = NEW.queue THEN
-        IF NEW.state::text IN ('completed', 'discarded', 'cancelled') THEN
+        IF NEW.state::pg_catalog.text IN ('completed', 'discarded', 'cancelled') THEN
           INSERT INTO #{q}."elzoo_job_completions" (job_id, queue, job_key, state, recorded_at)
-          VALUES (NEW.id, NEW.queue, NEW.args->>'job_key', NEW.state::text, now())
+          VALUES (NEW.id, NEW.queue, NEW.args->>'job_key', NEW.state::pg_catalog.text, pg_catalog.now())
           ON CONFLICT (job_id) DO UPDATE
           SET state = EXCLUDED.state,
               recorded_at = EXCLUDED.recorded_at;
