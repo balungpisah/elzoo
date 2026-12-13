@@ -38,6 +38,13 @@ defmodule Elzoo.CheckSelection do
 
   def consumer_ids, do: @consumer_ids
 
+  # The prose fields of piece.json: no consumer build input (mix.exs, configuration, copied files, closure) reads
+  # them. A Git-backed selection skips the own consumer of a Piece whose change is these fields and the README only.
+  @prose_fields ~w(contract limits grounding operations)
+  # The only files below pieces/<id>/ that a prose-only change may modify.
+  @prose_files ~w(README.md piece.json)
+  def prose_fields, do: @prose_fields
+
   # ELZ-463 (#1302): the limit of the copied consumer of its own (the `new_piece_consumer` tests of
   # test/export_test.exs) is 300 s unless this table gives the ID its own. Each entry holds the ID's measured
   # own-consumer total and its limit, both in ms. The limit is the largest of 300 s, the longest limit that
@@ -353,13 +360,134 @@ defmodule Elzoo.CheckSelection do
 
   def from_git(registry, base, root \\ File.cwd!()) do
     case changed_paths(root, base) do
-      {:ok, %{paths: paths, base: resolved, head: head}} ->
-        for_changes(registry, {:ok, paths})
-        |> Map.put(:comparison, "#{resolved} -> #{head} + working tree/untracked files")
+      {:ok, diff} ->
+        git_selection(registry, diff, root)
 
       {:error, reason} ->
         fallback(registry, reason)
         |> Map.put(:comparison, "unavailable (requested #{inspect(base)})")
+    end
+  end
+
+  @doc """
+  The selection whose own consumers a full-suite pull request runs (scripts/check-changed-piece-consumers.exs):
+  `from_git/3`, with the prose-only filter, or `{:error, reason}` when the Git comparison is unavailable (the
+  script then refuses; it never runs an empty or a narrower set because the comparison failed).
+  """
+  def changed_piece_consumers(registry, base, root \\ File.cwd!()) do
+    with {:ok, diff} <- changed_paths(root, base), do: {:ok, git_selection(registry, diff, root)}
+  end
+
+  defp git_selection(registry, %{paths: paths, base: resolved, head: head}, root) do
+    registry
+    |> for_changes({:ok, paths})
+    |> Map.put(:comparison, "#{resolved} -> #{head} + working tree/untracked files")
+    |> skip_prose_only(root, resolved)
+  end
+
+  # Only the own consumers (`new_piece_consumers`) of a Git-backed selection are reduced: Piece tests, per-ID
+  # consumers of the inventory and the aggregate are never reduced here, and a selection without a base keeps all.
+  defp skip_prose_only(%{new_piece_consumers: [_ | _] = own} = selection, root, base) do
+    {skipped, kept} = Enum.split_with(own, &prose_only_piece?(root, base, &1))
+
+    selection
+    |> Map.put(:new_piece_consumers, kept)
+    |> Map.put(:prose_only_skipped, skipped)
+  end
+
+  defp skip_prose_only(selection, _root, _base), do: selection
+
+  @doc """
+  Whether the change of ready Piece `id` since `base` (commits, working tree and untracked files) is prose only,
+  so its copied consumer of its own would build byte-identical code, `mix.exs`, configuration and closure. True
+  only when every changed path below `pieces/<id>/` is a modified regular README or `piece.json` (no
+  untracked path there; no addition, deletion, rename, symlink or mode change), and the `piece.json` of the base
+  and of the working tree both decode to JSON objects with `"status": "ready"` that are equal without the prose
+  fields contract, limits, grounding and operations. Any Git error, a missing or malformed
+  manifest, or any other difference gives false: the consumer runs.
+  """
+  def prose_only_piece?(root, base, id)
+      when is_binary(root) and is_binary(base) and base != "" and is_binary(id) do
+    dir = "pieces/#{id}/"
+    manifest = dir <> "piece.json"
+
+    with true <- Regex.match?(~r/\A[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*\z/, id),
+         {:ok, resolved} <- commit(root, base),
+         {:ok, raw} <-
+           git(root, [
+             "diff",
+             "--no-ext-diff",
+             "--no-renames",
+             "--raw",
+             "-z",
+             "--no-abbrev",
+             "--ignore-submodules=none",
+             "--no-relative",
+             resolved,
+             "--",
+             dir
+           ]),
+         {:ok, untracked} <-
+           git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", dir]),
+         {:ok, []} <- nul_paths(untracked),
+         {:ok, [_ | _] = changed} <- prose_modifications(raw, Enum.map(@prose_files, &(dir <> &1))),
+         true <- Enum.all?(changed, &(special_entry(Path.join(root, &1)) == nil)),
+         {:ok, old} <- git(root, ["cat-file", "blob", "#{resolved}:#{manifest}"]),
+         {:ok, %{"status" => "ready"} = old} <- Jason.decode(old),
+         :ok <- regular(Path.join(root, manifest)),
+         {:ok, new} <- File.read(Path.join(root, manifest)),
+         {:ok, %{"status" => "ready"} = new} <- Jason.decode(new) do
+      Map.drop(old, @prose_fields) == Map.drop(new, @prose_fields)
+    else
+      _ -> false
+    end
+  end
+
+  def prose_only_piece?(_root, _base, _id), do: false
+
+  # The paths of the raw diff, when each one is an in-place modification of an allowed regular file.
+  defp prose_modifications("", _allowed), do: {:ok, []}
+
+  defp prose_modifications(raw, allowed) do
+    entries = String.split(raw, "\0")
+
+    if List.last(entries) == "" and rem(length(entries) - 1, 2) == 0 do
+      entries
+      |> Enum.drop(-1)
+      |> Enum.chunk_every(2)
+      |> Enum.reduce_while({:ok, []}, fn [header, path], {:ok, acc} ->
+        case Regex.run(~r/\A:([0-7]{6}) ([0-7]{6}) [0-9a-f]{40} [0-9a-f]{40} M\z/, header) do
+          [_, mode, mode] when mode in ["100644", "100755"] ->
+            if path in allowed, do: {:cont, {:ok, [path | acc]}}, else: {:halt, :error}
+
+          _ ->
+            {:halt, :error}
+        end
+      end)
+    else
+      :error
+    end
+  end
+
+  defp regular(file) do
+    case File.lstat(file) do
+      {:ok, %File.Stat{type: :regular}} -> :ok
+      _ -> :error
+    end
+  end
+
+  @doc "One line for each own consumer that a Git-backed selection skipped, naming the Piece and the reason."
+  def prose_only_lines(selection) do
+    for id <- Map.get(selection, :prose_only_skipped, []) do
+      "ELZOO OWN CONSUMER SKIPPED: #{id} (prose-only: since the base only the README and the " <>
+        "contract, limits, grounding and operations of piece.json changed; its Piece tests still run)"
+    end
+  end
+
+  defp prose_only_report(selection) do
+    case prose_only_lines(selection) do
+      [] -> nil
+      lines -> Enum.join(lines, "\n")
     end
   end
 
@@ -390,7 +518,12 @@ defmodule Elzoo.CheckSelection do
          :ok <- no_special_modes(root, resolved),
          :ok <- no_special_entries(root, paths),
          {:ok, ids} <- classify.(paths) do
-      {:ok, %{pieces: ids, comparison: "#{resolved} -> #{head} + working tree/untracked files"}}
+      {:ok,
+       %{
+         pieces: ids,
+         base: resolved,
+         comparison: "#{resolved} -> #{head} + working tree/untracked files"
+       }}
     end
   end
 
@@ -400,7 +533,9 @@ defmodule Elzoo.CheckSelection do
   the affected ready IDs. The aggregate consumer never runs here. A changed directory that is not a ready ID (a new
   Piece) has no dependants and no consumer; its own tests run. Each changed ready ID outside the inventory, whether
   or not it was ready at the base, gets a copied consumer of its own, in which only its own tests run
-  (`new_piece_consumers`, ELZ-153, ELZ-463); a dependant gets none.
+  (`new_piece_consumers`, ELZ-153, ELZ-463); a dependant gets none. When `changes` holds the Git `base` (as
+  `piece_changes/3` returns it), an own consumer whose change is prose only (`prose_only_piece?/3`) is skipped
+  and listed in `prose_only_skipped`; its Piece tests still run.
   """
   def piece(registry, %{pieces: [_ | _] = ids} = changes, root \\ File.cwd!()) do
     ready = ready_ids(registry)
@@ -420,7 +555,7 @@ defmodule Elzoo.CheckSelection do
       |> Enum.map(&"pieces/#{&1}/test")
       |> Enum.filter(&File.dir?(Path.join(root, &1)))
 
-    %{
+    selection = %{
       mode: :piece,
       comparison: Map.get(changes, :comparison, "not requested"),
       changed: Enum.sort(ids),
@@ -429,8 +564,14 @@ defmodule Elzoo.CheckSelection do
       selected: Enum.sort(selected),
       skipped: Enum.sort(@consumer_ids -- selected),
       new_piece_consumers: own_consumers(changed_ready),
+      prose_only_skipped: [],
       test_paths: piece_tests ++ @piece_root_tests
     }
+
+    case changes do
+      %{base: base} when is_binary(base) -> skip_prose_only(selection, root, base)
+      _ -> selection
+    end
   end
 
   # The changed ready IDs (ready at the head) that have no per-ID consumer in the inventory.
@@ -706,6 +847,7 @@ defmodule Elzoo.CheckSelection do
       "Skipped consumer IDs (#{length(selection.skipped)}): #{inspect(selection.skipped, limit: :infinity)}",
       "Changed ready IDs without a per-ID consumer, each run in a copied consumer of its own with its own tests " <>
         "only (#{length(selection.new_piece_consumers)}): #{inspect(selection.new_piece_consumers, limit: :infinity)}",
+      prose_only_report(selection),
       "Test paths: #{inspect(selection.test_paths, limit: :infinity)}",
       "Root inputs: all Pieces; every ordinary test in test/ is selected",
       "Aggregate shards and whole-catalogue test: not run in piece mode",
@@ -719,6 +861,7 @@ defmodule Elzoo.CheckSelection do
         "none); the aggregate shards and the Ash spike do not run. The full check runs " <>
         "on main after the merge."
     ]
+    |> Enum.reject(&is_nil/1)
     |> Enum.join("\n")
   end
 
@@ -737,6 +880,7 @@ defmodule Elzoo.CheckSelection do
           "Changed ready IDs without a per-ID consumer, each run in a copied consumer of its own: " <>
             inspect(Map.get(selection, :new_piece_consumers, []), limit: :infinity)
       ),
+      prose_only_report(selection),
       "Aggregate shards and whole-catalogue test: #{if selection.aggregate, do: "selected (all ready IDs)", else: "skipped"}; #{selection.aggregate_reason}",
       "OTP-only consumer and all root tests: selected",
       if(selection.mode == :affected,

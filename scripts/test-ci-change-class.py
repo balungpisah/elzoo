@@ -681,6 +681,9 @@ REVIEWED = {
     ("test/check_selection_test.exs", '"docs/unknown.md"'): FIXTURE,
     ("test/check_selection_test.exs", '["pieces/runtime/host//README.md"],'): "invalid piece path in a selection fixture",
     ("test/check_selection_test.exs", '["pieces\\\\runtime\\\\host\\\\README.md"],'): "invalid piece path in a selection fixture",
+    ("lib/elzoo/check_selection.ex", "@prose_files ~w(README.md piece.json)"):
+        PIECE_README + " (joined to pieces/<id>/ by the prose-only own-consumer check)",
+    ("test/check_selection_test.exs", '@readme "README.md"'): PIECE_README + " (prose-only selection fixture)",
     ("test/registry_test.exs", '{&put_in(&1, ["operations", "config", "evidence"], ["README.md"]),'):
         PIECE_README + " (manifest fixture)",
     ("spikes/ash_foundation/test/elz010_job_provider_test.exs", "# docs/work/ELZ-010.md; not a shipped adapter."): "comment",
