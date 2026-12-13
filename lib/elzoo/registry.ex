@@ -17,8 +17,9 @@ defmodule Elzoo.Registry do
     version!(index)
     version!(provider_file)
     providers = Map.fetch!(provider_file, "providers")
-    Enum.each(providers, &validate_provider!(root, &1))
-    guard = version_guard(root, providers)
+    lock = File.read!(source!(root, "mix.lock"))
+    Enum.each(providers, &validate_provider!(root, &1, lock))
+    guard = version_guard(root, providers, lock)
 
     entries =
       Enum.map(Map.fetch!(index, "entries"), fn entry ->
@@ -419,7 +420,10 @@ defmodule Elzoo.Registry do
   or provider documentation URLs.
   """
   def version_guard(root, providers) do
-    lock = File.read!(source!(root, "mix.lock"))
+    version_guard(root, providers, File.read!(source!(root, "mix.lock")))
+  end
+
+  defp version_guard(_root, providers, lock) do
     locked = Regex.scan(~r/^\s*"([a-z0-9_]+)":/m, lock, capture: :all_but_first) |> List.flatten()
 
     declared_packages =
@@ -831,7 +835,11 @@ defmodule Elzoo.Registry do
   defp declarations(_), do: []
 
   @doc false
-  def validate_provider!(root, {id, provider}) do
+  def validate_provider!(root, entry) do
+    validate_provider!(root, entry, File.read!(source!(root, "mix.lock")))
+  end
+
+  defp validate_provider!(root, {id, provider}, lock) do
     ensure!(Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, id), "invalid provider ID")
     nonempty!(provider["version"], "provider version: #{id}")
     nonempty!(provider["license"], "provider license: #{id}")
@@ -864,7 +872,6 @@ defmodule Elzoo.Registry do
       )
     end
 
-    lock = File.read!(source!(root, "mix.lock"))
     package = provider["package"]
 
     case provider["source"] do
