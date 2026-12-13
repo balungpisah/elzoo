@@ -169,7 +169,12 @@ consumer fold and keep version `1` in `fold.versions`.
 
 ## Failure taxonomy
 
-`:not_found`, `:invalid_schedule`, `:invalid_spec`, `:generation_conflict`,
+`:not_found`, `:invalid_schedule`, `:invalid_spec`, `:invalid_clock`
+(returned by `put_schedule/2`, `pause/2`, `resume/2`, `delete/2`, `tick/2`,
+and `reap/2` when `clock.()` or `opts[:now]` raises/exits or is not a
+nonnegative integer Unix ms timestamp), `:invalid_opts` (from `tick/2` and
+`reap/2` when `opts` is not a keyword list; `new/1` uses `{:invalid, :opts}`
+and `{:invalid, :fold}` for invalid option/store shapes), `:generation_conflict`,
 `:contended`, `:watermark_invalid`, `:invalid_slots` (trigger refused the
 evaluated batch), `:paused` and `:retired` (per-schedule tick/reap refusals),
 `:store_unavailable`, `:settlement_unknown`, `:dispatch_error`,
@@ -198,6 +203,22 @@ disposable PostgreSQL schema + real Oban) — see `piece.json` for the claims
 each scenario grounds.
 
 ## Changes
+
+### 2026-12-14 — clock/now validation, lazy clock evaluation, and witness row hardening
+
+- `put_schedule/2`, `pause/2`, `resume/2`, `delete/2`, `tick/2`, and `reap/2` now validate the
+  resolved timestamp (`Record.instant?/1`, nonnegative integer Unix ms) before writing any
+  schedule or global index record, returning `{:error, :invalid_clock}` (or `{:error, :invalid_opts}`
+  for non-keyword `opts` in `tick/2`/`reap/2`) instead of persisting an undecodable `"at"` field
+  that permanently bricks the schedule or global `scheduler` index stream.
+- `tick/2` and `reap/2` now evaluate `scheduler.clock.()` lazily only when `opts[:now]` is
+  omitted, rather than eagerly before `Keyword.get/3`.
+- `Ledger.seeded_rows/4` safely inspects `Map.get(row, :digest) === seed.digest` on witness rows
+  missing `:digest` instead of raising `KeyError`, and `new/1` refuses non-keyword `opts` with
+  `{:error, {:invalid, :opts}}` and struct/non-keyword Store options with `{:error, {:invalid, :fold}}`.
+
+How to move: ensure custom clocks and `opts[:now]` values supply nonnegative integer Unix ms
+timestamps and keyword option lists.
 
 ### ELZ-485 — retention through scheduler-owned checkpoints (issue #1124)
 
