@@ -536,6 +536,73 @@ defmodule Elzoo.AggregationRunnerTest do
     assert {:ok, %{"slow" => %{status: :timed_out, loss: :timed_out}}} = Runner.status(runner)
   end
 
+  test "raising or negative clocks during branch completion, failure, or kill never crash or corrupt Runner" do
+    for bad <- [-1, :raise] do
+      sup = start_supervised!({Task.Supervisor, name: sup_name()}, id: {:sup, bad})
+      clock = start_supervised!({Agent, fn -> 1_000 end}, id: {:clock, bad})
+      gate = make_ref()
+      parent = self()
+
+      now = fn ->
+        case Agent.get(clock, & &1) do
+          :raise -> raise "branch-clock-secret"
+          value -> value
+        end
+      end
+
+      runner =
+        start_supervised!(
+          {Runner,
+           join: new_join(["ok_b", "fail_b", "kill_b"], now: now, deadline_unix_ms: 5_000),
+           branches: [
+             {"ok_b",
+              fn id ->
+                send(parent, {:ready, id, self()})
+                receive do: (^gate -> ok_result(id))
+              end},
+             {"fail_b",
+              fn id ->
+                send(parent, {:ready, id, self()})
+                receive do: (^gate -> raise "boom")
+              end},
+             {"kill_b",
+              fn id ->
+                send(parent, {:ready, id, self()})
+                receive do: (^gate -> Process.exit(self(), :kill))
+              end}
+           ],
+           task_supervisor: sup},
+          id: {:runner, bad}
+        )
+
+      pids =
+        for id <- ["ok_b", "fail_b", "kill_b"] do
+          assert_receive {:ready, ^id, pid}, 1_000
+          pid
+        end
+
+      # Switch clock to negative or raising right before all three branch paths settle.
+      Agent.update(clock, fn _ -> bad end)
+      for pid <- pids, do: send(pid, gate)
+
+      # Runner stays alive, records refused inputs, and join state remains valid (never :invalid_state).
+      await(fn -> Runner.snapshot(runner).refused == 3 end)
+      assert Process.alive?(runner)
+      assert {:ok, statuses} = Runner.status(runner)
+      assert Enum.all?(statuses, fn {_id, rec} -> rec.status == :pending end)
+
+      # Once the clock recovers, deadline expiry still settles cleanly.
+      Agent.update(clock, fn _ -> 5_000 end)
+      send(runner, :aggregation_deadline)
+
+      await(fn ->
+        match?({:ok, %{"ok_b" => %{status: :timed_out}}}, Runner.status(runner))
+      end)
+
+      assert {_join, %{decision: :failed}} = Runner.decision(runner, 5_000)
+    end
+  end
+
   test "expiry records all losses using the clock reading that established the deadline" do
     sup = start_supervised!({Task.Supervisor, name: sup_name()})
     clock = start_supervised!({Agent, fn -> :before end})

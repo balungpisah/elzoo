@@ -434,19 +434,32 @@ defmodule Elzoo.AggregationTest do
       assert statuses(join) == %{"a" => :unavailable}
     end
 
-    test "non-integer clock readings are refused" do
-      {:ok, join} =
-        Aggregation.new(["a"],
-          branch_key: {:field, ["correlation_id"]},
-          max_result_bytes: 100,
-          max_branches: 2,
-          now: fn -> :not_a_number end
-        )
+    test "non-integer, negative, and raising clock readings are refused without corrupting state" do
+      for bad_clock <- [
+            fn -> :not_a_number end,
+            fn -> -1 end,
+            fn -> raise "clock-secret" end,
+            fn -> throw(:clock_throw) end
+          ] do
+        {:ok, join} =
+          Aggregation.new(["a"],
+            branch_key: {:field, ["correlation_id"]},
+            max_result_bytes: 4_096,
+            max_branches: 2,
+            now: bad_clock
+          )
 
-      assert {:error, :invalid_clock} = Aggregation.accept(join, completed("a"))
-      assert {:error, :invalid_clock} = Aggregation.mark_lost(join, "a", :killed)
+        assert {:error, :invalid_clock} = Aggregation.accept(join, completed("a"))
+        assert {:error, :invalid_clock} = Aggregation.mark_lost(join, "a", :killed)
+        # Join state remains valid (never poisoned into :invalid_state).
+        assert {:ok, %{"a" => %{status: :pending}}} = Aggregation.status(join)
+      end
+
+      {:ok, join, _} = new_join(["a"])
       assert {:error, :invalid_now} = Aggregation.decision(join, :soon)
       assert {:error, :invalid_now} = Aggregation.decision(join, 1.5)
+      assert {:error, :invalid_now} = Aggregation.decision(join, -1)
+      assert {_, %{decision: :pending}} = Aggregation.decision(join, 0)
     end
   end
 
