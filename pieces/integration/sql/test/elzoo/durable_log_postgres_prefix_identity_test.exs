@@ -28,6 +28,49 @@ defmodule Elzoo.DurableLog.RolePrefixIdentityMigration do
   def up, do: PrefixIdentityMigration.up(runtime_role(prefix()))
 end
 
+defmodule Elzoo.DurableLog.HostileSearchPathPrefixIdentityMigration do
+  use Ecto.Migration
+  alias Ecto.Adapters.SQL
+  alias Elzoo.DurableLog.Postgres
+  alias Elzoo.DurableLog.Postgres.PrefixIdentityMigration
+
+  def up do
+    hostile = Postgres.identifier(prefix() <> "_hostile")
+    execute("SET LOCAL search_path = #{hostile}, pg_catalog")
+
+    execute(fn ->
+      path =
+        SQL.query!(repo(), "SELECT pg_catalog.current_setting('search_path')", [], log: false).rows
+
+      Process.put(:prefix_identity_search_path_before, path)
+    end)
+
+    PrefixIdentityMigration.up(System.fetch_env!("ELZOO_TEST_APP_ROLE"))
+
+    execute(fn ->
+      path =
+        SQL.query!(repo(), "SELECT pg_catalog.current_setting('search_path')", [], log: false).rows
+
+      if path != Process.get(:prefix_identity_search_path_before) do
+        raise "PrefixIdentityMigration.up/1 mutated caller search_path inside DDL tx"
+      end
+    end)
+  end
+end
+
+defmodule Elzoo.DurableLog.HostileRolePrefixIdentityMigration do
+  use Ecto.Migration
+  alias Elzoo.DurableLog.Postgres
+  alias Elzoo.DurableLog.Postgres.PrefixIdentityMigration
+  alias Elzoo.DurableLog.RolePrefixIdentityMigration
+
+  def up do
+    hostile = Postgres.identifier(prefix() <> "_hostile_admin")
+    execute("SET LOCAL search_path = #{hostile}, pg_catalog")
+    PrefixIdentityMigration.up(RolePrefixIdentityMigration.runtime_role(prefix()))
+  end
+end
+
 defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
   use ExUnit.Case, async: false
   alias Ecto.Adapters.SQL
@@ -175,6 +218,25 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
           admin_sql.("ALTER ROLE #{role} CREATEROLE")
           assert_unsafe_role(c)
           admin_sql.("ALTER ROLE #{role} NOCREATEROLE")
+        end
+
+        # Hostile search_path shadowing pg_roles, privilege functions, and =(oid, oid) must not hide SUPERUSER.
+        hostile_schema = Postgres.identifier(c.prefix <> "_hostile_admin")
+        sql("CREATE SCHEMA #{hostile_schema}")
+
+        try do
+          install_hostile_catalog_shadows(hostile_schema)
+          admin_sql.("ALTER ROLE #{runtime} SUPERUSER")
+
+          assert_raise RuntimeError, ~r/runtime role has privileges/, fn ->
+            Ecto.Migrator.up(TestRepo, 2, Elzoo.DurableLog.HostileRolePrefixIdentityMigration,
+              prefix: c.prefix,
+              log: false
+            )
+          end
+        after
+          admin_sql.("ALTER ROLE #{runtime} NOSUPERUSER")
+          sql("DROP SCHEMA IF EXISTS #{hostile_schema} CASCADE")
         end
 
         assert :ok = migrate(c, RolePrefixIdentityMigration)
@@ -1180,5 +1242,72 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
     append(c.store, "pg", 0, 1)
     assert {:ok, [_], %{revision: 1}, token} = attested(c.store)
     assert byte_size(token) == 32
+  end
+
+  test "PrefixIdentityMigration.up/1 resists hostile search_path overloads and preserves caller search_path",
+       c do
+    hostile_schema = Postgres.identifier(c.prefix <> "_hostile")
+    sql("CREATE SCHEMA #{hostile_schema}")
+    install_hostile_catalog_shadows(hostile_schema)
+
+    try do
+      # Unsafe runtime role with TRIGGER privilege must still be refused under hostile search_path
+      # even when hostile defines exact-signature has_table_privilege(oid, regclass, text),
+      # pg_roles, and =(oid, oid) returning false.
+      sql("GRANT TRIGGER ON #{records(c)} TO #{c.role}")
+
+      assert_raise RuntimeError, ~r/runtime role has privileges/, fn ->
+        Ecto.Migrator.up(TestRepo, 2, Elzoo.DurableLog.HostileSearchPathPrefixIdentityMigration,
+          prefix: c.prefix,
+          log: false
+        )
+      end
+
+      sql("REVOKE TRIGGER ON #{records(c)} FROM #{c.role}")
+
+      # Safe runtime role succeeds under hostile search_path AND PrefixIdentityMigration.up/1
+      # must not mutate caller search_path inside the consumer's DDL transaction.
+      assert :ok =
+               Ecto.Migrator.up(
+                 TestRepo,
+                 2,
+                 Elzoo.DurableLog.HostileSearchPathPrefixIdentityMigration,
+                 prefix: c.prefix,
+                 log: false
+               )
+
+      assert :ok = Postgres.verify_prefix_identity(TestRepo, c.prefix)
+    after
+      sql("REVOKE TRIGGER ON #{records(c)} FROM #{c.role}")
+      sql("DROP SCHEMA IF EXISTS #{hostile_schema} CASCADE")
+    end
+  end
+
+  defp install_hostile_catalog_shadows(hostile_schema) do
+    sql("""
+    CREATE FUNCTION #{hostile_schema}.has_table_privilege(pg_catalog.oid, pg_catalog.regclass, pg_catalog.text)
+    RETURNS pg_catalog.bool LANGUAGE sql IMMUTABLE AS $$ SELECT false $$
+    """)
+
+    sql("""
+    CREATE FUNCTION #{hostile_schema}.oid_eq_false(pg_catalog.oid, pg_catalog.oid)
+    RETURNS pg_catalog.bool LANGUAGE sql IMMUTABLE AS $$ SELECT false $$
+    """)
+
+    sql("""
+    CREATE OPERATOR #{hostile_schema}.= (
+      LEFTARG = pg_catalog.oid,
+      RIGHTARG = pg_catalog.oid,
+      PROCEDURE = #{hostile_schema}.oid_eq_false
+    )
+    """)
+
+    sql("""
+    CREATE TABLE #{hostile_schema}.pg_roles (
+      oid pg_catalog.oid,
+      rolsuper pg_catalog.bool,
+      rolcreaterole pg_catalog.bool
+    )
+    """)
   end
 end
