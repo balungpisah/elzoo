@@ -162,8 +162,9 @@ end
 
 # The host's allowance Needs: idempotent by grant_id, a refusal included, and nothing granted
 # after a revoke. The first decision of a grant_id takes the next scripted answer: :ok,
-# {:error, :refused}, :unavailable (not decided), {:sleep, ms} (then :ok) or :kill (decides
-# :ok, then kills the caller). Every call is logged.
+# {:error, :refused}, :unavailable (not decided), {:sleep, ms} (then :ok), {:hold, test} (sends
+# {:holding_grant, pid} to test, waits for :grant, then :ok) or :kill (decides :ok, then kills
+# the caller). Every call is logged.
 defmodule Elzoo.LedgerCheckoutTest.Allowance do
   alias Elzoo.LedgerCheckoutTest.Log
 
@@ -193,6 +194,13 @@ defmodule Elzoo.LedgerCheckoutTest.Allowance do
       {:sleep, ms} ->
         Process.sleep(ms)
         decide(id, :granted)
+
+      {:hold, test} ->
+        send(test, {:holding_grant, self()})
+
+        receive do
+          :grant -> decide(id, :granted)
+        end
 
       :kill ->
         decide(id, :granted)

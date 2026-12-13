@@ -81,7 +81,15 @@ journal = Elzoo.Journal.new(repo: MyApp.Repo, prefix: "ledger")
   `check/1` (one walk of a raw registry) and the journal keeps its checked value, never the raw
   map, so no later call walks a custom registry (see Limits for a copy of the default and code
   upgrades). Else, including a checked value forged in Elixir code,
-  the fixed `ArgumentError`.
+  the fixed `ArgumentError`. Every other function checks the journal value by the same rule:
+  a struct whose registry is neither the compiled default itself (`===`) nor a genuine checked
+  value, a raw registry map included, is `:invalid` before any query.
+- `valid?(journal)`: `true` when every call takes this value past that check (the
+  `repo:` and `prefix:` of `new/1` and the registry rule), with no query. `false` for a value
+  that `new/1` did not build, and for one that kept the default before a code upgrade of
+  `Elzoo.Money.Registry` changed `default/0` (see Limits). A caller that holds a journal value
+  (for example `assembly/ledger-checkout`'s binding) checks it here before work that must not
+  stop at the journal's `:invalid`, and tells a stale value from a refused request.
 - `open_account(journal, tenant, %{account_id, currency, allow_negative})`: `currency` is a
   registry member with an integer numeric code and minor unit. The account stores the identity
   `{alpha, numeric, minor_unit}`, not its registry version or status. Order: shape
@@ -123,7 +131,7 @@ in-place version; match on the members and keys you use.
    more than one currency identity (`:currency_mismatch`), a nonzero sum (`:unbalanced`).
 2. `repo.in_transaction?()` is `:in_transaction`: the journal opens its own transaction
    through `Elzoo.TenantIsolation.transact/3` and never joins a caller's.
-3. Inside it, before any table query, `current_setting('transaction_isolation')` other than
+3. Inside it, before any table query, `pg_catalog.current_setting('transaction_isolation')` other than
    `read committed` is `:isolation`.
 4. Insert the operation row. A committed row with the same `operation_id` and an equal request
    digest is `{:ok, :duplicate}` (nothing changes, also after its currency retired); another
@@ -144,8 +152,10 @@ in-place version; match on the members and keys you use.
 `:not_reversible`, and an operation already reversed by another ID is `:already_reversed` (the
 unique `reverses` key decides a race; the insert names no conflict target, so an equal request
 racing on both keys is still `{:ok, :duplicate}`). It skips step 5: a reversal of postings in a now-retired
-currency is accepted. Steps 6–9 apply to the negated postings, so a reversal that would take a
-wallet below zero is `:insufficient_funds`.
+currency is accepted. Step 6 applies to the negated postings, and then an accounts' currency
+identity that the journal's registry holds in no version is `:registry` (the membership that
+`post/3` checks in step 1, read as `balance/3` reads it). Steps 7–9 follow, so a reversal that
+would take a wallet below zero is `:insufficient_funds`.
 
 `balance/3` and `history/3` check the shape, then `:in_transaction`, then run one read under
 the tenant scope (no isolation check).
@@ -192,16 +202,20 @@ only when present, so existing digests, and the duplicates they decide, stay equ
 - History and balances are bounded reads, not reports.
 - The journal tables are Piece-owned and are not captured by `state/audit-log`.
 - A database failure leaves the outcome to a retry with the same ID.
-- Each registry resolution, by `Elzoo.Money.parse/2`, `current_status/2` or
-  `from_minor_units/3` (in `open_account/3`, `post/3`, `balance/3` and `history/3`), takes
-  constant time while the journal value holds the compiled default itself or a checked value. A
-  copy of the default (for example one read back from ETS) is compared in full on each such
-  resolution (about 30–45 µs in one local session). The unit is the resolution, not the call: for
-  example, `history/3` resolves twice per returned entry (its amount and balance), and `balance/3` and
-  `history/3` resolve at most once per held version to find the account's currency.
+- Every call first checks the journal value's registry: it is the compiled default (`===`
+  `Elzoo.Money.Registry.default/0`) or a genuine checked value (`Elzoo.Money.Registry.valid?/1`,
+  constant time), else `:invalid`. Each registry resolution, by `Elzoo.Money.parse/2`,
+  `current_status/2` or `from_minor_units/3` (in `open_account/3`, `post/3`, `reverse/3`,
+  `balance/3` and `history/3`), takes constant time while the journal value holds the compiled
+  default itself or a checked value. A copy of the default (for example one read back from ETS)
+  is equal, so it passes, but it is compared in full by that check and on each such resolution
+  (about 30–45 µs each in one local session). The unit is the resolution, not the call: for
+  example, `history/3` resolves twice per returned entry (its amount and balance), and
+  `balance/3`, `history/3` and `reverse/3` resolve at most once per held version to find the
+  account's currency.
 - After a code upgrade of `Elzoo.Money.Registry`, a journal value built earlier holds the old
-  registry. A default one that no longer equals the new default is walked on each such
-  resolution. A custom one holds a checked value and has its `domain/money` limits: it works only
+  registry. A default one that no longer equals the new default is refused with `:invalid` on
+  every call. A custom one holds a checked value and has its `domain/money` limits: it works only
   with the code that made it (after a purge of that code every call refuses it with `:invalid`).
   So the host builds every journal value again with `new/1` after such an upgrade, and does not
   send one between nodes. Like any checked value, one decoded from untrusted bytes with
@@ -212,6 +226,21 @@ only when present, so existing digests, and the duplicates they decide, stay equ
 
 ## Changes
 
+- **2026-12-13 (breaking):** every call checks the journal value's registry by the rule of
+  `new/1`: the compiled default itself or a genuine checked value of
+  `Elzoo.Money.Registry.check/1`. Before, any map with a `versions` list and a `snapshots`
+  map passed, and `reverse/3` wrote with it. So a journal value that holds the compiled default
+  of an earlier code revision, kept across a code upgrade that changed
+  `Elzoo.Money.Registry.default/0`, is now `:invalid` on every call; before, it was walked on
+  each registry resolution. And `reverse/3` refuses, with `:registry` and nothing committed, a
+  reversal whose accounts' currency identity the journal's registry holds in no version (it
+  resolves the identity at most once per held version, as `balance/3` does); before, it posted
+  the negation. **To move:** build every journal value with `new/1`, never update its registry,
+  and build it again with `new/1` after a code upgrade of `Elzoo.Money.Registry`; reverse with a
+  journal whose registry holds the account's currency (a registry is append-only, so one that
+  opened the account holds it).
+- **2026-12-13:** adds `valid?/1`, the per-call value check without a query, so a caller
+  that holds a journal value finds a stale one before any work. Not breaking.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

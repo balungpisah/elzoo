@@ -73,7 +73,7 @@ defmodule Elzoo.LedgerCheckout do
          true <- identifier?(opts[:prefix]),
          %PaymentLifecycle{} <- opts[:payments],
          %Invoice{} <- opts[:invoices],
-         %Journal{} <- opts[:journal],
+         true <- Journal.valid?(opts[:journal]),
          {:ok, allowance} <- allowance(keys, opts[:allowance]),
          {:ok, lease_ms} <- lease_ms(keys, opts[:lease_ms]) do
       {:ok,
@@ -457,7 +457,8 @@ defmodule Elzoo.LedgerCheckout do
   defp first(_acc, wait), do: wait
 
   # A Piece's :unavailable and a Need's other answer wait :retry with nothing recorded; a
-  # Piece's :in_transaction and :isolation are resume/3's own error.
+  # Piece's :in_transaction and :isolation, and the :invalid of a stale journal value
+  # (journal_piece/2), are resume/3's own error.
   defp outcome(name, :retry),
     do: {:wait, %{step: name, for: :retry, admission: nil}}
 
@@ -509,7 +510,7 @@ defmodule Elzoo.LedgerCheckout do
          }}
 
       other ->
-        piece(other)
+        journal_piece(b, other)
     end
   end
 
@@ -578,6 +579,17 @@ defmodule Elzoo.LedgerCheckout do
     p.recipient == d.recipient and
       match?({{:ok, a}, {:ok, a}}, {Codec.value_bytes(p.amount), Codec.value_bytes(d.amount)})
   end
+
+  # The journal's :invalid after bound/1 passed: when the binding's journal value no longer
+  # passes Journal.valid?/1 (a code upgrade of Elzoo.Money.Registry during this call), the
+  # binding is stale, not the posting refused: resume/3's own :invalid with nothing recorded, so
+  # the host builds the binding again and the step runs again. With a valid journal value it is
+  # the journal's definite refusal of this posting.
+  defp journal_piece(b, {:error, :invalid} = refusal) do
+    if Journal.valid?(b.journal), do: piece(refusal), else: {:error, :invalid}
+  end
+
+  defp journal_piece(_b, other), do: piece(other)
 
   defp piece({:error, :unavailable}), do: :retry
   defp piece({:error, e}) when e in [:in_transaction, :isolation], do: {:error, e}
@@ -663,8 +675,10 @@ defmodule Elzoo.LedgerCheckout do
   #   committed effect and either completes or compensates it.
   # - :compensating with step :failed -> durably record the step :succeeded while keeping the
   #   checkout :compensating so backward/4 compensates it before :compensated can finalize.
-  # - :compensated with step :failed -> run idempotent compensation immediately, escalating
-  #   to :needs_operator/:compensation_failed if compensation does not complete.
+  # - :compensated with step :failed -> run idempotent compensation immediately, then
+  #   settle_stale/7 records its outcome: compensated, compensation_failed (needs_operator), or
+  #   for a compensation that waits or retries the step :succeeded and the checkout
+  #   :compensating again, so the normal drive loop settles it.
   # Steps already :succeeded, :compensated, or :compensation_failed, or checkouts already
   # :completed or :needs_operator, belong to the active owner or operator.
   defp reconcile_stale_effect(b, tenant, d, name, result, compensation) do
@@ -745,61 +759,87 @@ defmodule Elzoo.LedgerCheckout do
 
     case action do
       {:ok, :compensate_now} ->
-        case compensate(b, tenant, d, %{step: name, compensation: compensation}) do
-          :compensated ->
-            :ok
-
-          other ->
-            reason =
-              case other do
-                {:fail, r} -> reason_text(r)
-                _ -> reason_text(:unexpected)
-              end
-
-            _ =
-              transact(b, tenant, fn ->
-                case rows(
-                       b,
-                       "SELECT state FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2 FOR UPDATE",
-                       [tenant, d.checkout_id]
-                     ) do
-                  [["compensated"]] ->
-                    case query(
-                           b,
-                           "UPDATE #{table(b, :steps)} SET state = 'compensation_failed', result = $4, compensation = $5, failure = $6, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3 AND state = 'failed'",
-                           [
-                             tenant,
-                             d.checkout_id,
-                             Atom.to_string(name),
-                             text(result),
-                             encoded,
-                             reason
-                           ]
-                         ) do
-                      %{num_rows: 1} ->
-                        query(
-                          b,
-                          "UPDATE #{table(b, :checkouts)} SET state = 'needs_operator', revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND state = 'compensated'",
-                          [tenant, d.checkout_id]
-                        )
-
-                        {:ok, :escalated}
-
-                      _ ->
-                        {:ok, :noop}
-                    end
-
-                  _ ->
-                    {:ok, :noop}
-                end
-              end)
-
-            :ok
-        end
+        outcome = compensate(b, tenant, d, %{step: name, compensation: compensation})
+        settle_stale(b, tenant, d, name, result, encoded, outcome)
 
       _ ->
         :ok
     end
+  end
+
+  # Writes the outcome of a late effect's compensation on a :compensated checkout under the
+  # checkout's FOR UPDATE lock, only while the checkout is still :compensated and the step still
+  # :failed:
+  # - :compensated: the step :compensated with its result and compensation;
+  # - {:fail, reason}: the step :compensation_failed and the checkout :needs_operator;
+  # - a :refund_intent wait, :retry, a Piece's :in_transaction or :isolation, or the :invalid of
+  #   a journal value made stale during this call (journal_piece/2): the step
+  #   :succeeded with its result and compensation and the checkout :compensating again, so
+  #   list_running/3 lists it and the next resume/3 drives that compensation in backward/4;
+  # - any other value: the step :compensation_failed with :unexpected and the checkout
+  #   :needs_operator, so no unforeseen answer reopens the checkout.
+  defp settle_stale(b, tenant, d, name, result, encoded, outcome) do
+    {step_state, checkout_state, failure} =
+      case outcome do
+        :compensated ->
+          {"compensated", nil, nil}
+
+        {:fail, reason} ->
+          {"compensation_failed", "needs_operator", reason_text(reason)}
+
+        {:wait, :refund_intent, _admission} ->
+          {"succeeded", "compensating", nil}
+
+        :retry ->
+          {"succeeded", "compensating", nil}
+
+        {:error, e} when e in [:in_transaction, :isolation, :invalid] ->
+          {"succeeded", "compensating", nil}
+
+        _ ->
+          {"compensation_failed", "needs_operator", reason_text(:unexpected)}
+      end
+
+    _ =
+      transact(b, tenant, fn ->
+        case rows(
+               b,
+               "SELECT state FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2 FOR UPDATE",
+               [tenant, d.checkout_id]
+             ) do
+          [["compensated"]] ->
+            case query(
+                   b,
+                   "UPDATE #{table(b, :steps)} SET state = $4, result = $5, compensation = $6, failure = $7, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3 AND state = 'failed'",
+                   [
+                     tenant,
+                     d.checkout_id,
+                     Atom.to_string(name),
+                     step_state,
+                     text(result),
+                     encoded,
+                     failure
+                   ]
+                 ) do
+              %{num_rows: 1} ->
+                query(
+                  b,
+                  "UPDATE #{table(b, :checkouts)} SET state = COALESCE($3::text, state), revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND state = 'compensated'",
+                  [tenant, d.checkout_id, checkout_state]
+                )
+
+                {:ok, :settled}
+
+              _ ->
+                {:ok, :noop}
+            end
+
+          _ ->
+            {:ok, :noop}
+        end
+      end)
+
+    :ok
   end
 
   defp compensate(b, tenant, _d, %{compensation: %{kind: :refund} = comp}) do
@@ -851,7 +891,7 @@ defmodule Elzoo.LedgerCheckout do
          }) do
       {:ok, _} -> :compensated
       {:error, :already_reversed} -> :compensated
-      other -> piece(other)
+      other -> journal_piece(b, other)
     end
   end
 
@@ -1327,10 +1367,28 @@ defmodule Elzoo.LedgerCheckout do
 
   # ── plumbing ────────────────────────────────────────────────────────────
 
-  defp bound(%__MODULE__{repo: repo, prefix: prefix, lease_ms: lease_ms} = b)
+  # Every call checks the binding by the rules of new/1, so a struct that new/1 did not build
+  # (another Piece's value, or Needs of another shape) is :invalid before any query or call. The
+  # journal value is checked by Journal.valid?/1, so one that a code upgrade of
+  # Elzoo.Money.Registry made stale is :invalid here, before any step runs, and never reaches a
+  # step as the journal's refusal of a posting.
+  defp bound(
+         %__MODULE__{
+           repo: repo,
+           prefix: prefix,
+           payments: %PaymentLifecycle{},
+           invoices: %Invoice{},
+           journal: %Journal{} = journal,
+           allowance: allowance,
+           lease_ms: lease_ms
+         } = b
+       )
        when is_atom(repo) and repo not in [nil, true, false] and
               is_integer(lease_ms) and lease_ms in @min_lease_ms..@max_lease_ms do
-    if identifier?(prefix), do: {:ok, b}, else: {:error, :invalid}
+    if identifier?(prefix) and Journal.valid?(journal) and
+         (allowance == nil or match?({:ok, _}, allowance([:allowance], allowance))),
+       do: {:ok, b},
+       else: {:error, :invalid}
   end
 
   defp bound(_), do: {:error, :invalid}
@@ -1338,7 +1396,7 @@ defmodule Elzoo.LedgerCheckout do
   defp outside(b), do: if(b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
 
   defp isolation(b) do
-    case rows(b, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end
