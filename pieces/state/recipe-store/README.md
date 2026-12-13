@@ -258,6 +258,12 @@ selected law is not a proof of the fold or of the storage.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `RecipeStore` now refuses struct callers
+  (`caller` must be a plain map), struct `limits` maps, struct or improper
+  `opts`, and improper `scopes` lists instead of accepting structs via field
+  access or raising on improper lists. **To move:** pass a plain map for
+  `caller` and `limits`, a keyword list for `opts`, and a proper list for
+  `scopes`.
 - ELZ-488 (2026-12-02): `delete/3` deletes the artifact versions through
   `Artifact.delete_all/3` (ELZ-487). It now finishes when a staging version is
   left (issue #1120), where it returned `{:error, {:delete_incomplete,

@@ -1715,7 +1715,9 @@ defmodule Elzoo.RecipeStoreTest do
         %{c | tenant: :atom},
         %{c | principal: 1},
         %{c | scopes: "scope"},
-        %{c | scopes: [1]}
+        %{c | scopes: [1]},
+        %{c | scopes: ["ok" | :bad]},
+        Map.merge(%URI{}, %{tenant: c.tenant, principal: c.principal, scopes: c.scopes})
       ]
 
       for bad <- bad_callers do
@@ -1748,6 +1750,10 @@ defmodule Elzoo.RecipeStoreTest do
       assert {:error, {:invalid, :opts}} = RecipeStore.new([])
       assert {:error, {:invalid, :opts}} = RecipeStore.new(artifact: art)
       assert {:error, {:invalid, :opts}} = RecipeStore.new(artifact: art, log: store, extra: 1)
+
+      assert {:error, {:invalid, :log}} =
+               RecipeStore.new(artifact: art, log: {Elzoo.DurableLog.Memory, %URI{}})
+
       assert {:error, {:invalid, :opts}} = RecipeStore.new(%{artifact: art, log: store})
       assert {:error, {:invalid, :artifact}} = RecipeStore.new(artifact: :art, log: store)
       assert {:error, {:invalid, :log}} = RecipeStore.new(artifact: art, log: :store)

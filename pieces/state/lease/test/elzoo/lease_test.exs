@@ -1817,6 +1817,28 @@ defmodule Elzoo.LeaseTest do
              Enum.map(TestHelper.rows(store, "k"), & &1.kind)
   end
 
+  test "R9-21 Lease.new/1, renew/4, and claim_expired/5 refuse structs and improper lists without raising" do
+    %{lease: lease, store: store} = TestHelper.memory()
+
+    assert {:error, {:invalid, :opts}} = Lease.new(:not_a_list)
+    assert {:error, {:invalid, :opts}} = Lease.new([{:store, store} | :bad])
+    assert {:error, {:invalid, :fold}} = Lease.new(store: {Elzoo.DurableLog.Memory, %URI{}})
+
+    assert {:error, {:invalid, :fold}} =
+             Lease.new(store: {Elzoo.DurableLog.Memory, [{:fold, TestHelper.fold()} | :bad]})
+
+    assert {:error, {:invalid, :limits}} =
+             Lease.new(
+               store: {Elzoo.DurableLog.Memory, %{fold: TestHelper.fold(), limits: %URI{}}},
+               clock: {:manual, self()}
+             )
+
+    assert {:error, {:invalid, :keys}} = Lease.renew(lease, "alice", ["k" | :bad], @minute)
+
+    assert {:error, {:invalid, :candidates}} =
+             Lease.claim_expired(lease, "alice", @minute, 1, ["k" | :bad])
+  end
+
   test "ELZ-519 Memory.store_write/6 called directly refuses lease-kind rows; the head revision does not move" do
     %{lease: lease, store: store} = TestHelper.memory()
     {:held, _} = Lease.claim(lease, "k", "alice", @minute)
