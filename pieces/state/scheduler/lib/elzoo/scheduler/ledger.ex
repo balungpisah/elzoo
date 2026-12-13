@@ -105,7 +105,7 @@ defmodule Elzoo.Scheduler.Ledger do
   defp seeded_rows(store, stream, %{sequence: sequence} = seed, head)
        when sequence > head.low_water do
     with {:ok, [row | rest]} <- read_rows(store, stream, sequence, head) do
-      if row.digest == seed.digest do
+      if Map.get(row, :digest) === seed.digest do
         {:ok, seed, rest}
       else
         with {:ok, nil} <- unseeded(head), do: seeded_rows(store, stream, nil, head)

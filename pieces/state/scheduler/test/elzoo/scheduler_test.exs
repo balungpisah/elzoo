@@ -1247,6 +1247,99 @@ defmodule Elzoo.SchedulerTest do
     Agent.update(agent, fn _ -> %{} end)
     assert {:ok, _} = Scheduler.compact(s, "s35")
   end
+
+  test "S36: invalid clock/now refused before writing, lazy clock on explicit now, malformed witness row without :digest does not raise",
+       ctx do
+    mem =
+      start_supervised!(
+        {Elzoo.DurableLog.Memory, fold: TestHelper.fold(), limits: TestHelper.limits()},
+        id: :s36_mem
+      )
+
+    inner = Elzoo.DurableLog.Memory.store(mem)
+    agent = start_supervised!({Agent, fn -> %{} end}, id: :s36_faults)
+
+    fault_store =
+      {FaultyAppendStore,
+       %{inner: inner, faults: agent, fold: TestHelper.fold(), limits: TestHelper.limits()}}
+
+    {:ok, s} =
+      Scheduler.new(
+        store: fault_store,
+        oban: ctx.scheduler.oban,
+        clock: fn -> TestHelper.epoch() end,
+        timezone_database: Calendar.UTCOnlyTimeZoneDatabase
+      )
+
+    TestHelper.create!(s, "s36")
+
+    # 1. Invalid clock readings refuse before writing to schedule or global index stream.
+    for bad_clock <- [fn -> -1 end, fn -> nil end, fn -> raise "clock down" end] do
+      bad = %{s | clock: bad_clock}
+      assert {:error, :invalid_clock} = Scheduler.put_schedule(bad, TestHelper.schedule("s36-bad"))
+      assert {:error, :invalid_clock} = Scheduler.pause(bad, "s36")
+      assert {:error, :invalid_clock} = Scheduler.delete(bad, "s36")
+      assert {:error, :invalid_clock} = Scheduler.tick(bad)
+      assert {:error, :invalid_clock} = Scheduler.reap(bad)
+    end
+
+    # 2. Invalid opts[:now] and non-keyword opts are refused without damaging streams.
+    assert {:error, :invalid_clock} = Scheduler.tick(s, now: -1)
+    assert {:error, :invalid_clock} = Scheduler.tick(s, now: nil)
+    assert {:error, :invalid_clock} = Scheduler.reap(s, now: -1)
+    assert {:error, :invalid_clock} = Scheduler.reap(s, now: nil)
+    assert {:error, :invalid_opts} = Scheduler.tick(s, [1])
+    assert {:error, :invalid_opts} = Scheduler.reap(s, [{:now, minute(1)} | :bad])
+
+    # 3. Explicit valid now: does not eagerly invoke scheduler.clock.().
+    raising_clock = %{s | clock: fn -> raise "must not be called" end}
+    assert %{"s36" => %{}} = Scheduler.tick(raising_clock, now: minute(1))
+    assert %{"s36" => %{}} = Scheduler.reap(raising_clock, now: minute(1))
+
+    # Global index and schedule stream remain completely healthy.
+    assert {:ok, [%{schedule: "s36"}]} = Scheduler.list(s)
+    assert {:ok, _} = Scheduler.get(s, "s36")
+
+    # 4. Malformed witness row missing :digest does not raise KeyError; falls back on unpruned stream.
+    assert {:ok, _} = Scheduler.compact(s, "s36")
+    # Append one more record after compaction so a new checkpoint sits above low_water, then
+    # inject a witness row lacking :digest on the read at the checkpoint sequence.
+    assert {:ok, _} = Scheduler.pause(s, "s36")
+    assert {:ok, %{as_of: rev}} = Scheduler.status(s, "s36")
+
+    {:ok, cp} =
+      Elzoo.DurableLog.Store.read(inner, :latest_checkpoint, [
+        "scheduler/s36",
+        Scheduler.checkpoint_version()
+      ])
+
+    # Create a new checkpoint at the latest revision without retaining (so sequence > low_water > 0).
+    assert rev > cp.sequence
+    Agent.update(agent, fn _ -> %{retain: {:rejected, :caller_transaction}} end)
+    assert {:error, :caller_transaction} = Scheduler.compact(s, "s36")
+    Agent.update(agent, fn _ -> %{strip_witness_digest: rev} end)
+    assert {:error, :watermark_invalid} = Scheduler.get(s, "s36")
+    Agent.update(agent, fn _ -> %{} end)
+    assert {:ok, %{schedule_id: "s36"}} = Scheduler.get(s, "s36")
+
+    # 5. new/1 refuses non-keyword opts and struct/non-keyword store options cleanly.
+    assert {:error, {:invalid, :opts}} = Scheduler.new([1])
+    assert {:error, {:invalid, :opts}} = Scheduler.new(nil)
+
+    assert {:error, {:invalid, :fold}} =
+             Scheduler.new(
+               store: {Elzoo.DurableLog.Memory, %URI{}},
+               oban: ctx.scheduler.oban,
+               clock: :system
+             )
+
+    assert {:error, {:invalid, :fold}} =
+             Scheduler.new(
+               store: {Elzoo.DurableLog.Memory, [1]},
+               oban: ctx.scheduler.oban,
+               clock: :system
+             )
+  end
 end
 
 defmodule FaultyAppendStore do
@@ -1257,9 +1350,18 @@ defmodule FaultyAppendStore do
   def head(store, stream), do: Memory.head(inner(store), stream)
 
   def read(store, stream, from, limit) do
-    case fault(store, :read) do
-      {:error, _} = err when limit == 1 -> err
-      _ -> Memory.read(inner(store), stream, from, limit)
+    case {fault(store, :read), fault(store, :strip_witness_digest)} do
+      {{:error, _} = err, _} when limit == 1 ->
+        err
+
+      {_, seq} when is_integer(seq) and from == seq ->
+        case Memory.read(inner(store), stream, from, limit) do
+          {:ok, [row | rest], head} -> {:ok, [Map.delete(row, :digest) | rest], head}
+          other -> other
+        end
+
+      _ ->
+        Memory.read(inner(store), stream, from, limit)
     end
   end
 

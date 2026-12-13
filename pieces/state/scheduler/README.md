@@ -199,6 +199,22 @@ each scenario grounds.
 
 ## Changes
 
+### 2026-12-14 — clock/now validation, lazy clock evaluation, and witness row hardening
+
+- `put_schedule/2`, `pause/2`, `resume/2`, `delete/2`, `tick/2`, and `reap/2` now validate the
+  resolved timestamp (`Record.instant?/1`, nonnegative integer Unix ms) before writing any
+  schedule or global index record, returning `{:error, :invalid_clock}` (or `{:error, :invalid_opts}`
+  for non-keyword `opts` in `tick/2`/`reap/2`) instead of persisting an undecodable `"at"` field
+  that permanently bricks the schedule or global `scheduler` index stream.
+- `tick/2` and `reap/2` now evaluate `scheduler.clock.()` lazily only when `opts[:now]` is
+  omitted, rather than eagerly before `Keyword.get/3`.
+- `Ledger.seeded_rows/4` safely inspects `Map.get(row, :digest) === seed.digest` on witness rows
+  missing `:digest` instead of raising `KeyError`, and `new/1` refuses non-keyword `opts` or
+  struct/non-keyword Store options with `{:error, {:invalid, ...}}`.
+
+How to move: ensure custom clocks and `opts[:now]` values supply nonnegative integer Unix ms
+timestamps and keyword option lists.
+
 ### ELZ-485 — retention through scheduler-owned checkpoints (issue #1124)
 
 What changes for a copy:

@@ -100,13 +100,26 @@ defmodule Elzoo.Scheduler do
     `max_availability_gap_ms`, `occurrence_ttl_ms` (the default TTL applied
     to schedules that do not declare one).
   """
-  def new(opts) do
+  def new(opts) when is_list(opts) do
+    if Keyword.keyword?(opts), do: build_scheduler(opts), else: {:error, {:invalid, :opts}}
+  end
+
+  def new(_), do: {:error, {:invalid, :opts}}
+
+  defp build_scheduler(opts) do
     store = Keyword.get(opts, :store)
 
     store_opts =
-      if match?({m, o} when is_atom(m) and (is_map(o) or is_list(o)), store),
-        do: Map.new(elem(store, 1)),
-        else: %{}
+      case store do
+        {m, o} when is_atom(m) and is_map(o) and not is_struct(o) ->
+          o
+
+        {m, o} when is_atom(m) and is_list(o) ->
+          if Keyword.keyword?(o), do: Map.new(o), else: %{}
+
+        _ ->
+          %{}
+      end
 
     fold = Map.get(store_opts, :fold)
     limits = Map.get(store_opts, :limits)
@@ -204,9 +217,8 @@ defmodule Elzoo.Scheduler do
   pending occurrences.
   """
   def put_schedule(scheduler, map) when is_map(map) do
-    at = now(scheduler)
-
-    with {:ok, defn} <- validate_schedule(scheduler, map, at) do
+    with {:ok, at} <- read_clock(scheduler),
+         {:ok, defn} <- validate_schedule(scheduler, map, at) do
       stream = stream(defn.schedule_id)
 
       case Ledger.load(scheduler.store, stream, scheduler.fold, scheduler.limits) do
@@ -443,14 +455,25 @@ defmodule Elzoo.Scheduler do
           {:ok, %{schedule: schedule_id, control: want, revision: head.revision}}
 
         true ->
-          case append(scheduler, stream(schedule_id), head.revision, [
-                 {kind, Record.control_payload(now(scheduler))}
-               ]) do
-            {:committed, target} -> {:ok, %{schedule: schedule_id, control: want, revision: target}}
-            {:conflict, _} -> {:error, :contended}
-            {:rejected, :caller_transaction} -> {:error, :caller_transaction}
-            {:rejected, reason} -> {:error, {:invalid, reason}}
-            other -> store_error(other)
+          with {:ok, at} <- read_clock(scheduler) do
+            case append(scheduler, stream(schedule_id), head.revision, [
+                   {kind, Record.control_payload(at)}
+                 ]) do
+              {:committed, target} ->
+                {:ok, %{schedule: schedule_id, control: want, revision: target}}
+
+              {:conflict, _} ->
+                {:error, :contended}
+
+              {:rejected, :caller_transaction} ->
+                {:error, :caller_transaction}
+
+              {:rejected, reason} ->
+                {:error, {:invalid, reason}}
+
+              other ->
+                store_error(other)
+            end
           end
       end
     end
@@ -463,8 +486,8 @@ defmodule Elzoo.Scheduler do
   """
   def delete(scheduler, schedule_id) do
     with :ok <- schedule_id(schedule_id),
-         {:ok, head, projection} <- load_schedulable(scheduler, schedule_id) do
-      at = now(scheduler)
+         {:ok, head, projection} <- load_schedulable(scheduler, schedule_id),
+         {:ok, at} <- read_clock(scheduler) do
       unsettled = unsettled_ids(projection)
 
       # Commit schedule_deleted and occurrence_settled together in one atomic
@@ -474,7 +497,7 @@ defmodule Elzoo.Scheduler do
       with {:ok, target} <-
              delete_commit(scheduler, schedule_id, projection, unsettled, head.revision, at),
            :ok <- cancel_jobs(scheduler, projection),
-           :ok <- retire_index(scheduler, schedule_id) do
+           :ok <- retire_index(scheduler, schedule_id, at) do
         {:ok,
          %{schedule: schedule_id, control: :deleted, released: length(unsettled), revision: target}}
       end
@@ -524,12 +547,12 @@ defmodule Elzoo.Scheduler do
     end)
   end
 
-  defp retire_index(scheduler, schedule_id) do
+  defp retire_index(scheduler, schedule_id, at) do
     case Ledger.load_index(scheduler.store, @index_stream, scheduler.fold, scheduler.limits) do
       {:ok, head, ids} ->
         if schedule_id in ids do
           case append(scheduler, @index_stream, head.revision, [
-                 {"index_retired", Record.index_payload(schedule_id, now(scheduler))}
+                 {"index_retired", Record.index_payload(schedule_id, at)}
                ]) do
             {:committed, _} -> :ok
             {:conflict, _} -> {:error, :contended}
@@ -647,11 +670,9 @@ defmodule Elzoo.Scheduler do
   index reads as no schedules, a corrupt one fails closed.
   """
   def tick(scheduler, opts \\ []) do
-    now = Keyword.get(opts, :now, scheduler.clock.())
-
-    case active_ids(scheduler) do
-      {:ok, ids} -> Map.new(ids, &{&1, contained(&1, fn -> tick_schedule(scheduler, &1, now) end)})
-      {:error, reason} -> {:error, reason}
+    with {:ok, now} <- resolve_now(scheduler, opts),
+         {:ok, ids} <- active_ids(scheduler) do
+      Map.new(ids, &{&1, contained(&1, fn -> tick_schedule(scheduler, &1, now) end)})
     end
   end
 
@@ -1224,11 +1245,9 @@ defmodule Elzoo.Scheduler do
   stream cannot be enumerated.
   """
   def reap(scheduler, opts \\ []) do
-    now = Keyword.get(opts, :now, scheduler.clock.())
-
-    case active_ids(scheduler) do
-      {:ok, ids} -> Map.new(ids, &{&1, contained(&1, fn -> reap_schedule(scheduler, &1, now) end)})
-      {:error, reason} -> {:error, reason}
+    with {:ok, now} <- resolve_now(scheduler, opts),
+         {:ok, ids} <- active_ids(scheduler) do
+      Map.new(ids, &{&1, contained(&1, fn -> reap_schedule(scheduler, &1, now) end)})
     end
   end
 
@@ -1594,7 +1613,25 @@ defmodule Elzoo.Scheduler do
   defp elem_wrap({:ok, parsed}), do: {:cron, parsed}
   defp elem_wrap({:error, _}), do: :invalid
 
-  defp now(scheduler), do: scheduler.clock.()
+  defp read_clock(scheduler) do
+    at = scheduler.clock.()
+    if Record.instant?(at), do: {:ok, at}, else: {:error, :invalid_clock}
+  rescue
+    _ -> {:error, :invalid_clock}
+  catch
+    :exit, _ -> {:error, :invalid_clock}
+  end
+
+  defp resolve_now(scheduler, opts) do
+    if Keyword.keyword?(opts) do
+      case Keyword.fetch(opts, :now) do
+        {:ok, at} -> if Record.instant?(at), do: {:ok, at}, else: {:error, :invalid_clock}
+        :error -> read_clock(scheduler)
+      end
+    else
+      {:error, :invalid_opts}
+    end
+  end
 
   defp encode!({:OccurrenceId, _, _, _} = id), do: elem(ScheduleOccurrence.encode_id(id), 1)
 
