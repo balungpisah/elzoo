@@ -96,6 +96,18 @@ their collection and redaction are your responsibility.
 
 ## Deadline and unknown outcomes
 
+Every call that performs I/O takes one deadline: `deadline_ms` (the remaining time, 1..4 294 967 295
+ms; default `default_deadline_ms`) or `deadline_unix_ms` (an absolute integer UTC Unix-millisecond
+instant). `deadline_unix_ms` is turned into the remaining time against `now_unix_ms`, a 0-arity
+function returning integer Unix milliseconds (default the OS clock), read once in the caller;
+`now_unix_ms` is read for nothing else. Both deadlines given, a remaining time outside the bound
+(an instant already reached included), a non-integer `deadline_unix_ms`, or a `now_unix_ms` that is
+not a 0-arity function, returns a non-integer or raises, exits or throws is `refused{invalid_request}`,
+origin `:local`. `presign/3`'s `now` must be a `%DateTime{}` (default the current UTC time); a
+non-UTC value is converted to UTC and truncated to whole seconds before signing and computing
+`expires_at`, so it signs the same URL as the equal UTC instant. Any other value, or a struct that
+cannot be converted, is `refused{invalid_request}`, origin `:local`.
+
 Local checks run in the caller before any connection. The request runs through [runtime/bounded-call](../../runtime/bounded-call/README.md),
 which starts the stop at the deadline or when it observes caller death. An answer already
 reaching the guard can win; the return is bounded by the deadline plus 5,000 ms, subject to
@@ -207,3 +219,16 @@ The `:gcs` dialect:
   varying `deadline_ms` values (`BoundedCall` and `receive_timeout` continue to enforce the per-call
   deadline). **To move:** pass valid UTF-8 HTTP(S) endpoints and an explicit Finch pool atom (or
   `nil`) for `finch:`.
+- **2026-12-13 (not breaking):** a malformed clock option no longer raises in the caller.
+  `now_unix_ms` (used with `deadline_unix_ms`) that is not a 0-arity function, returns a
+  non-integer or raises, exits or throws, and a `presign/3` `now` that is not a `%DateTime{}`
+  (explicit `nil` included) or a `%DateTime{}` that cannot be converted to UTC, are now
+  `refused{invalid_request}`, origin `:local`, where they raised `BadFunctionError`,
+  `BadArityError`, `ArithmeticError`, `FunctionClauseError` or the clock's own exception before
+  (a malformed `%DateTime{}` struct was `unknown{adapter_error}`). A non-UTC `now` is converted to
+  UTC and truncated to whole seconds before signing and computing `expires_at`. Before, it was
+  `unknown{adapter_error}` under the default UTC-only time-zone database, and with a full
+  time-zone database configured it was signed in its own zone (an invalid `X-Amz-Date`, across UTC
+  midnight the wrong credential-scope date) and `expires_at` kept the zone. Every UTC value gives
+  the same result as before. **To move:** nothing for valid callers; a caller that rescued those exceptions matches
+  the refused result instead.

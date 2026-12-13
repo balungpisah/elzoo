@@ -189,7 +189,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/schedule_occurrence_test.exs",
-      "claim": "Named scenarios: two activations through a serialized owner and by sequential replay, restart with an unsettled occurrence, replay after skip/settlement/redefinition, skip, queue(2), replace, offline catch-up under each policy, clock and ordering edges with fail-closed refusals, generation conflict, delivery query, identity encoding and DST fixture instants, configuration and malformed terms, seeded trace against an independent model; finite evidence, not proofs."
+      "claim": "Named scenarios: two activations through a serialized owner and by sequential replay, restart with an unsettled occurrence, replay after skip/settlement/redefinition, skip, queue(2), replace, offline catch-up under each policy, clock and ordering edges with fail-closed refusals, generation conflict, delivery query, identity encoding with canonical-only decoding (leading zero, plus sign and -0 refused, also as a correlation_id) and DST fixture instants, configuration and malformed terms, seeded trace against an independent model; finite evidence, not proofs."
     },
     {
       "kind": "test",
