@@ -419,26 +419,39 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp commit_and_drain_input(s, id, record) do
     with_current_unit(s, fn s ->
       case commit_fenced_input(s, id, record) do
-        {:ok, s} -> {:noreply, s}
-        {:error, _, s} -> {:noreply, s}
+        {:ok, s} ->
+          {:noreply, s}
+
+        {:error, :pre_write_unavailable, %{halted: nil} = s} ->
+          if local_work_protocol_record?(id, record),
+            do: {:noreply, queue_local_work(s, id, record)},
+            else: {:noreply, s}
+
+        {:error, _, s} ->
+          {:noreply, s}
       end
     end)
   end
 
   defp commit_fenced_input(s, id, record) do
     do_commit_fenced_input = fn s ->
-      with {:ok, before, s} <- read_state_safe(s),
-           :ok <- actual_room(before, record),
-           {:ok, _, s} <- commit(s, id, record),
-           {:ok, s} <- drain(s) do
-        {:ok, s}
-      else
-        {:error, :record_size} ->
-          s = serve_committed(s)
-          if s.halted, do: {:error, s.halted, s}, else: {:ok, s}
+      case read_state_safe(s) do
+        {:ok, before, s} ->
+          with :ok <- actual_room(before, record),
+               {:ok, _, s} <- commit(s, id, record),
+               {:ok, s} <- drain(s) do
+            {:ok, s}
+          else
+            {:error, :record_size} ->
+              s = serve_committed(s)
+              if s.halted, do: {:error, s.halted, s}, else: {:ok, s}
 
-        {:error, reason, s} ->
-          {:error, reason, s}
+            {:error, reason, s} ->
+              {:error, reason, s}
+          end
+
+        {:error, :unavailable, s} ->
+          {:error, :pre_write_unavailable, s}
       end
     end
 
@@ -501,8 +514,16 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp deliver_local_work_input(s, id, record) do
     case commit_local_work(s, id, record) do
-      {:ok, s} -> {:noreply, s}
-      {:error, _, s} -> {:noreply, s}
+      {:ok, s} ->
+        {:noreply, s}
+
+      {:error, :pre_write_unavailable, %{halted: nil} = s} ->
+        if local_work_protocol_record?(id, record),
+          do: {:noreply, queue_local_work(s, id, record)},
+          else: {:noreply, s}
+
+      {:error, _, s} ->
+        {:noreply, s}
     end
   end
 
@@ -516,7 +537,7 @@ defmodule Elzoo.RunEngine.Coordinator do
           commit_fenced_input(s, id, record)
 
         {:error, :unavailable, s} ->
-          {:error, :unavailable, s}
+          {:error, :pre_write_unavailable, s}
 
         {:error, _} ->
           s = serve_committed(s)
@@ -540,6 +561,12 @@ defmodule Elzoo.RunEngine.Coordinator do
     if Enum.any?(s.pending_local, fn {existing_id, _} -> existing_id == id end),
       do: s,
       else: %{s | pending_local: s.pending_local ++ [{id, record}]}
+  end
+
+  defp prepend_local_work(s, id, record) do
+    if Enum.any?(s.pending_local, fn {existing_id, _} -> existing_id == id end),
+      do: s,
+      else: %{s | pending_local: [{id, record} | s.pending_local]}
   end
 
   defp flush_pending_local(%{pending_local: []} = s), do: {:ok, s}
@@ -578,8 +605,17 @@ defmodule Elzoo.RunEngine.Coordinator do
       end
 
     case result do
-      {:ok, s} -> flush_pending_local(s)
-      {:error, reason, s} -> {:error, reason, s}
+      {:ok, s} ->
+        flush_pending_local(s)
+
+      {:error, :pre_write_unavailable, %{halted: nil} = s} ->
+        {:error, :unavailable, prepend_local_work(s, id, record)}
+
+      {:error, :pre_write_unavailable, s} ->
+        {:error, :unavailable, s}
+
+      {:error, reason, s} ->
+        {:error, reason, s}
     end
   end
 
@@ -1112,7 +1148,6 @@ defmodule Elzoo.RunEngine.Coordinator do
       # A refusal before the write (its size, its ID, its time, its room): nothing of the
       # input is written, and the reply is that refusal (refused/2).
       {:error, :unavailable, s} -> {{:error, :unavailable}, s}
-      {:error, :unavailable} -> {{:error, :unavailable}, s}
       {:error, reason} -> refused(s, reason)
       _ -> refused(s, :invalid_input)
     end
@@ -1157,8 +1192,8 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp preflight_paused_event(s, %{version: 2, input: %{"kind" => "outside_event"}} = record) do
     case read_state_safe(s) do
-      {:error, :unavailable, _} ->
-        {:error, :unavailable}
+      {:error, :unavailable, s} ->
+        {:error, :unavailable, s}
 
       {:ok, state, _s} ->
         key = record.correlation.occurrence
