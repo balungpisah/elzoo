@@ -36,7 +36,10 @@ defmodule Elzoo.ExportTest do
           {ctx.registry, "."},
           {checkout, ctx.destination},
           {checkout, inside},
-          {checkout, Path.join(inside, "..")}
+          {checkout, Path.join(inside, "..")},
+          # A regular file in the checkout, and a path under it, start the walk at its directory.
+          {ctx.registry, Path.join(ctx.registry.root, "mix.exs")},
+          {ctx.registry, Path.join(ctx.registry.root, "mix.exs/nested")}
         ] do
       assert_raise ArgumentError, ~r/destination must be outside the Elzoo checkout/, fn ->
         Elzoo.Export.plan!(registry, ["integration/json"], destination)
@@ -56,6 +59,166 @@ defmodule Elzoo.ExportTest do
     plan = Elzoo.Export.plan!(%{ctx.registry | root: elzoo}, ["integration/json"], sibling)
     assert plan.destination == sibling
     assert Map.has_key?(plan.files, plan.receipt)
+
+    # A regular file outside the checkout, or a path under it, is not a destination directory.
+    file = Path.join(sibling, "mix.exs")
+
+    for destination <- [file, Path.join(file, "nested")] do
+      assert_raise ArgumentError,
+                   ~r/destination must be an existing directory created with mix new/,
+                   fn ->
+                     Elzoo.Export.plan!(ctx.registry, ["integration/json"], destination)
+                   end
+    end
+  end
+
+  # OTP reports inode 0 on Windows, with only the drive number set. Directories on one drive must
+  # still differ, and two spellings of one directory must still match.
+  test "without inodes, directory identity is the expanded path, compared without case" do
+    stat = %File.Stat{type: :directory, major_device: 2, minor_device: 0, inode: 0}
+    id = &Elzoo.Export.directory_identity(stat, &1)
+    assert id.("/projects/elzoo") != id.("/projects/my_app")
+    assert id.("/projects/elzoo") == id.("/Projects/ELZOO/lib/..")
+    assert id.("/") == id.("/..")
+    posix = %File.Stat{type: :directory, major_device: 2, minor_device: 1, inode: 77}
+
+    assert Elzoo.Export.directory_identity(posix, "/a") ==
+             Elzoo.Export.directory_identity(posix, "/b")
+  end
+
+  # Path text does not decide containment: a symlink in the destination path, a symlinked root, or
+  # another spelling on a case-insensitive file system must not let a directory inside the checkout
+  # pass. spikes/ash_foundation is a real directory with mix.exs inside the checkout.
+  test "a destination inside the checkout is refused when a symlink or spelling hides it", ctx do
+    root = ctx.registry.root
+    spike = Path.join(root, "spikes/ash_foundation")
+    assert File.regular?(Path.join(spike, "mix.exs"))
+    link = Path.join(ctx.destination, "checkout")
+    File.ln_s!(root, link)
+    on_exit(fn -> File.rm(link) end)
+    linked = %{ctx.registry | root: link}
+    through_link = Path.join(link, "spikes/ash_foundation")
+    upcased = String.upcase(spike)
+
+    cases =
+      [{ctx.registry, through_link}, {linked, spike}, {linked, through_link}] ++
+        if upcased != spike and File.dir?(upcased), do: [{ctx.registry, upcased}], else: []
+
+    for {registry, destination} <- cases do
+      assert_raise ArgumentError, ~r/destination must be outside the Elzoo checkout/, fn ->
+        Elzoo.Export.plan!(registry, ["integration/json"], destination)
+      end
+    end
+  end
+
+  test "a git provider honours runtime: false from its manifest, as a Hex provider does", ctx do
+    cure = ctx.registry.providers["cure"]
+    assert cure["runtime"] == false
+    cure_line = ~s({:cure, git: "#{cure["url"]}", ref: "#{cure["revision"]}", depth: 1)
+    plan = Elzoo.Export.plan!(ctx.registry, ["integration/cure-json"], ctx.destination)
+    assert plan.files[plan.instructions] =~ cure_line <> ", runtime: false}"
+
+    yamerl = ctx.registry.providers["yamerl"]
+    refute Map.has_key?(yamerl, "runtime")
+    changed = put_in(ctx.registry, [:providers, "yamerl", "runtime"], false)
+    plan = Elzoo.Export.plan!(changed, ["workflow/skill"], ctx.destination)
+
+    assert plan.files[plan.instructions] =~
+             ~s({:yamerl, git: "#{yamerl["url"]}", ref: "#{yamerl["revision"]}", depth: 1, runtime: false, override: true})
+
+    # The flag is data, not a rule for the cure ID: without it the line has no runtime option.
+    plain = update_in(ctx.registry, [:providers, "cure"], &Map.delete(&1, "runtime"))
+    plan = Elzoo.Export.plan!(plain, ["integration/cure-json"], ctx.destination)
+    assert plan.files[plan.instructions] =~ cure_line <> "}"
+  end
+
+  test "install guidance takes Elixir and OTP versions from the registry's platform providers",
+       ctx do
+    registry =
+      ctx.registry
+      |> put_in([:providers, "elixir", "version"], "9.8.7")
+      |> put_in([:providers, "otp", "version"], "65.4")
+
+    plan = Elzoo.Export.plan!(registry, ["integration/cure-json"], ctx.destination)
+    # The selection does not declare the platform providers; the guide still names them.
+    refute Map.has_key?(plan.providers, "elixir")
+    refute Map.has_key?(plan.providers, "otp")
+    assert plan.files[plan.instructions] =~ "Elixir 9.8.7 / OTP 65.4 for the recorded"
+
+    %{"elixir" => %{"version" => elixir}, "otp" => %{"version" => otp}} = ctx.registry.providers
+    plan = Elzoo.Export.plan!(ctx.registry, ["integration/cure-json"], ctx.destination)
+    assert plan.files[plan.instructions] =~ "Elixir #{elixir} / OTP #{otp} for the recorded"
+  end
+
+  test "the receipt records the revision of the checkout's own work tree", ctx do
+    root = ctx.registry.root
+
+    expected =
+      case System.cmd("git", ["-C", root, "rev-parse", "HEAD"], stderr_to_stdout: true) do
+        {sha, 0} -> String.trim(sha)
+        _ -> nil
+      end
+
+    link = Path.join(ctx.destination, "checkout")
+    File.ln_s!(root, link)
+    on_exit(fn -> File.rm(link) end)
+
+    for registry <- [ctx.registry, %{ctx.registry | root: link}] do
+      assert receipt(registry, ctx.destination)["revision"] == expected
+    end
+  end
+
+  # An extracted checkout placed inside an unrelated repository must not record that repository's
+  # revision as its origin.
+  test "a checkout inside an unrelated Git repository records no revision", ctx do
+    outer = Path.join(System.tmp_dir!(), "elzoo-outer-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(outer)
+    on_exit(fn -> File.rm_rf!(outer) end)
+    {_, 0} = System.cmd("git", ["-C", outer, "init", "-q"], stderr_to_stdout: true)
+
+    {_, 0} =
+      System.cmd(
+        "git",
+        ~w(-c user.name=elzoo-test -c user.email=elzoo-test@example.invalid -c commit.gpgsign=false) ++
+          ["-C", outer, "commit", "-q", "--allow-empty", "-m", "outer"],
+        stderr_to_stdout: true
+      )
+
+    copy = Path.join(outer, "elzoo")
+    directory = ctx.registry.entries["integration/json"]["directory"]
+    File.mkdir_p!(Path.join(copy, Path.dirname(directory)))
+    File.cp_r!(Path.join(ctx.registry.root, directory), Path.join(copy, directory))
+
+    for file <- ~w(LICENSE NOTICE docs/consuming.md) do
+      File.mkdir_p!(Path.dirname(Path.join(copy, file)))
+      File.cp!(Path.join(ctx.registry.root, file), Path.join(copy, file))
+    end
+
+    receipt = receipt(%{ctx.registry | root: copy}, ctx.destination)
+    assert receipt["revision"] == nil
+    assert receipt["uncommitted_changes"] == true
+  end
+
+  test "an export without a git executable records no revision", ctx do
+    path = System.get_env("PATH")
+    empty = Path.join(ctx.destination, "no-git")
+    File.mkdir!(empty)
+    System.put_env("PATH", empty)
+
+    receipt =
+      try do
+        receipt(ctx.registry, ctx.destination)
+      after
+        if path, do: System.put_env("PATH", path), else: System.delete_env("PATH")
+      end
+
+    assert receipt["revision"] == nil
+    assert receipt["uncommitted_changes"] == true
+  end
+
+  defp receipt(registry, destination) do
+    plan = Elzoo.Export.plan!(registry, ["integration/json"], destination)
+    Jason.decode!(plan.files[plan.receipt])
   end
 
   test "install guidance separates compiler lifecycle from tested library versions", ctx do

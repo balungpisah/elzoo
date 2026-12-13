@@ -16,6 +16,7 @@
       "source": "git",
       "package": "cure",
       "version": "0.40.0",
+      "runtime": false,
       "revision": "23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
       "url": "https://github.com/cure-lang/cure-lang.git",
       "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
