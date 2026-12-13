@@ -666,8 +666,10 @@ defmodule Elzoo.Scheduler do
   atomic batch under stream-head CAS. Admitted occurrences then dispatch as
   Oban jobs (`job_key` = encoded occurrence id) with the outcome persisted
   through a fenced append. Returns `%{schedule_id => decisions}`, or
-  `{:error, reason}` when the index stream cannot be enumerated — an absent
-  index reads as no schedules, a corrupt one fails closed.
+  `{:error, :invalid_opts}` for non-keyword `opts`, `{:error, :invalid_clock}`
+  when `opts[:now]` or `clock.()` is invalid, or `{:error, reason}` when the
+  index stream cannot be enumerated — an absent index reads as no schedules,
+  a corrupt one fails closed.
   """
   def tick(scheduler, opts \\ []) do
     with {:ok, now} <- resolve_now(scheduler, opts),
@@ -1241,8 +1243,9 @@ defmodule Elzoo.Scheduler do
   (the released settlement that frees the overlap slot) and a live Oban job
   is cancelled so a late completion cannot resurrect the occurrence.
   Oban-state reconcile runs first, as in `tick/2`. Returns
-  `%{schedule_id => decisions}`, or `{:error, reason}` when the index
-  stream cannot be enumerated.
+  `%{schedule_id => decisions}`, or `{:error, :invalid_opts}` for non-keyword
+  `opts`, `{:error, :invalid_clock}` when `opts[:now]` or `clock.()` is
+  invalid, or `{:error, reason}` when the index stream cannot be enumerated.
   """
   def reap(scheduler, opts \\ []) do
     with {:ok, now} <- resolve_now(scheduler, opts),
