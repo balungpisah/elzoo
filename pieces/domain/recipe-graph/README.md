@@ -111,3 +111,11 @@ subtyping, runtime readiness, authorization grant or authentication. Agent and
 decision behavior remains elsewhere. Telemetry, Config and Control are not
 applicable: pure operands, fixed bounds and no independent lifecycle.
 Application-owned module, Apache-2.0; no new dependency or pin.
+
+## Changes
+
+- **2026-12-13 (breaking):** Removed unused `workflow/pattern-step` (and
+  redundant direct `core/port`, which remains in the transitive closure through
+  `workflow/dependency-graph`) from `dependencies`. No code or API change. To
+  move: if your consumer relied on `workflow/pattern-step` being pulled in
+  transitively through `domain/recipe-graph`, select it explicitly.

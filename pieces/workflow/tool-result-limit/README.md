@@ -168,3 +168,11 @@ Adapter context of an owner, fixed at its start; no hot change. Control: not
 applicable. `Elzoo.ToolResultLimit.Result` is internal (`@moduledoc false`) and not part
 of the Contract. Modules are application-owned under `Elzoo.ToolResultLimit` and
 `Cure.Elzoo.ToolResultLimit`. Apache-2.0; no new dependency or pin.
+
+## Changes
+
+- **2026-12-13 (breaking):** Removed unused `workflow/pattern-step` from
+  `dependencies` (which also removes `core/port` from this Piece's exported
+  closure). No code or API change. To move: if your consumer relied on
+  `workflow/pattern-step` or `core/port` being pulled in transitively through
+  `workflow/tool-result-limit`, select them explicitly.
