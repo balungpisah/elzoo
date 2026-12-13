@@ -5,7 +5,7 @@ defmodule Elzoo.Export do
 
   def plan!(registry, ids, destination) do
     destination = validate_destination!(registry.root, destination)
-    do_plan!(registry, ids, destination, provenance(registry.root))
+    do_plan!(registry, ids, destination, :live)
   end
 
   # Internal seam used by test/install_configuration_test.exs to avoid spawning
@@ -21,7 +21,7 @@ defmodule Elzoo.Export do
           {rev, dirty}
 
         :error ->
-          provenance(registry.root)
+          :live
 
         {:ok, other} ->
           raise ArgumentError, "invalid provenance option: #{inspect(other)}"
@@ -47,7 +47,7 @@ defmodule Elzoo.Export do
     destination
   end
 
-  defp do_plan!(registry, ids, destination, {revision, dirty}) do
+  defp do_plan!(registry, ids, destination, prov) do
     pieces = Registry.select!(registry, ids)
     provider_ids = pieces |> Enum.flat_map(& &1["providers"]) |> Enum.uniq() |> Enum.sort()
     providers = Map.take(registry.providers, provider_ids)
@@ -85,6 +85,7 @@ defmodule Elzoo.Export do
       end)
 
     hashes = Map.new(files, fn {path, bytes} -> {path, sha256(bytes)} end)
+    {revision, dirty} = if prov == :live, do: provenance(registry.root), else: prov
 
     receipt_providers =
       Map.new(providers, fn {id, provider} ->
