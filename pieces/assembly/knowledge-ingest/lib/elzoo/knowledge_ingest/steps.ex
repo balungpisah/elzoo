@@ -157,14 +157,16 @@ defmodule Elzoo.KnowledgeIngest.Steps do
 
   defp stop_supervisor(sup, sup_mref) do
     Process.unlink(sup)
-
-    try do
-      Supervisor.stop(sup, :shutdown)
-    catch
-      :exit, _ -> :ok
-    end
-
+    stop_supervisor_sync(sup)
     down(sup_mref)
+  end
+
+  # Stops with :normal so calling it from inside the worker (supervised/1) tears down all child
+  # tasks synchronously without sending a non-normal EXIT signal to bounded/3's linked runner.
+  defp stop_supervisor_sync(sup) do
+    Supervisor.stop(sup, :normal)
+  catch
+    :exit, _ -> :ok
   end
 
   defp down(mref) do
@@ -631,11 +633,16 @@ defmodule Elzoo.KnowledgeIngest.Steps do
     end
   end
 
-  # Uses the Task.Supervisor owned by bounded/3 so it is always stopped synchronously before
-  # the step returns, including on a deadline kill.
+  # Uses the Task.Supervisor owned by bounded/3 so it is stopped synchronously before record/4
+  # publishes an outcome on normal return AND before bounded/3 returns on a crash or deadline kill.
   defp supervised(fun) do
     {_parent, sup} = Process.get(__MODULE__)
-    fun.(sup)
+
+    try do
+      fun.(sup)
+    after
+      stop_supervisor_sync(sup)
+    end
   end
 
   # A recovery start (no host) stays read-only and admits nothing on an empty snapshot.

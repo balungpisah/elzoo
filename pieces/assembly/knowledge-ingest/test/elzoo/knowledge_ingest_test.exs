@@ -162,10 +162,12 @@ defmodule Elzoo.KnowledgeIngestTest do
           %{c | search: nil},
           %{c | limits: nil},
           %{c | limits: %{max_input_bytes: 8_000}},
+          %{c | limits: %{c.limits | max_inputs: c.limits.max_inputs + 1}},
           %{c | artifact: nil},
           %{c | artifact_scopes: ["a" | "b"]},
           %{c | intent: nil},
           %{c | oban: nil},
+          %{c | oban: :nonexistent_oban_instance},
           %{c | queue: ""},
           %{c | max_attempts: 0},
           %{c | embedding: []},
@@ -999,6 +1001,39 @@ defmodule Elzoo.KnowledgeIngestTest do
 
       assert Process.info(self(), :messages) == {:messages, []}
     end
+
+    # 3. On normal return from __supervised__/1, child tasks are already stopped synchronously
+    # BEFORE subsequent code in __bounded__/3 (such as record/4) runs.
+    long_env = env(ctx, seam: %{deadlines: %{embed: 2_000}})
+
+    assert {:ok, :after_supervised} =
+             Elzoo.KnowledgeIngest.Steps.__bounded__(long_env.c, :embed, fn ->
+               worker = self()
+
+               child =
+                 Elzoo.KnowledgeIngest.Steps.__supervised__(fn sup ->
+                   {:ok, task} =
+                     Task.Supervisor.start_child(sup, fn ->
+                       Process.flag(:trap_exit, true)
+                       send(worker, {:sync_barrier_child, self()})
+
+                       receive do
+                         {:EXIT, _, _} -> Process.sleep(150)
+                       end
+                     end)
+
+                   receive do
+                     {:sync_barrier_child, ^task} -> :ok
+                   end
+
+                   task
+                 end)
+
+               assert not Process.alive?(child)
+               :after_supervised
+             end)
+
+    assert Process.info(self(), :messages) == {:messages, []}
   end
 
   test "3 a host embedding list with call_supervisor is refused, whatever its value", ctx do

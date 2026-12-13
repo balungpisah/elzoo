@@ -125,7 +125,7 @@ defmodule Elzoo.KnowledgeIngest do
          true <- Enum.all?(keys, &(&1 in @keys)) and Enum.all?(@required, &(&1 in keys)),
          o = Map.new(opts),
          true <- repo?(o.repo) and Migration.prefix?(o.prefix),
-         true <- Oban.config(o.oban).repo == o.repo,
+         true <- oban_matches_repo?(o.oban, o.repo),
          true <- is_binary(o.queue) and byte_size(o.queue) in 1..64,
          true <- search?(o.search),
          true <- match?(%Elzoo.Artifact{}, o.artifact),
@@ -149,8 +149,7 @@ defmodule Elzoo.KnowledgeIngest do
          request: o.request,
          intent: o.intent,
          max_attempts: max,
-         limits:
-           Map.take(probe, [:max_inputs, :max_input_bytes, :max_request_bytes, :receive_timeout_ms]),
+         limits: probe_limits(probe),
          seam: seam
        }}
     else
@@ -546,33 +545,32 @@ defmodule Elzoo.KnowledgeIngest do
          limits: limits,
          seam: seam
        }) do
-    repo?(repo) and Migration.prefix?(prefix) and oban != nil and
+    repo?(repo) and Migration.prefix?(prefix) and oban_matches_repo?(oban, repo) and
       is_binary(queue) and byte_size(queue) in 1..64 and
       search?(search) and scopes?(scopes) and intent?(intent) and
-      is_integer(max) and max in 1..5 and limits?(limits) and
+      is_integer(max) and max in 1..5 and
       is_map(seam) and not is_struct(seam) and
       case probe(embedding) do
-        {:ok, p} -> p.max_input_bytes >= 8_000 and request?(request, p, search)
-        _ -> false
+        {:ok, p} ->
+          p.max_input_bytes >= 8_000 and limits == probe_limits(p) and request?(request, p, search)
+
+        _ ->
+          false
       end
   end
 
   defp config?(_), do: false
 
-  defp limits?(
-         %{
-           max_inputs: mi,
-           max_input_bytes: mb,
-           max_request_bytes: mr,
-           receive_timeout_ms: rt
-         } = l
-       )
-       when map_size(l) == 4 do
-    is_integer(mi) and mi > 0 and is_integer(mb) and mb >= 8_000 and
-      is_integer(mr) and mr > 0 and is_integer(rt) and rt > 0
+  defp oban_matches_repo?(oban, repo) do
+    not is_nil(oban) and Oban.config(oban).repo == repo
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
   end
 
-  defp limits?(_), do: false
+  defp probe_limits(probe),
+    do: Map.take(probe, [:max_inputs, :max_input_bytes, :max_request_bytes, :receive_timeout_ms])
 
   defp caller?(%{tenant: tenant, actor: actor} = caller) when map_size(caller) == 2,
     do: segment?(tenant) and actor?(actor)
