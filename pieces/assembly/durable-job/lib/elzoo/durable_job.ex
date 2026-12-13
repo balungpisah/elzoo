@@ -128,8 +128,13 @@ defmodule Elzoo.DurableJob do
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  @doc "Relay process of `queue` (for `Elzoo.Jobs.Relay.run_once/1`)."
-  def relay_process(queue), do: name(queue, :relay)
+  @doc "Relay process of `queue` (for `Elzoo.Jobs.Relay.run_once/1`), or `nil` when not started."
+  def relay_process(queue) do
+    case config(queue) do
+      %{relay: relay} -> relay
+      nil -> nil
+    end
+  end
 
   defp name(queue, role), do: String.to_atom("#{__MODULE__}.#{role}.#{queue}")
   # A registration whose owner is dead (brutal kill skipped terminate/2) is

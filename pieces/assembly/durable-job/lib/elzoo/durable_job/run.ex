@@ -69,42 +69,53 @@ defmodule Elzoo.DurableJob.Run do
   the Submitter, which makes it only for a job key that is not stored.
   """
   def request(job_key, input, policy, deadline_ms, now_ms) do
-    max = Keyword.get(policy, :max_attempts, 3)
-    base = Keyword.get(policy, :base_backoff_ms, 1_000)
-    cap = Keyword.get(policy, :max_backoff_ms, 60_000)
-
     cond do
       not job_key?(job_key) ->
         {:error, {:invalid, :job_key}}
 
-      not (is_list(input) and length(input) <= @max_inputs and Enum.all?(input, &int?/1)) ->
+      not (is_list(input) and not List.improper?(input) and length(input) <= @max_inputs and
+               Enum.all?(input, &int?/1)) ->
         {:error, {:invalid, :input}}
 
-      not (Keyword.keyword?(policy) and is_integer(max) and max in 1..20) ->
+      not Keyword.keyword?(policy) ->
         {:error, {:invalid, :max_attempts}}
 
-      match?(
-        {:error, _},
-        Elzoo.RetryTimeout.policy(max_attempts: max, base_backoff_ms: base, max_backoff_ms: cap)
-      ) ->
-        {:error, {:invalid, :backoff}}
-
-      not is_integer(deadline_ms) ->
-        {:error, {:invalid, :deadline_ms}}
-
       true ->
-        {:ok,
-         %{
-           "v" => @version,
-           "job_key" => job_key,
-           "input" => input,
-           "max_attempts" => max,
-           "base_backoff_ms" => base,
-           "max_backoff_ms" => cap,
-           "mode" => "redispatch_forbidden",
-           "deadline_ms" => deadline_ms,
-           "submitted_ms" => now_ms
-         }}
+        max = Keyword.get(policy, :max_attempts, 3)
+        base = Keyword.get(policy, :base_backoff_ms, 1_000)
+        cap = Keyword.get(policy, :max_backoff_ms, 60_000)
+
+        cond do
+          not (is_integer(max) and max in 1..20) ->
+            {:error, {:invalid, :max_attempts}}
+
+          match?(
+            {:error, _},
+            Elzoo.RetryTimeout.policy(
+              max_attempts: max,
+              base_backoff_ms: base,
+              max_backoff_ms: cap
+            )
+          ) ->
+            {:error, {:invalid, :backoff}}
+
+          not is_integer(deadline_ms) ->
+            {:error, {:invalid, :deadline_ms}}
+
+          true ->
+            {:ok,
+             %{
+               "v" => @version,
+               "job_key" => job_key,
+               "input" => input,
+               "max_attempts" => max,
+               "base_backoff_ms" => base,
+               "max_backoff_ms" => cap,
+               "mode" => "redispatch_forbidden",
+               "deadline_ms" => deadline_ms,
+               "submitted_ms" => now_ms
+             }}
+        end
     end
   end
 
@@ -185,8 +196,10 @@ defmodule Elzoo.DurableJob.Run do
 
   def reduce_run(_, _, _, _), do: raise(ArgumentError, "not a Run record")
 
-  defp run(%{phase: :none} = m, "accepted", %{"request" => r, "submission" => s}) when is_map(r),
-    do: %{m | phase: :requested, first: "accepted", request: r, submission: s}
+  defp run(%{phase: :none} = m, "accepted", %{"request" => r, "submission" => s}) when is_map(r) do
+    if not valid_request?(r), do: raise(ArgumentError, "invalid accepted request")
+    %{m | phase: :requested, first: "accepted", request: r, submission: s}
+  end
 
   defp run(%{phase: :none} = m, "cancelled", %{"attempt" => 0}),
     do: %{m | phase: :cancelled, first: "cancelled"}
@@ -215,6 +228,30 @@ defmodule Elzoo.DurableJob.Run do
        do: %{m | phase: String.to_existing_atom(kind)}
 
   defp run(_, kind, _), do: raise(ArgumentError, "inadmissible #{kind}")
+
+  defp valid_request?(%{
+         "job_key" => key,
+         "input" => input,
+         "max_attempts" => max,
+         "base_backoff_ms" => base,
+         "max_backoff_ms" => cap,
+         "deadline_ms" => deadline_ms
+       }) do
+    job_key?(key) and is_list(input) and not List.improper?(input) and
+      length(input) <= @max_inputs and Enum.all?(input, &int?/1) and
+      is_integer(max) and max in 1..20 and is_integer(deadline_ms) and
+      match?(
+        {:ok, _},
+        Elzoo.RetryTimeout.policy(
+          max_attempts: max,
+          base_backoff_ms: base,
+          max_backoff_ms: cap,
+          mode: :redispatch_forbidden
+        )
+      )
+  end
+
+  defp valid_request?(_), do: false
 
   defp int?(v), do: is_integer(v) and abs(v) <= @int_bound
 end
