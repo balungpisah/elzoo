@@ -7,7 +7,7 @@
   "kind": "owned",
   "providers": ["elixir", "otp", "jason"],
   "dependencies": [
-    "core/operator", "core/envelope", "core/payload-schema",
+    "core/operator", "core/payload-schema",
     "workflow/pattern-step", "workflow/bot-run-lifecycle", "domain/authorization",
     "workflow/budget", "runtime/durable-unit", "runtime/dynamic-units", "runtime/async-work",
     "workflow/run-approval-release", "workflow/run-resource", "delivery/effect-intent",
