@@ -109,10 +109,13 @@ returns `{:ok, value}` or `{:error, reason}`.
 - `cancel/3` and `resubmit/3` on `%{source_ref, version}`.
 - `runner(config)`: the `%{perform, backoff}` map for `Elzoo.Jobs.register/2`.
 - `verify(config)`: `Elzoo.TenantIsolation.verify/3` over each Piece table; `:ok` or the first
-  `{:error, reason}`.
+  `{:error, reason}`; a config that `new/1` did not build is `{:error, :invalid}` before any
+  query.
 
-Each call checks shape and bounds (`:invalid`), then `repo.in_transaction?()`
-(`:in_transaction`), both before any query; then it runs through
+Each call checks shape and bounds (`:invalid`), the config's repo and prefix included (checked
+again on every call against the rules of `new/1`, so a config that `new/1` did not build never
+reaches a query), then `repo.in_transaction?()` (`:in_transaction`), both before any query;
+then it runs through
 `Elzoo.TenantIsolation.transact/3` with scope `%{tenant: tenant}`. The first query of `submit/3`,
 `cancel/3`, `resubmit/3` and of every step write refuses an isolation level other than READ
 COMMITTED (`:isolation`). Errors: `:invalid`, `:in_transaction`, `:isolation`, `:conflict`,
@@ -308,6 +311,13 @@ attempt. The actor and the caller are host-vouched, not authenticated. Ingesting
 authority and prevents no injection.
 
 ## Changes
+
+- 2026-12-13 (breaking): `submit/3`, `status/3`, `attempts/3`, `cancel/3`, `resubmit/3` and
+  `verify/1` check the config's repo and prefix again against the rules of `new/1`. A config that
+  `new/1` did not build, with a prefix outside `^[a-z_][a-z0-9_]{0,62}$` or a repo that is not a
+  started Repo module, is now `{:error, :invalid}` before any query (before, a bad prefix opened
+  a transaction, ran its isolation query and answered `:unavailable`, and `verify/1` answered
+  `:unavailable`). How to move: build every config with `new/1` and never update its fields.
 
 - ELZ-536 (#1114): the embed step now supplies the embedding `call_supervisor` itself. What
   breaks: a host `embedding` list with `call_supervisor` (accepted since ELZ-535) is refused
