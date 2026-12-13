@@ -14,7 +14,7 @@ defmodule Elzoo.KnowledgeIngestTest do
   alias Elzoo.EffectIntent.Model
   alias Elzoo.Jobs.Worker
   alias Elzoo.KnowledgeIngest, as: KI
-  alias Elzoo.KnowledgeIngest.{Harness, Hooks, Script, Steps, TestRepo}
+  alias Elzoo.KnowledgeIngest.{Harness, Hooks, Script, ShadowRepo, Steps, TestRepo}
   import Elzoo.KnowledgeIngest.Cases
 
   @v1 [0.6, 0.8, 0.0, 0.0]
@@ -270,6 +270,47 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert {:error, :isolation} = KI.submit(c, caller(t), r)
     assert {:error, :isolation} = KI.cancel(c, caller(t), key(r))
     assert {:error, :isolation} = KI.resubmit(c, caller(t), key(r))
+    assert [[0]] = Harness.scoped!(t, rows)
+    assert Harness.jobs(env) == []
+  end
+
+  # A search_path that names a schema with its own current_setting(text) ahead of pg_catalog:
+  # inside a REPEATABLE READ transaction the unqualified call reads that schema's answer. The
+  # isolation check reads pg_catalog.current_setting and still refuses the write.
+  test "1 a current_setting ahead of pg_catalog does not pass the isolation check", ctx do
+    shadow = "elzoo_shadow_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    Harness.query!(TestRepo, ~s(CREATE SCHEMA "#{shadow}"))
+    on_exit(fn -> Harness.query!(TestRepo, ~s(DROP SCHEMA "#{shadow}" CASCADE)) end)
+
+    Harness.query!(
+      TestRepo,
+      ~s|CREATE FUNCTION "#{shadow}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$|
+    )
+
+    env = env(ctx)
+    t = tenant()
+    r = Harness.request("a1")
+
+    Harness.start!(ShadowRepo,
+      pool_size: 2,
+      parameters: [search_path: ~s("#{shadow}", pg_catalog)],
+      after_connect:
+        {Postgrex, :query!, ["SET default_transaction_isolation = 'repeatable read'", []]}
+    )
+
+    levels =
+      "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+
+    # The control: the shadow answers the unqualified call; the level is REPEATABLE READ.
+    assert {:ok, [["read committed", "repeatable read"]]} =
+             ShadowRepo.transaction(fn -> Harness.query!(ShadowRepo, levels).rows end)
+
+    name = :"shadow_oban_#{env.p}"
+    pid = Harness.oban!(name, env.p, repo: ShadowRepo)
+    on_exit(fn -> Harness.stop_oban(pid) end)
+    {:ok, c} = Harness.config(env, repo: ShadowRepo, oban: name)
+    assert {:error, :isolation} = KI.submit(c, caller(t), r)
+    rows = ~s[SELECT count(*) FROM "#{env.p}".elzoo_knowledge_ingests WHERE tenant = $1]
     assert [[0]] = Harness.scoped!(t, rows)
     assert Harness.jobs(env) == []
   end
