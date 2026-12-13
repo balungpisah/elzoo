@@ -182,7 +182,7 @@ defmodule Elzoo.Registry do
     end)
 
     validate_install_configuration!(piece, providers)
-    source!(root, "#{directory}/README.md")
+    readme = source!(root, "#{directory}/README.md")
     files = piece["files"]
 
     ensure!(
@@ -266,7 +266,7 @@ defmodule Elzoo.Registry do
       end
     end)
 
-    validate_version_free!(piece, File.read!(Path.join([root, directory, "README.md"])), guard)
+    validate_version_free!(piece, File.read!(readme), guard)
     validate_operations!(piece)
   end
 
