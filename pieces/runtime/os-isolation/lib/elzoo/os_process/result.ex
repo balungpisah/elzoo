@@ -9,7 +9,7 @@ defmodule Elzoo.OsProcess.Result do
 
   @doc "Validate spec and options; returns `{:ok, request}` or `{:error, {:invalid_spec, field}}`."
   def validate_request(spec, opts) do
-    with true <- is_map(spec) || {:error, {:invalid_spec, :spec}},
+    with true <- (is_map(spec) and not is_struct(spec)) || {:error, {:invalid_spec, :spec}},
          true <- (is_list(opts) and Keyword.keyword?(opts)) || {:error, {:invalid_spec, :options}},
          {:ok, exe} <- absolute(Map.get(spec, :executable), :executable),
          {:ok, args} <- binaries(Map.get(spec, :args, []), :args),
@@ -44,24 +44,26 @@ defmodule Elzoo.OsProcess.Result do
   defp optional_absolute(v, field), do: absolute(v, field)
 
   defp binaries(list, field) when is_list(list) do
-    if Enum.all?(list, &(is_binary(&1) and String.valid?(&1) and not String.contains?(&1, "\0"))),
-      do: {:ok, list},
-      else: {:error, {:invalid_spec, field}}
+    if not List.improper?(list) and
+         Enum.all?(list, &(is_binary(&1) and String.valid?(&1) and not String.contains?(&1, "\0"))),
+       do: {:ok, list},
+       else: {:error, {:invalid_spec, field}}
   end
 
   defp binaries(_, field), do: {:error, {:invalid_spec, field}}
 
-  defp env(%{} = env) do
+  defp env(%{} = env) when not is_struct(env) do
     inherit = Map.get(env, :inherit, [])
     set = Map.get(env, :set, [])
     extra = Map.keys(env) -- [:inherit, :set]
 
     with true <- extra == [] || {:error, {:invalid_spec, :env}},
          true <-
-           (is_list(inherit) and Enum.all?(inherit, &env_name?/1)) ||
+           (is_list(inherit) and not List.improper?(inherit) and Enum.all?(inherit, &env_name?/1)) ||
              {:error, {:invalid_spec, :env}},
          true <-
-           (is_list(set) and Enum.all?(set, &name_value?/1)) || {:error, {:invalid_spec, :env}} do
+           (is_list(set) and not List.improper?(set) and Enum.all?(set, &name_value?/1)) ||
+             {:error, {:invalid_spec, :env}} do
       {:ok, %{inherit: inherit, set: set}}
     end
   end
@@ -85,7 +87,7 @@ defmodule Elzoo.OsProcess.Result do
   defp optional_pos(v, _) when is_integer(v) and v > 0 and v <= 4_294_967_295, do: {:ok, v}
   defp optional_pos(_, field), do: {:error, {:invalid_spec, field}}
 
-  defp request_fields(%{} = request) do
+  defp request_fields(%{} = request) when not is_struct(request) do
     allowed = ~w(message_id correlation_id attempt_id)
 
     if Enum.all?(request, fn {k, v} -> k in allowed and is_binary(v) and v != "" end),
@@ -198,7 +200,7 @@ defmodule Elzoo.OsProcess.Result do
     end
   end
 
-  defp base(request) do
+  defp base(%{} = request) when not is_struct(request) do
     case request["message_id"] do
       id when is_binary(id) and id != "" ->
         base = %{
@@ -221,6 +223,8 @@ defmodule Elzoo.OsProcess.Result do
         {:error, :missing_message_id}
     end
   end
+
+  defp base(_), do: {:error, :missing_message_id}
 
   defp failure(base, outcome, dispatch, class),
     do: Map.merge(base, %{"outcome" => outcome, "dispatch" => dispatch, "error_class" => class})

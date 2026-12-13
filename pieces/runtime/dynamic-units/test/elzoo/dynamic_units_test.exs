@@ -2907,4 +2907,51 @@ defmodule Elzoo.DynamicUnitsTest do
       send(other, :stop)
     end
   end
+
+  test "R9-12 ArgumentError from vanished Registry table in handle_info(:idle) and guarded/2 marks directory unavailable instead of crashing",
+       ctx do
+    # 1. handle_info({:idle, ...}) when Registry table is gone right after available?/1
+    p1 = pool(Map.put(ctx, :observer, self()), RegistryA, max_children: 2)
+    d1 = p1.directory
+    {:ok, _unit1} = DynamicUnits.start(d1, "idle-race")
+    entry1 = :sys.get_state(d1).entries["idle-race"]
+
+    :sys.replace_state(d1, fn st -> %{st | registry: :r9_12_missing_registry_idle} end)
+    send(d1, {:idle, "idle-race", entry1.generation, entry1.token})
+
+    eventually(fn ->
+      Process.alive?(d1) and :sys.get_state(d1).available == false
+    end)
+
+    assert DynamicUnits.find(d1, "idle-race") == {:error, :unavailable}
+
+    # 2. guarded/2 (via {:children, helper, []}) when Registry table is gone right after available?/1
+    p2 = pool(Map.put(ctx, :observer, self()), RegistryB, max_children: 2)
+    d2 = p2.directory
+    {:ok, unit2} = DynamicUnits.start(d2, "guard-race")
+    :erlang.suspend_process(p2.supervisor)
+
+    try do
+      Process.exit(unit2, :kill)
+
+      eventually(fn ->
+        case :sys.get_state(d2).entries["guard-race"] do
+          %{phase: :reconciling, helper: h} when is_pid(h) -> true
+          _ -> false
+        end
+      end)
+
+      %{entries: %{"guard-race" => %{helper: helper}}} = :sys.get_state(d2)
+      :sys.replace_state(d2, fn st -> %{st | registry: :r9_12_missing_registry_guarded} end)
+      send(d2, {:children, helper, []})
+
+      eventually(fn ->
+        Process.alive?(d2) and :sys.get_state(d2).available == false
+      end)
+    after
+      :erlang.resume_process(p2.supervisor)
+    end
+
+    assert DynamicUnits.find(d2, "guard-race") == {:error, :unavailable}
+  end
 end
