@@ -379,7 +379,7 @@ defmodule Elzoo.LuaSandboxBindingsTest do
       assert descriptor["policy_version"] == 4
 
       assert descriptor["bindings"] == %{
-               "mechanism_version" => 1,
+               "mechanism_version" => 2,
                "max_names" => 64,
                "max_recorded" => 256
              }

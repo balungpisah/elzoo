@@ -74,9 +74,8 @@ defmodule Elzoo.LuaSandboxHelpersTest do
                ~w(json_decode json_encode null object text_split text_trim text_utf8_len time_iso8601 time_parts time_unix_ms)
     end
 
-    test "a v1 identity and an identity with one helper removed are policy_mismatch", %{
-      executable: exe
-    } do
+    test "a v1 identity, an identity with one helper removed and the identity before the wrapper bump are policy_mismatch",
+         %{executable: exe} do
       %{identity: identity, descriptor: descriptor} = LuaSandbox.policy()
       "policy-v4:sha256:" <> digest = identity
       v1 = "policy-v1:sha256:" <> digest
@@ -85,10 +84,23 @@ defmodule Elzoo.LuaSandboxHelpersTest do
       refute removed == identity
       assert removed =~ ~r/\Apolicy-v4:sha256:[0-9a-f]{64}\z/
 
+      # the identity of recorded runs before the wrappers with a per-call cap and the binding
+      # mechanism moved to version 2: the same descriptor with version 1 there
+      bumped = ~w(string.char string.format string.gsub string.pack string.rep table.concat)
+
+      previous =
+        descriptor
+        |> Map.update!("wrappers", &Map.merge(&1, Map.new(bumped, fn name -> {name, 1} end)))
+        |> put_in(["bindings", "mechanism_version"], 1)
+        |> Descriptor.identity()
+
+      assert previous ==
+               "policy-v4:sha256:b06b538ec0354b6b0b46491a1194f0fc2cd1513e8cdc9fed1c4386250fd6288d"
+
       # the same source succeeds under the right identity
       assert {:ok, %{value: 1}} = Helper.run(exe, @valid)
 
-      for other <- [v1, removed] do
+      for other <- [v1, removed, previous] do
         request = %{Helper.request(@valid) | policy: other}
         assert LuaSandbox.run(exe, request) == {:refused, :policy_mismatch}, other
 

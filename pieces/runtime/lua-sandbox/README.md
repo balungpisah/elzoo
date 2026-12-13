@@ -175,7 +175,7 @@ argument that is not a table with an ordinary argument error.
 The **identity** is `policy-v4:sha256:<64 lowercase hex>` over the canonical JSON of the
 descriptor (sorted keys, sorted qualified names, wrapper versions, numeric and iteration
 rules, fixed maxima, framing version, the ten sorted helper descriptors
-`{"name", "version": 1}` and the bindings entry `{"mechanism_version": 1, "max_names": 64,
+`{"name", "version": 1}` and the bindings entry `{"mechanism_version": 2, "max_names": 64,
 "max_recorded": 256}`). The names of a request are operands, not part of the identity: the
 caller owns their identity. An unknown identity, including a `policy-v1:` or `policy-v2:`
 one, fails closed as `policy_mismatch`. The runtime identity
@@ -515,6 +515,21 @@ outside that checkout. `examples/elzoo/lua_sandbox.exs` shows the call and evalu
 
 ## Changes
 
+- 2026-12-13 (breaking): the policy identity changes. The descriptor gives version 2 to
+  the six wrappers with a per-call cap (`string.char`, `string.format`, `string.gsub`,
+  `string.pack`, `string.rep`, `table.concat`) and to the bindings mechanism
+  (`mechanism_version`), because the two entries below change their behaviour.
+  `policy_version` stays 4. The identity moves from
+  `policy-v4:sha256:b06b538ec0354b6b0b46491a1194f0fc2cd1513e8cdc9fed1c4386250fd6288d` to
+  `policy-v4:sha256:97b53197f3f8780b6857acb1966bc637de7d1cb677ed22f217ab0de034f4270f`.
+  A request with the old identity, such as the replay of a run recorded before, is refused
+  as `policy_mismatch` before a Lua state exists (the fail-closed path). To move: take the
+  identity from `LuaSandbox.policy/0`, check a recorded run against the two entries below
+  (a non-finite `string.format` text, many refused binding calls, a large object passed to a
+  binding near `memory_bytes`), then run it again and record the new result under the new
+  identity. A frozen record that embeds the policy or runtime identity must be generated
+  again.
+
 - 2026-12-13: the per-call cap of a capped library call (`string.format`, `string.rep`,
   `string.char`, `string.pack`, `table.concat`, `string.gsub`) applies only to the
   growth of the call's buffer. Before, it applied to every allocation of the call, also to
@@ -540,7 +555,7 @@ outside that checkout. `examples/elzoo/lua_sandbox.exs` shows the call and evalu
     (`%a %A %e %E %f %g %G`), with the error `format: value has no portable text`; before,
     it returned the C library text (`inf`, `nan` or `-nan`, by platform). `%q` is
     unchanged. A NUL byte in a conversion now gives the upstream invalid-conversion error,
-    not the error of the conversion letter after it.
+    not the error of the conversion letter after it or of a later conversion.
   - The owner no longer sends `kill -KILL` to a child whose exit report it has already
     received (its pid may be reused); no API change.
   To move: check a value with `math.type` and a finite test before formatting it, pass

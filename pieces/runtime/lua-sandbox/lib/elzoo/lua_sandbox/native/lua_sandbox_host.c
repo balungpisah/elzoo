@@ -1378,6 +1378,7 @@ static void check_format(lua_State *L) {
     while (i < len && f[i] != '\0' && strchr("-+ #0123456789.", f[i])) i++;
     if (i >= len) return; /* upstream reports the incomplete conversion */
     c = f[i++];
+    if (c == '\0') return; /* upstream reports the conversion that the NUL ends */
     arg++;
     if (c == 'p') luaL_error(L, "invalid conversion '%%p' to 'format'");
     if (c == 's' || c == 'q') {

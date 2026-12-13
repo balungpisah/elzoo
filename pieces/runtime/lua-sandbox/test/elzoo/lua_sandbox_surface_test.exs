@@ -180,7 +180,7 @@ defmodule Elzoo.LuaSandboxSurfaceTest do
                Enum.sort(Map.keys(@helpers))
 
       assert descriptor["bindings"] == %{
-               "mechanism_version" => 1,
+               "mechanism_version" => 2,
                "max_names" => 64,
                "max_recorded" => 256
              }
@@ -626,8 +626,14 @@ defmodule Elzoo.LuaSandboxSurfaceTest do
     test "string.format: a NUL byte in a conversion is not a flag, as upstream reads it",
          %{executable: exe} do
       # The host scan once took the NUL for a flag and checked the next letter (here %s of a
-      # table) as the conversion; upstream ends the conversion at the NUL.
-      for {format, value} <- [{"%\\0s", "{}"}, {"%\\0p", "1"}, {"%5\\0s", "{}"}] do
+      # table) as the conversion; upstream ends the conversion at the NUL. The host scan also
+      # once went on after the NUL and refused a later %f of infinity first.
+      for {format, value} <- [
+            {"%\\0s", "{}"},
+            {"%\\0p", "1"},
+            {"%5\\0s", "{}"},
+            {"%\\0%f", "1, 1/0"}
+          ] do
         source =
           Helper.function_source(
             "local ok, e = pcall(string.format, '#{format}', #{value}) return {ok, e}"
