@@ -1887,6 +1887,19 @@ defmodule Elzoo.McpClientTest do
           {"http://10.0.0.5/mcp", :private},
           {"http://mcp.example.test/mcp", :public},
           {"https://127.0.0.1/mcp", :public},
+          {"https://127.0.0.2:443/mcp", :public},
+          {"https://127.0.0.2:443/mcp", :private},
+          {"https://127.1:443/mcp", :public},
+          {"https://0177.0.0.1:443/mcp", :public},
+          {"https://2130706433:443/mcp", :public},
+          {"https://[0::1]:443/mcp", :public},
+          {"https://[0:0:0:0:0:0:0:1]:443/mcp", :private},
+          {"https://[::ffff:127.0.0.1]:443/mcp", :public},
+          {"https://[::127.0.0.1]:443/mcp", :public},
+          {"https://0.0.0.0:443/mcp", :public},
+          {"https://[::]:443/mcp", :private},
+          {"https://localhost.:443/mcp", :public},
+          {"https://sub.localhost:443/mcp", :private},
           {"https://user:pw@mcp.example.test/mcp", :public},
           {"https://mcp.example.test/mcp?x=1", :public},
           {"https://mcp.example.test/mcp#f", :public},
@@ -2186,10 +2199,33 @@ defmodule Elzoo.McpClientTest do
       network: :public
     }
 
-    for addresses <- [[{10, 0, 0, 1}], [{127, 0, 0, 1}], [{93, 184, 215, 14}, {10, 0, 0, 1}]] do
+    for addresses <- [
+          [{10, 0, 0, 1}],
+          [{127, 0, 0, 1}],
+          [{127, 0, 0, 2}],
+          [{0, 0, 0, 0, 0, 0, 0, 1}],
+          [{0, 0, 0, 0, 0, 65_535, 0x7F00, 1}],
+          [{0, 0, 0, 0}],
+          [{93, 184, 215, 14}, {10, 0, 0, 1}]
+        ] do
       {:ok, pc} = runtime_config(ctx, Map.put(public, :addresses, addresses))
       assert {:error, :target_refused} = McpClient.connect(pc, ctx.sup)
     end
+
+    # Pinned runtime resolver itself refuses loopback/unspecified for :public and
+    # non-loopback for :loopback before TargetPolicy sees the answer.
+    {:ok, pc_loop} = runtime_config(ctx, Map.put(public, :addresses, [{127, 0, 0, 2}]))
+
+    assert Transport.client_options(pc_loop)[:dns_resolver].("mcp.example.test", 1_000) ==
+             {:error, :non_public_address}
+
+    {:ok, lc_pub} =
+      runtime_config(ctx, runtime(ctx, %{endpoint: url, addresses: [{93, 184, 215, 14}]}))
+
+    assert Transport.client_options(lc_pub)[:dns_resolver].("localhost", 1_000) ==
+             {:error, :non_loopback_address}
+
+    assert {:error, :target_refused} = McpClient.connect(lc_pub, ctx.sup)
 
     assert requests() == []
 
@@ -2248,6 +2284,9 @@ defmodule Elzoo.McpClientTest do
           public_http,
           %{public_http | endpoint: "https://localhost/mcp"},
           %{public_http | endpoint: "https://127.0.0.1/mcp"},
+          %{public_http | endpoint: "https://127.0.0.2/mcp"},
+          %{public_http | endpoint: "https://[0::1]/mcp"},
+          %{public_http | endpoint: "https://localhost./mcp"},
           %{good | addresses: []},
           %{good | addresses: for(d <- 1..33, do: {127, 0, 0, d})},
           %{good | addresses: [{127, 0, 0, 1}, {127, 0, 0, 1}]},
@@ -2317,6 +2356,24 @@ defmodule Elzoo.McpClientTest do
                "https://mcp.example.test/mcp",
                answer.({:ok, [{93, 184, 215, 14}, {10, 0, 0, 1}]})
              )
+
+    # DNS names resolving to loopback/unspecified are refused on both :public and :private policies.
+    for addr <- [
+          {127, 0, 0, 1},
+          {127, 0, 0, 2},
+          {0, 0, 0, 0, 0, 0, 0, 1},
+          {0, 0, 0, 0, 0, 65_535, 0x7F00, 1},
+          {0, 0, 0, 0}
+        ] do
+      assert {:error, :non_public_address} =
+               TargetPolicy.resolve("https://mcp.example.test/mcp", answer.({:ok, [addr]}))
+
+      assert {:error, :non_public_address} =
+               TargetPolicy.resolve(
+                 "https://mcp.example.test/mcp",
+                 [allowed_private_hosts: ["mcp.example.test"]] ++ answer.({:ok, [addr]})
+               )
+    end
 
     assert {:ok, _, {93, 184, 215, 14}} =
              TargetPolicy.resolve(

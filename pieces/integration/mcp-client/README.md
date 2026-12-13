@@ -342,6 +342,20 @@ code at the `ex_mcp` pin, held by drift tests.
   for a server that sends draft-04/06 schemas, check the arguments
   yourself before `admission/3` or remove the `$schema` line only when the
   keywords mean the same under 2020-12.
+- **2026-12-14 (breaking)**: Hardened `Wire.endpoint/2` and runtime pinned
+  address resolution against loopback/unspecified SSRF bypasses on `:public` and
+  `:private` network policies:
+  - `Wire.endpoint/2` now parses hosts with `:inet.parse_address/1` and refuses
+    all loopback (`127.0.0.0/8`, `::1`, non-canonical IPv4/IPv6 forms such as
+    `127.1` / `0177.0.0.1` / `2130706433` / `[0::1]`, IPv4-mapped/compatible
+    loopback, `localhost`, `localhost.`, `*.localhost`) and unspecified
+    (`0.0.0.0/8`, `::`) hosts under `:public` and `:private`.
+  - `Transport` pinned runtime resolution enforces the same loopback/unspecified
+    boundary at the address level before handing addresses to `ex_mcp`'s
+    `TargetPolicy` (`{:error, :target_refused}`).
+  - **To move:** use `network: :loopback` with a canonical loopback host
+    (`127.0.0.1`, `localhost`, or `::1`) and loopback `addresses` for local
+    targets, and non-loopback endpoints/addresses for `:public` and `:private`.
 - **2026-12-10**: Supervised `Elzoo.McpClient.Ledger` as the `:temporary` child
   of the caller's `DynamicSupervisor` and moved `ExMCP.Client` handshake out of
   `DynamicSupervisor.start_child/2` into a linked helper owned by the ledger,
