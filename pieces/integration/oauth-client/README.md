@@ -135,7 +135,8 @@ and one request map with exactly the listed keys.
   is `{:ok, :duplicate}` with no call.
 - `get(b, tenant, %{connection_id})` returns `{:ok, connection}`, without any token.
 - `verify(b)` runs `Elzoo.TenantIsolation.verify/3` for both tables and returns `:ok` or
-  `{:error, {table, reason}}`.
+  `{:error, {table, reason}}`; a binding that `new/1` did not build is `{:error, :invalid}`
+  before any query.
 
 Errors are `{:error, reason}` with one of the fixed atoms `:invalid`, `:in_transaction`,
 `:isolation`, `:unknown_provider`, `:unknown_connection`, `:conflict`, `:scope`,
@@ -232,6 +233,10 @@ does not open. A failure to open is `:seal`. A per-tenant key is a host conventi
 
 ## Writes
 
+Every call, `verify/1` included, checks the binding's repo and prefix again against the rules of
+`new/1` (the prefix is interpolated into SQL), so a binding that `new/1` did not build (for
+example a struct updated with another prefix) is `:invalid` and never reaches a query.
+
 Every function except `new/1` and `verify/1` checks shape and bounds (`:invalid`), then
 `repo.in_transaction?()` (`:in_transaction`), both before any query, then runs in
 `Elzoo.TenantIsolation.transact/3` (or `/4` with the explicit timeout) with scope `%{tenant: t}`, reads
@@ -316,6 +321,16 @@ private-key JWT client authentication; the device code grant.
   connection, telemetry or log.
 
 ## Changes
+
+- 2026-12-13 (breaking): every call checks the binding's repo and prefix again, as
+  `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
+  binding that `new/1` did not build, with a prefix outside `^[a-z_][a-z0-9_]{0,62}$` or a repo
+  of `nil`, `true`, `false` or a non-atom, is now `{:error, :invalid}` from all six
+  operations and from `verify/1`, before any query or Need call (before, such a binding reached
+  `repo.in_transaction?()` and the SQL text, so an operation answered `:unavailable` or raised,
+  and `verify/1` raised the `ArgumentError` of `Elzoo.TenantIsolation.verify/3` or answered a
+  floor result for another schema). How to move: build every binding with `new/1` and never
+  update its fields.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.

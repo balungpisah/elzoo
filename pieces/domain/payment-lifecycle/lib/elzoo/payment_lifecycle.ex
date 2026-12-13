@@ -893,28 +893,30 @@ defmodule Elzoo.PaymentLifecycle do
   # transaction under the tenant scope with the payment row lock. :ok or :error.
   def observe(lc, tenant, payment_id, ref, attempt, source, {answer, state, provider_ref, detail}) do
     result =
-      run(lc, tenant, fn ->
-        with :ok <- isolation(lc),
-             {:ok, _} <- lock_payment(lc, tenant, payment_id) do
-          query(
-            lc,
-            "INSERT INTO #{table(lc, :observations)} (tenant, payment_id, operation_ref, seq, attempt, source, answer, state, provider_ref, detail) SELECT $1, $2, $3, COALESCE(max(seq), 0) + 1, $4, $5, $6, $7, $8, $9 FROM #{table(lc, :observations)} WHERE tenant = $1 AND payment_id = $2 AND operation_ref = $3",
-            [
-              tenant,
-              payment_id,
-              ref,
-              attempt,
-              source,
-              answer,
-              state && state_text(state),
-              provider_ref,
-              detail
-            ]
-          )
+      with {:ok, lc} <- lc(lc) do
+        run(lc, tenant, fn ->
+          with :ok <- isolation(lc),
+               {:ok, _} <- lock_payment(lc, tenant, payment_id) do
+            query(
+              lc,
+              "INSERT INTO #{table(lc, :observations)} (tenant, payment_id, operation_ref, seq, attempt, source, answer, state, provider_ref, detail) SELECT $1, $2, $3, COALESCE(max(seq), 0) + 1, $4, $5, $6, $7, $8, $9 FROM #{table(lc, :observations)} WHERE tenant = $1 AND payment_id = $2 AND operation_ref = $3",
+              [
+                tenant,
+                payment_id,
+                ref,
+                attempt,
+                source,
+                answer,
+                state && state_text(state),
+                provider_ref,
+                detail
+              ]
+            )
 
-          {:ok, :stored}
-        end
-      end)
+            {:ok, :stored}
+          end
+        end)
+      end
 
     if result == {:ok, :stored}, do: :ok, else: :error
   end
@@ -924,20 +926,24 @@ defmodule Elzoo.PaymentLifecycle do
   # observations holds a final answer (a completed :succeeded or :failed, or a decline), applied
   # or not, or :error.
   def charge_gate(lc, tenant, payment_id) do
-    run(lc, tenant, fn ->
-      with :ok <- isolation(lc) do
-        case rows(
-               lc,
-               "SELECT p.state, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = p.tenant AND o.payment_id = p.payment_id AND o.operation_ref = $3 AND (o.answer = 'declined' OR (o.answer = 'ok' AND o.state IN ('succeeded', 'failed')))) FROM #{table(lc, :payments)} p WHERE p.tenant = $1 AND p.payment_id = $2",
-               [tenant, payment_id, charge_ref(payment_id)]
-             ) do
-          [[state, closed]] when state in ["succeeded", "failed"] or closed -> {:ok, :closed}
-          [[_, false]] -> {:ok, :open}
-          _ -> {:error, :unknown_payment}
-        end
+    result =
+      with {:ok, lc} <- lc(lc) do
+        run(lc, tenant, fn ->
+          with :ok <- isolation(lc) do
+            case rows(
+                   lc,
+                   "SELECT p.state, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = p.tenant AND o.payment_id = p.payment_id AND o.operation_ref = $3 AND (o.answer = 'declined' OR (o.answer = 'ok' AND o.state IN ('succeeded', 'failed')))) FROM #{table(lc, :payments)} p WHERE p.tenant = $1 AND p.payment_id = $2",
+                   [tenant, payment_id, charge_ref(payment_id)]
+                 ) do
+              [[state, closed]] when state in ["succeeded", "failed"] or closed -> {:ok, :closed}
+              [[_, false]] -> {:ok, :open}
+              _ -> {:error, :unknown_payment}
+            end
+          end
+        end)
       end
-    end)
-    |> case do
+
+    case result do
       {:ok, :closed} -> :closed
       {:ok, :open} -> {:ok, nil}
       _ -> :error
@@ -949,20 +955,24 @@ defmodule Elzoo.PaymentLifecycle do
   # is final (:succeeded or :failed) or one of its observations holds a poll :no_effect, a
   # decline, or a completed :succeeded or :failed answer (applied or not), or :error.
   def refund_gate(lc, tenant, payment_id, refund_id) do
-    run(lc, tenant, fn ->
-      with :ok <- isolation(lc) do
-        case rows(
-               lc,
-               "SELECT r.state, p.provider_ref, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = r.tenant AND o.payment_id = r.payment_id AND o.operation_ref = $4 AND ((o.source = 'poll' AND o.answer = 'no_effect') OR o.answer = 'declined' OR (o.answer = 'ok' AND o.state IN ('succeeded', 'failed')))) FROM #{table(lc, :refunds)} r JOIN #{table(lc, :payments)} p ON p.tenant = r.tenant AND p.payment_id = r.payment_id WHERE r.tenant = $1 AND r.payment_id = $2 AND r.refund_id = $3",
-               [tenant, payment_id, refund_id, refund_ref(payment_id, refund_id)]
-             ) do
-          [[state, _, closed]] when state in ["succeeded", "failed"] or closed -> {:ok, :closed}
-          [[_, ref, false]] when is_binary(ref) -> {:ok, {:open, ref}}
-          _ -> {:error, :unknown_payment}
-        end
+    result =
+      with {:ok, lc} <- lc(lc) do
+        run(lc, tenant, fn ->
+          with :ok <- isolation(lc) do
+            case rows(
+                   lc,
+                   "SELECT r.state, p.provider_ref, EXISTS (SELECT 1 FROM #{table(lc, :observations)} o WHERE o.tenant = r.tenant AND o.payment_id = r.payment_id AND o.operation_ref = $4 AND ((o.source = 'poll' AND o.answer = 'no_effect') OR o.answer = 'declined' OR (o.answer = 'ok' AND o.state IN ('succeeded', 'failed')))) FROM #{table(lc, :refunds)} r JOIN #{table(lc, :payments)} p ON p.tenant = r.tenant AND p.payment_id = r.payment_id WHERE r.tenant = $1 AND r.payment_id = $2 AND r.refund_id = $3",
+                   [tenant, payment_id, refund_id, refund_ref(payment_id, refund_id)]
+                 ) do
+              [[state, _, closed]] when state in ["succeeded", "failed"] or closed -> {:ok, :closed}
+              [[_, ref, false]] when is_binary(ref) -> {:ok, {:open, ref}}
+              _ -> {:error, :unknown_payment}
+            end
+          end
+        end)
       end
-    end)
-    |> case do
+
+    case result do
       {:ok, :closed} -> :closed
       {:ok, {:open, ref}} -> {:ok, ref}
       _ -> :error
@@ -1034,6 +1044,11 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp unframe(_, _), do: :error
 
+  @doc false
+  # The Adapters' check of their adapter_context before any provider call or query.
+  def lifecycle?(lc), do: match?({:ok, _}, lc(lc))
+
+  # Checked on every call, the Adapter helpers above included: table/2 interpolates the prefix.
   defp lc(%__MODULE__{repo: repo, prefix: prefix} = lc)
        when is_atom(repo) and repo not in [nil, true, false] do
     if identifier?(prefix), do: {:ok, lc}, else: {:error, :invalid}

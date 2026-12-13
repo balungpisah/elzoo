@@ -230,6 +230,12 @@ When the observation write of a completed or declined answer fails, `send_effect
 dispatched and a later poll asks the provider again. `fallback: :unknown` then applies, since no
 row holds that attempt.
 
+Both Adapters first check their `adapter_context` against the repo and prefix rules of `new/1`,
+as every direct call of the Piece does: a context that `new/1` did not build (for example a
+struct updated with another prefix) is `adapter_error` from `send_effect/1` and
+`{:unavailable, :adapter_error}` from `poll/1`, with no provider call and no query. The row
+reads and the observation write they use refuse such a context on their own as well.
+
 Each Adapter's `send_effect/1` first reads its operation's row and observation rows under the
 tenant scope, and calls no provider when the operation is closed:
 
@@ -276,6 +282,16 @@ Telemetry: none (`log: false`). Config: the value from `new/1` and the Bindings,
 none of its own; the host owns the intent owners and their commands.
 
 ## Changes
+
+- **2026-12-13 (breaking):** the `ChargeAdapter` and `RefundAdapter` paths check the lifecycle
+  value's repo and prefix again, as every direct call already did, because the prefix is
+  interpolated into SQL. An `adapter_context` that `new/1` did not build, with a prefix outside
+  `^[a-z_][a-z0-9_]{0,62}$` or a repo of `nil`, `true`, `false` or a non-atom, now makes
+  `send_effect/1` return `adapter_error` and `poll/1` return `{:unavailable, :adapter_error}`
+  before any provider call or query (before, its prefix reached the SQL text of the pre-send
+  read and the observation write, a send answered `store_unavailable` and a poll called the
+  provider). **To move:** start every owner with `adapter_context:` a value from `new/1` and
+  never update its fields.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
