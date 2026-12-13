@@ -122,9 +122,22 @@ defmodule Elzoo.PatternStepTest do
           input("future"),
           input("wake", %{"payload" => "secret"}),
           input("wake", %{"content" => "secret"}),
-          typed("action_outcome", %{"action_id" => "a1", "outcome" => "future"})
+          typed("action_outcome", %{"action_id" => "a1", "outcome" => "future"}),
+          Map.merge(%Date{year: 2026, month: 1, day: 1}, %{
+            "type" => "input",
+            "version" => 1,
+            "kind" => "action_outcome",
+            "at_ms" => 0
+          }),
+          Map.merge(%Date{year: 2026, month: 1, day: 1}, %{
+            "type" => "input",
+            "version" => 2,
+            "kind" => "action_outcome",
+            "at_ms" => 0
+          })
         ] do
       assert P.decode(bad) == {:error, :invalid_shape}
+      assert P.decode(bad, 2) == {:error, :invalid_shape}
     end
 
     for {map, fields, invalid} <- [
