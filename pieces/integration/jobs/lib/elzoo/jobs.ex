@@ -6,7 +6,10 @@ defmodule Elzoo.Jobs do
   runner registration used by `Elzoo.Jobs.Worker`.
 
   Oban owns persistence, claim, retry staging, uniqueness, cancellation, snooze
-  and rescue (upstream contracts). This module only translates.
+  and rescue (upstream contracts). Oban's uniqueness sees only `oban_jobs`
+  rows; `enqueue/2` also consults the `elzoo_job_completions` ledger, so the
+  key stays unique after `Oban.Plugins.Pruner` deletes a finished row, for as
+  long as the ledger keeps its row (`prune_completions/2` ends that).
   """
   import Ecto.Query
 
@@ -17,7 +20,11 @@ defmodule Elzoo.Jobs do
     :ok
   end
 
-  def unregister(queue), do: :persistent_term.erase({__MODULE__, queue}) && :ok
+  def unregister(queue) do
+    :persistent_term.erase({__MODULE__, queue})
+    :ok
+  end
+
   def runner(queue), do: :persistent_term.get({__MODULE__, queue}, nil)
 
   @doc """
@@ -39,12 +46,38 @@ defmodule Elzoo.Jobs do
   job (new or `conflict?: true` with an id). `conflict?: true` with `id: nil`
   (the unique advisory lock is held by an uncommitted inserter) is
   `{:retry, :unique_lock_held}`: the caller must not treat it as enqueued.
+
+  For a valid changeset of this Piece's worker whose args carry the binary
+  `queue` of the job and a binary `job_key`, a terminal fact of that key in
+  `elzoo_job_completions` answers `{:ok, completed_id}` and inserts nothing,
+  also after Oban pruned the finished row; such a key takes no lock, so it never
+  answers `{:retry, :unique_lock_held}`. Otherwise the lookup and the insert
+  run in one transaction (or the caller's) in which Oban's insert takes its
+  unique advisory lock until commit; a fact that commits between the lookup and
+  the insert is found by a second lookup after the insert, which then deletes
+  the new row in the same transaction (not a rollback, so a caller's
+  surrounding transaction is never aborted).
+
+  With `Oban.Notifiers.Postgres` and `insert_trigger: true`, a prefix longer
+  than 51 bytes refuses every insert with `{:error, :notifier_channel_too_long}`
+  before Oban is called: Oban's insert notification channel
+  `"<prefix>.oban_insert"` would exceed PostgreSQL's 63-byte identifier limit,
+  and the failing `pg_notify` on the inserting connection aborts the enqueue
+  transaction or the caller's. A key the ledger answers is still answered
+  (no insert, no notification); a ledger miss is refused after only the
+  lookup's reads, so a caller's transaction stays usable.
   """
   def enqueue(oban, changeset) do
-    case Oban.insert(oban, changeset) do
-      {:ok, %Oban.Job{id: id}} when is_integer(id) -> {:ok, id}
-      {:ok, %Oban.Job{id: nil}} -> {:retry, :unique_lock_held}
-      {:error, reason} -> {:error, reason}
+    conf = Oban.config(oban)
+
+    case ledger_key(changeset) do
+      {queue, job_key} ->
+        enqueue_once(conf, oban, changeset, queue, job_key)
+
+      nil ->
+        if notifier_channel_too_long?(conf),
+          do: {:error, :notifier_channel_too_long},
+          else: reply(Oban.insert(oban, changeset))
     end
   rescue
     exception -> {:error, {:exception, exception.__struct__}}
@@ -53,6 +86,97 @@ defmodule Elzoo.Jobs do
   end
 
   @worker Oban.Worker.to_string(Elzoo.Jobs.Worker)
+
+  # Oban.Notifiers.Postgres sends pg_notify("<prefix>.oban_insert", ...) on the
+  # inserting connection; PostgreSQL limits channel names to 63 bytes.
+  defp notifier_channel_too_long?(%Oban.Config{
+         notifier: {Oban.Notifiers.Postgres, _},
+         insert_trigger: true,
+         prefix: prefix
+       })
+       when is_binary(prefix),
+       do: byte_size(prefix) + byte_size(".oban_insert") > 63
+
+  defp notifier_channel_too_long?(_conf), do: false
+
+  defp reply({:ok, %Oban.Job{id: id}}) when is_integer(id), do: {:ok, id}
+  defp reply({:ok, %Oban.Job{id: nil}}), do: {:retry, :unique_lock_held}
+  defp reply({:error, reason}), do: {:error, reason}
+
+  # Only changesets whose completion facts the migration's trigger records
+  # (this worker, args queue equal to the job queue, binary job_key) and that
+  # insert a non-terminal job are deduplicated against the ledger; any other
+  # changeset is a plain Oban.insert. A terminal insert would itself record a
+  # completion that settle_insert/4 does not remove.
+  defp ledger_key(%Ecto.Changeset{valid?: true} = changeset) do
+    queue = Ecto.Changeset.get_field(changeset, :queue)
+
+    with state when state in ["available", "scheduled"] <-
+           Ecto.Changeset.get_field(changeset, :state),
+         @worker <- Ecto.Changeset.get_field(changeset, :worker),
+         %{"queue" => ^queue, "job_key" => job_key} when is_binary(queue) and is_binary(job_key) <-
+           Ecto.Changeset.get_field(changeset, :args) do
+      {queue, job_key}
+    else
+      _ -> nil
+    end
+  end
+
+  defp ledger_key(_), do: nil
+
+  # Oban's insert_unique takes pg_try_advisory_xact_lock inside this
+  # transaction, so the lock is held until the outer commit and concurrent
+  # enqueues of one key serialize. Nested in a caller's transaction, neither
+  # transaction may retry (Oban.Repo.transaction/3 nested-transaction warning).
+  defp enqueue_once(conf, oban, changeset, queue, job_key) do
+    nested? = Oban.Repo.in_transaction?(conf)
+
+    Oban.Repo.transaction(
+      conf,
+      fn ->
+        case completion_by_key(conf, queue, job_key) do
+          {id, _state} ->
+            {:ok, id}
+
+          nil ->
+            insert_and_settle(conf, oban, changeset, queue, job_key)
+        end
+      end,
+      if(nested?, do: [retry: false], else: [])
+    )
+    |> case do
+      {:ok, result} -> result
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Runs on a ledger miss; refuses before Oban.insert so no pg_notify can run.
+  defp insert_and_settle(conf, oban, changeset, queue, job_key) do
+    if notifier_channel_too_long?(conf) do
+      {:error, :notifier_channel_too_long}
+    else
+      case Oban.insert(oban, changeset, retry: false) do
+        {:ok, %Oban.Job{id: id, conflict?: false}} when is_integer(id) ->
+          settle_insert(conf, queue, job_key, id)
+
+        other ->
+          reply(other)
+      end
+    end
+  end
+
+  # A terminal fact of another job of this key committed after the first lookup
+  # (its row may already be pruned): delete the new row, answer the completed id.
+  defp settle_insert(conf, queue, job_key, id) do
+    case completion_by_key(conf, queue, job_key, id) do
+      nil ->
+        {:ok, id}
+
+      {completed_id, _state} ->
+        {1, _} = Oban.Repo.delete_all(conf, Oban.Job |> where([j], j.id == ^id))
+        {:ok, completed_id}
+    end
+  end
 
   @doc """
   Query for the job of `(queue, job_key)` (any state); it matches only jobs of
@@ -198,7 +322,7 @@ defmodule Elzoo.Jobs do
         else: reraise(e, __STACKTRACE__)
   end
 
-  defp completion_by_key(conf, queue, job_key) do
+  defp completion_by_key(conf, queue, job_key, except_id \\ nil) do
     if completions_table_exists?(conf) do
       query =
         from(c in "elzoo_job_completions",
@@ -207,6 +331,8 @@ defmodule Elzoo.Jobs do
           select: {c.job_id, c.state},
           limit: 1
         )
+
+      query = if except_id, do: where(query, [c], c.job_id != ^except_id), else: query
 
       case Oban.Repo.all(conf, query) do
         [pair] -> pair

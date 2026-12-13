@@ -63,12 +63,16 @@ defmodule Elzoo.WorkItem do
   end
 
   @doc "`Elzoo.TenantIsolation.verify/3` for the item table: `:ok` or `{:error, reason}`."
-  def verify(%__MODULE__{repo: repo, prefix: prefix}) do
-    TenantIsolation.verify(repo, {prefix, Migration.table()},
-      prefix: prefix,
-      tenant_column: "tenant",
-      space_column: nil
-    )
+  def verify(items) do
+    if items?(items) do
+      TenantIsolation.verify(items.repo, {items.prefix, Migration.table()},
+        prefix: items.prefix,
+        tenant_column: "tenant",
+        space_column: nil
+      )
+    else
+      {:error, :invalid}
+    end
   end
 
   @doc """

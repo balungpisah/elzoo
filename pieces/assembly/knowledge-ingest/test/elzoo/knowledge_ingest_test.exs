@@ -149,6 +149,24 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert {{:error, :not_found}, n} = queries(fn -> KI.status(c, caller(t), key(r)) end)
     assert n > 0
 
+    # a config whose repo or prefix did not come from new/1 is :invalid before any query
+    p = c.prefix
+
+    forged =
+      for(
+        prefix <- [~s|"#{p}"|, ~s|#{p}"; DROP SCHEMA "#{p}" CASCADE; --|, "Bad", "", nil, :atom],
+        do: %{c | prefix: prefix}
+      ) ++ for(repo <- [nil, true, false, "TestRepo"], do: %{c | repo: repo})
+
+    for f <- forged do
+      assert {{:error, :invalid}, 0} = queries(fn -> KI.submit(f, caller(t), r) end)
+      assert {{:error, :invalid}, 0} = queries(fn -> KI.status(f, caller(t), key(r)) end)
+      assert {{:error, :invalid}, 0} = queries(fn -> KI.cancel(f, caller(t), key(r)) end)
+      assert {{:error, :invalid}, 0} = queries(fn -> KI.resubmit(f, caller(t), key(r)) end)
+      assert {{:error, :invalid}, 0} = queries(fn -> KI.attempts(f, caller(t), page) end)
+      assert {{:error, :invalid}, 0} = queries(fn -> KI.verify(f) end)
+    end
+
     assert {:error, :invalid} = KI.submit(:not_a_config, caller(t), r)
     assert {:error, :invalid} = KI.status(%{}, caller(t), key(r))
 

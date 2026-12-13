@@ -55,7 +55,7 @@ defmodule Elzoo.RetentionErasure do
   @spec vault(keyword()) :: t()
   def vault(opts) do
     if Keyword.keyword?(opts) and Enum.sort(Keyword.keys(opts)) == [:kek, :prefix, :repo] and
-         is_atom(opts[:repo]) and is_function(opts[:kek], 1) do
+         valid_repo?(opts[:repo]) and is_function(opts[:kek], 1) do
       %__MODULE__{repo: opts[:repo], prefix: Migration.prefix!(opts[:prefix]), kek: opts[:kek]}
     else
       raise ArgumentError, Migration.message()
@@ -426,11 +426,17 @@ defmodule Elzoo.RetentionErasure do
     ]
   end
 
-  # Mode and shape first, then the caller's transaction, both before any query or Need call. Any
+  # Mode and shape first, the handle's repo and prefix included (the prefix is interpolated into
+  # SQL, so only the quoted form the constructors build passes, never a value put into the struct
+  # by other means), then the caller's transaction, both before any query or Need call. Any
   # failure of the Repo, the database or the driver is :unavailable; nothing raised reaches the
   # caller, so no driver message (which can quote parameters) does either.
   defp call(%__MODULE__{mode: mode} = v, mode, true, fun) when mode in [:legacy, :scoped] do
-    if v.repo.in_transaction?(), do: {:error, :in_transaction}, else: fun.(v)
+    cond do
+      not (valid_repo?(v.repo) and Migration.quoted?(v.prefix)) -> {:error, :malformed}
+      v.repo.in_transaction?() -> {:error, :in_transaction}
+      true -> fun.(v)
+    end
   rescue
     _ -> {:error, :unavailable}
   catch
