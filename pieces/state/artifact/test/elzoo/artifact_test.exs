@@ -3129,6 +3129,32 @@ defmodule Elzoo.ArtifactTest do
     assert {:error, :invalid} = Artifact.new_version(bad_art, c, id, H.input("v2"))
     assert {:ok, %{version: 1, state: :committed}} = Artifact.head(m.art, c, id)
 
+    # list/4 checks expiry against a clock reading taken after loading the index and head.
+    exp_id = "expiring-during-list"
+    exp_at = H.epoch() + 5_000
+
+    assert {:ok, _} =
+             Artifact.put(
+               m.art,
+               c,
+               exp_id,
+               Map.put(H.input("ephemeral"), :access_expires_at_unix_ms, exp_at)
+             )
+
+    list_hook = fn
+      :read, ["artifact-index/clock-guard", _, _] ->
+        TestClock.set(m.clock, exp_at)
+        :pass
+
+      _, _ ->
+        :pass
+    end
+
+    advancing = %{m.art | store: Elzoo.Artifact.CountingStore.wrap(m.store, self(), list_hook)}
+    assert {:ok, %{entries: entries}} = Artifact.list(advancing, c, 10, nil)
+    refute Enum.any?(entries, &(&1.artifact_id == exp_id))
+    TestClock.set(m.clock, H.epoch())
+
     # retain/4 propagates {:rejected, :caller_transaction} during compact/3
     hook = fn
       :retain, _ -> {:reply, {:rejected, :caller_transaction}}

@@ -663,11 +663,11 @@ defmodule Elzoo.Artifact do
 
     with :ok <- check_caller(caller),
          :ok <- check_list(limit, cursor),
-         {:ok, now} <- read_clock(art),
-         {:ok, view} <- index_rows(art, caller.tenant, {:page, offset, limit}) do
+         {:ok, view} <- index_rows(art, caller.tenant, {:page, offset, limit}),
+         {:ok, _now} <- read_clock(art) do
       if view.index_write?, do: maybe_checkpoint(art, view, :position)
       {ids, count} = index_page(view, offset, limit)
-      results = Enum.map(ids, &list_entry(art, caller, &1, now))
+      results = Enum.map(ids, &list_entry(art, caller, &1))
 
       case Enum.find(results, &match?({:error, _}, &1)) do
         nil ->
@@ -686,15 +686,17 @@ defmodule Elzoo.Artifact do
 
   defp index_page(%{ids: ids}, offset, limit), do: {Enum.slice(ids, offset, limit), length(ids)}
 
-  defp list_entry(art, caller, artifact_id, now) do
+  defp list_entry(art, caller, artifact_id) do
     case load(art, caller.tenant, artifact_id, [:head]) do
       {:ok, %{folded: %{head: nil}}} ->
         :skip
 
       {:ok, %{folded: %{head: rec}}} ->
-        case access(rec, caller, now) do
-          {:ok, head_rec} -> {:ok, %{artifact_id: artifact_id, head: head_rec}}
-          {:error, _} -> :skip
+        with {:ok, now} <- read_clock(art) do
+          case access(rec, caller, now) do
+            {:ok, head_rec} -> {:ok, %{artifact_id: artifact_id, head: head_rec}}
+            {:error, _} -> :skip
+          end
         end
 
       {:error, reason} ->

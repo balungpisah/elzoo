@@ -715,8 +715,9 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
     clock reading as a nonnegative signed-bigint Unix millisecond timestamp before any write or
     comparison, returning `{:error, :invalid}` (or interrupting `delete_all` with
     `interrupted: :invalid`) instead of persisting an undecodable `state_at` row that permanently
-    damages the stream. **To move:** ensure the configured clock returns valid nonnegative Unix ms
-    integers.
+    damages the stream. `versions/4` now reads the clock once (after loading the stream) instead of
+    twice so the access check and per-version filter evaluate the same instant. **To move:** ensure
+    the configured clock returns valid nonnegative Unix ms integers.
   - `retain/4` (used by `compact/3` and `compact_index/2`) now returns `{:error, :caller_transaction}`
     when the Store rejects or reports `{:unknown, :caller_transaction}` instead of
     `{:error, {:invalid, :caller_transaction}}` or `{:error, :store_unavailable}`.
