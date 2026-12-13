@@ -18,6 +18,12 @@ defmodule Elzoo.OauthClientTest.RepeatableRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The application role on a repeatable read connection whose search_path puts a schema with a
+# shadow current_setting(text) before pg_catalog (finding M5b).
+defmodule Elzoo.OauthClientTest.ShadowRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.OauthClientTest.Migration do
   @moduledoc false
   use Ecto.Migration
@@ -129,6 +135,37 @@ defmodule Elzoo.OauthClientTest.Harness do
 
     if isolation,
       do: Postgrex.query!(conn, "SET default_transaction_isolation = '#{isolation}'", [])
+  end
+
+  @doc false
+  def connect_shadow(conn, role, shadow) do
+    connect(conn, role, "repeatable read")
+    Postgrex.query!(conn, ~s(SET search_path TO "#{shadow}", pg_catalog), [])
+  end
+
+  @doc """
+  A schema whose current_setting(text) answers 'read committed' whatever it is asked, and a
+  started ShadowRepo (one connection) that resolves unqualified names there first.
+  """
+  def start_shadow!(role) do
+    shadow = "elz361_shadow_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    q!(OwnerRepo, ~s(CREATE SCHEMA "#{shadow}"))
+
+    q!(
+      OwnerRepo,
+      ~s[CREATE FUNCTION "#{shadow}".current_setting(text) RETURNS text LANGUAGE sql AS $$ SELECT 'read committed'::text $$]
+    )
+
+    q!(OwnerRepo, ~s(GRANT USAGE ON SCHEMA "#{shadow}" TO "#{role}"))
+
+    start!(Elzoo.OauthClientTest.ShadowRepo,
+      url: url!(),
+      log: false,
+      pool_size: 1,
+      after_connect: {__MODULE__, :connect_shadow, [role, shadow]}
+    )
+
+    shadow
   end
 
   def start_repos! do

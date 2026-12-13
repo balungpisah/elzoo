@@ -43,7 +43,7 @@ operations or `prefix` for `list`.
 | `committed{etag, bytes, sha256}` | put: HTTP 200 **and**, under `:s3`, the provider echoed the SHA-256 checksum that was sent (under `:gcs`: `x-goog-hash` carries the MD5 that was sent, and `sha256` is the SHA-256 sent as metadata, see [GCS dialect](#gcs-dialect)); delete: 204 (`:gcs` also 404 `NoSuchKey`), which acknowledges the request, not that an object existed or that absence persists |
 | `found{metadata, body}` / `found{metadata}` | get (body ≤ `max_object_bytes`, SHA-256 compared when stored) / head |
 | `absent` | get/head: `NoSuchKey` only |
-| `listed{keys, truncated, continuation}` | one bounded page; `continuation` is the next token when `truncated` |
+| `listed{keys, truncated, continuation}` | one bounded page; `continuation` is the next token when `truncated`. The page body is read up to 64 KiB plus 8 KiB per requested key and decoded only after that check; a 200 page over it is `unknown{unexpected}` |
 | `refused{reason, origin}` | `denied`, `no_such_bucket`, `precondition_failed`, `too_large`, `invalid_key`, `checksum_mismatch`, `invalid_request`, `credentials_unavailable`; `origin` is `:local` (before any connection), `:provider` or `:adapter` |
 | `unknown{reason}` | `deadline`, `transport`, `server_error`, `unverified`, `unexpected`, `integrity`, `adapter_error` |
 
@@ -232,3 +232,14 @@ The `:gcs` dialect:
   midnight the wrong credential-scope date) and `expires_at` kept the zone. Every UTC value gives
   the same result as before. **To move:** nothing for valid callers; a caller that rescued those exceptions matches
   the refused result instead.
+- **2026-12-13 (breaking):** `list/3` reads the page body through the bounded collector of
+  `integration/http` (`Elzoo.Http.BoundedBody`, now a direct dependency) with a cap of 64 KiB plus
+  8 KiB per requested key (`page_size`), and decodes the XML only after that check. Before, the
+  whole body was buffered and decoded with no bound. A 200 page over the cap is now
+  `unknown{unexpected}` where it was `listed` (or decoded and then refused as malformed). A list
+  error body is no longer decoded: its code is read from its first bytes, as put, get and delete
+  already did, so an empty or malformed `application/xml` error body is classified by its status
+  (for example a 403 is `refused{denied}`) where it was `unknown{adapter_error}`.
+  Put, get and delete use the same collector with unchanged results. **To move:** nothing for a
+  provider that answers ListObjectsV2 pages of at most `page_size` keys of at most 1,024 bytes;
+  a caller that saw `unknown{unexpected}` from list asks for a smaller `page_size`.

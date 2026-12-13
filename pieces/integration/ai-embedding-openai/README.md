@@ -20,7 +20,11 @@ mapping and the conformance stubs. The interface owns every check of the
 returned vectors (count, indices, length, values, served model, norm). One Elzoo
 response step is prepended so it runs before every Req and `req_llm` response
 step: it copies the status, the `x-request-id` and `retry-after` headers
-(bounded, printable) and the raw body, then **halts every response**. One Elzoo
+(bounded, printable) and the raw body, then **halts every response**. The body is
+bounded while it is received: a Req `into:` function (`Elzoo.Http.BoundedBody` of
+`integration/http`) stops the transfer above 256 MiB of wire bytes, and any response
+over the bound, whatever its status, is `unknown{malformed_response}` with its body
+never kept. One Elzoo
 error step halts a transport exception unchanged. So no redirect is followed, no
 retry happens and `req_llm`'s decode, usage and error steps never run.
 

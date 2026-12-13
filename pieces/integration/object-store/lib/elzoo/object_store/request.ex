@@ -8,6 +8,7 @@ defmodule Elzoo.ObjectStore.Request do
   # credential) and no exception term leaves this process. runtime/bounded-call stops it at the
   # deadline or on caller death (no link to the caller).
 
+  alias Elzoo.Http.BoundedBody
   alias Elzoo.ObjectStore.{Config, Result}
 
   @tag :elzoo_object_store_body
@@ -124,7 +125,7 @@ defmodule Elzoo.ObjectStore.Request do
 
     case resp.status do
       200 ->
-        if resp.private[:elzoo_over] do
+        if BoundedBody.oversize?(resp) do
           Result.refused(base, :too_large, :adapter)
         else
           body = collected(resp)
@@ -183,17 +184,25 @@ defmodule Elzoo.ObjectStore.Request do
       [{"list-type", "2"}, {"prefix", prefix}, {"max-keys", Integer.to_string(page_size)}] ++
         if(continuation, do: [{"continuation-token", continuation}], else: [])
 
+    # The page body is collected under the cap. list_body/1 runs after Req's own response steps
+    # and before req_s3's :req_s3_decode_body, which ReqS3.handle_s3_url/1 appends while the
+    # request runs: a 200 within the cap gets its collected body for req_s3 to decode; any other
+    # response halts the pipeline, so an oversize page or an error body is never decoded.
     resp =
-      Req.request!(req,
+      req
+      |> Req.Request.append_response_steps(elzoo_list_body: &list_body/1)
+      |> Req.request!(
         method: :get,
         url: "s3://#{config.bucket}",
         params: params,
-        decode_body: true
+        decode_body: true,
+        into: capped(list_body_cap(page_size))
       )
 
-    case resp.status do
-      200 -> listed(resp.body, page_size, base)
-      status -> Result.classify_error(base, status, body_code(resp), :list)
+    cond do
+      resp.status == 200 and BoundedBody.oversize?(resp) -> Result.unknown(base, :unexpected)
+      resp.status == 200 -> listed(resp.body, page_size, base)
+      true -> Result.classify_error(base, resp.status, body_code(resp), :list)
     end
   end
 
@@ -310,28 +319,22 @@ defmodule Elzoo.ObjectStore.Request do
     )
   end
 
-  defp capped(max) do
-    fn {:data, data}, {req, resp} ->
-      n = (resp.private[:elzoo_n] || 0) + byte_size(data)
+  # At most max body bytes; past that the transfer halts and the prefix received before the
+  # overflowing chunk is kept, so body_code/1 can read an error code from a large error body.
+  defp capped(max), do: BoundedBody.collector(max, on_overflow: :keep_prefix)
 
-      if n > max do
-        {:halt, {req, Req.Response.put_private(resp, :elzoo_over, true)}}
-      else
-        acc = [resp.private[:elzoo_acc] || [] | data]
+  defp collected(resp), do: BoundedBody.body(resp) || ""
 
-        resp =
-          resp
-          |> Req.Response.put_private(:elzoo_n, n)
-          |> Req.Response.put_private(:elzoo_acc, acc)
+  # A ListObjectsV2 page of page_size entries: each entry is under 8 KiB (a key of at most
+  # 1,024 bytes, at most 6 bytes each once XML-escaped, and the fixed fields), plus 64 KiB for
+  # the envelope.
+  defp list_body_cap(page_size), do: 65_536 + page_size * 8_192
 
-        {:cont, {req, resp}}
-      end
-    end
+  defp list_body({request, response}) do
+    if response.status == 200 and not BoundedBody.oversize?(response),
+      do: {request, %{response | body: collected(response)}},
+      else: Req.Request.halt(request, response)
   end
-
-  defp collected(resp), do: IO.iodata_to_binary(resp.private[:elzoo_acc] || [])
-
-  defp body_code(%{body: %{"Error" => %{"Code" => code}}}) when is_binary(code), do: code
 
   defp body_code(resp) do
     body =

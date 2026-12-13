@@ -708,7 +708,7 @@ defmodule Elzoo.OauthClient do
        headers: [{"accept", "application/json"} | headers],
        compressed: false,
        raw: true,
-       into: &bounded/2,
+       into: Elzoo.Http.BoundedBody.collector(@max_body),
        retry: false,
        redirect: false,
        receive_timeout: b.exchange_timeout_ms
@@ -717,35 +717,10 @@ defmodule Elzoo.OauthClient do
     _ -> {:error, :egress}
   end
 
-  # Keep at most @max_body bytes using an iodata chunk list and byte counter; past that, drop and mark oversize.
-  defp bounded({:data, data}, {request, response}) do
-    size = (response.private[:elzoo_bytes] || 0) + byte_size(data)
-
-    if size > @max_body do
-      resp =
-        %{response | body: ""}
-        |> Req.Response.put_private(:elzoo_oversize, true)
-        |> Req.Response.put_private(:elzoo_chunks, nil)
-        |> Req.Response.put_private(:elzoo_bytes, size)
-
-      {:halt, {request, resp}}
-    else
-      chunks = [data | response.private[:elzoo_chunks] || []]
-
-      resp =
-        %{response | body: ""}
-        |> Req.Response.put_private(:elzoo_chunks, chunks)
-        |> Req.Response.put_private(:elzoo_bytes, size)
-
-      {:cont, {request, resp}}
-    end
-  end
-
+  # integration/http's collector keeps at most @max_body bytes; past that it drops them and marks
+  # the response oversize.
   defp collected_body(r) do
-    case r.private[:elzoo_chunks] do
-      chunks when is_list(chunks) -> chunks |> Enum.reverse() |> IO.iodata_to_binary()
-      _ -> if is_binary(r.body), do: r.body, else: ""
-    end
+    Elzoo.Http.BoundedBody.body(r) || if(is_binary(r.body), do: r.body, else: "")
   end
 
   # A stopped opt-in task is unknown only if it passed the dispatch check.
@@ -781,7 +756,7 @@ defmodule Elzoo.OauthClient do
   end
 
   defp outcome({:ok, %Req.Response{status: status} = r}) when status in 200..299,
-    do: {:ok, if(r.private[:elzoo_oversize], do: :oversize, else: collected_body(r))}
+    do: {:ok, if(Elzoo.Http.BoundedBody.oversize?(r), do: :oversize, else: collected_body(r))}
 
   defp outcome({:ok, %Req.Response{status: status} = r}) when status in 400..499,
     do: {:refused, error_code(r)}
@@ -790,7 +765,7 @@ defmodule Elzoo.OauthClient do
   defp outcome(_result), do: :unknown
 
   defp error_code(r) do
-    with false <- r.private[:elzoo_oversize] == true,
+    with false <- Elzoo.Http.BoundedBody.oversize?(r),
          body when is_binary(body) <- collected_body(r),
          {:ok, %{"error" => "invalid_grant"}} <- Jason.decode(body) do
       :invalid_grant
@@ -1018,7 +993,7 @@ defmodule Elzoo.OauthClient do
   end
 
   defp isolation(b) do
-    case rows(b, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end

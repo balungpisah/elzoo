@@ -36,7 +36,8 @@ edit sets, from values the pure `translate/2` computed:
 One Elzoo response step, prepended so it runs before every Req and `req_llm`
 response step, copies the status, the `retry-after` header (bounded,
 printable) and the raw body, then **halts every response**. The body is bounded
-while it is received: a Req `into:` function stops the transfer above 4 MiB of
+while it is received: a Req `into:` function (`Elzoo.Http.BoundedBody` of `integration/http`)
+stops the transfer above 4 MiB of
 wire bytes, and any response over the bound, whatever its status, is
 `unknown{malformed_response}` with its body never kept. One Elzoo error step
 halts a transport exception unchanged. So no redirect is followed, no retry

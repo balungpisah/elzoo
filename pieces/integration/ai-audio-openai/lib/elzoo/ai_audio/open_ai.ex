@@ -111,17 +111,18 @@ defmodule Elzoo.AiAudio.OpenAI do
         compressed: false,
         raw: true,
         decode_body: false,
-        into: &collect/2,
+        into: Elzoo.Http.BoundedBody.collector(@limit),
         plug: wire.plug
       )
 
     case Req.request(req) do
       {:ok, %Req.Response{status: status} = response} ->
+        # A body of no bytes is nil; over @limit the transfer halted and nothing is kept.
         body =
-          case Req.Response.get_private(response, :audio_body) do
-            {_, chunks} -> chunks |> Enum.reverse() |> IO.iodata_to_binary()
-            :oversize -> :oversize
-            _ -> nil
+          cond do
+            Elzoo.Http.BoundedBody.oversize?(response) -> :oversize
+            Elzoo.Http.BoundedBody.bytes(response) == 0 -> nil
+            true -> Elzoo.Http.BoundedBody.body(response)
           end
 
         {:ok, %Exchange{status: status, body: body}}
@@ -141,19 +142,6 @@ defmodule Elzoo.AiAudio.OpenAI do
   end
 
   def call(_, _), do: {:transport, :other}
-
-  defp collect({:data, ""}, acc), do: {:cont, acc}
-
-  defp collect({:data, chunk}, {req, resp}) do
-    {size, chunks} = Req.Response.get_private(resp, :audio_body, {0, []})
-    total = size + byte_size(chunk)
-
-    if total > @limit do
-      {:halt, {req, Req.Response.put_private(resp, :audio_body, :oversize)}}
-    else
-      {:cont, {req, Req.Response.put_private(resp, :audio_body, {total, [chunk | chunks]})}}
-    end
-  end
 
   @impl true
   def decode(%Exchange{body: :oversize}, _), do: {:failure, :malformed_response}

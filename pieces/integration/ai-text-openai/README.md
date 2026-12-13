@@ -21,7 +21,8 @@ translation, failure mapping and the conformance stubs. One Elzoo response step
 is prepended so it runs before every Req and `req_llm` response step: it copies
 the status, the `x-request-id` and `retry-after` headers (bounded, printable) and
 the raw body, then **halts every response**. The body is bounded while it is
-received: a Req `into:` function stops the transfer above 4 MiB of **wire bytes**
+received: a Req `into:` function (`Elzoo.Http.BoundedBody` of `integration/http`) stops the transfer above 4
+MiB of **wire bytes**
 (as received, after HTTP framing; Req requests no compression and
 decompresses nothing on the `into:` path, so a content-encoded body counts with its
 encoded size and is never decoded). Any response over the bound, whatever its
