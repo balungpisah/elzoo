@@ -219,8 +219,12 @@ asserted by the root test):
   collection is `{:error, %YamlElixir.ParsingError{message: "malformed yaml"}}`.
   No input raised or killed the caller. RC-67 must still check that the
   result is a map before it uses it.
-- Atoms and code: 2,000 documents with 2,000 distinct new keys left
-  `:erlang.system_info(:atom_count)` unchanged (after one warm-up parse).
+- Atoms and code: 2,000 documents with 2,000 distinct plain keys/values and
+  colon-prefixed keys/values (plus distinct unknown tags and
+  `!<tag:yamerl,2012:atom>` payloads) produced no atoms for any input token
+  (`String.to_existing_atom/1` raised `ArgumentError` before and after the
+  read), with a negative control in the same test verifying that `atoms: true`
+  does turn fresh colon-prefixed keys and values into atoms.
   yamerl's Erlang node modules (`yamerl_node_erlang_atom`,
   `yamerl_node_erlang_fun`) are off (`node_mods` is `[]`), so the tags
   `!<tag:yamerl,2012:atom>` and `!<tag:yamerl,2012:fun>` are
