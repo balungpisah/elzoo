@@ -1177,6 +1177,58 @@ defmodule Elzoo.DeadLetterStoreTest do
       end
     end
 
+    test "the identity check calls pg_catalog.set_config under a search_path whose schema shadows set_config",
+         %{prefix: p} do
+      alias Elzoo.DeadLetterStore.QuotedRepo
+      shadow = "elzoo_dls_shadow_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+      q!(OwnerRepo, ~s(CREATE SCHEMA "#{shadow}"))
+      on_exit(fn -> q!(OwnerRepo, ~s(DROP SCHEMA IF EXISTS "#{shadow}" CASCADE)) end)
+
+      # A set_config that answers without setting anything (so quote_all_identifiers would stay
+      # on and the definition would read quoted), then one that raises. On this path an
+      # unqualified call reaches each (the controls); the check's own calls do not.
+      for hostile <- [
+            "LANGUAGE sql AS $$SELECT $2$$",
+            "LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadowed set_config'; END$$"
+          ] do
+        q!(
+          OwnerRepo,
+          ~s|CREATE FUNCTION "#{shadow}".set_config(text, text, boolean) RETURNS text #{hostile}|
+        )
+
+        shadowed = fn fun ->
+          QuotedRepo.transaction(fn ->
+            q!(QuotedRepo, ~s(SET LOCAL search_path TO "#{shadow}", pg_catalog))
+            fun.()
+          end)
+        end
+
+        control = fn ->
+          q!(QuotedRepo, "SELECT set_config('quote_all_identifiers', 'off', true)")
+          q!(QuotedRepo, "SHOW quote_all_identifiers")
+        end
+
+        if hostile =~ "RAISE" do
+          assert_raise Postgrex.Error, ~r/shadowed set_config/, fn -> shadowed.(control) end
+        else
+          assert {:ok, [["on"]]} = shadowed.(control)
+        end
+
+        assert {:ok, {:valid, [["on"]]}} =
+                 shadowed.(fn ->
+                   state =
+                     Elzoo.DeadLetterStore.Migration.resolved_index_state(
+                       &q!(QuotedRepo, &1, &2),
+                       p
+                     )
+
+                   {state, q!(QuotedRepo, "SHOW quote_all_identifiers")}
+                 end)
+
+        q!(OwnerRepo, ~s|DROP FUNCTION "#{shadow}".set_config(text, text, boolean)|)
+      end
+    end
+
     test "a fresh database replays install/1 then add_resolved_index/1", %{role: role} do
       # The consumer's migration history after an upgrade, replayed on an empty schema: the
       # install migration (which now creates the index), then the step.
