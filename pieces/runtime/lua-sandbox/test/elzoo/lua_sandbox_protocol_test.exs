@@ -1124,11 +1124,11 @@ defmodule Elzoo.LuaSandboxProtocolTest do
         Task.async(fn -> LuaSandbox.run(path, Helper.request(@identity, 1, %{wall_ms: 400})) end)
 
       pid = wait_for_pid(path)
-      assert File.exists?("/proc/#{pid}")
+      refute Helper.gone?(pid)
 
       assert Task.await(task, 10_000) == {:host_outcome, :wall_time}
       assert Helper.pids(path) == []
-      refute File.exists?("/proc/#{pid}")
+      assert Helper.gone?(pid)
     end
 
     test "wall_ms 1 is a wall_time outcome or an ordinary result, with no child left", %{
