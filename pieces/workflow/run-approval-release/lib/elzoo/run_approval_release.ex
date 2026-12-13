@@ -86,14 +86,18 @@ defmodule Elzoo.RunApprovalRelease do
         model: snapshot.model,
         bindings: opts[:effect_intent],
         intents: %{},
-        intent_monitors: %{},
+        intent_pids: %{},
         monitors: %{},
         deaths: []
       }
 
       case settle_pending(s) do
-        {:ok, s} -> {:ok, s}
-        {reply, _} -> {:stop, {:recovery, reply}}
+        {:ok, s} ->
+          Process.flag(:trap_exit, true)
+          {:ok, s}
+
+        {reply, _} ->
+          {:stop, {:recovery, reply}}
       end
     else
       _ -> {:stop, :unreconciled_or_invalid_startup}
@@ -703,14 +707,11 @@ defmodule Elzoo.RunApprovalRelease do
   defp start_intent(s, key, opts) do
     case EffectIntent.start_link(opts) do
       {:ok, pid} ->
-        Process.unlink(pid)
-        ref = Process.monitor(pid)
-
         {:ok, pid,
          %{
            s
            | intents: Map.put(s.intents, key, pid),
-             intent_monitors: Map.put(s.intent_monitors, ref, {key, pid})
+             intent_pids: Map.put(s.intent_pids, pid, key)
          }}
 
       _ ->
@@ -990,27 +991,31 @@ defmodule Elzoo.RunApprovalRelease do
   end
 
   @impl true
-  def handle_info({:DOWN, ref, :process, pid, _}, s) do
-    case Map.pop(s.intent_monitors, ref) do
-      {{key, ^pid}, intent_monitors} ->
+  def handle_info({:EXIT, pid, reason}, s) do
+    case Map.pop(s.intent_pids, pid) do
+      {nil, _} ->
+        if reason == :normal, do: {:noreply, s}, else: {:stop, reason, s}
+
+      {key, intent_pids} ->
         intents =
           if Map.get(s.intents, key) == pid, do: Map.delete(s.intents, key), else: s.intents
 
-        {:noreply, %{s | intents: intents, intent_monitors: intent_monitors}}
+        {:noreply, %{s | intents: intents, intent_pids: intent_pids}}
+    end
+  end
 
-      _ ->
-        case Map.pop(s.monitors, ref) do
-          {nil, _} ->
-            {:noreply, s}
+  def handle_info({:DOWN, ref, :process, _pid, _}, s) do
+    case Map.pop(s.monitors, ref) do
+      {nil, _} ->
+        {:noreply, s}
 
-          {{id, child, _attempt}, monitors} ->
-            {reply, s} = persist(%{s | monitors: monitors}, {:child_dead, id, child}, child)
+      {{id, child, _attempt}, monitors} ->
+        {reply, s} = persist(%{s | monitors: monitors}, {:child_dead, id, child}, child)
 
-            case reply do
-              {:indeterminate, info} -> {:stop, {:shutdown, {:indeterminate, info}}, s}
-              {:error, _} -> {:noreply, %{s | deaths: s.deaths ++ [{id, child}]}}
-              _ -> {:noreply, s}
-            end
+        case reply do
+          {:indeterminate, info} -> {:stop, {:shutdown, {:indeterminate, info}}, s}
+          {:error, _} -> {:noreply, %{s | deaths: s.deaths ++ [{id, child}]}}
+          _ -> {:noreply, s}
         end
     end
   end
