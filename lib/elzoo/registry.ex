@@ -312,7 +312,10 @@ defmodule Elzoo.Registry do
        ~r/(?:github|gitlab)\.com\/[\w.-]+\/[\w.-]+\/(?:-\/)?(?:tree|blob|commit|releases\/tag)\/(?:[0-9a-f]{7,40}|v?\d+\.\d+(?:\.\d+)?)(?![\w])/i},
       {"versioned PostgreSQL docs path", ~r/postgresql\.org\/docs\/\d+\//i},
       {"provider version",
-       Regex.compile!("(?<![\\w-])`?(?:#{names})`?(?:\\s+|/|@)#{version}", "i")},
+       Regex.compile!(
+         "(?<![\\w-])`?(?:#{names})`?(?:\\s+(?:library|package))?(?:\\s+\\(?|/|@)#{version}",
+         "i"
+       )},
       {"provider version",
        Regex.compile!("(?<![\\w-])(?:#{Enum.join(@platform_names, "|")})#{version}", "i")},
       {"provider revision",
@@ -333,7 +336,7 @@ defmodule Elzoo.Registry do
 
   @doc """
   Refuse an exact upstream version or revision in a Piece's upstream grounding (reference and
-  claim), contract, limits, or README text outside its `## Changes` section. The rule is
+  claim), contract, limits, operations contracts, or README text outside its `## Changes` section. The rule is
   unconditional: a value equal to today's pin is refused too, so no copy can go stale at the
   next bump. Standards, non-provider products and non-upstream grounding kinds are not checked.
   """
@@ -351,7 +354,11 @@ defmodule Elzoo.Registry do
              {"grounding[#{index}].reference", claim["reference"]},
              {"grounding[#{index}].claim", claim["claim"]}
            ]
-         end))
+         end)) ++
+        Enum.map(
+          @faces,
+          &{"operations.#{&1}.contract", get_in(piece, ["operations", &1, "contract"])}
+        )
 
     Enum.each(fields, fn {field, text} -> version_free!(id, "piece.json #{field}", text, guard) end)
 

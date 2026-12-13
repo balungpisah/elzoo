@@ -197,7 +197,7 @@ Evolution note: observation added through `runtime/telemetry` (ELZ-052,
 observer; inputs, outputs, state, delivery and failure guarantees are
 unchanged; **no Contract change**, so the Piece ID is kept. Reason: operators
 need consistent observations of job and effect execution without reading
-code. The added Need is the `telemetry` library (1.4.3), already loaded by Oban,
+code. The added Need is the `telemetry` library, already loaded by Oban,
 Req and Ecto.
 
 - `[:elzoo, :job, :start | :stop | :exception]` with `operation: :perform`

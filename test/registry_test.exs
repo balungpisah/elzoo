@@ -373,7 +373,12 @@ defmodule Elzoo.RegistryTest do
               "reference" => "https://hexdocs.pm/req/Req.html",
               "claim" => "Req request steps."
             }
-          ]
+          ],
+          "operations" =>
+            Map.new(
+              ~w(telemetry config control),
+              &{&1, %{"status" => "planned", "contract" => "None."}}
+            )
         },
         fn {path, value}, piece -> put_in(piece, path, value) end
       )
@@ -387,6 +392,7 @@ defmodule Elzoo.RegistryTest do
         {"piece.json grounding[1].claim", ["grounding", Access.at(upstream), "claim"]},
         {"piece.json contract", ["contract"]},
         {"piece.json limits[0]", ["limits", Access.at(0)]},
+        {"piece.json operations.control.contract", ["operations", "control", "contract"]},
         {"README.md line 3", :readme}
       ]
     end
@@ -409,6 +415,9 @@ defmodule Elzoo.RegistryTest do
       {"provider version", "DBConnection 2.10.2 raises", "DBConnection 2.10.2"},
       {"provider version", "transport is Finch 0.24.0", "Finch 0.24.0"},
       {"provider version", "pinned req@0.7.5 steps", "req@0.7.5"},
+      {"provider version", "the added Need is the telemetry library (1.4.3)",
+       "telemetry library (1.4.3"},
+      {"provider version", "reached through Postgrex (0.23.0) only", "Postgrex (0.23.0"},
       {"provider version", "on Elixir v1.20 only", "Elixir v1.20"},
       {"provider version", "PUC Lua 5.5.1 process", "Lua 5.5.1"},
       {"provider version", "pinned OTP29.1.2 semantics", "OTP29.1.2"},

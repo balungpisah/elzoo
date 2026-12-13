@@ -90,8 +90,8 @@ Evolution note: observation added through `runtime/telemetry` (ELZ-052,
 [#108](https://github.com/balungpisah/elzoo/issues/108)); inputs, outputs,
 state, delivery and failure guarantees are unchanged; **no Contract change**,
 so the Piece ID is kept. Reason: operators need consistent observations of job
-execution without reading code. The added Need is the `telemetry` library
-(1.4.2), already loaded by Oban.
+execution without reading code. The added Need is the `telemetry` library,
+already loaded by Oban.
 
 - `[:elzoo, :job, :start | :stop | :exception]` with `operation: :perform`
   around `Elzoo.DurableJob.perform/2` (worker execution) and
