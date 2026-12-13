@@ -1754,8 +1754,8 @@ defmodule Elzoo.LeaseTest do
 
     assert snapshot(lease, store, "k") == before
 
-    # a malformed list still fails as it does without the check
-    assert_raise FunctionClauseError, fn -> Lease.write(lease, h, [:junk]) end
+    # a malformed list is rejected via Log.preflight/3 without raising or writing
+    assert {:rejected, :unknown_kind} = Lease.write(lease, h, [:junk])
     assert snapshot(lease, store, "k") == before
 
     # control: a consumer write reaches the adapter once and commits
@@ -1874,5 +1874,30 @@ defmodule Elzoo.LeaseTest do
 
     assert {:lease_refused, %{status: :ambiguous, revision: 1}} =
              Lease.complete(lease2, h2, [{"done", 1, "r"}])
+  end
+
+  test "write/4 and complete/4 refuse malformed records/items and unwrap preflight rejections without raising" do
+    %{lease: lease} = TestHelper.memory()
+    {:held, h} = Lease.claim(lease, "malformed-write", "alice", @minute)
+
+    # write/4 must unwrap {:rejected, reason} (never {:error, {:rejected, reason}}) and never raise.
+    assert {:rejected, :empty_batch} = Lease.write(lease, h, [])
+    assert {:rejected, :empty_batch} = Lease.write(lease, h, :not_a_list)
+    assert {:rejected, :empty_batch} = Lease.write(lease, h, [{"added", 1, "x"} | :tail])
+    assert {:rejected, :unknown_kind} = Lease.write(lease, h, [:not_a_tuple])
+    assert {:rejected, :unknown_kind} = Lease.write(lease, h, [{:bad_kind, 1, "x"}])
+    assert {:rejected, :unknown_kind} = Lease.write(lease, h, [{"unknown_kind", 1, "x"}])
+    assert {:rejected, :unknown_kind} = Lease.write(lease, h, [{"added", 1, "x", "extra"}])
+    assert {:rejected, :unsupported_version} = Lease.write(lease, h, [{"added", 99, "x"}])
+    assert {:rejected, :record_too_large} = Lease.write(lease, h, [{"added", 1, 123}])
+    assert {:error, {:invalid, :items}} = Lease.write(lease, h, [{"added", 1, "x"}], [:a | :b])
+
+    # complete/4 must refuse improper lists and malformed tuples cleanly (never :unavailable).
+    assert {:error, {:invalid, :records}} =
+             Lease.complete(lease, h, [{"done", 1, "r"} | :tail])
+
+    assert {:rejected, :unknown_kind} = Lease.complete(lease, h, [:not_a_tuple])
+    assert {:rejected, :unknown_kind} = Lease.complete(lease, h, [{:bad_kind, 1, "r"}])
+    assert {:rejected, :record_too_large} = Lease.complete(lease, h, [{"done", 1, 123}])
   end
 end

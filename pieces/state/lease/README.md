@@ -200,6 +200,13 @@ stamp (clock regression) refuses every operation except `seize`.
 
 ## Changes
 
+- **2026-12-13:** `write/4` preflight rejections (such as an empty batch, an
+  unsupported version, or an oversized record) now return `{:rejected, reason}`
+  as documented instead of `{:error, {:rejected, reason}}`, and malformed
+  record lists (non-list, improper list, or non-tuple element) are refused
+  instead of raising. **To move:** match `{:rejected, reason}` on `write/4`
+  preflight rejections.
+
 - **2026-12-13:** On the Memory double, a `claim_expired/5` sweep stopped by a
   clock or head read failure no longer lists the failed key in
   `not_evaluated` as well as in `failed`; `not_evaluated` now holds exactly
