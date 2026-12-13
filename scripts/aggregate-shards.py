@@ -32,7 +32,7 @@ CATALOGUE = "registry/catalogue.json"
 CONSTANTS = "test/support/aggregate_shards.json"
 AGGREGATE_KEYS = {"shard_size", "heavy"}
 ROOT_KEYS = {"root_shard_size", "root_heavy"}
-LEGACY, FIXED_ROOT, MATRIX_ROOT = range(3)
+FIXED_ROOT, MATRIX_ROOT = range(2)
 # Keep these paths aligned with @root_b_tests in lib/elzoo/check_selection.ex.
 ROOT_B_TESTS = {
     "test/export_test.exs",
@@ -45,16 +45,6 @@ ROOT_B_TESTS = {
     "pieces/delivery/data-stream/test/elzoo/data_stream_copy_test.exs",
     "pieces/assembly/http-job/test/elzoo/http_job_test.exs",
 }
-FIXED_ROOT_FILES = (
-    ".github/workflows/symbolic-check.yml",
-    "scripts/run-ci-check.sh",
-    "lib/elzoo/check_selection.ex",
-    "lib/mix/tasks/check.ex",
-    "mix.exs",
-    "pieces/test_helper.exs",
-    "test/test_helper.exs",
-    "test/support/cure_consumer_case_test_helper.exs",
-)
 
 
 class Invalid(Exception):
@@ -62,9 +52,7 @@ class Invalid(Exception):
 
 
 def constants_shape(constants_bytes):
-    """Order the exact evidence shapes from the historical unit to the two matrices."""
-    if constants_bytes is None:
-        return LEGACY
+    """FIXED_ROOT for the aggregate constants alone, MATRIX_ROOT when the root-a constants are present too."""
     constants = read_json(constants_bytes)
     if isinstance(constants, dict):
         if constants.keys() == AGGREGATE_KEYS:
@@ -72,30 +60,6 @@ def constants_shape(constants_bytes):
         if constants.keys() == AGGREGATE_KEYS | ROOT_KEYS:
             return MATRIX_ROOT
     raise Invalid("the constants must hold shard_size and heavy, with both root_shard_size and root_heavy or neither")
-
-
-def constants_at(git, rev):
-    """Read the constants of a Git revision; None means the path is absent."""
-    name = git("ls-tree", "--name-only", rev, "--", CONSTANTS)
-    if not name:
-        return None
-    if name != CONSTANTS:
-        raise Invalid(f"unexpected git ls-tree result for {CONSTANTS}")
-    return git("show", f"{rev}:{CONSTANTS}")
-
-
-def fixed_root_changes(git, base, head):
-    """Return the protected inputs that are missing or differ in mode or object ID."""
-    before = git("ls-tree", "-r", base, "--", *FIXED_ROOT_FILES).splitlines()
-    after = git("ls-tree", "-r", head, "--", *FIXED_ROOT_FILES).splitlines()
-    entries = {}
-    for rev, rows in ((base, before), (head, after)):
-        for row in rows:
-            mode_kind_id, name = row.split("\t", 1)
-            if mode_kind_id.startswith(("100644 blob ", "100755 blob ")):
-                entries[rev, name] = mode_kind_id
-    return [name for name in FIXED_ROOT_FILES
-            if (base, name) not in entries or entries[base, name] != entries.get((head, name))]
 
 
 def read_json(data):

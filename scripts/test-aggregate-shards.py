@@ -108,8 +108,12 @@ class Rule(unittest.TestCase):
 
     def test_root_constants_refuse_partial_and_invalid_pairs(self):
         aggregate = {"shard_size": 2, "heavy": []}
-        self.assertEqual(shards.LEGACY, shards.constants_shape(None))
         self.assertEqual(shards.FIXED_ROOT, shards.constants_shape(json.dumps(aggregate)))
+        self.assertEqual(shards.MATRIX_ROOT,
+                         shards.constants_shape(json.dumps(aggregate | {"root_shard_size": 1, "root_heavy": []})))
+        for constants in (None, "[]", json.dumps({"shard_size": 2})):
+            with self.assertRaises(shards.Invalid):
+                shards.constants_shape(constants)
         for root in ({"root_shard_size": 1}, {"root_heavy": []}):
             with self.assertRaises(shards.Invalid):
                 shards.constants_shape(json.dumps(aggregate | root))
