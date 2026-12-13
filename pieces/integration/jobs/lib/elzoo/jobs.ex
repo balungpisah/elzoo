@@ -59,21 +59,25 @@ defmodule Elzoo.Jobs do
   surrounding transaction is never aborted).
 
   With `Oban.Notifiers.Postgres` and `insert_trigger: true`, a prefix longer
-  than 51 bytes is refused with `{:error, :notifier_channel_too_long}` before
-  any query: Oban's insert notification channel `"<prefix>.oban_insert"` would
-  exceed PostgreSQL's 63-byte identifier limit, and the failing `pg_notify` on
-  the inserting connection aborts the enqueue transaction or the caller's.
+  than 51 bytes refuses every insert with `{:error, :notifier_channel_too_long}`
+  before Oban is called: Oban's insert notification channel
+  `"<prefix>.oban_insert"` would exceed PostgreSQL's 63-byte identifier limit,
+  and the failing `pg_notify` on the inserting connection aborts the enqueue
+  transaction or the caller's. A key the ledger answers is still answered
+  (no insert, no notification); a ledger miss is refused after only the
+  lookup's reads, so a caller's transaction stays usable.
   """
   def enqueue(oban, changeset) do
     conf = Oban.config(oban)
 
-    if notifier_channel_too_long?(conf) do
-      {:error, :notifier_channel_too_long}
-    else
-      case ledger_key(changeset) do
-        {queue, job_key} -> enqueue_once(conf, oban, changeset, queue, job_key)
-        nil -> reply(Oban.insert(oban, changeset))
-      end
+    case ledger_key(changeset) do
+      {queue, job_key} ->
+        enqueue_once(conf, oban, changeset, queue, job_key)
+
+      nil ->
+        if notifier_channel_too_long?(conf),
+          do: {:error, :notifier_channel_too_long},
+          else: reply(Oban.insert(oban, changeset))
     end
   rescue
     exception -> {:error, {:exception, exception.__struct__}}
@@ -135,13 +139,7 @@ defmodule Elzoo.Jobs do
             {:ok, id}
 
           nil ->
-            case Oban.insert(oban, changeset, retry: false) do
-              {:ok, %Oban.Job{id: id, conflict?: false}} when is_integer(id) ->
-                settle_insert(conf, queue, job_key, id)
-
-              other ->
-                reply(other)
-            end
+            insert_and_settle(conf, oban, changeset, queue, job_key)
         end
       end,
       if(nested?, do: [retry: false], else: [])
@@ -149,6 +147,21 @@ defmodule Elzoo.Jobs do
     |> case do
       {:ok, result} -> result
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Runs on a ledger miss; refuses before Oban.insert so no pg_notify can run.
+  defp insert_and_settle(conf, oban, changeset, queue, job_key) do
+    if notifier_channel_too_long?(conf) do
+      {:error, :notifier_channel_too_long}
+    else
+      case Oban.insert(oban, changeset, retry: false) do
+        {:ok, %Oban.Job{id: id, conflict?: false}} when is_integer(id) ->
+          settle_insert(conf, queue, job_key, id)
+
+        other ->
+          reply(other)
+      end
     end
   end
 

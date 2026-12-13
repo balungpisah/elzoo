@@ -1239,28 +1239,11 @@ defmodule Elzoo.JobsTest do
     assert Jobs.states(o, "q", "term") == {:ok, [{done_id, "completed"}, {id, "completed"}]}
   end
 
-  test "Oban.Notifiers.Postgres with a prefix over 51 bytes refuses enqueue before any query; 51 bytes or insert_trigger: false enqueue" do
-    repo_env = Application.get_env(:elzoo, TestRepo)
-    # The notifier's own LISTEN connection reads the Repo config.
-    Application.put_env(:elzoo, TestRepo, Keyword.put(repo_env || [], :url, TestHelper.url!()))
-
-    on_exit(fn ->
-      if repo_env,
-        do: Application.put_env(:elzoo, TestRepo, repo_env),
-        else: Application.delete_env(:elzoo, TestRepo)
-    end)
-
+  test "Oban.Notifiers.Postgres with a prefix over 51 bytes refuses an insert before Oban is called; 51 bytes or insert_trigger: false enqueue" do
+    postgres_notifier_repo_env!()
     long = notifier_schema!(52)
     edge = notifier_schema!(51)
-
-    pg_oban = fn name, prefix, opts ->
-      start_supervised!(
-        {Oban,
-         TestHelper.oban_opts(name, prefix, [])
-         |> Keyword.merge([notifier: Oban.Notifiers.Postgres, peer: false] ++ opts)},
-        id: name
-      ) && name
-    end
+    pg_oban = &postgres_notifier_oban!/3
 
     o = pg_oban.(JobsLongChannel, long, [])
     count = fn prefix -> TestRepo.query!("SELECT count(*) FROM #{prefix}.oban_jobs").rows end
@@ -1295,6 +1278,58 @@ defmodule Elzoo.JobsTest do
       assert {:ok, _} = Jobs.enqueue(oban, ForeignWorker.new(%{}, queue: "q"))
       assert count.(prefix) == [[2]]
     end
+  end
+
+  test "Oban.Notifiers.Postgres with a prefix over 51 bytes still answers a retained completion; a new key is refused" do
+    postgres_notifier_repo_env!()
+    long = notifier_schema!(52)
+    o = postgres_notifier_oban!(JobsLongReplay, long, [])
+
+    TestRepo.query!(
+      "INSERT INTO #{long}.elzoo_job_completions (job_id, queue, job_key, state) VALUES (42, 'q', 'done', 'completed')",
+      [],
+      log: false
+    )
+
+    count = fn -> TestRepo.query!("SELECT count(*) FROM #{long}.oban_jobs").rows end
+
+    # The replay is answered from the ledger: no insert, so no notification.
+    assert Jobs.enqueue(o, Jobs.changeset("q", "done", 3)) == {:ok, 42}
+
+    assert {:ok, {{:ok, 42}, [[1]]}} =
+             TestRepo.transaction(fn ->
+               {Jobs.enqueue(o, Jobs.changeset("q", "done", 3)), TestRepo.query!("SELECT 1").rows}
+             end)
+
+    # A ledger miss is refused after the lookup; the caller's transaction stays usable.
+    assert {:ok, {{:error, :notifier_channel_too_long}, [[1]]}} =
+             TestRepo.transaction(fn ->
+               {Jobs.enqueue(o, Jobs.changeset("q", "new", 3)), TestRepo.query!("SELECT 1").rows}
+             end)
+
+    assert Jobs.enqueue(o, Jobs.changeset("q", "new", 3)) == {:error, :notifier_channel_too_long}
+    assert count.() == [[0]]
+  end
+
+  # The Postgres notifier's own LISTEN connection reads the Repo config.
+  defp postgres_notifier_repo_env! do
+    repo_env = Application.get_env(:elzoo, TestRepo)
+    Application.put_env(:elzoo, TestRepo, Keyword.put(repo_env || [], :url, TestHelper.url!()))
+
+    on_exit(fn ->
+      if repo_env,
+        do: Application.put_env(:elzoo, TestRepo, repo_env),
+        else: Application.delete_env(:elzoo, TestRepo)
+    end)
+  end
+
+  defp postgres_notifier_oban!(name, prefix, opts) do
+    start_supervised!(
+      {Oban,
+       TestHelper.oban_opts(name, prefix, [])
+       |> Keyword.merge([notifier: Oban.Notifiers.Postgres, peer: false] ++ opts)},
+      id: name
+    ) && name
   end
 
   defp notifier_schema!(bytes) do
