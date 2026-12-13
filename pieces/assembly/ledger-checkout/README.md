@@ -77,7 +77,15 @@ Connect as a non-owner, non-`BYPASSRLS` role at READ COMMITTED.
   `invoices` (an `%Elzoo.Invoice{}`), `journal` (an `%Elzoo.Journal{}`), optionally
   `allowance` (`%{grant, revoke}` of one-arity functions), and optionally `lease_ms`
   (integer `100..600_000`, default `30_000`). `{:ok, binding}` or `{:error, :invalid}`.
-  The reused Pieces may be bound to the same Repo or to others.
+  The reused Pieces may be bound to the same Repo or to others. `journal` must pass
+  `Elzoo.Journal.valid?/1`, the journal's own value check without a query. `open/3`,
+  `resume/3`, `get/3` and `list_running/3` check the binding again by these rules on every
+  call: a struct that `new/1` did not build is `{:error, :invalid}` before any query or call.
+  So is a binding whose journal value a code upgrade of `Elzoo.Money.Registry` made stale (it
+  holds the earlier `default/0`, or a custom checked registry whose code was purged): no step
+  runs and nothing is recorded. The host builds the
+  journal value and the binding again with `new/1` and calls `resume/3`, which continues the
+  same checkout.
 - `open(b, tenant, request)` stores the checkout `:running`, idempotent by `checkout_id`: an
   equal request is `{:ok, :duplicate}`, another `{:error, :conflict}`. `checkout_id` is 1..64
   bytes of `[A-Za-z0-9._-]`. Every field is checked against the bound of the Piece that takes
@@ -160,8 +168,15 @@ post's `"elzoo.ledger-checkout wallet"`, and every journal reversal's
   than `:ok` or `{:error, :refused}` (a raise, throw or exit included), waits `:retry` at that
   step with nothing recorded. `{:error, :in_transaction}` and `{:error, :isolation}` of a Piece
   record nothing and are returned as `resume/3`'s own error: the Pieces check them before their
-  idempotency check, so they can follow an `:unavailable` that did commit. Any other error of a
-  Piece is a definite failure, recorded with its fixed reason (`{:state, s}` included).
+  idempotency check, so they can follow an `:unavailable` that did commit. The journal's
+  `{:error, :invalid}` while the binding's journal value no longer passes
+  `Elzoo.Journal.valid?/1` (a code upgrade of `Elzoo.Money.Registry` during the call) is the
+  same: the binding is stale, not the posting refused, so the step stays `started` (or
+  `succeeded` with its compensation still to run), nothing is recorded, no compensation starts,
+  and `resume/3` returns `{:error, :invalid}`; with a binding built again the step runs again
+  by the same key. Any other error of a Piece, the journal's `:invalid` with a valid journal
+  value included, is a definite failure, recorded with its fixed reason (`{:state, s}`
+  included).
 - **The parallel group.** With `parallel: true` the checkout starts both `wallet` and
   `allowance`, one after the other in that order in the holder's process, whatever the first
   returns; each member's definite outcome is recorded before the next member is called, so a
@@ -195,6 +210,18 @@ A failed compensation is recorded as that step's `compensation_failed` with its 
 further compensation runs and the checkout is `:needs_operator`, with the compensations not run
 still recorded. When every compensation is done the checkout is `:compensated` (also when the
 first step failed, with none to run). All steps succeeded makes it `:completed`.
+
+**A late effect after `:compensated`.** A stale holder (see "One holder per checkout") whose
+step's effect lands after a replacement recorded that step `failed` and finished the
+compensation runs that effect's compensation at once. Under the checkout's row lock, and only
+while the checkout is still `:compensated` and the step `failed`, it records the outcome on
+the step with the effect's result and compensation: compensated makes the step `compensated`;
+a definite failure makes it `compensation_failed` and the checkout `:needs_operator`; a
+compensation that waits (a `:refund_intent`), answers `:retry`, or gets a reused Piece's
+`:in_transaction` or `:isolation`, or the `:invalid` of a journal value made stale during the
+call, makes the step `succeeded` and the checkout `:compensating` again, so `list_running/3` lists it and the next `resume/3` runs that compensation like any
+other until it is definite (or returns that error). Any other answer makes the step
+`compensation_failed` with `:unexpected` and the checkout `:needs_operator`.
 
 ## The host's side
 
@@ -255,6 +282,36 @@ Telemetry: none (`log: false`). Config: the binding from `new/1`, fixed. Control
 own; the host owns the intents, the Needs and when to resume.
 
 ## Changes
+
+- **2026-12-13 (breaking):** a stale holder's late effect on a `:compensated` checkout is now
+  recorded on its step. Before, a compensation that completed left the step `failed` with no
+  result, and a compensation that waited for a `:refund_intent` or answered `:retry` (a
+  charge's refund, a revoke Need that was unavailable) marked the step
+  `compensation_failed` with `:unexpected` and the checkout `:needs_operator`, with the
+  refund admission dropped. Now the first makes the step `compensated`, and the second (and a
+  reused Piece's `:in_transaction` or `:isolation`, or the journal's `:invalid` for a
+  journal value made stale during the call) makes the step `succeeded` and the checkout
+  `:compensating` again, so the host's next `resume/3` drives that compensation to its end;
+  any other answer still stops the checkout with `:unexpected`. What breaks: a
+  `:compensated` checkout can return to `:compensating` and be listed by `list_running/3` with `state: :open`, and a
+  step can move from `failed` to `compensated` or `succeeded`. **To move:** resume every
+  checkout that `list_running/3` lists, as before; a checkout that an earlier revision stopped
+  `:needs_operator` with a `compensation_failed` step of reason `:unexpected` after
+  `:compensated` stays for an operator, who checks and runs that step's compensation.
+- **2026-12-13 (breaking):** `open/3`, `resume/3`, `get/3` and `list_running/3` check
+  the binding by the rules of `new/1` on every call: `payments` an
+  `%Elzoo.PaymentLifecycle{}`, `invoices` an `%Elzoo.Invoice{}`, `journal` an
+  `%Elzoo.Journal{}` that `Elzoo.Journal.valid?/1` accepts and `allowance` `nil` or
+  `%{grant, revoke}` of one-arity functions. Another value is `{:error, :invalid}` before any
+  query or call, `new/1` included. Before, a struct updated with another value reached the
+  steps, where for example a payments value of another Piece failed the charge definitely and
+  compensated the checkout. With domain/journal's own check of the same date, a journal value
+  kept across a code upgrade of `Elzoo.Money.Registry` that changed `default/0` (or that
+  purged the code of a custom checked registry) makes the binding `:invalid` on every call, before any step; and the journal's `:invalid` for such a
+  value during a step is returned as `resume/3`'s own error with nothing recorded, never a
+  step failure or a compensation. **To move:** build every binding with `new/1` and never
+  update its fields; after a code upgrade of `Elzoo.Money.Registry`, build the journal value
+  and the binding again with `new/1` and resume each checkout that `list_running/3` lists.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.

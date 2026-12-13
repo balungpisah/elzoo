@@ -73,6 +73,17 @@ defmodule Elzoo.Journal do
       else: Money.Registry.check(registry)
   end
 
+  @doc """
+  `true` when every call takes this journal value past its value check: the `repo:` and
+  `prefix:` of `new/1` and a registry that is the compiled `Elzoo.Money.Registry.default/0`
+  (by `===`) or a genuine checked value. Pure: no query. `false` for a value that `new/1` did
+  not build, and for one that `new/1` built with the default before a code upgrade of
+  `Elzoo.Money.Registry` changed `default/0`; build that value again with `new/1`. A caller
+  that holds a journal value checks it here before work that must not stop at the journal's
+  `:invalid`.
+  """
+  def valid?(journal), do: match?({:ok, _}, journal(journal))
+
   @doc false
   # The quoted schema name, shared with Elzoo.Journal.Migration.install/1.
   def prefix!(prefix) do
@@ -81,10 +92,11 @@ defmodule Elzoo.Journal do
 
   defp identifier?(name), do: is_binary(name) and name =~ ~r/\A[a-z_][a-z0-9_]{0,62}\z/
 
-  # The per-call registry check of journal/1; new/1 ran the deep check once. A checked value by
-  # Registry.valid?/1 (constant time for it), any other value by its key shape.
+  # The per-call registry check of journal/1: only what new/1 keeps, the compiled default (by
+  # ===) or a genuine checked value of Registry.check/1 (Registry.valid?/1, constant time for
+  # it). Any other value, a raw map of the registry keys included, is refused.
   defp registry?(%Money.Registry.Checked{} = registry), do: Money.Registry.valid?(registry)
-  defp registry?(registry), do: match?(%{versions: [_ | _], snapshots: %{}}, registry)
+  defp registry?(registry), do: registry === Money.Registry.default()
 
   # ── accounts ────────────────────────────────────────────────────────────
 
@@ -328,7 +340,7 @@ defmodule Elzoo.Journal do
 
   # Step 3: the level is the consumer's Need; transact/3 cannot set it.
   defp isolation(j) do
-    case query!(j, "SELECT current_setting('transaction_isolation')", []) do
+    case query!(j, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end
@@ -377,7 +389,8 @@ defmodule Elzoo.Journal do
   defp reversed(_j, _tenant, nil), do: {:error, :unavailable}
 
   # Steps 6-9 over `[{account_id, minor_units}]`. `identity` nil (a reversal) takes the
-  # accounts' own identity.
+  # accounts' own identity, which the journal's registry must hold in some version (:registry),
+  # as post/3 checks the membership of every amount before any query.
   defp apply_postings(j, tenant, operation_id, identity, postings) do
     ids = Enum.map(postings, &elem(&1, 0))
 
@@ -389,11 +402,13 @@ defmodule Elzoo.Journal do
       )
       |> Map.new(fn [id, alpha, numeric, minor] -> {id, {alpha, numeric, minor}} end)
 
+    reversal? = identity == nil
     identity = identity || found |> Map.values() |> List.first()
 
     cond do
       map_size(found) != length(ids) -> {:error, :unknown_account}
       Enum.any?(found, fn {_, i} -> i != identity end) -> {:error, :currency_mismatch}
+      reversal? and not match?({:ok, _}, currency(j, identity)) -> {:error, :registry}
       true -> lock_and_write(j, tenant, operation_id, postings, Enum.sort(ids))
     end
   end
