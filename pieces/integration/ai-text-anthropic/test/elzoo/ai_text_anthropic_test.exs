@@ -404,7 +404,9 @@ defmodule Elzoo.AiText.AnthropicTest do
         "output_tokens_details" => bad_details
       }
 
-      response = AnthropicStub.ok(AnthropicStub.message([AnthropicStub.text("ok")], "end_turn", raw))
+      response =
+        AnthropicStub.ok(AnthropicStub.message([AnthropicStub.text("ok")], "end_turn", raw))
+
       {{:outcome, _, {:completed, c}}, requests, _, _} = run(ctx, request(), fn _ -> response end)
       assert length(requests) == 1
       assert c.content == "ok"
