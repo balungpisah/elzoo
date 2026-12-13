@@ -57,7 +57,7 @@ defmodule Elzoo.Routing do
 
   defp route_shape?(_), do: false
 
-  defp match_shape?(match) when is_map(match) do
+  defp match_shape?(match) when is_map(match) and not is_struct(match) do
     Enum.all?(match, fn
       {"kind", value} -> text?(value)
       {"schema_id", value} -> text?(value)

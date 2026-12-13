@@ -178,6 +178,22 @@ defmodule Elzoo.RoutingTest do
     assert Routing.validate(nil, repro_table) == {:error, {:wiring, :invalid_shape}}
   end
 
+  test "R9-17 struct match values (including MapSet) are refused as invalid_shape" do
+    {wiring, table, message} = fixture()
+    [route | _] = table["routes"]
+
+    for bad_match <- [
+          MapSet.new(),
+          MapSet.new([{"kind", "command"}]),
+          %URI{}
+        ] do
+      bad_table = Map.put(table, "routes", [Map.put(route, "match", bad_match)])
+      assert Routing.validate(wiring, bad_table) == {:error, {:table, :invalid_shape}}
+      assert Routing.route(wiring, bad_table, message) == {:error, {:table, :invalid_shape}}
+      assert Routing.route_one(wiring, bad_table, message) == {:error, {:table, :invalid_shape}}
+    end
+  end
+
   test "Cure source audit and imported generic type rejection" do
     assert {:ok, env} = Cure.Compiler.check_source(@source, source_roots: @roots)
     audit = Cure.Audit.Ledger.audit_env(env)

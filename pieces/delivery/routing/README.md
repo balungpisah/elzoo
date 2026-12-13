@@ -49,3 +49,12 @@ proof is claimed. With immutable validated inputs, matched-edge acceptance
 failures are defensive propagation, not a separately reachable normal scenario.
 Independent exported consumers run without Elzoo.Application or a Cure compiler
 at runtime. Shared examples come unchanged from core/wiring and core/envelope.
+
+## Changes
+
+- **2026-12-14 (breaking):** `match` entries in a route table now refuse Elixir
+  structs (including `MapSet.new()`, which previously passed `Enumerable`
+  validation and acted as a wildcard match, and non-enumerable structs, which
+  previously raised `Protocol.UndefinedError`) with
+  `{:error, {:table, :invalid_shape}}`. **To move:** pass plain string-keyed
+  maps (`%{}` for a wildcard match).
