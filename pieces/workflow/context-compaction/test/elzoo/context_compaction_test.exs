@@ -227,5 +227,8 @@ defmodule Elzoo.ContextCompactionTest do
 
     assert ContextCompaction.open(input(entries: orphan), &estimate/1) ==
              {:error, :orphan_tool_result}
+
+    assert ContextCompaction.open(input(entries: [%{kind: :record} | :tail]), &estimate/1) ==
+             {:error, :invalid_input}
   end
 end

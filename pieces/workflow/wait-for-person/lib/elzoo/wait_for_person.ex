@@ -79,7 +79,7 @@ defmodule Elzoo.WaitForPerson do
 
   defp state?(_), do: false
 
-  defp asks?(asks) when is_map(asks),
+  defp asks?(asks) when is_map(asks) and not is_struct(asks),
     do: Enum.all?(asks, fn {id, person} -> text?(id) and text?(person) end)
 
   defp asks?(_), do: false

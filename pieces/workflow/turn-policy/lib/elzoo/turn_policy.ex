@@ -86,7 +86,8 @@ defmodule Elzoo.TurnPolicy do
       carry == nil ->
         {:ok, %{start | "link" => link + 1}}
 
-      is_map(carry) and is_map_key(carry, "queue") and is_list(carry["notes"]) ->
+      is_map(carry) and not is_struct(carry) and is_map_key(carry, "queue") and
+        is_list(carry["notes"]) and not List.improper?(carry["notes"]) ->
         dropped = %{"code" => "restarted_queue_dropped", "ref" => nil}
         notes = Enum.take([dropped | carry["notes"]], 16)
         {:ok, %{start | "link" => link + 1, "carry" => %{carry | "queue" => [], "notes" => notes}}}

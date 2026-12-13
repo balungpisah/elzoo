@@ -197,7 +197,7 @@ defmodule Elzoo.TypedDecision do
 
   defp answer({:set, members}) do
     cond do
-      not (is_list(members) and Enum.all?(members, &text?/1)) ->
+      not (is_list(members) and not List.improper?(members) and Enum.all?(members, &text?/1)) ->
         {:error, :invalid_spec}
 
       length(members) < 2 or length(Enum.uniq(members)) != length(members) ->
@@ -226,7 +226,7 @@ defmodule Elzoo.TypedDecision do
 
   defp request?(request) do
     is_map(request) and not is_struct(request) and is_list(request["messages"]) and
-      not Map.has_key?(request, "output_schema")
+      not List.improper?(request["messages"]) and not Map.has_key?(request, "output_schema")
   end
 
   defp output_port?(port),

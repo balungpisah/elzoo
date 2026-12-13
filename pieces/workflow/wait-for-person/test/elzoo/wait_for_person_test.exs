@@ -206,6 +206,13 @@ defmodule Elzoo.WaitForPersonTest do
              {:error, :invalid_shape}
 
     assert WaitForPerson.route(%{}, nil) == {:error, :invalid_shape}
+    assert WaitForPerson.route(%URI{}, "alice") == {:error, :invalid_shape}
+    assert WaitForPerson.route(1..3, "alice") == {:error, :invalid_shape}
+
+    tracker = {:PatternStepTracker, %{}}
+
+    assert WaitForPerson.step(%{asks: %URI{}, tracker: tracker}, {:PatternStep, %{}}, "alice") ==
+             {:error, :invalid_shape}
   end
 
   test "selected Cure law and checked example" do

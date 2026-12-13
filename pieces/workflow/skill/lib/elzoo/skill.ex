@@ -355,7 +355,8 @@ defmodule Elzoo.Skill do
   defp found(:error), do: {:error, :unknown_file}
 
   defp check_input(name, version, tools, files)
-       when is_binary(name) and is_binary(version) and is_list(tools) and is_map(files) do
+       when is_binary(name) and is_binary(version) and is_list(tools) and is_map(files) and
+              not is_struct(files) do
     if Enum.all?(files, fn {path, bytes} -> is_binary(path) and is_binary(bytes) end) do
       :ok
     else

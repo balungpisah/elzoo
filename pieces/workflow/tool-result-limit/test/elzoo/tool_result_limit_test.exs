@@ -592,4 +592,9 @@ defmodule Elzoo.ToolResultLimitTest do
     {result, _} = Code.eval_file(Path.expand("../../examples/tool_result_limit.exs", __DIR__))
     assert {:ok, %{"cut" => %{"note" => "store_refused", "preview_bytes" => 512}}} = result
   end
+
+  test "Adapter.arguments/3 refuses struct payload as :invalid_input without raising" do
+    assert Elzoo.ToolResultLimit.Adapter.arguments(%URI{}, "stream-1", 1) ==
+             {:error, :invalid_input}
+  end
 end

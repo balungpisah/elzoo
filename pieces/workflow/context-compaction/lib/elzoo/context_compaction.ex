@@ -81,7 +81,8 @@ defmodule Elzoo.ContextCompaction do
     ok =
       map_size(input) == length(@input_keys) and Enum.all?(@input_keys, &is_map_key(input, &1)) and
         is_binary(input.action_id) and input.action_id != "" and String.valid?(input.action_id) and
-        is_list(input.entries) and length(input.entries) in 1..256 and
+        is_list(input.entries) and not List.improper?(input.entries) and
+        length(input.entries) in 1..256 and
         Enum.all?(input.entries, &(is_map(&1) and record?(&1))) and
         unique_ids?(input.entries) and summary?(input.summary, input.entries)
 

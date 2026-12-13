@@ -43,7 +43,7 @@ defmodule Elzoo.ToolResultLimit.Adapter do
   record (`stream`, `sequence`) that holds the outcome; `{:error, :invalid_input}`
   for a malformed operand.
   """
-  def arguments(payload, stream, sequence) when is_map(payload) do
+  def arguments(payload, stream, sequence) when is_map(payload) and not is_struct(payload) do
     fields = %{
       "version" => 1,
       "stream" => stream,

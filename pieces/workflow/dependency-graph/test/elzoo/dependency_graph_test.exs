@@ -664,5 +664,13 @@ defmodule Elzoo.DependencyGraphTest do
       assert Enum.map(tasks, &Task.await/1) == [:admit, :admit]
       assert {:ok, [%{kind: :cycle, nodes: ["a", "b"]}]} = DG.validate(Agent.get(store, & &1))
     end
+
+    test "improper list in graph collections is refused as {:invalid, [key]} without raising" do
+      base = %{items: [], externals: [], edges: [], facts: []}
+
+      for key <- [:items, :externals, :edges, :facts] do
+        assert DG.validate(Map.put(base, key, ["a" | "b"])) == {:error, {:invalid, [key]}}
+      end
+    end
   end
 end
