@@ -474,8 +474,8 @@ defmodule Elzoo.TenantIsolation do
   defp tree_facts(_repo, _policy, _prefix_ident, _other),
     do: {:ok, %{table: nil, floor: nil, expected: nil}, []}
 
-  # Canonical PostgreSQL 19 `pg_get_expr` representation under `search_path = pg_catalog` and
-  # `quote_all_identifiers = 'off'`, eliminating `CREATE TEMPORARY TABLE` so verification runs on
+  # Canonical PostgreSQL 19 `pg_get_expr` representation under `search_path = pg_catalog, pg_temp`
+  # and `quote_all_identifiers = 'off'`, eliminating `CREATE TEMPORARY TABLE` so verification runs on
   # read-only standbys. Supports `text`, `character varying`, `character` (`bpchar`), and
   # arbitrary-depth domains over those base types.
   defp expected_floor(nil, _policy, _cols), do: nil

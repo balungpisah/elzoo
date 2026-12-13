@@ -123,7 +123,8 @@ same arguments and identifier rule as `protect/2` (else the same `ArgumentError`
 
 `:floor_changed` compares `pg_get_expr` of the table's (and every inheriting child/partition's)
 floor against the canonical PostgreSQL 19 expression constructed from `pg_catalog` metadata under
-`SET LOCAL search_path = pg_catalog` and `SET LOCAL quote_all_identifiers = 'off'`, without
+`SET LOCAL search_path = pg_catalog, pg_temp` and `SET LOCAL quote_all_identifiers = 'off'` (only
+the initial `pg_catalog.to_regclass($1)` table lookup runs under the caller's `search_path`), without
 creating any temporary table (so `verify/3` works on read-only standbys, inside
 `SET TRANSACTION READ ONLY`, and without `TEMP` privileges). It supports `text`,
 `character varying`, `character` (`bpchar`), and domains over those base types, and checks
