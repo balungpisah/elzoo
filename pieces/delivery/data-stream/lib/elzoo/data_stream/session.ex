@@ -331,15 +331,12 @@ defmodule Elzoo.DataStream.Session do
   end
 
   def handle_info({:ack_timeout, token, ref}, %{token: token, sink: %{ref: ref}} = s) do
-    if System.monotonic_time(:millisecond) >= s.ack_deadline do
+    now = System.monotonic_time(:millisecond)
+
+    if now >= s.ack_deadline do
       {:noreply, fail(s, if(remaining(s) == 0, do: :timeout, else: :sink_timeout))}
     else
-      Process.send_after(
-        self(),
-        {:ack_timeout, token, ref},
-        s.ack_deadline - System.monotonic_time(:millisecond)
-      )
-
+      Process.send_after(self(), {:ack_timeout, token, ref}, s.ack_deadline - now)
       {:noreply, s}
     end
   end

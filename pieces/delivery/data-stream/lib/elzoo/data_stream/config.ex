@@ -59,13 +59,15 @@ defmodule Elzoo.DataStream.Config do
          true <-
            integer?(c.receive_timeout_ms, 1, min(30_000, c.total_timeout_ms)) and
              integer?(c.ack_timeout_ms, 1, min(10_000, c.total_timeout_ms)),
-         {mod, opts} when is_atom(mod) and is_map(opts) <- c.store,
+         {mod, opts} when is_atom(mod) and is_map(opts) and not is_struct(opts) <- c.store,
          true <- mod != Elzoo.DurableLog.Memory or settings[:allow_volatile] == true,
          true <- Keyword.get(settings, :allow_volatile, false) in [false, true],
          true <- Map.get(opts, :fold) == Elzoo.EffectIntent.fold(c.binding),
+         limits when is_map(limits) and not is_struct(limits) <- Map.get(opts, :limits, %{}),
          true <-
            Enum.all?(Elzoo.EffectIntent.limits(), fn {k, v} ->
-             Map.get(Map.get(opts, :limits, %{}), k, 0) >= v
+             val = Map.get(limits, k, 0)
+             is_integer(val) and val >= v
            end),
          {host, _} when is_atom(host) <- c.host,
          true <- Code.ensure_loaded?(host) and function_exported?(host, :activate, 2) do

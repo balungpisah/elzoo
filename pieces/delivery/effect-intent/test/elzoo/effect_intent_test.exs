@@ -1145,6 +1145,50 @@ defmodule Elzoo.EffectIntentTest do
       GenServer.stop(reopened)
     end
   end
+
+  test "R9-15 struct observe does not crash owner; Model.valid? rejects floats/anchor mismatch; non-integer store limits refuse",
+       ctx do
+    {:ok, pid} = Intent.start_link(ctx.opts)
+    assert Process.alive?(pid)
+
+    # 1. Struct observation returns {:error, :invalid_observation} without crashing GenServer
+    assert {:error, :invalid_observation} = Intent.observe(pid, %URI{})
+    assert Process.alive?(pid)
+    assert %{active: true} = Intent.status(pid)
+
+    # 2. Model.valid?/1 rejects float version, float attempt index, non-nil anchor with empty attempts,
+    #    improper attempts list, and struct evidence map.
+    m = :sys.get_state(pid).snapshot.model
+    assert Model.valid?(m)
+    refute Model.valid?(%{m | version: 1.0})
+    refute Model.valid?(%{m | anchor: 100})
+    refute Model.valid?(%{m | evidence: %URI{}})
+    refute Model.valid?(%{m | attempts: [{1, "a", <<0::256>>, m.binding, 100} | :bad]})
+
+    # Advance once so we have a real 1-attempt model, then mutate attempt index to float 1.0
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    m1 = :sys.get_state(pid).snapshot.model
+    assert Model.valid?(m1)
+    [{1, s, a, b, t}] = m1.attempts
+    refute Model.valid?(%{m1 | attempts: [{1.0, s, a, b, t}]})
+    refute Model.valid?(%{m1 | anchor: t * 1.0})
+
+    # 3. Non-integer (nil) store limits and struct store opts/limits must not bypass >= v
+    Process.flag(:trap_exit, true)
+    {mod, store_opts} = ctx.opts[:store]
+    nil_limits = Map.new(Model.limits(), fn {k, _} -> {k, nil} end)
+
+    bad_stores = [
+      {mod, Map.put(store_opts, :limits, nil_limits)},
+      {mod, Map.put(store_opts, :limits, %URI{})},
+      {mod, %URI{}}
+    ]
+
+    for bad_store <- bad_stores do
+      assert {:error, :invalid_options_or_recovery} =
+               Intent.start_link(Keyword.put(ctx.opts, :store, bad_store))
+    end
+  end
 end
 
 defmodule Elzoo.EffectIntent.HistoryTest do

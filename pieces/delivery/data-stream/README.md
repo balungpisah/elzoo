@@ -249,3 +249,15 @@ the catalogue namespace and provenance rules.
 - ELZ-416 (2026-11-26): the README names the current platform pins among the
   direct providers, Elixir 1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No
   code or API change.
+- **2026-12-14 (breaking for invalid requests with expired deadlines and malformed store limits):**
+  - `Request.prepare/5` now validates the entire effect/command/payload structure before checking
+    expiry and checks both `deadline_unix_ms > wall` and the monotonic deadline, so an invalid
+    request carrying an expired `deadline_unix_ms` returns `{:refused, :invalid_request}` instead
+    of `{:refused, :expired}`, while a valid request whose monotonic deadline expires during
+    validation returns `{:refused, :expired}` instead of `{:refused, :invalid_request}`.
+  - `start/3` refuses struct effects and struct command maps instead of crashing the shared owner
+    process; `Config.validate/2` requires integer `store` limit values (`is_integer(val) and val >= v`)
+    and non-struct store/limits maps; `Session` samples monotonic time once in `:ack_timeout` to
+    prevent negative `Process.send_after/3` delays.
+  - **How to move:** handle `{:refused, :invalid_request}` for malformed requests regardless of
+    their `deadline_unix_ms`, and ensure configured Store limits are integers.
