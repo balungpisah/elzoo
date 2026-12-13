@@ -358,48 +358,42 @@ defmodule Elzoo.ExportTest do
 
   test "intra-plan file-vs-directory path prefix collisions are refused during plan!", ctx do
     unit = ctx.registry.entries["runtime/unit"]
-    colliding_src = Path.join(ctx.registry.root, "#{unit["directory"]}/README.md")
-    assert File.regular?(colliding_src)
 
     fake_piece = %{
       unit
       | "id" => "test/prefix-collision",
         "files" => ["lib/elzoo"],
-        "directory" => unit["directory"],
+        "directory" => "pieces/test/prefix-collision",
         "dependencies" => ["runtime/unit"]
     }
 
     # Build a tiny temporary root with a regular file at pieces/test/prefix-collision/lib/elzoo
-    tmp_root =
+    root =
       Path.join(System.tmp_dir!(), "elzoo-export-prefix-#{System.unique_integer([:positive])}")
 
-    File.mkdir_p!(Path.join(tmp_root, "pieces/test/prefix-collision/lib"))
-    on_exit(fn -> File.rm_rf!(tmp_root) end)
-    File.write!(Path.join(tmp_root, "pieces/test/prefix-collision/lib/elzoo"), "collision\n")
+    File.mkdir_p!(Path.join(root, "pieces/test/prefix-collision/lib"))
+    on_exit(fn -> File.rm_rf!(root) end)
+    File.write!(Path.join(root, "pieces/test/prefix-collision/lib/elzoo"), "collision\n")
 
-    # Copy runtime/unit source files + metadata needed by plan! into tmp_root
-    for rel <- ["README.md", "piece.json" | unit["files"]] do
-      src = Path.join(ctx.registry.root, "#{unit["directory"]}/#{rel}")
-      dst = Path.join(tmp_root, "#{unit["directory"]}/#{rel}")
-      File.mkdir_p!(Path.dirname(dst))
-      File.cp!(src, dst)
+    # Copy runtime/unit directory + metadata needed by plan! into root
+    unit_dst = Path.join(root, unit["directory"])
+    File.mkdir_p!(Path.dirname(unit_dst))
+    File.cp_r!(Path.join(ctx.registry.root, unit["directory"]), unit_dst)
+
+    File.write!(Path.join(root, "pieces/test/prefix-collision/README.md"), "# collision\n")
+    File.write!(Path.join(root, "pieces/test/prefix-collision/piece.json"), "{}\n")
+
+    for file <- ~w(LICENSE NOTICE) do
+      File.cp!(Path.join(ctx.registry.root, file), Path.join(root, file))
     end
 
-    File.write!(Path.join(tmp_root, "pieces/test/prefix-collision/README.md"), "# collision\n")
-    File.write!(Path.join(tmp_root, "pieces/test/prefix-collision/piece.json"), "{}\n")
-
-    for doc <- ["docs/consuming.md", "LICENSE", "NOTICE"] do
-      src = Path.join(ctx.registry.root, doc)
-      dst = Path.join(tmp_root, doc)
-      File.mkdir_p!(Path.dirname(dst))
-      File.cp!(src, dst)
-    end
-
-    fake_piece = %{fake_piece | "directory" => "pieces/test/prefix-collision"}
+    guide = Path.join(root, "docs/consuming.md")
+    File.mkdir_p!(Path.dirname(guide))
+    File.write!(guide, "# Synthetic consumer guide\n")
 
     fake_registry = %{
       ctx.registry
-      | root: tmp_root,
+      | root: root,
         entries: Map.put(ctx.registry.entries, "test/prefix-collision", fake_piece)
     }
 
