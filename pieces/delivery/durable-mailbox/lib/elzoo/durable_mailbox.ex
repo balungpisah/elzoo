@@ -236,7 +236,8 @@ defmodule Elzoo.DurableMailbox do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, DBConnection.EncodeError, Postgrex.Error] ->
+      {:error, :unavailable}
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -358,7 +359,8 @@ defmodule Elzoo.DurableMailbox do
          :ok <-
            if(chain.identity == mailbox.identity, do: :ok, else: {:error, :declaration_mismatch}),
          :absent <- stored(repo, t, tenant, chain_id, r, payload),
-         :ok <- room(repo, t, tenant, chain_id, mailbox.max_pending) do
+         :ok <- room(repo, t, tenant, chain_id, mailbox.max_pending),
+         :ok <- if(chain.next < @max_int64, do: :ok, else: {:error, :unavailable}) do
       insert_sql = """
       INSERT INTO #{t.messages} (tenant, chain_id, message_id, seq, sender_kind, sender_id, name,
         schema_version, payload, state, link_seq, reason)
@@ -596,7 +598,8 @@ defmodule Elzoo.DurableMailbox do
            one(query(repo, link_sql, [tenant, r.chain_id, link_seq])),
          :ok <- settled(repo, t, tenant, r.chain_id, link_seq),
          :ok <- if(planned == successor_pin(pin, change), do: :ok, else: {:error, :plan_mismatch}),
-         :ok <- identity_free(repo, t, tenant, s) do
+         :ok <- identity_free(repo, t, tenant, s),
+         :ok <- if(link_seq < @max_int32, do: :ok, else: {:error, :unavailable}) do
       close_sql = """
       UPDATE #{t.links} SET state = 'closed', outcome = $4
       WHERE tenant = $1 AND chain_id = $2 AND seq = $3
@@ -886,10 +889,35 @@ defmodule Elzoo.DurableMailbox do
   defp exact?(map, keys),
     do: is_map(map) and not is_struct(map) and Enum.sort(Map.keys(map)) == keys
 
-  defp mailbox?(%__MODULE__{repo: repo, prefix: prefix}),
-    do: repo?(repo) and Migration.prefix?(prefix)
+  defp mailbox?(
+         %__MODULE__{
+           repo: repo,
+           prefix: prefix,
+           identity: {id, version, sha},
+           max_pending: max_pending,
+           messages: messages
+         } = m
+       ) do
+    map_size(m) == 6 and repo?(repo) and Migration.prefix?(prefix) and
+      name?(id) and int32?(version) and sha256_hex?(sha) and
+      is_integer(max_pending) and max_pending in 1..65_536 and
+      is_map(messages) and not is_struct(messages) and map_size(messages) in 1..64 and
+      Enum.all?(messages, &message_entry?/1)
+  end
 
   defp mailbox?(_), do: false
+
+  defp message_entry?({name, {sv, port, {PayloadSchema, _, _, sv, root}}}) do
+    name?(name) and int32?(sv) and
+      exact?(port, ["direction", "id", "schema_id", "schema_version"]) and
+      port["id"] == name and port["direction"] == "input" and
+      port["schema_id"] == name and port["schema_version"] === sv and
+      is_struct(root, JSV.Root)
+  end
+
+  defp message_entry?(_), do: false
+
+  defp sha256_hex?(s), do: is_binary(s) and byte_size(s) == 64 and s =~ ~r/\A[0-9a-f]{64}\z/
 
   defp repo?(repo), do: is_atom(repo) and repo not in [nil, true, false]
   defp name?(n), do: is_binary(n) and n =~ ~r/\A[a-z0-9._-]{1,128}\z/
