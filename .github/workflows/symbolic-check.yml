@@ -65,6 +65,7 @@ jobs:
       - run: python3 scripts/test-ci-runners.py
       - run: python3 scripts/test-ci-pr-range.py
       - run: python3 scripts/test-ci-install-runtime.py
+      - run: python3 scripts/test-ci-mix-setup.py
       - run: python3 scripts/test-ci-minio.py
       - run: python3 scripts/test-ci-change-class.py
       - run: python3 scripts/test-aggregate-shards.py
@@ -207,9 +208,8 @@ jobs:
           key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
             elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
-      - run: mix setup
+      - name: Set up Mix and refuse a stale lockfile
+        run: sh scripts/ci-mix-setup.sh
       - name: Save dependency cache after mix setup
         if: ${{ matrix.shard == 1 && steps.deps-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -329,9 +329,8 @@ jobs:
           key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
             elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
-      - run: mix setup
+      - name: Set up Mix and refuse a stale lockfile
+        run: sh scripts/ci-mix-setup.sh
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part root-b
       - name: Run changed Piece own consumers
@@ -451,9 +450,8 @@ jobs:
           key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
             elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
-      - run: mix setup
+      - name: Set up Mix and refuse a stale lockfile
+        run: sh scripts/ci-mix-setup.sh
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}
       - name: Report container resource observations
@@ -563,9 +561,8 @@ jobs:
           key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
             elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
-      - run: mix setup
+      - name: Set up Mix and refuse a stale lockfile
+        run: sh scripts/ci-mix-setup.sh
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part consumers-db
       - name: Report container resource observations
@@ -675,9 +672,8 @@ jobs:
           key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
             elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
-      - run: mix setup
+      - name: Set up Mix and refuse a stale lockfile
+        run: sh scripts/ci-mix-setup.sh
       - name: Run mix check
         run: sh scripts/run-ci-check.sh --part consumers
       - name: Report container resource observations
@@ -787,9 +783,8 @@ jobs:
           key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
             elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
-      - run: mix setup
+      - name: Set up Mix and refuse a stale lockfile
+        run: sh scripts/ci-mix-setup.sh
       - name: Run the small gate
         run: sh scripts/run-ci-check.sh --piece HEAD^1
       - name: Report container resource observations
@@ -886,9 +881,8 @@ jobs:
           key: elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-${{ hashFiles('mix.lock', 'mix.exs', 'spikes/ash_foundation/mix.lock', 'spikes/ash_foundation/mix.exs') }}
           restore-keys: |
             elzoo-hosted-v2-${{ runner.os }}-${{ env.ImageOS }}-otp29.2-elixir1.20.5-
-      - run: mix local.hex --force
-      - run: mix local.rebar --force
-      - run: mix setup
+      - name: Set up Mix and refuse a stale lockfile
+        run: sh scripts/ci-mix-setup.sh
       - name: Check the Ash spike
         if: ${{ needs.check-plan.outputs.ash == 'true' }}
         run: mix elzoo.ash_spike
