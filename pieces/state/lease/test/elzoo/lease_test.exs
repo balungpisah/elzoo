@@ -717,6 +717,60 @@ defmodule Elzoo.LeaseTest do
     assert Enum.map(held, & &1.live.key) == ~w(c2 c3)
   end
 
+  test "LS7g a record read failure stops a sweep at that key and keeps the earlier claims" do
+    armed = :atomics.new(1, [])
+
+    {:ok, mem} =
+      Memory.start_link(
+        fold: TestHelper.fold(),
+        limits: TestHelper.limits(),
+        append_visibility: :atomic
+      )
+
+    store = Memory.store(mem)
+    {:ok, clock} = Clock.manual(@epoch)
+
+    # Armed only for the sweep: after r2's clock sample its record read fails.
+    hook = fn
+      :after_clock, %{key: "r2"} ->
+        if :atomics.get(armed, 1) == 1, do: :ok = Memory.fault(store, :read, :unavailable)
+        :ok
+
+      _, _ ->
+        :ok
+    end
+
+    {:ok, lease} =
+      Lease.new(
+        store: store,
+        fold: TestHelper.fold(),
+        limits: TestHelper.limits(),
+        clock: {:manual, clock},
+        test_hook: hook,
+        timeout_ms: 5_000
+      )
+
+    for k <- ~w(r1 r2 r3), do: {:held, _} = Lease.claim(lease, k, "old", 1)
+    Clock.advance(clock, 2_000)
+    :atomics.put(armed, 1, 1)
+
+    assert {:partial,
+            %{
+              committed: [%{owner: "sweeper", live: %{key: "r1"}}],
+              refused: refused,
+              failed: {"r2", {:error, :unavailable}},
+              not_evaluated: ["r3"]
+            }} = Lease.claim_expired(lease, "sweeper", @minute, 5, ~w(r3 r2 r1))
+
+    assert refused == %{}
+    :atomics.put(armed, 1, 0)
+    assert {:ok, %{status: :active, holder: %{owner: "sweeper"}}} = Lease.status(lease, "r1")
+    assert {:ok, %{status: :stale}} = Lease.status(lease, "r2")
+
+    assert {:claimed, %{held: held}} = Lease.claim_expired(lease, "sweeper", @minute, 5, ~w(r3 r2))
+    assert Enum.map(held, & &1.live.key) == ~w(r2 r3)
+  end
+
   test "LS8 renewal after handoff, LS8b renewal sampled after expiry, LS8c admitted late commit, LS8d lost CAS" do
     %{lease: lease, clock: clock, store: store} =
       TestHelper.memory(hook: seam_hook([:before_lock, :after_clock, :before_write]))

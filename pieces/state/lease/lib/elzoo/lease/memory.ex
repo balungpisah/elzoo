@@ -243,28 +243,42 @@ defmodule Elzoo.Lease.Memory do
       {:ok, now} ->
         hook(state, :after_clock, key)
 
-        ctx = %{
-          key: key,
-          revision: head.revision,
-          low_water: head.low_water,
-          latest: latest(state, key, head),
-          now: now
-        }
+        case sweep_latest(state, key, head) do
+          {:ok, latest} ->
+            ctx = %{
+              key: key,
+              revision: head.revision,
+              low_water: head.low_water,
+              latest: latest,
+              now: now
+            }
 
-        case fun.(ctx) do
-          {:refuse, refusal} ->
-            {:refused, refusal}
+            case fun.(ctx) do
+              {:refuse, refusal} ->
+                {:refused, refusal}
 
-          {:write, rows, request, held} ->
-            case append(state, key, head, rows, request, held) do
-              %{live: _} = h -> {:held, h}
-              failure -> {:failed, failure}
+              {:write, rows, request, held} ->
+                case append(state, key, head, rows, request, held) do
+                  %{live: _} = h -> {:held, h}
+                  failure -> {:failed, failure}
+                end
             end
+
+          {:error, reason} ->
+            {:failed, {:error, reason}}
         end
 
       {:error, reason} ->
         {:failed, {:error, reason}}
     end
+  end
+
+  # A failed record read is this key's failure, so the sweep keeps the claims
+  # it already committed ({:partial, ...}) instead of losing them to guarded/1.
+  defp sweep_latest(state, key, head) do
+    {:ok, latest(state, key, head)}
+  catch
+    :throw, :unavailable -> {:error, :unavailable}
   end
 
   # ── section internals ────────────────────────────────────────────────
