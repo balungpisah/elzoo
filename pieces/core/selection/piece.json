@@ -10,7 +10,8 @@
   ],
   "dependencies": [
     "core/assembly",
-    "core/edge"
+    "core/edge",
+    "core/port"
   ],
   "contract": "Pure interface/delivery compatibility and explicit-rank selection, with ambiguity rejection and deterministic presentation for well-formed duplicate-free sets.",
   "limits": [

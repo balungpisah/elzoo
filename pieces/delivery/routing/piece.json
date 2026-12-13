@@ -9,7 +9,9 @@
     "cure"
   ],
   "dependencies": [
-    "core/wiring"
+    "core/wiring",
+    "core/edge",
+    "core/envelope"
   ],
   "contract": "Pure Envelope metadata filtering among declared Wiring edges, with source-before-match validation and sorted explicit selection; no execution or expiry.",
   "limits": [
