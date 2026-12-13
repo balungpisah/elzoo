@@ -540,6 +540,44 @@ defmodule Elzoo.MoneyTest do
       assert M.add(a, 1.5) == {:error, {:malformed_amount, 1.5}}
     end
 
+    test "R9-9 float-forged Currency structs are refused as forged_currency everywhere" do
+      eur = currency!("EUR")
+      a = amount!("EUR", 100)
+      float_numeric = %M.Currency{eur | numeric: 978.0}
+      float_minor_unit = %M.Currency{eur | minor_unit: 2.0}
+      float_both = %M.Currency{eur | numeric: 978.0, minor_unit: 2.0}
+
+      for forged <- [float_numeric, float_minor_unit, float_both] do
+        assert M.member(Elzoo.Money.Registry.default(), forged) ==
+                 {:error, {:forged_currency, forged}}
+
+        assert M.current_status(forged) == {:error, {:forged_currency, forged}}
+        assert M.from_minor_units(forged, 100) == {:error, {:forged_currency, forged}}
+        assert M.from_decimal_string(forged, "1.00") == {:error, {:forged_currency, forged}}
+
+        assert M.from_decimal(forged, Decimal.new("1.00"), :down) ==
+                 {:error, {:forged_currency, forged}}
+
+        forged_amount = %Amount{currency: forged, minor_units: 100}
+
+        for result <- [
+              M.add(a, forged_amount),
+              M.subtract(forged_amount, a),
+              M.compare(a, forged_amount),
+              M.equal?(a, forged_amount),
+              M.negate(forged_amount),
+              M.allocate(forged_amount, [1], :first),
+              M.round(forged_amount, 0, :down),
+              M.to_decimal(forged_amount),
+              M.to_decimal_string(forged_amount),
+              Elzoo.Money.Codec.encode(forged_amount),
+              Elzoo.Money.Codec.value_bytes(forged_amount)
+            ] do
+          assert result == {:error, {:forged_currency, forged}}
+        end
+      end
+    end
+
     test "per-call options: an unknown registry version is rejected" do
       assert M.parse("EUR", version: "1999-01-01") ==
                {:error, {:unknown_registry_version, "1999-01-01"}}

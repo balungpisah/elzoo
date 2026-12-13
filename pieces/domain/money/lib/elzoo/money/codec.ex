@@ -67,7 +67,7 @@ defmodule Elzoo.Money.Codec do
            {:forged_currency,
             %{version: version, alpha: alpha, numeric: numeric, exponent: exponent}}}
 
-        entry && entry.numeric == numeric && entry.minor_unit == exponent ->
+        entry && entry.numeric === numeric && entry.minor_unit === exponent ->
           {:ok, %Amount{currency: Money.currency(entry, version), minor_units: minor}}
 
         entry || Enum.any?(registry.versions, &Registry.entry(registry, &1, alpha)) ->

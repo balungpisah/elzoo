@@ -111,7 +111,7 @@ defmodule Elzoo.Money do
       links =
         for version <- versions,
             {alpha, entry} <- registry.snapshots[version],
-            entry.numeric == n or Enum.any?(entry.rows, &(&1.numeric == n)),
+            entry.numeric === n or Enum.any?(entry.rows, &(&1.numeric === n)),
             do: {alpha, version}
 
       {:ok,
@@ -261,7 +261,7 @@ defmodule Elzoo.Money do
          :ok <- amount(registry, left, requested),
          :ok <- amount(registry, right, requested) do
       {:ok,
-       {left.currency.alpha, left.currency.numeric, left.currency.minor_unit, left.minor_units} ==
+       {left.currency.alpha, left.currency.numeric, left.currency.minor_unit, left.minor_units} ===
          {right.currency.alpha, right.currency.numeric, right.currency.minor_unit,
           right.minor_units}}
     end
@@ -476,7 +476,7 @@ defmodule Elzoo.Money do
       not Registry.held?(registry, version) ->
         {:error, {:unknown_registry_version, version}}
 
-      (entry = Registry.entry(registry, version, alpha)) && currency(entry, version) == c ->
+      (entry = Registry.entry(registry, version, alpha)) && currency(entry, version) === c ->
         :ok
 
       true ->
