@@ -13,9 +13,11 @@ defmodule Elzoo.WebhookOut do
   failure gets a new try (a new intent, the same `webhook-id`) only for a `dedup: true`
   endpoint, else the delivery goes to `delivery/dead-letter-store`.
 
-  Writes check shape (`:invalid`), then the caller's open transaction (`:in_transaction`), both
-  before any query, and run in `Elzoo.TenantIsolation.transact/3` whose first query refuses any
-  isolation level but read committed. Errors are fixed atoms that never echo a URL, a payload or
+  Writes check shape (`:invalid`), the binding's repo and prefix included (a binding built or
+  updated outside `new/1` is refused like any other bad operand), then the caller's open
+  transaction (`:in_transaction`), both before any query, and run in
+  `Elzoo.TenantIsolation.transact/3` whose first query refuses any isolation level but read
+  committed. Errors are fixed atoms that never echo a URL, a payload or
   a secret. Queries pass `log: false`.
   """
   alias Ecto.Adapters.SQL
@@ -668,7 +670,13 @@ defmodule Elzoo.WebhookOut do
   def status(_, _, _), do: {:error, :invalid}
 
   @doc "Check the four tables with `Elzoo.TenantIsolation.verify/3`: `:ok` or the first error."
-  def verify(%__MODULE__{repo: repo, prefix: prefix}) do
+  def verify(%__MODULE__{repo: repo, prefix: prefix} = b) do
+    if binding?(b), do: verify_tables(repo, prefix), else: {:error, :invalid}
+  end
+
+  def verify(_), do: {:error, :invalid}
+
+  defp verify_tables(repo, prefix) do
     Enum.find_value(Migration.tables(), :ok, fn table ->
       case TenantIsolation.verify(repo, {prefix, table},
              prefix: prefix,
@@ -680,8 +688,6 @@ defmodule Elzoo.WebhookOut do
       end
     end)
   end
-
-  def verify(_), do: {:error, :invalid}
 
   # ---------------------------------------------------------------- results
 
@@ -728,8 +734,15 @@ defmodule Elzoo.WebhookOut do
 
   # ---------------------------------------------------------------- transaction
 
+  # Every query path (register/3 before its egress check, run/3 and so the Adapter) passes here:
+  # the binding's repo and prefix, which t/2 interpolates into SQL, are checked again on every
+  # call, so a binding put together other than by new/1 never reaches a query.
   defp outside(b) do
-    if b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+    cond do
+      not binding?(b) -> {:error, :invalid}
+      b.repo.in_transaction?() -> {:error, :in_transaction}
+      true -> :ok
+    end
   rescue
     _ -> {:error, :unavailable}
   catch
@@ -762,6 +775,11 @@ defmodule Elzoo.WebhookOut do
     :exit, _ -> {:error, :unavailable}
   end
 
+  defp binding?(%__MODULE__{repo: repo, prefix: prefix}),
+    do: is_atom(repo) and repo not in [nil, true, false] and Migration.identifier?(prefix)
+
+  defp binding?(_), do: false
+
   @doc false
   def now!(b) do
     case b.clock.() do
@@ -786,7 +804,8 @@ defmodule Elzoo.WebhookOut do
         table
       )
 
-    ~s("#{b.prefix}".#{name})
+    # The quoting rule of new/1 again at the SQL sink, behind the per-call check of outside/1.
+    Migration.prefix!(b.prefix) <> "." <> name
   end
 
   # ---------------------------------------------------------------- shapes

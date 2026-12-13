@@ -1008,6 +1008,49 @@ defmodule Elzoo.PaymentLifecycleTest do
       end
     end
 
+    test "an Adapter context whose repo or prefix did not come from new/1 is refused before any provider call or query",
+         ctx do
+      paid!(ctx.lc, "p1")
+      create!(ctx.lc, "p2")
+      {:ok, ca} = charge(ctx.lc, "p2")
+      {:ok, ra} = PL.refund(ctx.lc, "T1", %{payment_id: "p1", refund_id: "r1", amount: eur(10)})
+      before = Harness.truth(ctx.p)
+      p = ctx.p
+
+      forged =
+        for(
+          prefix <- [~s|"#{p}"|, ~s|#{p}"; DROP SCHEMA "#{p}" CASCADE; --|, "Bad", "", nil, :atom],
+          do: %{ctx.lc | prefix: prefix}
+        ) ++ for(repo <- [nil, true, false, "AppRepo"], do: %{ctx.lc | repo: repo})
+
+      :ok = :telemetry.attach("elz365-forged", [:elz365, :app, :query], &Harness.forward/4, self())
+
+      try do
+        for f <- forged do
+          for {adapter, a} <- [{PL.ChargeAdapter, ca}, {PL.RefundAdapter, ra}] do
+            req = %{context: f, key: a.key, attempt: 1, attempt_id: "x", arguments: a.arguments}
+            assert {:error, :adapter_error, _} = adapter.send_effect(req)
+            assert {:unavailable, :adapter_error} = adapter.poll(req)
+          end
+
+          # The SQL helpers the Adapters call refuse such a context on their own too.
+          assert PL.charge_gate(f, "T1", "p2") == :error
+          assert PL.refund_gate(f, "T1", "p1", "r1") == :error
+          assert PL.observe(f, "T1", "p2", "x", 1, "send", {"unknown", nil, nil, nil}) == :error
+        end
+
+        refute_received {:app_query, _}
+        # The observer sees the queries of a valid call.
+        assert PL.charge_gate(ctx.lc, "T1", "p2") == {:ok, nil}
+        assert_received {:app_query, _}
+      after
+        :telemetry.detach("elz365-forged")
+      end
+
+      assert Script.calls() == []
+      assert Harness.truth(ctx.p) == before
+    end
+
     test "a caller's open transaction gives in_transaction before any query", ctx do
       create!(ctx.lc, "p1")
       event = [:elz365, :app, :query]
