@@ -5,7 +5,7 @@ defmodule Elzoo.Export do
 
   def plan!(registry, ids, destination) do
     destination = Path.expand(destination)
-    root = Path.split(registry.root)
+    root = registry.root |> Path.expand() |> Path.split()
 
     if Enum.take(Path.split(destination), length(root)) == root,
       do: raise(ArgumentError, "destination must be outside the Elzoo checkout: #{destination}")
