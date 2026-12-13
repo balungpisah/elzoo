@@ -460,6 +460,7 @@ defmodule Elzoo.JournalTest do
             raw
           ] do
         forged = %{j | registry: registry}
+        refute Journal.valid?(forged)
         refused(p, :invalid, fn -> reverse(forged, "undo", "sale") end)
 
         refused(p, :invalid, fn -> post(forged, "op-x", eur(), [{"revenue", -1}, {"wallet", 1}]) end)
@@ -475,6 +476,13 @@ defmodule Elzoo.JournalTest do
         assert Journal.balance(forged, "T1", "wallet") == {:error, :invalid}
         assert history(forged, "wallet") == {:error, :invalid}
       end
+
+      # valid?/1 is the same per-call check without a call: true for what new/1 builds.
+      assert Journal.valid?(j)
+      assert Journal.valid?(Journal.new(repo: AppRepo, prefix: p, registry: raw))
+      refute Journal.valid?(%{j | prefix: "Not-an-identifier"})
+      refute Journal.valid?(%{j | repo: nil})
+      refute Journal.valid?(%{repo: AppRepo, prefix: p, registry: Registry.default()})
 
       assert units(j, "wallet") == 100
       assert reverse(j, "undo", "sale") == {:ok, :applied}
@@ -493,6 +501,7 @@ defmodule Elzoo.JournalTest do
       assert Registry.valid?(earlier)
       refute earlier === Registry.default()
       old = %{j | registry: earlier}
+      refute Journal.valid?(old)
 
       refused(p, :invalid, fn -> post(old, "op-2", eur(), [{"a", 1}, {"b", -1}]) end)
       refused(p, :invalid, fn -> reverse(old, "undo", "op") end)
@@ -507,6 +516,7 @@ defmodule Elzoo.JournalTest do
       # An equal copy of the current default passes; the value new/1 builds again works.
       copy = :erlang.binary_to_term(:erlang.term_to_binary(Registry.default()))
       assert copy === Registry.default()
+      assert Journal.valid?(%{j | registry: copy})
       assert units(%{j | registry: copy}, "a") == 1
       assert units(Journal.new(repo: AppRepo, prefix: p), "a") == 1
     end

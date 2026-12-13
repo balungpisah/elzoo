@@ -84,6 +84,12 @@ journal = Elzoo.Journal.new(repo: MyApp.Repo, prefix: "ledger")
   the fixed `ArgumentError`. Every other function checks the journal value by the same rule:
   a struct whose registry is neither the compiled default itself (`===`) nor a genuine checked
   value, a raw registry map included, is `:invalid` before any query.
+- `valid?(journal)`: `true` when every call takes this value past that check (the
+  `repo:` and `prefix:` of `new/1` and the registry rule), with no query. `false` for a value
+  that `new/1` did not build, and for one that kept the default before a code upgrade of
+  `Elzoo.Money.Registry` changed `default/0` (see Limits). A caller that holds a journal value
+  (for example `assembly/ledger-checkout`'s binding) checks it here before work that must not
+  stop at the journal's `:invalid`, and tells a stale value from a refused request.
 - `open_account(journal, tenant, %{account_id, currency, allow_negative})`: `currency` is a
   registry member with an integer numeric code and minor unit. The account stores the identity
   `{alpha, numeric, minor_unit}`, not its registry version or status. Order: shape
@@ -233,6 +239,8 @@ only when present, so existing digests, and the duplicates they decide, stay equ
   and build it again with `new/1` after a code upgrade of `Elzoo.Money.Registry`; reverse with a
   journal whose registry holds the account's currency (a registry is append-only, so one that
   opened the account holds it).
+- **2026-12-13:** adds `valid?/1`, the per-call value check without a query, so a caller
+  that holds a journal value finds a stale one before any work. Not breaking.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

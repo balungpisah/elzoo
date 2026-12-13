@@ -73,6 +73,17 @@ defmodule Elzoo.Journal do
       else: Money.Registry.check(registry)
   end
 
+  @doc """
+  `true` when every call takes this journal value past its value check: the `repo:` and
+  `prefix:` of `new/1` and a registry that is the compiled `Elzoo.Money.Registry.default/0`
+  (by `===`) or a genuine checked value. Pure: no query. `false` for a value that `new/1` did
+  not build, and for one that `new/1` built with the default before a code upgrade of
+  `Elzoo.Money.Registry` changed `default/0`; build that value again with `new/1`. A caller
+  that holds a journal value checks it here before work that must not stop at the journal's
+  `:invalid`.
+  """
+  def valid?(journal), do: match?({:ok, _}, journal(journal))
+
   @doc false
   # The quoted schema name, shared with Elzoo.Journal.Migration.install/1.
   def prefix!(prefix) do
