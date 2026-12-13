@@ -11,6 +11,11 @@ defmodule Elzoo.DurableMailbox.RepeatableRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The connections of one test whose search_path names a schema ahead of pg_catalog.
+defmodule Elzoo.DurableMailbox.ShadowRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.DurableMailbox.LogRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
