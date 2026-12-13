@@ -140,7 +140,8 @@ duplicate keys, trailing bytes or a second reply are `protocol_error`. The child
 stderr goes to `/dev/null`, its environment is empty and no source or input is on argv.
 The caller holds the absolute deadline. At the deadline, on any protocol error and when
 the caller dies, the owner kills the child by OS pid and reaps it before `run/2`
-returns. If the owner itself is killed from outside, `run/2` returns `process_exit`
+returns; when the exit report of the child has already arrived, the child is reaped and
+its pid, which the OS may reuse, is never signalled. If the owner itself is killed from outside, `run/2` returns `process_exit`
 and the child is not killed by OS pid: the Port closes with the owner and the child
 ends by its own backstops. An exit of the Port, such as a write into a closed child
 input, is a host outcome (`process_exit`, or `protocol_error` when bytes that are not
@@ -163,7 +164,10 @@ Granted names (the helpers and the bindings are in the next sections):
 Not granted: `pairs`, `next`, `coroutine`, `xpcall`, `load`, `require`, `package`,
 `os`, `io`, `debug`, `print`, `collectgarbage`, raw and metatable functions, random
 access, `dofile`. `tostring` accepts only scalar text, numbers, booleans and nil;
-`string.format` refuses `%p` and a non-scalar `%s`. Wrappers (`pcall`, `tostring`,
+`string.format` refuses `%p`, a non-scalar `%s`, and a non-finite number for `%s` and
+for the float conversions `%a %A %e %E %f %g %G` (a numeric string such as `'1e999'` too),
+whose C library text differs by platform; `%q` keeps the portable upstream literals
+`1e9999`, `-1e9999` and `(0/0)`, and a NUL byte ends a conversion as upstream reads it. Wrappers (`pcall`, `tostring`,
 `string.format`, and the allocating or dense-array functions) carry explicit versions
 in the descriptor; dense-array operations refuse sparse or mixed tables, and an
 argument that is not a table with an ordinary argument error.
@@ -248,7 +252,10 @@ No value, two values or a value that a result would refuse (a function, a cycle,
 a hole, a non-finite number, depth 33) is an ordinary Lua error with a fixed message that
 `pcall` catches; such a call gets no index. An argument whose canonical JSON is over
 `value_bytes` is the sticky `value_size` stop. **Order inside one call:** one step for each
-byte of the canonical JSON of the argument; then the mode rule; then, for a returned value,
+byte of the canonical JSON of the argument (a plain argument visits no more table entries than
+it has bytes; an argument that is not plain data costs one step for each table entry that its
+check visited, or each byte written before the check failed, whichever is more, also inside
+`pcall`); then the mode rule; then, for a returned value,
 one step for each byte of its canonical JSON. A `steps` limit reached while the argument is
 charged is `steps`, not a pending call.
 
@@ -417,6 +424,23 @@ repair of the test fakes adds two more (groups 25 and 26):
     the review reads the fakes.
 26. **`existing_behaviour`**: every existing test of the Piece passes unchanged, apart from the
     bodies of the fakes of group 25.
+27. **`argument_walk_is_metered`** (`lua_sandbox_bindings_test.exs`, 2 tests): a loop of
+    100,000 `pcall`s of a binding over a table of 20,000 entries that is not plain data (a
+    hole, a boolean key, a function as the last element) ends with `steps`, not `wall_time`;
+    the least `memory_bytes` of a run that passes an object of 4,000 keys to a binding is at
+    least 90 % of 4,000 key references (16 bytes each) over the same run without the call, so
+    the sorted keys are Lua memory. Negative control: the host without the charge of a refused
+    walk and with the keys in C memory fails both tests.
+28. **`string.format` text is portable** (two tests of group 4, `lua_sandbox_surface_test.exs`): `%s`, `%5s` and
+    each float conversion of `1/0`, `-1/0` and `0/0` (and of `'1e999'` for the float
+    conversions) is the error `format: value has no portable text`, caught by `pcall` and
+    `lua_error` uncaught; `%q` gives `1e9999`, `-1e9999` and `(0/0)`; finite values keep their
+    text; `%\0s`, `%\0p` and `%5\0s` are the upstream invalid-conversion error. Negative
+    control: the host without these checks fails both tests.
+29. **`reap_never_kills_a_reaped_child`** (`lua_sandbox_protocol_test.exs`): with the owner
+    suspended, the caller's death and then the child's exit report are queued; the owner drains
+    the report and calls no kill (a trace of `kill/1`). Negative control: `reap/2` without the
+    drain calls `kill/1` on the reaped pid.
 
 ## Limits
 
@@ -481,6 +505,27 @@ build or install step with `Mix.Project.deps_paths()[:lua_source]` and a build d
 outside that checkout. `examples/elzoo/lua_sandbox.exs` shows the call and evaluates 42.
 
 ## Changes
+
+- 2026-12-13 (breaking): binding arguments are metered on every path, and
+  `string.format` refuses non-finite text.
+  - A binding argument that is not plain data now costs one step for each table entry
+    that its check visited (or each byte written before the check failed, whichever is
+    more), also inside `pcall`; before, such a call cost no step for the walk, so a
+    `pcall` loop over a large refused table ran until `wall_time`. A run that relied on
+    many refused binding calls can now end with `steps`. The charge of a plain argument is
+    unchanged (its byte count).
+  - The sorted keys of an object that a binding encodes are Lua memory (before: C memory
+    that `memory_bytes` did not count and that a Lua error did not free). A run near its
+    `memory_bytes` limit that passes large objects to a binding can now end with `memory`.
+  - `string.format` refuses a non-finite number for `%s` and the float conversions
+    (`%a %A %e %E %f %g %G`), with the error `format: value has no portable text`; before,
+    it returned the C library text (`inf`, `nan` or `-nan`, by platform). `%q` is
+    unchanged. A NUL byte in a conversion now gives the upstream invalid-conversion error,
+    not the error of the conversion letter after it.
+  - The owner no longer sends `kill -KILL` to a child whose exit report it has already
+    received (its pid may be reused); no API change.
+  To move: check a value with `math.type` and a finite test before formatting it, pass
+  plain data to bindings, and raise `steps` or `memory_bytes` where a run needs it.
 
 - ELZ-467 (2026-12-02): `piece.json` now declares the OTP application
   `crypto` (`"applications": ["crypto"]`), so the install text of

@@ -1167,4 +1167,109 @@ defmodule Elzoo.LuaSandboxProtocolTest do
         flunk("the stopped child never appeared")
     end
   end
+
+  describe "reap_never_kills_a_reaped_child" do
+    # The owner takes the caller's death while the child's exit report is already in its
+    # mailbox: the child is reaped and its pid may belong to another process, so the reap
+    # sends no kill. The owner is suspended so the two messages queue in this order.
+    test "an exit report queued behind the caller's death is drained before any kill" do
+      dir = Helper.tmp_dir!("reaped")
+      pidfile = Path.join(dir, "child.pid")
+      gate = Path.join(dir, "gate")
+
+      fake =
+        Helper.fake!(
+          dir,
+          "reaped",
+          "echo $$ > #{pidfile}\nwhile [ ! -e #{gate} ]; do sleep 0.01; done\nexit 0"
+        )
+
+      Code.ensure_loaded!(LuaSandbox.Child)
+      caller = spawn(fn -> LuaSandbox.run(fake, Helper.request(@identity, 1)) end)
+      caller_monitor = Process.monitor(caller)
+      owner = await_value(fn -> owner_of(caller) end)
+      child = await_value(fn -> pid_from_file(pidfile) end)
+      port = await_value(fn -> owner_port(owner) end)
+
+      # The owner has written the request and waits for the reply.
+      await_value(fn ->
+        Process.info(owner, :current_function) == {:current_function, {LuaSandbox.Child, :await, 4}} ||
+          nil
+      end)
+
+      session = :trace.session_create(:reap_check, self(), [])
+
+      try do
+        assert 1 = :trace.function(session, {LuaSandbox.Child, :kill, 1}, true, [:local])
+        assert 1 = :trace.process(session, owner, true, [:call])
+        owner_monitor = Process.monitor(owner)
+        assert :erlang.suspend_process(owner)
+
+        try do
+          Process.exit(caller, :kill)
+          assert_receive {:DOWN, ^caller_monitor, :process, ^caller, :killed}, 5_000
+          await_value(fn -> queued?(owner, &match?({:DOWN, _, :process, ^caller, _}, &1)) end)
+          File.write!(gate, "")
+          await_value(fn -> queued?(owner, &match?({^port, {:exit_status, 0}}, &1)) end)
+          assert Helper.gone?(child)
+        after
+          :erlang.resume_process(owner)
+        end
+
+        assert_receive {:DOWN, ^owner_monitor, :process, ^owner, :normal}, 5_000
+        delivered = :trace.delivered(session, :all)
+        assert_receive {:trace_delivered, :all, ^delivered}, 5_000
+        refute_received {:trace, ^owner, :call, {LuaSandbox.Child, :kill, _}}
+        assert Port.info(port) == nil
+      after
+        :trace.session_destroy(session)
+      end
+    end
+
+    defp owner_of(caller) do
+      case Process.info(caller, :monitors) do
+        {:monitors, [{:process, owner}]} -> owner
+        _ -> nil
+      end
+    end
+
+    defp owner_port(owner) do
+      case Process.info(owner, :links) do
+        {:links, links} -> Enum.find(links, &is_port/1)
+        _ -> nil
+      end
+    end
+
+    defp pid_from_file(path) do
+      case File.read(path) do
+        {:ok, text} ->
+          case Integer.parse(String.trim(text)) do
+            {pid, ""} -> pid
+            _ -> nil
+          end
+
+        _ ->
+          nil
+      end
+    end
+
+    defp queued?(pid, wanted) do
+      {:messages, messages} = Process.info(pid, :messages)
+      Enum.any?(messages, wanted) || nil
+    end
+
+    defp await_value(fun, attempts \\ 500) do
+      case fun.() do
+        nil when attempts > 0 ->
+          Process.sleep(10)
+          await_value(fun, attempts - 1)
+
+        nil ->
+          flunk("the condition did not hold")
+
+        value ->
+          value
+      end
+    end
+  end
 end
