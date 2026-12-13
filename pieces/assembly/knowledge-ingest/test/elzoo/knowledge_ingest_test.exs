@@ -156,7 +156,25 @@ defmodule Elzoo.KnowledgeIngestTest do
       for(
         prefix <- [~s|"#{p}"|, ~s|#{p}"; DROP SCHEMA "#{p}" CASCADE; --|, "Bad", "", nil, :atom],
         do: %{c | prefix: prefix}
-      ) ++ for(repo <- [nil, true, false, "TestRepo"], do: %{c | repo: repo})
+      ) ++
+        for(repo <- [nil, true, false, "TestRepo"], do: %{c | repo: repo}) ++
+        [
+          %{c | search: nil},
+          %{c | limits: nil},
+          %{c | limits: %{max_input_bytes: 8_000}},
+          %{c | limits: %{c.limits | max_inputs: c.limits.max_inputs + 1}},
+          %{c | limits: %{c.limits | max_inputs: c.limits.max_inputs * 1.0}},
+          %{c | artifact: nil},
+          %{c | artifact_scopes: ["a" | "b"]},
+          %{c | intent: nil},
+          %{c | oban: nil},
+          %{c | oban: :nonexistent_oban_instance},
+          %{c | queue: ""},
+          %{c | max_attempts: 0},
+          %{c | embedding: []},
+          %{c | request: %{}},
+          %{c | seam: nil}
+        ]
 
     for f <- forged do
       assert {{:error, :invalid}, 0} = queries(fn -> KI.submit(f, caller(t), r) end)
@@ -924,6 +942,99 @@ defmodule Elzoo.KnowledgeIngestTest do
     Harness.drain(env)
     assert %{state: :indexed} = status(env, t, r)
     refute Script.overlap?(env.script)
+  end
+
+  test "3 bounded step stops its Task.Supervisor synchronously on deadline kill and leaves no leaked mailbox messages",
+       ctx do
+    env = env(ctx, seam: %{deadlines: %{embed: 200}})
+    parent = self()
+
+    # 1. bounded/3 owns its Task.Supervisor (linked to the runner, not the killed worker) so a
+    # child task trapping exits for 150ms is already dead the instant __bounded__/3 returns
+    # {:error, :deadline}, with no leaked messages.
+    assert {:error, :deadline} =
+             Elzoo.KnowledgeIngest.Steps.__bounded__(env.c, :embed, fn ->
+               Elzoo.KnowledgeIngest.Steps.__supervised__(fn sup ->
+                 {:links, links} = Process.info(sup, :links)
+                 send(parent, {:step_sup, sup, parent in links})
+
+                 {:ok, child} =
+                   Task.Supervisor.start_child(sup, fn ->
+                     Process.flag(:trap_exit, true)
+                     send(parent, {:step_child, self()})
+
+                     receive do
+                       {:EXIT, _, _} -> Process.sleep(150)
+                     end
+                   end)
+
+                 send(parent, {:child_started, child})
+                 Process.sleep(:infinity)
+               end)
+             end)
+
+    assert_received {:step_sup, sup, true}
+    assert_received {:step_child, child}
+    assert_received {:child_started, ^child}
+    refute Process.alive?(sup)
+    refute Process.alive?(child)
+    assert Process.info(self(), :messages) == {:messages, []}
+
+    # 2. A 0ms deadline racing a fast return leaves no leaked {ref, result} or {ref, :supervisor, _} message.
+    zero_env = env(ctx, seam: %{deadlines: %{embed: 0}})
+
+    for _ <- 1..200 do
+      result =
+        Elzoo.KnowledgeIngest.Steps.__bounded__(zero_env.c, :embed, fn ->
+          Elzoo.KnowledgeIngest.Steps.__supervised__(fn sup ->
+            send(parent, {:zero_sup, sup})
+            :fast_done
+          end)
+        end)
+
+      assert result in [{:ok, :fast_done}, {:error, :deadline}]
+
+      receive do
+        {:zero_sup, zero_sup} -> refute Process.alive?(zero_sup)
+      after
+        0 -> :ok
+      end
+
+      assert Process.info(self(), :messages) == {:messages, []}
+    end
+
+    # 3. On normal return from __supervised__/1, child tasks are already stopped synchronously
+    # BEFORE subsequent code in __bounded__/3 (such as record/4) runs.
+    long_env = env(ctx, seam: %{deadlines: %{embed: 2_000}})
+
+    assert {:ok, :after_supervised} =
+             Elzoo.KnowledgeIngest.Steps.__bounded__(long_env.c, :embed, fn ->
+               worker = self()
+
+               child =
+                 Elzoo.KnowledgeIngest.Steps.__supervised__(fn sup ->
+                   {:ok, task} =
+                     Task.Supervisor.start_child(sup, fn ->
+                       Process.flag(:trap_exit, true)
+                       send(worker, {:sync_barrier_child, self()})
+
+                       receive do
+                         {:EXIT, _, _} -> Process.sleep(150)
+                       end
+                     end)
+
+                   receive do
+                     {:sync_barrier_child, ^task} -> :ok
+                   end
+
+                   task
+                 end)
+
+               assert not Process.alive?(child)
+               :after_supervised
+             end)
+
+    assert Process.info(self(), :messages) == {:messages, []}
   end
 
   test "3 a host embedding list with call_supervisor is refused, whatever its value", ctx do
