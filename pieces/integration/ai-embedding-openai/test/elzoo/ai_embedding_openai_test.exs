@@ -834,4 +834,14 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
     assert over.body == ""
     assert {:failure, :malformed_response} = OpenAI.decode(%{oversize: true, status: 200}, nil)
   end
+
+  test "R9-18: Usage.from_raw refuses structs and float total_tokens mismatch" do
+    assert Elzoo.AiEmbedding.OpenAI.Usage.from_raw(%URI{}) ==
+             Elzoo.AiModel.Usage.unknown(Elzoo.AiEmbedding.OpenAI.Usage.convention())
+
+    usage =
+      Elzoo.AiEmbedding.OpenAI.Usage.from_raw(%{"prompt_tokens" => 5, "total_tokens" => 5.0})
+
+    assert Elzoo.AiModel.Usage.amount(usage, :input_uncached_tokens) == :unknown
+  end
 end

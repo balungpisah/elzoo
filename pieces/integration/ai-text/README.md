@@ -442,6 +442,10 @@ refuses it.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `Elzoo.AiText.Request.decode/2,3` now checks
+  `"version"` with strict integer equality (`=== 1`) instead of `== 1`,
+  refusing JSON float `"version": 1.0` with `{:error, :invalid_request}`.
+  **To move:** encode `"version"` as integer `1` in text request payloads.
 - **2026-12-12 (additive):** Enforced `reference_only: true` profile and
   in-memory keyed-HMAC `staged_texts` resolution (Proposal Issue #1617):
   - Added `"workflow/untrusted-content"` dependency in `piece.json` (zero new

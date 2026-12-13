@@ -42,7 +42,8 @@ defmodule Elzoo.AiModel.CacheHint do
   end
 
   defp breakpoints?(list) do
-    is_list(list) and length(list) in 1..@max_breakpoints and Enum.all?(list, &breakpoint?/1) and
+    is_list(list) and not List.improper?(list) and length(list) in 1..@max_breakpoints and
+      Enum.all?(list, &breakpoint?/1) and
       length(Enum.uniq(list)) == length(list)
   end
 

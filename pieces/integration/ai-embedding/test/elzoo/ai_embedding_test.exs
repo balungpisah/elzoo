@@ -793,4 +793,9 @@ defmodule Elzoo.AiEmbeddingTest do
       for word <- forbidden, do: refute(source =~ word, "#{file} references #{word}")
     end
   end
+
+  test "R9-18: Request.decode refuses float version 1.0" do
+    json = ~s({"version":1.0,"model":"m","inputs":["hi"]})
+    assert {:error, :invalid_request} = Elzoo.AiEmbedding.Request.decode(json)
+  end
 end

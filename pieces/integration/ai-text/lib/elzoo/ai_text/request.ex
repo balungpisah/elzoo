@@ -121,8 +121,8 @@ defmodule Elzoo.AiText.Request do
   (`{:error, :too_large}`).
   Images, tool definitions and forced tool use return `{:error, :unsupported_feature}`.
   """
-  def validate_reference_only(%{messages: messages, tools: tools, tool_choice: choice})
-      when is_list(messages) and messages != [] do
+  def validate_reference_only(%{messages: messages, tools: tools, tool_choice: choice} = req)
+      when not is_struct(req) and is_list(messages) and length(messages) > 0 do
     with :ok <- check_no_inline_text(messages) do
       if tools == [] and choice in [:auto, :none],
         do: check_system_bytes(messages),
@@ -134,21 +134,25 @@ defmodule Elzoo.AiText.Request do
 
   defp check_no_inline_text(messages) do
     Enum.reduce_while(messages, :ok, fn
-      %{role: :user, text: _}, :ok ->
+      %{role: :user, text: _} = m, :ok when not is_struct(m) ->
         {:halt, {:error, :inline_text_forbidden}}
 
-      %{role: :assistant}, :ok ->
+      %{role: :assistant} = m, :ok when not is_struct(m) ->
         {:halt, {:error, :inline_text_forbidden}}
 
-      %{role: :tool_result}, :ok ->
+      %{role: :tool_result} = m, :ok when not is_struct(m) ->
         {:halt, {:error, :inline_text_forbidden}}
 
-      %{role: :system, text: text} = m, :ok when map_size(m) == 2 and is_binary(text) ->
+      %{role: :system, text: text} = m, :ok
+      when not is_struct(m) and map_size(m) == 2 and is_binary(text) ->
         {:cont, :ok}
 
       %{role: :user, parts: parts} = m, :ok
-      when map_size(m) == 2 and is_list(parts) and parts != [] ->
+      when not is_struct(m) and map_size(m) == 2 and is_list(parts) and length(parts) > 0 ->
         cond do
+          not Enum.all?(parts, &(is_map(&1) and not is_struct(&1))) ->
+            {:halt, {:error, :invalid_request}}
+
           Enum.any?(parts, &match?(%{type: :text}, &1)) ->
             {:halt, {:error, :inline_text_forbidden}}
 
@@ -245,7 +249,7 @@ defmodule Elzoo.AiText.Request do
     cond do
       not Enum.all?(Map.keys(v), &(&1 in @top)) -> {:error, :invalid_request}
       not Enum.all?(@required, &Map.has_key?(v, &1)) -> {:error, :invalid_request}
-      v["version"] != 1 -> {:error, :invalid_request}
+      v["version"] !== 1 -> {:error, :invalid_request}
       not text?(v["model"], 256) -> {:error, :invalid_request}
       true -> build(v, reference_only)
     end

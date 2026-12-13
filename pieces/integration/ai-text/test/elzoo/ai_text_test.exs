@@ -1439,4 +1439,27 @@ defmodule Elzoo.AiTextTest do
       for word <- forbidden, do: refute(source =~ word, "#{file} references #{word}")
     end
   end
+
+  test "R9-18: Request.decode refuses float version 1.0 and validate_reference_only refuses structs and improper lists" do
+    json =
+      ~s({"version":1.0,"model":"m","messages":[{"role":"user","text":"hi"}],"max_output_tokens":16})
+
+    assert {:error, :invalid_request} = Elzoo.AiText.Request.decode(json)
+
+    assert {:error, :invalid_request} = Elzoo.AiText.Request.validate_reference_only(%URI{})
+
+    assert {:error, :invalid_request} =
+             Elzoo.AiText.Request.validate_reference_only(%{
+               messages: [%{role: :system, text: "s"} | :bad],
+               tools: [],
+               tool_choice: :auto
+             })
+
+    assert {:error, :invalid_request} =
+             Elzoo.AiText.Request.validate_reference_only(%{
+               messages: [%{role: :user, parts: [%{type: :text_ref} | :bad]}],
+               tools: [],
+               tool_choice: :auto
+             })
+  end
 end
