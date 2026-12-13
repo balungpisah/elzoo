@@ -1089,9 +1089,15 @@ defmodule Elzoo.CheckSelectionTest do
 
       # At the head all four are ready IDs of the registry; `core/port` has no piece.json at the base and
       # `state/new-one` has no directory there.
+      # The head manifest adds a key that is not prose, so the change of workflow/approval (ready at the base) is
+      # not prose only and keeps its own consumer.
       for id <- ["workflow/approval", "runtime/unit", "runtime/host", "core/port", "state/new-one"] do
         File.mkdir_p!(Path.join([root, "pieces", id]))
-        File.write!(Path.join([root, "pieces", id, "piece.json"]), ~s({"status": "ready"}\n))
+
+        File.write!(
+          Path.join([root, "pieces", id, "piece.json"]),
+          ~s({"status": "ready", "kind": "operator"}\n)
+        )
       end
 
       for state <- [:working, :staged, :committed] do
@@ -1308,6 +1314,480 @@ defmodule Elzoo.CheckSelectionTest do
       end
     end
   end
+
+  # The own consumer of a changed ready Piece outside the inventory is skipped only when its Git-backed change since
+  # the base is prose only: the README and the contract, limits, grounding and operations of piece.json, with status
+  # "ready" on both sides and every other key and file unchanged. Piece tests and per-ID consumers never change, and
+  # a path-only selection or a selection without a base keeps every own consumer.
+  @prose_id "workflow/approval"
+  @readme "README.md"
+  @prose_manifest %{
+    "schema_version" => 1,
+    "id" => "workflow/approval",
+    "kind" => "operator",
+    "status" => "ready",
+    "license" => "Apache-2.0",
+    "coverage" => "standalone",
+    "files" => ["lib/approval.ex", "cure/approval.cure"],
+    "dependencies" => ["core/port"],
+    "providers" => ["elixir"],
+    "applications" => ["logger"],
+    "install_configuration" => [%{"key" => "timeout", "default" => 5}],
+    "contract" => ["approve or refuse"],
+    "limits" => ["no persistence"],
+    "grounding" => [
+      %{"kind" => "test", "claim" => "refusal", "reference" => "test/approval_test.exs"}
+    ],
+    "operations" => %{"telemetry" => [], "config" => [], "control" => []}
+  }
+
+  @prose_row %{
+    "id" => "workflow/approval",
+    "summary" => "Approval.",
+    "disposition" => "adapt",
+    "phase" => "demand-led",
+    "status" => "ready",
+    "manifest" => "pieces/workflow/approval/piece.json"
+  }
+  @other_row %{
+    "id" => "runtime/unit",
+    "summary" => "Unit.",
+    "disposition" => "adapt",
+    "phase" => "demand-led",
+    "status" => "ready",
+    "manifest" => "pieces/runtime/unit/piece.json"
+  }
+
+  describe "prose-only own consumers" do
+    test "the prose fields are exactly contract, limits, grounding and operations" do
+      assert Selection.prose_fields() == ~w(contract limits grounding operations)
+    end
+
+    test "a README-only change skips the own consumer in every Git-backed caller and keeps the rest",
+         ctx do
+      for state <- [:working, :staged, :committed] do
+        {root, base} = prose_tree()
+        write_piece_file(root, @readme, "# Approval\n\nNew prose.\n")
+        record_change(root, state)
+        assert Selection.prose_only_piece?(root, base, @prose_id)
+        assert_own(ctx, root, base, [], [@prose_id])
+      end
+    end
+
+    test "a change of contract, limits, grounding or operations, alone or with the README, skips",
+         ctx do
+      for field <- ~w(contract limits grounding operations), readme? <- [false, true] do
+        {root, base} = prose_tree()
+        write_manifest(root, Map.put(@prose_manifest, field, ["changed #{field}"]))
+        if readme?, do: write_piece_file(root, @readme, "changed")
+        assert_own(ctx, root, base, [], [@prose_id])
+      end
+
+      # A pure reformat of piece.json decodes to the same object.
+      {root, base} = prose_tree()
+      write_piece_file(root, "piece.json", Jason.encode!(@prose_manifest))
+      assert_own(ctx, root, base, [], [@prose_id])
+    end
+
+    test "a change of any other piece.json key keeps the own consumer", ctx do
+      keys =
+        ~w(files dependencies providers applications install_configuration status id kind license coverage
+           schema_version)
+
+      manifests =
+        Enum.map(keys, &Map.put(@prose_manifest, &1, changed_value(@prose_manifest[&1]))) ++
+          [
+            Map.put(@prose_manifest, "status", "deprecated"),
+            Map.put(@prose_manifest, "notes", "a new key"),
+            Map.delete(@prose_manifest, "applications")
+          ]
+
+      for manifest <- manifests do
+        {root, base} = prose_tree()
+        write_manifest(root, Map.put(manifest, "contract", ["changed contract"]))
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(manifest)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+    end
+
+    test "any other file below the Piece keeps the own consumer, modified or new", ctx do
+      relatives =
+        ~w(lib/approval.ex test/approval_test.exs cure/approval.cure examples/basic.exs lib/new.ex
+           test/new_test.exs cure/new.cure examples/new.exs NOTES.md)
+
+      for relative <- relatives, state <- [:working, :committed] do
+        {root, base} = prose_tree()
+        write_piece_file(root, @readme, "changed")
+        write_piece_file(root, relative, "changed")
+        record_change(root, state)
+        refute Selection.prose_only_piece?(root, base, @prose_id), "#{relative} #{state}"
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+    end
+
+    test "a deleted, renamed or re-moded README or piece.json keeps the own consumer", ctx do
+      readme = &piece_path(&1, @readme)
+      manifest = &piece_path(&1, "piece.json")
+
+      changes = [
+        fn root -> File.rm!(readme.(root)) end,
+        fn root -> File.rm!(manifest.(root)) end,
+        fn root -> File.rename!(readme.(root), piece_path(root, "README.markdown")) end,
+        fn root -> File.rename!(manifest.(root), piece_path(root, "manifest.json")) end,
+        fn root -> File.chmod!(readme.(root), 0o755) end,
+        fn root -> File.chmod!(manifest.(root), 0o755) end
+      ]
+
+      for {change, index} <- Enum.with_index(changes), state <- [:working, :committed] do
+        {root, base} = prose_tree()
+        change.(root)
+        record_change(root, state)
+        refute Selection.prose_only_piece?(root, base, @prose_id), "change #{index} #{state}"
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+    end
+
+    test "a README or piece.json replaced by a symlink keeps the own consumer", ctx do
+      for name <- [@readme, "piece.json"], state <- [:working, :committed] do
+        {root, base} = prose_tree()
+        File.rename!(piece_path(root, name), piece_path(root, "target"))
+        File.ln_s!("target", piece_path(root, name))
+        record_change(root, state)
+        refute Selection.prose_only_piece?(root, base, @prose_id), "#{name} #{state}"
+        # The small gate refuses a symlink; the full-suite callers keep the own consumer.
+        assert {:error, _} = Selection.piece_changes(base, root)
+        assert Selection.from_git(ctx.registry, base, root).new_piece_consumers == [@prose_id]
+        assert {:ok, script} = Selection.changed_piece_consumers(ctx.registry, base, root)
+        assert script.new_piece_consumers == [@prose_id]
+      end
+    end
+
+    test "a newly ready Piece or a malformed base or head manifest keeps the own consumer", ctx do
+      ready = Jason.encode!(@prose_manifest)
+
+      bases = [
+        Jason.encode!(Map.put(@prose_manifest, "status", "planned")),
+        Jason.encode!(Map.delete(@prose_manifest, "status")),
+        "not JSON",
+        "[]",
+        ~s("ready"),
+        :none,
+        :absent
+      ]
+
+      for bytes <- bases do
+        {root, base} = prose_tree(bytes)
+        write_piece(root)
+        write_piece_file(root, "piece.json", ready)
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(bytes)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+
+      # Not ready on either side, with a prose change only.
+      planned = Jason.encode!(Map.put(@prose_manifest, "status", "planned"))
+      {root, base} = prose_tree(planned)
+      write_piece_file(root, @readme, "changed")
+      refute Selection.prose_only_piece?(root, base, @prose_id)
+      assert_own(ctx, root, base, [@prose_id], [])
+
+      for bytes <- ["not JSON", "[]", Jason.encode!(Map.put(@prose_manifest, "status", "planned"))] do
+        {root, base} = prose_tree()
+        write_piece_file(root, "piece.json", bytes)
+        refute Selection.prose_only_piece?(root, base, @prose_id), bytes
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+    end
+
+    test "a changed catalogue row of the Piece keeps the own consumer beside a README change",
+         ctx do
+      rows = [
+        Map.put(@prose_row, "applications", ["inets"]),
+        Map.put(@prose_row, "install_configuration", [
+          %{"line" => "config :x, y: 1", "reason" => "r"}
+        ]),
+        Map.put(@prose_row, "summary", "Another summary."),
+        Map.put(@prose_row, "coverage", "standalone"),
+        Map.delete(@prose_row, "phase"),
+        Map.put(@prose_row, "manifest", "pieces/workflow/other/piece.json")
+      ]
+
+      for row <- rows do
+        {root, base} = prose_tree()
+        write_piece_file(root, @readme, "changed")
+        write_catalogue(root, [row, @other_row])
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(row)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+
+      # Two rows for the Piece in the head.
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      write_catalogue(root, [@prose_row, @other_row, @prose_row])
+      refute Selection.prose_only_piece?(root, base, @prose_id)
+    end
+
+    test "a first promotion to ready in the catalogue keeps the own consumer beside a README change",
+         ctx do
+      planned =
+        @prose_row
+        |> Map.delete("manifest")
+        |> Map.merge(%{"status" => "planned", "reason" => "Not yet."})
+
+      for base_rows <- [
+            [planned, @other_row],
+            [@other_row],
+            [Map.put(@prose_row, "status", "planned"), @other_row]
+          ] do
+        {root, base} = prose_tree(:ready, base_rows)
+        write_piece_file(root, @readme, "changed")
+        write_catalogue(root, [@prose_row, @other_row])
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(base_rows)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+
+      # The same row on both sides, but not a ready row with this manifest.
+      for row <- [
+            planned,
+            Map.put(@prose_row, "status", "planned"),
+            Map.delete(@prose_row, "manifest")
+          ] do
+        {root, base} = prose_tree(:ready, [row, @other_row])
+        write_piece_file(root, @readme, "changed")
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(row)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+    end
+
+    test "a missing, untracked, malformed or deleted catalogue keeps the own consumer", ctx do
+      # No catalogue at the base; the head adds it, untracked or committed.
+      for state <- [:working, :committed] do
+        {root, base} = prose_tree(:ready, :none)
+        write_piece_file(root, @readme, "changed")
+        write_catalogue(root, [@prose_row, @other_row])
+        record_change(root, state)
+        refute Selection.prose_only_piece?(root, base, @prose_id), "#{state}"
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+
+      for {base_rows, head} <- [
+            {"not JSON", [@prose_row, @other_row]},
+            {~s({"entries": {}}), [@prose_row, @other_row]},
+            {:ready, "not JSON"},
+            {:ready, ~s({"schema_version": 1})},
+            {:ready, :deleted}
+          ] do
+        {root, base} = prose_tree(:ready, base_rows)
+        write_piece_file(root, @readme, "changed")
+
+        if head == :deleted,
+          do: File.rm!(catalogue_path(root)),
+          else: write_catalogue(root, head)
+
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect({base_rows, head})
+        assert Selection.from_git(ctx.registry, base, root).new_piece_consumers == [@prose_id]
+        assert {:ok, script} = Selection.changed_piece_consumers(ctx.registry, base, root)
+        assert script.new_piece_consumers == [@prose_id]
+      end
+
+      # A catalogue that is a symlink in the working tree.
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      File.rename!(catalogue_path(root), Path.join(root, "registry/target.json"))
+      File.ln_s!("target.json", catalogue_path(root))
+      refute Selection.prose_only_piece?(root, base, @prose_id)
+    end
+
+    test "a change of another Piece's catalogue row does not affect the Piece", ctx do
+      added =
+        @other_row
+        |> Map.delete("manifest")
+        |> Map.merge(%{"id" => "state/new-one", "status" => "planned", "reason" => "Later."})
+
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      write_catalogue(root, [added, Map.put(@other_row, "summary", "Changed."), @prose_row])
+      assert Selection.prose_only_piece?(root, base, @prose_id)
+      assert_own(ctx, root, base, [], [@prose_id])
+    end
+
+    test "a number that changes only its type in piece.json keeps the own consumer", ctx do
+      {root, base} = prose_tree()
+      bytes = Jason.encode!(@prose_manifest)
+      float = String.replace(bytes, ~s("schema_version":1,), ~s("schema_version":1.0,))
+      assert float != bytes
+      write_piece_file(root, "piece.json", float)
+      refute Selection.prose_only_piece?(root, base, @prose_id)
+      assert_own(ctx, root, base, [@prose_id], [])
+    end
+
+    test "a Git error, a bad argument or an unchanged Piece is never prose only", ctx do
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      assert Selection.prose_only_piece?(root, base, @prose_id)
+
+      for ref <- ["", "missing-ref", "--help", nil] do
+        refute Selection.prose_only_piece?(root, ref, @prose_id)
+      end
+
+      refute Selection.prose_only_piece?(Path.join(root, "missing-directory"), base, @prose_id)
+
+      for id <- ["", "../approval", "workflow/approval/lib", "Workflow/approval", "workflow", nil] do
+        refute Selection.prose_only_piece?(root, base, id)
+      end
+
+      # No change below the Piece at all.
+      refute Selection.prose_only_piece?(root, base, "runtime/unit")
+      assert {:error, _} = Selection.changed_piece_consumers(ctx.registry, "missing-ref", root)
+    end
+
+    test "only the prose-only own consumer is skipped beside other changes", ctx do
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      File.write!(Path.join(root, "pieces/runtime/unit/u.ex"), "changed")
+      File.write!(Path.join(root, "pieces/core/port/README.md"), "changed")
+      assert_own(ctx, root, base, ["runtime/unit"], [@prose_id])
+
+      {:ok, changes} = Selection.piece_changes(base, root)
+      selection = Selection.piece(ctx.registry, changes, root)
+      assert "core/port" in selection.selected
+      assert "pieces/workflow/approval/test" in selection.test_paths
+      assert :ok = Selection.validate_piece_test_args!(selection, Selection.test_args(selection))
+
+      # A shared path selects everything, the aggregate included; the prose-only Piece still skips its own consumer.
+      File.write!(Path.join(root, "mix.exs"), "changed")
+      selection = Selection.from_git(ctx.registry, base, root)
+      assert_all(selection)
+      assert selection.new_piece_consumers == ["runtime/unit"]
+      assert selection.prose_only_skipped == [@prose_id]
+    end
+
+    test "path-only selections and a selection without a base keep every own consumer", ctx do
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      readme = "pieces/#{@prose_id}/#{@readme}"
+
+      path_only = select(ctx.registry, [readme])
+      assert path_only.new_piece_consumers == [@prose_id]
+      refute Map.has_key?(path_only, :prose_only_skipped)
+
+      {:ok, changes} = Selection.piece_changes(base, root)
+      assert changes.base == base
+      without_base = Selection.piece(ctx.registry, Map.delete(changes, :base), root)
+      assert without_base.new_piece_consumers == [@prose_id]
+      assert without_base.prose_only_skipped == []
+      refute Selection.report(without_base) =~ "ELZOO OWN CONSUMER SKIPPED"
+    end
+
+    test "the full-suite script selects through the Git-backed filter and prints each skip" do
+      script = File.read!("scripts/check-changed-piece-consumers.exs")
+      assert script =~ "Elzoo.CheckSelection.changed_piece_consumers(registry, base)"
+      assert script =~ "Elzoo.CheckSelection.prose_only_lines(selection)"
+      assert script =~ ~S|Mix.raise("cannot select changed Piece consumers: #{reason}")|
+      refute script =~ "for_changes"
+      refute script =~ "changed_paths"
+    end
+  end
+
+  # Each Git-backed caller (piece mode, affected mode, the full-suite script) runs the IDs of run and skips the IDs
+  # of skip; with the skipped IDs put back, every other key equals the selection without the filter.
+  defp assert_own(ctx, root, base, run, skip) do
+    assert {:ok, changes} = Selection.piece_changes(base, root)
+    assert {:ok, diff} = Selection.changed_paths(root, base)
+    assert {:ok, script} = Selection.changed_piece_consumers(ctx.registry, base, root)
+    paths_only = Selection.for_changes(ctx.registry, {:ok, diff.paths})
+
+    pairs = [
+      {Selection.piece(ctx.registry, changes, root),
+       Selection.piece(ctx.registry, Map.delete(changes, :base), root)},
+      {Selection.from_git(ctx.registry, base, root), paths_only},
+      {script, paths_only}
+    ]
+
+    for {filtered, unfiltered} <- pairs do
+      assert filtered.new_piece_consumers == run
+      assert Map.get(filtered, :prose_only_skipped, []) == skip
+      assert Enum.sort(run ++ skip) == unfiltered.new_piece_consumers
+      keys = [:new_piece_consumers, :prose_only_skipped, :comparison]
+      assert Map.drop(filtered, keys) == Map.drop(unfiltered, keys)
+
+      args = Selection.test_args(filtered)
+      report = Selection.report(filtered)
+
+      for id <- skip do
+        refute "new_piece_consumer:#{id}" in args
+        assert report =~ "ELZOO OWN CONSUMER SKIPPED: #{id} (prose-only"
+      end
+
+      for id <- run do
+        assert "new_piece_consumer:#{id}" in args
+        refute report =~ "ELZOO OWN CONSUMER SKIPPED: #{id} "
+      end
+    end
+  end
+
+  # The base: the Piece (unless :absent) and a catalogue (rows :ready by default, :none for no file, a list of
+  # rows, or raw bytes), committed.
+  defp prose_tree(manifest \\ :ready, rows \\ :ready) do
+    root = git_fixture()
+
+    if manifest != :absent do
+      write_piece(root)
+
+      case manifest do
+        :ready -> write_manifest(root, @prose_manifest)
+        :none -> :ok
+        bytes -> write_piece_file(root, "piece.json", bytes)
+      end
+    end
+
+    case rows do
+      :ready -> write_catalogue(root, [@prose_row, @other_row])
+      :none -> :ok
+      bytes when is_binary(bytes) -> write_catalogue(root, bytes)
+      rows when is_list(rows) -> write_catalogue(root, rows)
+    end
+
+    record_change(root, :committed)
+    {root, git!(root, ["rev-parse", "HEAD"]) |> String.trim()}
+  end
+
+  defp write_catalogue(root, bytes) when is_binary(bytes) do
+    File.mkdir_p!(Path.join(root, "registry"))
+    File.write!(catalogue_path(root), bytes)
+  end
+
+  defp write_catalogue(root, rows),
+    do:
+      write_catalogue(
+        root,
+        Jason.encode!(%{"schema_version" => 1, "entries" => rows}, pretty: true) <> "\n"
+      )
+
+  defp catalogue_path(root), do: Path.join(root, "registry/catalogue.json")
+
+  defp write_piece(root) do
+    for relative <-
+          [
+            @readme
+            | ~w(lib/approval.ex test/approval_test.exs cure/approval.cure examples/basic.exs)
+          ],
+        do: write_piece_file(root, relative, "original #{relative}\n")
+  end
+
+  defp write_manifest(root, manifest),
+    do: write_piece_file(root, "piece.json", Jason.encode!(manifest, pretty: true) <> "\n")
+
+  defp write_piece_file(root, relative, bytes) do
+    path = piece_path(root, relative)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, bytes)
+  end
+
+  defp piece_path(root, relative), do: Path.join([root, "pieces", @prose_id, relative])
+
+  defp changed_value(value) when is_list(value), do: value ++ ["extra"]
+  defp changed_value(value) when is_integer(value), do: value + 1
+  defp changed_value(value) when is_binary(value), do: value <> "-changed"
 
   defp piece_tree(ids) do
     root = git_fixture()

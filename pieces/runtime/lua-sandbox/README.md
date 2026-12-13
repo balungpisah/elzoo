@@ -1,15 +1,15 @@
 # runtime/lua-sandbox
 
 `Elzoo.LuaSandbox` evaluates one pure Lua function of one plain input in a fresh
-PUC **Lua 5.5.1** process outside the BEAM, under **policy version 4** (a fixed
+PUC **Lua** process outside the BEAM, under **policy version 4** (a fixed
 allow-list, ten safe helpers and the bindings mechanism) and exact limits. The runtime is built from the installed
-`lua_source` checkout (MIT, pinned to revision `7579fc9d7ed90240487251dfb69168f8e64e9294`)
+`lua_source` checkout (MIT, pinned in `registry/providers.json`)
 with plain `cc` and `ar` and an owned C host under `lib/elzoo/lua_sandbox/native/`.
 No upstream source is copied into the Piece. Apache-2.0 for the Elzoo source.
 
 ## Contract
 
-Evaluate one pure Lua function of one plain input in a fresh PUC Lua 5.5.1 process
+Evaluate one pure Lua function of one plain input in a fresh PUC Lua process
 outside the VM, started by an OTP Port from an executable that `build/2`
 compiles from the installed pinned `lua_source` checkout and an owned C host, over
 length-framed JSON, under capability policy version 4, whose fixed allow-list of names
@@ -434,7 +434,7 @@ repair of the test fakes adds two more (groups 25 and 26):
 * **Private-layout maintenance limitation:** the allocator string guard reads the string
   allocation tag and the offsets `offsetof(TString, contents)` and `offsetof(TString, falloc)`
   of the pinned internal `lobject.h`, and `LUAI_MAXSHORTLEN` of the pinned internal
-  `lstring.h`. Lua 5.5.1 allocates a short string at the first offset and a long string at
+  `lstring.h`. The pinned Lua allocates a short string at the first offset and a long string at
   the second; the guard derives the exact content length from the allocation size along the
   one branch that the size can belong to. A large buffer of the Lua library is finished as an external string whose
   content allocation the guard cannot see; that shimmed buffer path is the only one

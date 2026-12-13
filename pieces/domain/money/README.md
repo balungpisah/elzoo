@@ -7,7 +7,7 @@ amount is an integer count of minor units scaled by that currency's exponent
 produced.
 
 Status: ready (subset). Kind: owned. Providers: Cure (pinned), Elixir,
-Decimal 3.2.0. Piece dependencies: none. The bundle is pure: no process, no
+Decimal. Piece dependencies: none. The bundle is pure: no process, no
 Repo and no `Elzoo.Application`.
 
 ## Interface
@@ -159,8 +159,8 @@ Dataset disposition (G5, disposed by recorded decision, not verified):
   for a dropped residual, fixed-hundredth scaling, a Float path and a deleting
   fold). The repository test `test/elz031_money_persistence_test.exs` runs the
   codec round trip through `integration/sql`; it is not part of this bundle.
-- **Upstream contract:** Decimal 3.2.0 struct fields, `Decimal.new/3` and mode
-  names; pinned Cure; Elixir 1.20.4 integer arithmetic.
+- **Upstream contract:** Decimal struct fields, `Decimal.new/3` and mode
+  names; pinned Cure; Elixir integer arithmetic.
 - **Monitored behavior:** none. The timings under Limits are a one-session
   local benchmark, not an ongoing monitor.
 
@@ -204,7 +204,7 @@ Dataset disposition (G5, disposed by recorded decision, not verified):
 
 ## Provider choice
 
-ex_money 6.3.0 and Decimal 3.2.0 were compared on construction from untrusted
+ex_money 6.3.0 and Decimal were compared on construction from untrusted
 strings, allocation residuals, 0- and 3-exponent currencies and an
 `integration/sql` round trip during catalogue research (that probe is not part
 of this Piece's source). Decimal was selected: ex_money does not distinguish

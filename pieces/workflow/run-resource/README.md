@@ -187,8 +187,8 @@ are finite tests, **not production durability or universal proofs**. The small
 checked close example is exercised in the deadline group. Temporarily removing
 the nested grant check makes the named grant test fail; the mutation is not shipped.
 
-Upstream grounding: Elixir 1.20.4 / OTP 29.1.2 mailbox serialization, call and
-timer semantics; Jason 1.4.5 JSON encoding/decoding; unchanged Lease, Store,
+Upstream grounding: Elixir/OTP mailbox serialization, call and
+timer semantics; Jason JSON encoding/decoding; unchanged Lease, Store,
 EffectIntent, PatternStep and Budget contracts. Backpressure's zero-waiting
 in-flight counter does not implement this resource's FIFO lifetime policy.
 No new Cure law, type-checker or monitored production claim is made.

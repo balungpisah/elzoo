@@ -322,7 +322,7 @@
       "source": "hex",
       "package": "fuse",
       "version": "2.5.0",
-      "reference": "https://github.com/jlouis/fuse/tree/2.5.0",
+      "reference": "https://hex.pm/packages/fuse/2.5.0",
       "license": "MIT"
     },
     "tz": {

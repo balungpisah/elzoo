@@ -299,7 +299,7 @@ the socket closed by the client). The kit keeps no stub server and no process.
   the corpus only.
 - Upstream: the ready `core/effect`, `delivery/effect-intent`,
   `delivery/retry-timeout`, `integration/ai-model` and `integration/ai-text`
-  Contracts; Cure, Elixir 1.20.5, OTP 29.1.3 (`:crypto`). The total bound and
+  Contracts; Cure, Elixir, OTP (`:crypto`). The total bound and
   the store fetch's bound rely on the ready `runtime/bounded-call` Contract
   (ELZ-507: its properties P1 to P9, with P6a, P6b, P8b and P8c, E-1 and E-2,
   and its Limits).

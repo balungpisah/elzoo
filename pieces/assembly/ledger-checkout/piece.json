@@ -40,20 +40,20 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/19/explicit-locking.html#LOCKING-ROWS",
-      "claim": "PostgreSQL 19 row locks (SELECT ... FOR UPDATE and conditional UPDATE ... WHERE lease_token = $3), clock_timestamp() lease expiry, INSERT ... ON CONFLICT DO NOTHING, partial indexes, CHECK and foreign keys, and row-level security with SQLSTATE 42501 are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS",
+      "claim": "PostgreSQL 19 row locks (SELECT ... FOR UPDATE and conditional UPDATE ... WHERE lease_token = $3), clock_timestamp() lease expiry, INSERT ... ON CONFLICT DO NOTHING, partial indexes, CHECK and foreign keys, and row-level security with SQLSTATE 42501 are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0, and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 results and rollback, in_transaction?/0, and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
-      "claim": "OTP 29.2 :crypto.strong_rand_bytes/1 for 16-byte lease tokens."
+      "claim": "OTP :crypto.strong_rand_bytes/1 for 16-byte lease tokens."
     },
     {
       "kind": "assumption",

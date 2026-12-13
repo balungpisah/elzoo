@@ -36,13 +36,13 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir immutable maps, term equality and :erlang.term_to_binary/2 sizes; the ready Contracts of workflow/pattern-step, workflow/untrusted-content and assembly/run-engine are reused unchanged."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Pinned Jason compact encoding measures the window, summary, context, rule state and carry bounds, as core/payload-schema measures payloads."
     },
     {

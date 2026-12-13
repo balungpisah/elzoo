@@ -35,19 +35,19 @@
     {
       "kind": "upstream",
       "provider": "plug",
-      "reference": "https://hexdocs.pm/plug/1.20.3/Plug.Conn.html",
+      "reference": "https://hexdocs.pm/plug/Plug.Conn.html",
       "claim": "Pinned Plug.Conn read_body/2 options, one-shot body semantics, returned-connection threading and test adapter behavior."
     },
     {
       "kind": "upstream",
       "provider": "plug_crypto",
-      "reference": "https://hexdocs.pm/plug_crypto/2.2.1/Plug.Crypto.html#secure_compare/2",
+      "reference": "https://hexdocs.pm/plug_crypto/Plug.Crypto.html#secure_compare/2",
       "claim": "Pinned constant-time comparison API for equal-length signature binaries."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html#decode/2",
+      "reference": "https://hexdocs.pm/jason/Jason.html#decode/2",
       "claim": "Pinned ordered-object decoding preserves object pairs for recursive duplicate-key checks."
     },
     {

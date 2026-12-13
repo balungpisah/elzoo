@@ -30,13 +30,13 @@
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/stdlib/binary.html#match/2",
-      "claim": "OTP 29.1.2 :binary.match/2 returns the lowest byte position of a nonempty pattern, or nomatch; byte_size/1 and integer arithmetic for the offsets."
+      "claim": "OTP :binary.match/2 returns the lowest byte position of a nonempty pattern, or nomatch; byte_size/1 and integer arithmetic for the offsets."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/String.html#valid?/2",
-      "claim": "Elixir 1.20.4 String.valid?/1 for UTF-8 validation, exact binary equality of map keys and MapSet membership."
+      "reference": "https://hexdocs.pm/elixir/String.html#valid?/2",
+      "claim": "Elixir String.valid?/1 for UTF-8 validation, exact binary equality of map keys and MapSet membership."
     },
     {
       "kind": "assumption",

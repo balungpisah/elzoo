@@ -4,7 +4,7 @@ Bounded UTF-8 text from untrusted document bytes (ELZ-333). A pure Piece in plai
 bytes of the closed media-type set `text/plain`, `text/markdown` and `text/html` give text
 of 1..1 MiB, with the raw SHA-256 of the input and of the text and a parser identity, that
 [`integration/text-chunking`](../text-chunking/README.md) takes as its source. HTML is
-parsed by [`floki`](https://hexdocs.pm/floki/0.38.5/Floki.html) 0.38.5 (MIT) with its bundled
+parsed by [`floki`](https://hexdocs.pm/floki/Floki.html) (MIT) with its bundled
 `Floki.HTMLParser.Mochiweb`. No I/O, clock, process, storage, network, transcoding or model
 call; no URL is fetched, no external entity is resolved and no script runs.
 
@@ -16,7 +16,7 @@ the caller marks it with `workflow/untrusted-content`; this Piece does not.
 ```elixir
 {:ok, %{text: text, format: format, media_type: "text/html",
         source_sha256: <<_::256>>, text_sha256: <<_::256>>,
-        parser: %{id: "integration/document-parse", version: 1, library: "floki 0.38.5"}}} =
+        parser: %{id: "integration/document-parse", version: 1, library: "floki <pinned version>"}}} =
   Elzoo.DocumentParse.parse(bytes, "text/html", max_bytes: 8_388_608)
 ```
 
@@ -36,7 +36,7 @@ media types. `opts` is a keyword list; an unknown or repeated key is refused.
 | `media_type` | the given media type |
 | `source_sha256` | raw SHA-256 of `bytes` as given, BOM included |
 | `text_sha256` | raw SHA-256 of `text` |
-| `parser` | `%{id: "integration/document-parse", version: 1, library: "floki 0.38.5" or nil}`; `version` names the text rules below |
+| `parser` | `%{id: "integration/document-parse", version: 1, library: "floki <pinned version>" or nil}`; `version` names the text rules below |
 
 ## Errors
 
@@ -143,7 +143,7 @@ off request paths (a bounded job, for example).
 
 ## Needs and operations
 
-Needs: none (no credential, no configuration read, no process). Providers: `floki` 0.38.5,
+Needs: none (no credential, no configuration read, no process). Providers: `floki`,
 Elixir, OTP `crypto`.
 
 - Telemetry `not_applicable`: a pure function with nothing to observe.
@@ -158,7 +158,7 @@ Elixir, OTP `crypto`.
   `__parse__/4` seam for every parse failure, the `:floki` setting check, an import-table audit.
   These call the real `Floki.parse_document/2` with the bundled parser: the runtime check that
   adopts `floki`.
-- Upstream: `floki` 0.38.5 tree shapes, wrapper, whitespace and entity behaviour as pinned by
+- Upstream: `floki` tree shapes, wrapper, whitespace and entity behaviour as pinned by
   the tests; Elixir `String.valid?/1`; OTP `:crypto` SHA-256.
 - Limits: the text is not a rendering (no CSS, `display` or `hidden`; `pre` collapsed); the
   space between adjacent elements is this Piece's rule, not the source's; documents with

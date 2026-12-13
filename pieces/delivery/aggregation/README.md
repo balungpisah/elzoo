@@ -204,8 +204,8 @@ caller-supplied `Task.Supervisor`. No new Hex dependency.
   `Task`s, plus identity mismatches, failure-capacity boundaries, log
   sanitization, early/invalid-clock timer rearming and shutdown cleanup.
   These are executable scenarios, not universal proofs.
-- **Upstream:** Cure 208248063d64e621782cd26dd30698ee42850a89 compiler/kernel
-  (through `core/envelope`), Elixir 1.20.4, OTP 29.1.2 `Task.Supervisor`,
+- **Upstream:** Cure compiler/kernel
+  (through `core/envelope`), Elixir, OTP `Task.Supervisor`,
   `:crypto` SHA-256. No compiler soundness proof is claimed.
 - **Limits:** volatile only — no durable join state, exactly-once branch
   execution, ordering across branches, workflow timers, saga semantics,

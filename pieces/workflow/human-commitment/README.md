@@ -51,5 +51,5 @@ compiler-free runtime and a witnessed edition trace. The breadth-first
 oracle compares each reachable abstract state against the independently
 written transition table. It checks both counter deltas before discarding
 absolute counters, which never influence guards. Host truthfulness and
-ordering remain assumptions. Upstream contracts are Cure 0.40.0, Elixir
-1.20.5 and OTP 29.2. There is no runtime monitor.
+ordering remain assumptions. Upstream contracts are Cure, Elixir
+and OTP. There is no runtime monitor.

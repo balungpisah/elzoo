@@ -105,31 +105,31 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/explicit-locking.html",
-      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE), READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING over the primary key and a unique partial index waiting on a concurrent uncommitted insert, and row-level security are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/explicit-locking.html",
+      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE), READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING over the primary key and a unique partial index waiting on a concurrent uncommitted insert, and row-level security are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on the pinned Cure compiler, kernel and audit for the selected laws and the compiled period rule, including Int division that truncates toward zero (floor division for the non-negative month indexes the boundary admits)."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/stdlib/calendar.html",
-      "claim": "OTP 29.1.2 :calendar.gregorian_days_to_date/1 and date_to_gregorian_days/3 convert between a day count and a proleptic Gregorian date; the Piece converts Unix milliseconds by whole days from 1970-01-01."
+      "claim": "OTP :calendar.gregorian_days_to_date/1 and date_to_gregorian_days/3 convert between a day count and a proleptic Gregorian date; the Piece converts Unix milliseconds by whole days from 1970-01-01."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern and integer arithmetic for the text rule and times; the test oracle uses Calendar.ISO through Date.days_in_month/1."
     },
     {

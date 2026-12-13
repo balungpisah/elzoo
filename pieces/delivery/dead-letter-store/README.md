@@ -18,7 +18,7 @@ application. See [consuming](../../../docs/consuming.md). Piece dependencies:
 `delivery/dead-letter` and `state/tenant-isolation`. `integration/jobs` and its closure
 (`state/outbox`, `state/event-log`, with Oban among its providers) are declared only so that
 the copied consumer can run the tests. The library code does not call them. Providers:
-`ecto_sql` 3.14.0 and `postgrex` 0.23.0 (the Repo, transactions and migrations), `jason`
+`ecto_sql` and `postgrex` (the Repo, transactions and migrations), `jason`
 (it encodes the canonical record bytes) and `otp` (its `:json` decoder reads them back, with
 integers of any length), plus `elixir`. The tests also use `telemetry`. Exact
 versions and claim-level grounding are in [piece.json](piece.json).

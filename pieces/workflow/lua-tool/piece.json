@@ -28,7 +28,7 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir immutable maps and lists; the ready Contracts of workflow/pattern-step, workflow/tool-registry and runtime/lua-binding are reused unchanged; the state bound is measured as the byte size of :erlang.term_to_binary(state, [:deterministic, {:minor_version, 2}]), the measure of the ready run engine."
     },
     {
