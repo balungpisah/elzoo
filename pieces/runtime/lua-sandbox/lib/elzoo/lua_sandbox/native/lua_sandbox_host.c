@@ -715,9 +715,13 @@ const char *elz_laux_pushexternalstring(lua_State *L, const char *s, size_t len,
 }
 
 /* The allocator of the buffer library's box: the per-call cap of a capped library
-** call applies here only. A luaL_Buffer grows its box by doubling, so a buffer over
-** 2 * value_bytes + 8192 bytes holds more than one value can be; the growth raises
-** when it fails, so the refusal is the sticky value_size stop. Other allocations of
+** call applies here only. A luaL_Buffer grows its box only when the bytes to add do
+** not fit, to the larger of 1.5 times its size and the content plus the bytes to add
+** plus one (newbuffsize in the pinned lauxlib.c). A growth over 2 * value_bytes + 8192
+** bytes therefore comes from content over value_bytes: either the content plus the
+** bytes to add is over the cap, or 1.5 times the old size is, and then the old size
+** (which the content plus the bytes to add passes) is over value_bytes. The growth
+** raises when it fails, so the refusal is the sticky value_size stop. Other allocations of
 ** the call (the string table, the stack, a table) are Lua's own: some of them may
 ** fail without harm (luaS_resize keeps the old table), and they count against the
 ** memory limit only. Outside a capped call alloc_cap is 0 and the box allocator is
