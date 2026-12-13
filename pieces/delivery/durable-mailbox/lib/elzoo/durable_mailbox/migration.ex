@@ -9,6 +9,9 @@ defmodule Elzoo.DurableMailbox.Migration do
   protects each with the tenant floor (`space_column: nil`). `prefix` must match
   `^[a-z_][a-z0-9_]{0,62}$`; anything else raises `ArgumentError` with a fixed message before
   any DDL is queued.
+
+  `add_claim_seq/1` is the forward-only step that gives `elzoo_mailbox_messages` of an earlier
+  revision the `claim_seq` column that `install/1` now creates.
   """
   import Ecto.Migration, only: [execute: 1]
   alias Elzoo.TenantIsolation.Migration, as: Floor
@@ -59,8 +62,9 @@ defmodule Elzoo.DurableMailbox.Migration do
     )
     """)
 
-    # payload is canonical JSON text; state is pending, delivering, consumed or refused, and
-    # link_seq the link it is delivering to or was settled by.
+    # payload is canonical JSON text; state is pending, delivering, consumed or refused,
+    # link_seq the link it is delivering to or was settled by, and claim_seq the count of its
+    # pending-to-delivering steps, which settle/3 names.
     execute("""
     CREATE TABLE #{p}.elzoo_mailbox_messages (
       tenant text NOT NULL,
@@ -75,6 +79,7 @@ defmodule Elzoo.DurableMailbox.Migration do
       state text NOT NULL,
       link_seq integer,
       reason text,
+      claim_seq bigint NOT NULL DEFAULT 0,
       PRIMARY KEY (tenant, chain_id, message_id),
       UNIQUE (tenant, chain_id, seq)
     )
@@ -90,6 +95,23 @@ defmodule Elzoo.DurableMailbox.Migration do
     for table <- @tables,
         do:
           Floor.protect({prefix, table}, prefix: prefix, tenant_column: "tenant", space_column: nil)
+
+    :ok
+  end
+
+  @doc """
+  Add `claim_seq bigint NOT NULL DEFAULT 0` to `elzoo_mailbox_messages` in schema `prefix`,
+  installed by a revision before it (`ADD COLUMN IF NOT EXISTS`, so it is a no-op on a table
+  that `install/1` of this revision made). Run it as the table owner from a consumer migration's
+  `up/0`; the same prefix rule and `ArgumentError` as `install/1`. Not reversible by the Piece.
+  """
+  def add_claim_seq(prefix) do
+    p = prefix!(prefix)
+
+    execute("""
+    ALTER TABLE #{p}.elzoo_mailbox_messages
+      ADD COLUMN IF NOT EXISTS claim_seq bigint NOT NULL DEFAULT 0
+    """)
 
     :ok
   end

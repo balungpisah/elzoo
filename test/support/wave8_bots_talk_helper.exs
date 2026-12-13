@@ -2099,7 +2099,7 @@ defmodule Elzoo.Wave8.Helper do
         {:ok, :empty} ->
           :empty
 
-        {:ok, %{message: m, link_seq: seq}} ->
+        {:ok, %{message: m, link_seq: seq, claim_seq: claim_seq}} ->
           {:ok, reply} =
             input!(w, child, "mail:" <> m.message_id, %{
               "kind" => "message",
@@ -2113,6 +2113,7 @@ defmodule Elzoo.Wave8.Helper do
               chain_id: child,
               message_id: m.message_id,
               link_seq: seq,
+              claim_seq: claim_seq,
               result: :applied
             })
 

@@ -279,6 +279,12 @@ controls (see [piece.json](piece.json)), not a proof.
 
 ## Changes
 
+- 2026-12-13: the room takes the `delivery/durable-mailbox` revision whose `settle/3` names
+  the claim it answers (`claim_seq`); the room passes it from each `claim/3` result. No room
+  API change. Migration: a host whose mailbox schema an earlier `install/1` made runs
+  `Elzoo.DurableMailbox.Migration.add_claim_seq/1` once, in a new consumer migration, before
+  this revision serves (see that Piece's README).
+
 - ELZ-416 (2026-11-26): the server this Piece is tested on moves from PostgreSQL
   16 to PostgreSQL 19, with the durable Pieces it composes. A host on an older
   server upgrades to PostgreSQL 19 before taking this revision. No code or API
