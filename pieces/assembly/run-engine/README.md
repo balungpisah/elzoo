@@ -3259,3 +3259,24 @@ fail). Listed finite scenarios, not a proof.
     state fails) instead of crashing the engine process.
   - **To move:** match `{:error, :unavailable}` from `status/1` and
     `deadlines/1` and send the call again.
+- **2026-12-14:** Hardened Coordinator state-read, binding, admission, local-work
+  loss, and struct-operand handling:
+  - Write, recovery, drain, and mailbox paths now handle `read_state_safe/1`
+    failures when the Unit is dead and `Elzoo.Checkpoint.recover/5` fails
+    instead of crashing the Coordinator process: pre-commit `input/4` and
+    `control/4` calls return `{:error, :unavailable}` without halting, while
+    post-commit, recovery, and drain paths halt cleanly with `:storage_unknown`.
+  - `intent/3` now validates `check_binding/2` before looking up the binding
+    startup options, halting with `:changed_binding` instead of raising
+    `KeyError` when a binding is omitted on restart.
+  - Zero-estimate `wait_event` admission now enforces `admits?/1`, denying with
+    `"record_size"` instead of exceeding the `@stop_room` invariant.
+  - `local_work` `{:lost, reason}` outcomes now preserve `"schema_version" => 1`
+    for `@refusal_schema` even when the binding declares a non-`1` result schema
+    version.
+  - Struct operands passed to `input/4` or `control/4` now return
+    `{:error, :invalid_input}` or `{:error, :invalid_control}` instead of
+    crashing on `Access`.
+  - **To move:** handle `{:error, :unavailable}` on pre-commit `input/4` and
+    `control/4` retries, handle `:storage_unknown` halts during recovery/drain,
+    and expect `local_lost` outcomes to carry refusal schema version `1`.

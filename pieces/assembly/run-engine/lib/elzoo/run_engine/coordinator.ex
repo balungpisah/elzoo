@@ -427,9 +427,8 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp commit_fenced_input(s, id, record) do
     do_commit_fenced_input = fn s ->
-      {before, s} = read_state(s)
-
-      with :ok <- actual_room(before, record),
+      with {:ok, before, s} <- read_state_safe(s),
+           :ok <- actual_room(before, record),
            {:ok, _, s} <- commit(s, id, record),
            {:ok, s} <- drain(s) do
         {:ok, s}
@@ -515,6 +514,9 @@ defmodule Elzoo.RunEngine.Coordinator do
         {:ok, input, correlation, s} ->
           record = %{record | input: input, correlation: correlation}
           commit_fenced_input(s, id, record)
+
+        {:error, :unavailable, s} ->
+          {:error, :unavailable, s}
 
         {:error, _} ->
           s = serve_committed(s)
@@ -615,7 +617,9 @@ defmodule Elzoo.RunEngine.Coordinator do
          _cancel_at
        )
        when not is_nil(reason) do
-    with true <- text?(id, 160) and is_map(neutral) and is_map(context),
+    with true <-
+           text?(id, 160) and is_map(neutral) and not is_struct(neutral) and is_map(context) and
+             not is_struct(context),
          true <- text?(context[:run_id], 200) and text?(context[:attempt_id], 200),
          false <- Map.has_key?(neutral, "at_ms"),
          "outside_event" <- neutral["kind"],
@@ -636,7 +640,9 @@ defmodule Elzoo.RunEngine.Coordinator do
     do: {{:error, reason}, s}
 
   defp ingest(s, id, neutral, context, cancel_at) do
-    with true <- text?(id, 160) and is_map(neutral) and is_map(context),
+    with true <-
+           text?(id, 160) and is_map(neutral) and not is_struct(neutral) and is_map(context) and
+             not is_struct(context),
          true <- text?(context[:run_id], 200) and text?(context[:attempt_id], 200),
          false <- Map.has_key?(neutral, "at_ms") do
       if protocol_version(s) == 2 and neutral["kind"] == "outside_event" do
@@ -755,7 +761,7 @@ defmodule Elzoo.RunEngine.Coordinator do
     with :ok <- bounded_pause(context),
          :ok <- decode_outside_event(neutral),
          :ok <- valid_fresh_event_ingress_size(id, neutral),
-         {state, s} <- read_state(s),
+         {:ok, state, s} <- read_state_safe(s),
          key = context[:occurrence],
          slot = state.slots[key],
          source = s.opts.event_source,
@@ -795,6 +801,7 @@ defmodule Elzoo.RunEngine.Coordinator do
           {{:error, reason}, checked_s}
       end
     else
+      {:error, :unavailable, s} -> {{:error, :unavailable}, s}
       {:error, :pause_deadline_required} -> {{:error, :pause_deadline_required}, s}
       {:error, {:source_read, :not_found}} -> {{:error, :source_not_found}, s}
       {:error, {:source_read, :gap}} -> {{:error, :source_gap}, s}
@@ -816,7 +823,7 @@ defmodule Elzoo.RunEngine.Coordinator do
 
     with {:ok, owner} <- Run.status(s.opts.run_owner, s.opts.run_id),
          true <- is_nil(owner.outcome) and owner.current_attempt == attempt,
-         {state, s} <- read_state(s),
+         {:ok, state, s} <- read_state_safe(s),
          true <- state.control.attempt_id == attempt,
          wait when is_map(wait) <- state.slots[key],
          true <-
@@ -834,6 +841,7 @@ defmodule Elzoo.RunEngine.Coordinator do
          true <- is_integer(Map.get(wait, :deadline_ms)) and at < Map.get(wait, :deadline_ms) do
       {:ok, s, wait, at}
     else
+      {:error, :unavailable, s} -> {:error, :unavailable, s}
       false -> {:error, :invalid_correlation, s}
       nil -> {:error, :invalid_correlation, s}
       {:error, :invalid_correlation} -> {:error, :invalid_correlation, s}
@@ -1052,6 +1060,7 @@ defmodule Elzoo.RunEngine.Coordinator do
          {:ok, checked, correlation, s} <- checked_ingress(s, input, context) do
       submit_ingress(s, id, input, checked, correlation, context)
     else
+      {:error, :unavailable, s} -> {{:error, :unavailable}, s}
       {:error, reason} -> refused(s, reason)
     end
   end
@@ -1075,7 +1084,7 @@ defmodule Elzoo.RunEngine.Coordinator do
            original_record(s, id, record, &recheck_settled(s, input, context, record, &1)),
          :ok <- preflight_paused_event(s, record),
          :ok <- pause_operand(s, record.context, record.input["at_ms"]),
-         {before, s} = read_state(s),
+         {:ok, before, s} <- read_state_safe(s),
          :ok <- actual_room(before, record),
          held = s.work,
          result = DurableUnit.step(s.unit, id, record, @call_limit) do
@@ -1102,6 +1111,8 @@ defmodule Elzoo.RunEngine.Coordinator do
     else
       # A refusal before the write (its size, its ID, its time, its room): nothing of the
       # input is written, and the reply is that refusal (refused/2).
+      {:error, :unavailable, s} -> {{:error, :unavailable}, s}
+      {:error, :unavailable} -> {{:error, :unavailable}, s}
       {:error, reason} -> refused(s, reason)
       _ -> refused(s, :invalid_input)
     end
@@ -1120,14 +1131,18 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp closed_work(s, held, _id) when map_size(held) == 0, do: s
 
   defp closed_work(s, held, id) do
-    {_state, s} = read_state(s)
+    case read_state_safe(s) do
+      {:ok, _state, s} ->
+        for {key, ref} <- held,
+            not Map.has_key?(s.work, key),
+            id != stable_id("local:", {1, s.opts.run_id, key}),
+            do: cancel_task(s, ref)
 
-    for {key, ref} <- held,
-        not Map.has_key?(s.work, key),
-        id != stable_id("local:", {1, s.opts.run_id, key}),
-        do: cancel_task(s, ref)
+        s
 
-    s
+      {:error, :unavailable, s} ->
+        s
+    end
   end
 
   # A cancel is best effort for work that is already closed: the closing record has
@@ -1141,46 +1156,50 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   defp preflight_paused_event(s, %{version: 2, input: %{"kind" => "outside_event"}} = record) do
-    {state, _s} = read_state(s)
+    case read_state_safe(s) do
+      {:error, :unavailable, _} ->
+        {:error, :unavailable}
 
-    key = record.correlation.occurrence
-    slot = state.slots[key]
+      {:ok, state, _s} ->
+        key = record.correlation.occurrence
+        slot = state.slots[key]
 
-    if state.control.lifecycle.phase == :paused and is_map(slot) and slot.phase == :waiting and
-         slot.kind == "wait_event" do
-      case protocol_transition(state, record) do
-        {:continue, candidate, true, callable} ->
-          paused? = candidate.control.lifecycle.phase == :paused
+        if state.control.lifecycle.phase == :paused and is_map(slot) and slot.phase == :waiting and
+             slot.kind == "wait_event" do
+          case protocol_transition(state, record) do
+            {:continue, candidate, true, callable} ->
+              paused? = candidate.control.lifecycle.phase == :paused
 
-          retain? =
-            not candidate.control.generation_closed and is_nil(candidate.control.stop_pending) and
-              not candidate.control.callables[callable].closed and key != nil
+              retain? =
+                not candidate.control.generation_closed and is_nil(candidate.control.stop_pending) and
+                  not candidate.control.callables[callable].closed and key != nil
 
-          cond do
-            paused? and retain? ->
-              with {:ok, pending} <- paused_pending_input(candidate, record),
-                   true <- admits?(pending),
-                   final = finalize_step_state(pending),
-                   true <- admits?(final) do
-                :ok
-              else
-                _ -> {:error, :invalid_payload}
+              cond do
+                paused? and retain? ->
+                  with {:ok, pending} <- paused_pending_input(candidate, record),
+                       true <- admits?(pending),
+                       final = finalize_step_state(pending),
+                       true <- admits?(final) do
+                    :ok
+                  else
+                    _ -> {:error, :invalid_payload}
+                  end
+
+                candidate.control.lifecycle.phase == :terminal or not retain? ->
+                  if admits?(finalize_step_state(candidate)),
+                    do: :ok,
+                    else: {:error, :invalid_payload}
+
+                true ->
+                  {:error, :invalid_payload}
               end
 
-            candidate.control.lifecycle.phase == :terminal or not retain? ->
-              if admits?(finalize_step_state(candidate)),
-                do: :ok,
-                else: {:error, :invalid_payload}
-
-            true ->
+            _ ->
               {:error, :invalid_payload}
           end
-
-        _ ->
-          {:error, :invalid_payload}
-      end
-    else
-      :ok
+        else
+          :ok
+        end
     end
   rescue
     _ -> {:error, :invalid_payload}
@@ -1195,24 +1214,26 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp checked_ingress(s, input, context, admitted \\ fn -> nil end) do
     correlation = Map.take(context, [:occurrence, :actual, :dispatch, :loss, :resource])
     key = context[:occurrence]
-    {state, s} = read_state(s)
-    slot = state.slots[key]
 
-    expected =
-      cond do
-        slot && slot.kind == "local_work" &&
-            correlation[:loss] in [:killed, :timed_out, :unavailable] ->
-          {:ok, {@refusal_schema, 1}, s}
+    with {:ok, state, s} <- read_state_safe(s) do
+      slot = state.slots[key]
 
-        slot ->
-          choose_expected(s, state, key, slot, admitted)
+      expected =
+        cond do
+          slot && slot.kind == "local_work" &&
+              correlation[:loss] in [:killed, :timed_out, :unavailable] ->
+            {:ok, {@refusal_schema, 1}, s}
 
-        true ->
-          {:ok, nil, s}
-      end
+          slot ->
+            choose_expected(s, state, key, slot, admitted)
 
-    with {:ok, expected, s} <- expected,
-         do: checked_against(s, input, context, correlation, slot, expected)
+          true ->
+            {:ok, nil, s}
+        end
+
+      with {:ok, expected, s} <- expected,
+           do: checked_against(s, input, context, correlation, slot, expected)
+    end
   end
 
   defp checked_against(s, input, context, correlation, slot, expected) do
@@ -1344,17 +1365,18 @@ defmodule Elzoo.RunEngine.Coordinator do
   # checked again with the action of its admission, as at the first time. Nothing is written.
   defp recheck_settled(s, input, context, record, %{input: %{"kind" => "action_outcome"}}) do
     key = context[:occurrence]
-    {state, s} = read_state(s)
 
-    with %{phase: :settled} = slot <- state.slots[key],
+    with {:ok, state, s} <- read_state_safe(s),
+         %{phase: :settled} = slot <- state.slots[key],
          nil <- slot[:action],
          false <- Map.has_key?(state.requests, elem(key, 0)),
          {:ok, checked, correlation, _} <-
            checked_ingress(s, input, context, fn -> admitted_action(s, key) end) do
       %{record | input: checked, correlation: correlation}
     else
-      # The admission could not be read: the retry is unanswered, not a conflict.
+      # The admission or state could not be read: the retry is unanswered, not a conflict.
       {:error, :unavailable} = error -> error
+      {:error, :unavailable, _} -> {:error, :unavailable}
       _ -> nil
     end
   end
@@ -1858,8 +1880,8 @@ defmodule Elzoo.RunEngine.Coordinator do
   # journaled as a `:run_view` record, unless the owner proves that it holds only
   # lease renewals after the recorded revision (see renewals_only?/2).
   defp sync_run(s) do
-    with {:ok, view} <- Run.status(s.opts.run_owner, s.opts.run_id) do
-      {state, s} = read_state(s)
+    with {:ok, view} <- Run.status(s.opts.run_owner, s.opts.run_id),
+         {:ok, state, s} <- read_state_or_halt(s) do
       c = state.control
 
       cond do
@@ -1888,7 +1910,11 @@ defmodule Elzoo.RunEngine.Coordinator do
           end
       end
     else
-      _ -> {:error, :run_unavailable, %{s | halted: :run_unavailable, state: nil, decoded: %{}}}
+      {:error, :storage_unknown, _} = error ->
+        error
+
+      _ ->
+        {:error, :run_unavailable, %{s | halted: :run_unavailable, state: nil, decoded: %{}}}
     end
   end
 
@@ -1906,19 +1932,19 @@ defmodule Elzoo.RunEngine.Coordinator do
   # at a start (no task is held) and at a replacement Unit (recover_loss/5). A slot whose
   # task this engine holds (`work`) stays running: the task's own outcome settles it.
   defp recover_local(s) do
-    {state, s} = read_state(s)
-
-    Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
-      if slot.kind == "local_work" and slot.phase == :running and
-           not Map.has_key?(acc.work, key) do
-        case recover_loss(acc, key, "failed", "local_restart", %{loss: :unavailable}) do
-          {:ok, acc} -> {:cont, {:ok, acc}}
-          other -> {:halt, other}
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
+        if slot.kind == "local_work" and slot.phase == :running and
+             not Map.has_key?(acc.work, key) do
+          case recover_loss(acc, key, "failed", "local_restart", %{loss: :unavailable}) do
+            {:ok, acc} -> {:cont, {:ok, acc}}
+            other -> {:halt, other}
+          end
+        else
+          {:cont, {:ok, acc}}
         end
-      else
-        {:cont, {:ok, acc}}
-      end
-    end)
+      end)
+    end
   end
 
   # A loss that recovery finds (at a start or a replacement Unit) is recorded at once
@@ -1927,11 +1953,11 @@ defmodule Elzoo.RunEngine.Coordinator do
   # that committed before a crash resumed it). Then it is kept in `lost` for drain_round/1,
   # which gives it after them.
   defp recover_loss(s, key, class, reason, correlation) do
-    {state, s} = read_state(s)
-
-    if retained_first?(state),
-      do: {:ok, %{s | lost: Map.put(s.lost, key, {class, reason, correlation})}},
-      else: lost_outcome(s, key, class, reason, correlation)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      if retained_first?(state),
+        do: {:ok, %{s | lost: Map.put(s.lost, key, {class, reason, correlation})}},
+        else: lost_outcome(s, key, class, reason, correlation)
+    end
   end
 
   # Whether the drain gives a retained input or held report before any other work.
@@ -1954,9 +1980,8 @@ defmodule Elzoo.RunEngine.Coordinator do
   # again and no new intent attempt is made. A slot that settles otherwise (its deadline,
   # a change of Attempt, the end of the Run) leaves `lost`.
   defp lost_outcome(s, key, class, reason, correlation) do
-    with {:ok, s} <- internal_outcome(s, key, class, reason, correlation) do
-      {state, s} = read_state(s)
-
+    with {:ok, s} <- internal_outcome(s, key, class, reason, correlation),
+         {:ok, state, s} <- read_state_or_halt(s) do
       lost =
         if state.slots[key].phase == :settled,
           do: Map.delete(s.lost, key),
@@ -1998,23 +2023,24 @@ defmodule Elzoo.RunEngine.Coordinator do
   # deliver (a completion or failure without its completion slot) halts with
   # :integrity_failure, also with no write.
   defp recover_stop(s) do
-    {state, s} = read_state(s)
-    c = state.control
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      c = state.control
 
-    if is_nil(c.stop_pending) do
-      {:ok, s}
-    else
-      case Run.status(s.opts.run_owner, s.opts.run_id) do
-        {:ok, view} ->
-          cond do
-            decided?(view, c) -> {:ok, s}
-            not deliverable?(state) -> halt(s, :integrity_failure)
-            marked?(c) or Map.get(view, :attempts) == [c.attempt_id] -> {:ok, s}
-            true -> halt(s, :stop_origin_unknown)
-          end
+      if is_nil(c.stop_pending) do
+        {:ok, s}
+      else
+        case Run.status(s.opts.run_owner, s.opts.run_id) do
+          {:ok, view} ->
+            cond do
+              decided?(view, c) -> {:ok, s}
+              not deliverable?(state) -> halt(s, :integrity_failure)
+              marked?(c) or Map.get(view, :attempts) == [c.attempt_id] -> {:ok, s}
+              true -> halt(s, :stop_origin_unknown)
+            end
 
-        _ ->
-          halt(s, :run_unavailable)
+          _ ->
+            halt(s, :run_unavailable)
+        end
       end
     end
   end
@@ -2056,107 +2082,108 @@ defmodule Elzoo.RunEngine.Coordinator do
   # retained-input rule refused before (retry_lost/3); then the progress of a finished
   # child or of a slot (drain_progress/2). After each append the next round selects again.
   defp drain_round(s, skipped) do
-    {state, s} = read_state(s)
-    lost = Map.filter(s.lost, fn {key, _} -> state.slots[key][:phase] not in [nil, :settled] end)
-    s = %{s | lost: lost}
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      lost = Map.filter(s.lost, fn {key, _} -> state.slots[key][:phase] not in [nil, :settled] end)
+      s = %{s | lost: lost}
 
-    pending =
-      state.slots
-      |> Enum.filter(fn {_, slot} -> slot[:pending_input] != nil end)
-      |> Enum.min_by(fn {_, slot} -> slot.pending_input.order end, fn -> nil end)
+      pending =
+        state.slots
+        |> Enum.filter(fn {_, slot} -> slot[:pending_input] != nil end)
+        |> Enum.min_by(fn {_, slot} -> slot.pending_input.order end, fn -> nil end)
 
-    untried = lost |> Map.keys() |> Enum.reject(&MapSet.member?(s.lost_tried, &1)) |> Enum.sort()
+      untried = lost |> Map.keys() |> Enum.reject(&MapSet.member?(s.lost_tried, &1)) |> Enum.sort()
 
-    cond do
-      state.control.stop_pending != nil ->
-        with {:ok, s} <- finish_run(s, state.control.stop_pending, state.control.completion),
-             do: continue_drain(s)
+      cond do
+        state.control.stop_pending != nil ->
+          with {:ok, s} <- finish_run(s, state.control.stop_pending, state.control.completion),
+               do: continue_drain(s)
 
-      pending != nil and state.control.lifecycle.phase not in [:paused, :terminal] and
-          not state.control.generation_closed ->
-        {key, _} = pending
+        pending != nil and state.control.lifecycle.phase not in [:paused, :terminal] and
+            not state.control.generation_closed ->
+          {key, _} = pending
 
-        with {:ok, _, s} <-
-               commit(s, stable_id("resume:", {s.opts.run_id, key}), %{
-                 version: protocol_version(s),
-                 kind: :resume_input,
-                 occurrence: key
-               }),
-             do: continue_drain(s)
+          with {:ok, _, s} <-
+                 commit(s, stable_id("resume:", {s.opts.run_id, key}), %{
+                   version: protocol_version(s),
+                   kind: :resume_input,
+                   occurrence: key
+                 }),
+               do: continue_drain(s)
 
-      untried != [] ->
-        retry_lost(s, untried, skipped)
+        untried != [] ->
+          retry_lost(s, untried, skipped)
 
-      true ->
-        drain_progress(s, skipped)
+        true ->
+          drain_progress(s, skipped)
+      end
     end
   end
 
   defp drain_progress(s, skipped) do
-    {state, s} = read_state(s)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      finished_child =
+        Enum.find_value(state.control.callables, fn {id, child} ->
+          due_child(s, state, id, child)
+        end)
 
-    finished_child =
-      Enum.find_value(state.control.callables, fn {id, child} ->
-        due_child(s, state, id, child)
-      end)
+      next =
+        Enum.find(Enum.sort(state.slots), fn {key, slot} ->
+          not MapSet.member?(skipped, key) and
+            (slot.phase in [:checking, :refusing, :allowed, :authorizing, :ready] or
+               (slot.phase == :approval and
+                  (slot[:request_key] == nil or state.control.lifecycle.phase == :terminal))) and
+            (state.control.lifecycle.phase != :paused or slot.phase in [:checking, :refusing])
+        end)
 
-    next =
-      Enum.find(Enum.sort(state.slots), fn {key, slot} ->
-        not MapSet.member?(skipped, key) and
-          (slot.phase in [:checking, :refusing, :allowed, :authorizing, :ready] or
-             (slot.phase == :approval and
-                (slot[:request_key] == nil or state.control.lifecycle.phase == :terminal))) and
-          (state.control.lifecycle.phase != :paused or slot.phase in [:checking, :refusing])
-      end)
+      cond do
+        finished_child != nil ->
+          {child, class, status} = finished_child
 
-    cond do
-      finished_child != nil ->
-        {child, class, status} = finished_child
+          result =
+            cond do
+              class == :unknown ->
+                nested_outcome(s, state, child, %{actual: nil})
 
-        result =
-          cond do
-            class == :unknown ->
-              nested_outcome(s, state, child, %{actual: nil})
+              state.slots[child.parent].phase == :settled ->
+                with {:ok, _, s} <-
+                       commit(s, stable_id("nested-actual:", {s.opts.run_id, child.parent}), %{
+                         version: protocol_version(s),
+                         kind: :nested_actual,
+                         occurrence: child.parent,
+                         actual: status.committed,
+                         at_ms: s.opts.clock.()
+                       }),
+                     do: {:ok, s}
 
-            state.slots[child.parent].phase == :settled ->
-              with {:ok, _, s} <-
-                     commit(s, stable_id("nested-actual:", {s.opts.run_id, child.parent}), %{
-                       version: protocol_version(s),
-                       kind: :nested_actual,
-                       occurrence: child.parent,
-                       actual: status.committed,
-                       at_ms: s.opts.clock.()
-                     }),
-                   do: {:ok, s}
+              true ->
+                nested_outcome(s, state, child, %{actual: status.committed})
+            end
 
-            true ->
-              nested_outcome(s, state, child, %{actual: status.committed})
+          with {:ok, s} <- result,
+               do: continue_drain(s)
+
+        next == nil ->
+          {:ok, %{s | appended: false, decoded: %{}}}
+
+        true ->
+          {key, slot} = next
+
+          case progress(s, key, slot) do
+            {:defer_activation, %{appended: true} = s} ->
+              # The owner view changed before this projection. Keep only the refusal
+              # against the new state and run its priority work before taking another slot.
+              drain_round(%{s | appended: false}, MapSet.new([key]))
+
+            {:defer_activation, s} ->
+              drain_progress(s, MapSet.put(skipped, key))
+
+            {:ok, s} ->
+              continue_drain(s)
+
+            error ->
+              error
           end
-
-        with {:ok, s} <- result,
-             do: continue_drain(s)
-
-      next == nil ->
-        {:ok, %{s | appended: false, decoded: %{}}}
-
-      true ->
-        {key, slot} = next
-
-        case progress(s, key, slot) do
-          {:defer_activation, %{appended: true} = s} ->
-            # The owner view changed before this projection. Keep only the refusal
-            # against the new state and run its priority work before taking another slot.
-            drain_round(%{s | appended: false}, MapSet.new([key]))
-
-          {:defer_activation, s} ->
-            drain_progress(s, MapSet.put(skipped, key))
-
-          {:ok, s} ->
-            continue_drain(s)
-
-          error ->
-            error
-        end
+      end
     end
   end
 
@@ -2199,191 +2226,198 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   defp progress(s, {request, _}, %{phase: :checking}) do
-    {state, s} = read_state(s)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      keys =
+        for {{^request, _} = key, slot} <- Enum.sort(state.slots),
+            slot.phase == :checking,
+            do: key
 
-    keys =
-      for {{^request, _} = key, slot} <- Enum.sort(state.slots),
-          slot.phase == :checking,
-          do: key
+      {candidates, s} =
+        Enum.map_reduce(keys, s, fn key, acc ->
+          {act, acc} = read_action(acc, state, key)
+          {{key, act}, acc}
+        end)
 
-    {candidates, s} =
-      Enum.map_reduce(keys, s, fn key, acc ->
-        {act, acc} = read_action(acc, state, key)
-        {{key, act}, acc}
-      end)
-
-    rejected =
-      Enum.find_value(candidates, fn {key, action} ->
-        cond do
-          check_payload(s, action) != :ok -> {key, "payload_schema"}
-          not action_ids?(action) -> {key, "invalid_identity"}
-          choose(s, action["kind"], fn -> action end) == nil -> {key, "missing_binding"}
-          true -> nil
-        end
-      end)
-
-    case rejected do
-      {key, reason} ->
-        with {:ok, _, s} <-
-               commit(s, stable_id("precheck:", {s.opts.run_id, key}), %{
-                 version: protocol_version(s),
-                 kind: :precheck,
-                 occurrence: key,
-                 reason: reason
-               }),
-             do: {:ok, s}
-
-      nil ->
-        entries =
-          for {{_, index}, action} <- candidates do
-            {verdict, reason} =
-              case sample_gate(s, action) do
-                :allow -> {:allow, nil}
-                {:deny, reason} -> {:deny, reason}
-              end
-
-            %{
-              index: index,
-              verdict: verdict,
-              reason: reason,
-              gate_id: s.opts.gate.id,
-              gate_version: s.opts.gate.version
-            }
+      rejected =
+        Enum.find_value(candidates, fn {key, action} ->
+          cond do
+            check_payload(s, action) != :ok -> {key, "payload_schema"}
+            not action_ids?(action) -> {key, "invalid_identity"}
+            choose(s, action["kind"], fn -> action end) == nil -> {key, "missing_binding"}
+            true -> nil
           end
+        end)
 
-        record = %{
-          version: protocol_version(s),
-          kind: :gate,
-          schema_id: "elzoo.run-engine.gate-verdict",
-          schema_version: 1,
-          request: request,
-          entries: entries,
-          at_ms: s.opts.clock.()
-        }
+      case rejected do
+        {key, reason} ->
+          with {:ok, _, s} <-
+                 commit(s, stable_id("precheck:", {s.opts.run_id, key}), %{
+                   version: protocol_version(s),
+                   kind: :precheck,
+                   occurrence: key,
+                   reason: reason
+                 }),
+               do: {:ok, s}
 
-        with {:ok, _, s} <-
-               commit(s, stable_id("gate:", {1, {s.opts.identity, s.opts.run_id}, request}), record),
-             do: {:ok, s}
+        nil ->
+          entries =
+            for {{_, index}, action} <- candidates do
+              {verdict, reason} =
+                case sample_gate(s, action) do
+                  :allow -> {:allow, nil}
+                  {:deny, reason} -> {:deny, reason}
+                end
+
+              %{
+                index: index,
+                verdict: verdict,
+                reason: reason,
+                gate_id: s.opts.gate.id,
+                gate_version: s.opts.gate.version
+              }
+            end
+
+          record = %{
+            version: protocol_version(s),
+            kind: :gate,
+            schema_id: "elzoo.run-engine.gate-verdict",
+            schema_version: 1,
+            request: request,
+            entries: entries,
+            at_ms: s.opts.clock.()
+          }
+
+          with {:ok, _, s} <-
+                 commit(
+                   s,
+                   stable_id("gate:", {1, {s.opts.identity, s.opts.run_id}, request}),
+                   record
+                 ),
+               do: {:ok, s}
+      end
     end
   end
 
   defp progress(s, key, %{phase: :refusing} = slot) do
     reason = slot[:refusal] || slot.verdict.reason
     class = if reason == "out_of_budget", do: "out_of_budget", else: "refused"
-    {state, s} = read_state(s)
-    child = state.control.budgets[occurrence_id(key)]
 
-    actual =
-      if slot.kind == "nested_callable" and child do
-        {:Transition, _, {:some, {:status, status}}} =
-          Budget.step(child.state, {s.opts.clock.(), :status})
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      child = state.control.budgets[occurrence_id(key)]
 
-        if status.reserved == 0, do: status.committed, else: nil
-      else
-        0
-      end
+      actual =
+        if slot.kind == "nested_callable" and child do
+          {:Transition, _, {:some, {:status, status}}} =
+            Budget.step(child.state, {s.opts.clock.(), :status})
 
-    internal_outcome(s, key, class, reason, %{actual: actual, dispatch: "not_dispatched"})
+          if status.reserved == 0, do: status.committed, else: nil
+        else
+          0
+        end
+
+      internal_outcome(s, key, class, reason, %{actual: actual, dispatch: "not_dispatched"})
+    end
   end
 
   defp progress(s, key, %{phase: :allowed} = slot) do
-    {state, s} = read_state(s)
-    {action, s} = read_action(s, state, key)
-    binding = choose(s, slot.kind, fn -> action end)
-    facts = binding.facts.(action)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      {action, s} = read_action(s, state, key)
+      binding = choose(s, slot.kind, fn -> action end)
+      facts = binding.facts.(action)
 
-    facts =
-      Map.merge(facts, %{binding_id: binding.id, binding_version: binding.version, action: action})
+      facts =
+        Map.merge(facts, %{binding_id: binding.id, binding_version: binding.version, action: action})
 
-    # A binding whose facts give a deadline above @max_time (its deadline_ms, or that of
-    # its effect intent) halts the engine before the admission commits, as a Run view
-    # revision above it does (ELZ-430): no larger time is recorded.
-    intent = facts[:intent]
-    deadlines = [facts[:deadline_ms], if(is_map(intent), do: Map.get(intent, :deadline_ms))]
+      # A binding whose facts give a deadline above @max_time (its deadline_ms, or that of
+      # its effect intent) halts the engine before the admission commits, as a Run view
+      # revision above it does (ELZ-430): no larger time is recorded.
+      intent = facts[:intent]
+      deadlines = [facts[:deadline_ms], if(is_map(intent), do: Map.get(intent, :deadline_ms))]
 
-    if Enum.any?(deadlines, &(is_integer(&1) and &1 > @max_time)) do
-      halt(s, :integrity_failure)
-    else
+      if Enum.any?(deadlines, &(is_integer(&1) and &1 > @max_time)) do
+        halt(s, :integrity_failure)
+      else
+        with {:ok, _, s} <-
+               commit(s, stable_id("admit:", {s.opts.run_id, key}), %{
+                 version: protocol_version(s),
+                 kind: :admission,
+                 occurrence: key,
+                 facts: facts,
+                 at_ms: s.opts.clock.()
+               }),
+             do: {:ok, s}
+      end
+    end
+  end
+
+  defp progress(s, key, %{phase: :authorizing}) do
+    with {:ok, context, s} <- action_context(s, key, %{}) do
+      decision =
+        case Authorization.decide(context.policy, context.proposal, context.authority) do
+          {:ok, decision} -> decision
+          _ -> :refused
+        end
+
       with {:ok, _, s} <-
-             commit(s, stable_id("admit:", {s.opts.run_id, key}), %{
+             commit(s, stable_id("auth:", {s.opts.run_id, key}), %{
                version: protocol_version(s),
-               kind: :admission,
+               kind: :authorization,
                occurrence: key,
-               facts: facts,
+               decision: decision,
                at_ms: s.opts.clock.()
              }),
            do: {:ok, s}
     end
   end
 
-  defp progress(s, key, %{phase: :authorizing}) do
-    {context, s} = action_context(s, key, %{})
-
-    decision =
-      case Authorization.decide(context.policy, context.proposal, context.authority) do
-        {:ok, decision} -> decision
-        _ -> :refused
-      end
-
-    with {:ok, _, s} <-
-           commit(s, stable_id("auth:", {s.opts.run_id, key}), %{
-             version: protocol_version(s),
-             kind: :authorization,
-             occurrence: key,
-             decision: decision,
-             at_ms: s.opts.clock.()
-           }),
-         do: {:ok, s}
-  end
-
   defp progress(s, key, %{phase: :approval} = slot) do
-    {state, s} = read_state(s)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      if state.control.lifecycle.phase == :terminal do
+        case Run.status(s.opts.run_owner, s.opts.run_id) do
+          {:ok, run} ->
+            effect = run.effects[slot.action_id]
 
-    if state.control.lifecycle.phase == :terminal do
-      case Run.status(s.opts.run_owner, s.opts.run_id) do
-        {:ok, run} ->
-          effect = run.effects[slot.action_id]
+            if effect && effect.classification in [:unknown, :settled, :reconciliation_required] do
+              with {:ok, s} <- continuation(s, key, :running, %{}),
+                   do: internal_outcome(s, key, "unknown", "lost_outcome", %{dispatch: "unknown"})
+            else
+              internal_outcome(s, key, "refused", "run_terminal", %{
+                actual: 0,
+                dispatch: "not_dispatched"
+              })
+            end
 
-          if effect && effect.classification in [:unknown, :settled, :reconciliation_required] do
-            with {:ok, s} <- continuation(s, key, :running, %{}),
-                 do: internal_outcome(s, key, "unknown", "lost_outcome", %{dispatch: "unknown"})
-          else
-            internal_outcome(s, key, "refused", "run_terminal", %{
-              actual: 0,
-              dispatch: "not_dispatched"
-            })
-          end
+          {:error, reason} ->
+            {:error, reason, s}
+        end
+      else
+        case run_command(s, :approval_request, %{decision: slot.decision}) do
+          {:ok, _, request_key} when is_tuple(request_key) ->
+            hold_request(s, key, request_key)
 
-        {:error, reason} ->
-          {:error, reason, s}
-      end
-    else
-      case run_command(s, :approval_request, %{decision: slot.decision}) do
-        {:ok, _, request_key} when is_tuple(request_key) ->
-          hold_request(s, key, request_key)
+          # Any other reply: (1) the Run already lists this request, so hold its
+          # key; (2) the Run did not decide, so write nothing and ask at the next
+          # drain; (3) the Run refused, so settle the slot as refused.
+          reply ->
+            case listed_request(s, slot) do
+              {:ok, request_key} ->
+                hold_request(s, key, request_key)
 
-        # Any other reply: (1) the Run already lists this request, so hold its
-        # key; (2) the Run did not decide, so write nothing and ask at the next
-        # drain; (3) the Run refused, so settle the slot as refused.
-        reply ->
-          case listed_request(s, slot) do
-            {:ok, request_key} ->
-              hold_request(s, key, request_key)
-
-            :none ->
-              if match?({:refused, :conflict}, reply) or match?({:error, :unavailable}, reply) or
-                   match?({:indeterminate, _}, reply),
-                 do: {:ok, s},
-                 else: internal_outcome(s, key, "refused", "approval_refused", %{actual: 0})
-          end
+              :none ->
+                if match?({:refused, :conflict}, reply) or match?({:error, :unavailable}, reply) or
+                     match?({:indeterminate, _}, reply),
+                   do: {:ok, s},
+                   else: internal_outcome(s, key, "refused", "approval_refused", %{actual: 0})
+            end
+        end
       end
     end
   end
 
   defp progress(s, key, %{phase: :ready} = slot) do
-    with {:ok, s} <- sync_run(s) do
-      {state, s} = read_state(s)
-      {context, s} = action_context(s, key, %{})
+    with {:ok, s} <- sync_run(s),
+         {:ok, state, s} <- read_state_or_halt(s),
+         {:ok, context, s} <- action_context(s, key, %{}) do
       {act, s} = read_action(s, state, key)
       decision = Authorization.decide(context.policy, context.proposal, context.authority)
 
@@ -2416,188 +2450,203 @@ defmodule Elzoo.RunEngine.Coordinator do
     do: activate_event_wait(s, key, slot)
 
   defp dispatch(s, key, %{kind: "local_work"} = slot) do
-    {state, s} = read_state(s)
-    {action, s} = read_action(s, state, key)
-    binding = choose(s, slot.kind, fn -> action end)
-    {module, function, args} = binding.work.(action)
-    at = s.opts.clock.()
-    clock = s.opts.clock
-    c = state.control
-    {schema_id, schema_version} = binding.result
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      {action, s} = read_action(s, state, key)
+      binding = choose(s, slot.kind, fn -> action end)
+      {module, function, args} = binding.work.(action)
+      at = s.opts.clock.()
+      clock = s.opts.clock
+      c = state.control
+      {schema_id, schema_version} = binding.result
 
-    wrap = fn _work_ref, result ->
-      {input, correlation} =
-        case result do
-          {:completed, value} ->
-            {outcome(protocol_version(s), slot.action_id, "completed", schema_id, value, clock.()),
-             %{occurrence: key, actual: slot.estimate}}
+      wrap = fn _work_ref, result ->
+        {input, correlation} =
+          case result do
+            {:completed, value} ->
+              {outcome(
+                 protocol_version(s),
+                 slot.action_id,
+                 "completed",
+                 schema_id,
+                 value,
+                 clock.()
+               )
+               |> Map.put("schema_version", schema_version),
+               %{occurrence: key, actual: slot.estimate}}
 
-          {:lost, reason} ->
-            {outcome(
-               protocol_version(s),
-               slot.action_id,
-               "failed",
-               @refusal_schema,
-               refusal(snapshot_value(c), key, "local_lost"),
-               clock.()
-             ), %{occurrence: key, loss: reason}}
+            {:lost, reason} ->
+              {outcome(
+                 protocol_version(s),
+                 slot.action_id,
+                 "failed",
+                 @refusal_schema,
+                 refusal(snapshot_value(c), key, "local_lost"),
+                 clock.()
+               ), %{occurrence: key, loss: reason}}
+          end
+
+        id = stable_id("local:", {1, c.run_id, key})
+
+        {:durable_unit_input, id,
+         %{
+           version: protocol_version(s),
+           kind: :protocol,
+           id: id,
+           run_id: c.run_id,
+           attempt_id: slot.attempt_id,
+           input: input,
+           correlation: correlation,
+           context: %{}
+         }}
+      end
+
+      with {:ok, s} <- continuation(s, key, :running, %{}) do
+        case AsyncWork.start(
+               s.opts.async_work,
+               fn -> apply(module, function, args) end,
+               max(1, min(slot.deadline_ms - at, 4_294_967_295)),
+               wrap
+             ) do
+          {:ok, ref} ->
+            {:ok, put_in(s.work[key], ref)}
+
+          {:error, _reason} ->
+            internal_outcome(s, key, "failed", "local_unavailable", %{
+              loss: :unavailable,
+              actual: 0
+            })
         end
-
-      input = Map.put(input, "schema_version", schema_version)
-      id = stable_id("local:", {1, c.run_id, key})
-
-      {:durable_unit_input, id,
-       %{
-         version: protocol_version(s),
-         kind: :protocol,
-         id: id,
-         run_id: c.run_id,
-         attempt_id: slot.attempt_id,
-         input: input,
-         correlation: correlation,
-         context: %{}
-       }}
-    end
-
-    with {:ok, s} <- continuation(s, key, :running, %{}) do
-      case AsyncWork.start(
-             s.opts.async_work,
-             fn -> apply(module, function, args) end,
-             max(1, min(slot.deadline_ms - at, 4_294_967_295)),
-             wrap
-           ) do
-        {:ok, ref} ->
-          {:ok, put_in(s.work[key], ref)}
-
-        {:error, _reason} ->
-          internal_outcome(s, key, "failed", "local_unavailable", %{loss: :unavailable, actual: 0})
       end
     end
   end
 
   defp dispatch(s, key, %{kind: "ask_person"} = slot) do
-    {state, s} = read_state(s)
-    {action, s} = read_action(s, state, key)
-    binding = choose(s, slot.kind, fn -> action end)
-    continuation(s, key, :waiting, %{person_id: binding.person.(action)})
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      {action, s} = read_action(s, state, key)
+      binding = choose(s, slot.kind, fn -> action end)
+      continuation(s, key, :waiting, %{person_id: binding.person.(action)})
+    end
   end
 
   defp dispatch(s, key, %{kind: "nested_callable"} = slot) do
-    {state, s} = read_state(s)
-    {action, s} = read_action(s, state, key)
-    facts = choose(s, slot.kind, fn -> action end).nested.(action)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      {action, s} = read_action(s, state, key)
+      facts = choose(s, slot.kind, fn -> action end).nested.(action)
 
-    bound = if is_map(facts), do: Map.get(facts, :state_bytes, 65_536), else: nil
+      bound = if is_map(facts), do: Map.get(facts, :state_bytes, 65_536), else: nil
 
-    valid_nested? =
-      is_map(facts) and
-        match?({mod, fun} when is_atom(mod) and is_atom(fun), Map.get(facts, :mfa)) and
-        Map.has_key?(facts, :initial_state) and
-        is_integer(bound) and bound >= 1 and bound <= 65_536 and
-        bytes(facts.initial_state) <= bound and
-        match?(
-          {:ok, _},
-          Budget.initial(
-            Map.get(facts, :budget_id),
-            Map.get(facts, :incarnation),
-            slot.estimate,
-            slot.unit
-          )
-        ) and
-        check_payload(
-          s,
-          %{
-            "schema_id" => Map.get(facts, :schema_id),
-            "schema_version" => Map.get(facts, :schema_version),
-            "payload" => Map.get(facts, :payload)
-          }
-        ) == :ok
+      valid_nested? =
+        is_map(facts) and
+          match?({mod, fun} when is_atom(mod) and is_atom(fun), Map.get(facts, :mfa)) and
+          Map.has_key?(facts, :initial_state) and
+          is_integer(bound) and bound >= 1 and bound <= 65_536 and
+          bytes(facts.initial_state) <= bound and
+          match?(
+            {:ok, _},
+            Budget.initial(
+              Map.get(facts, :budget_id),
+              Map.get(facts, :incarnation),
+              slot.estimate,
+              slot.unit
+            )
+          ) and
+          check_payload(
+            s,
+            %{
+              "schema_id" => Map.get(facts, :schema_id),
+              "schema_version" => Map.get(facts, :schema_version),
+              "payload" => Map.get(facts, :payload)
+            }
+          ) == :ok
 
-    if valid_nested? do
-      id = stable_id("nested:", {s.opts.run_id, key})
+      if valid_nested? do
+        id = stable_id("nested:", {s.opts.run_id, key})
 
-      with {:ok, _, s} <-
-             commit(s, id, %{
-               version: state.version,
-               id: id,
-               kind: :nested,
-               occurrence: key,
-               facts: facts,
-               at_ms: s.opts.clock.(),
-               context: Map.take(s.opts.context.(), [:pause_deadline])
-             }),
-           do: {:ok, s}
-    else
-      internal_outcome(s, key, "refused", "nested_input", %{actual: 0})
+        with {:ok, _, s} <-
+               commit(s, id, %{
+                 version: state.version,
+                 id: id,
+                 kind: :nested,
+                 occurrence: key,
+                 facts: facts,
+                 at_ms: s.opts.clock.(),
+                 context: Map.take(s.opts.context.(), [:pause_deadline])
+               }),
+             do: {:ok, s}
+      else
+        internal_outcome(s, key, "refused", "nested_input", %{actual: 0})
+      end
     end
   end
 
   defp dispatch(s, key, %{kind: "finish"} = slot) do
     if slot.callable == "root" do
-      {state, s} = read_state(s)
-      {finish_action, s} = read_action(s, state, key)
-      target_id = named_source(finish_action)
+      with {:ok, state, s} <- read_state_or_halt(s) do
+        {finish_action, s} = read_action(s, state, key)
+        target_id = named_source(finish_action)
 
-      source =
-        target_id &&
-          Enum.find_value(state.slots, fn {k, original} ->
-            if original.action_id == target_id and
-                 original.phase == :settled and original.outcome == "completed" and
-                 original.attempt_id == slot.attempt_id,
-               do: k
-          end)
+        source =
+          target_id &&
+            Enum.find_value(state.slots, fn {k, original} ->
+              if original.action_id == target_id and
+                   original.phase == :settled and original.outcome == "completed" and
+                   original.attempt_id == slot.attempt_id,
+                 do: k
+            end)
 
-      # A finish that names no action fails the Run: its :finish record has no source.
-      # One that names an action needs that action settled completed in this Attempt.
-      if source || is_nil(target_id) do
-        with {:ok, _, s} <-
-               commit(s, stable_id("finish:", {s.opts.run_id, key}), %{
-                 version: state.version,
-                 kind: :finish,
-                 occurrence: key,
-                 source: source,
-                 at_ms: s.opts.clock.()
-               }),
-             do: {:ok, s}
-      else
-        with {:ok, s} <- continuation(s, key, :refusing, %{refusal: "completion_evidence"}),
-             do: internal_outcome(s, key, "refused", "completion_evidence", %{actual: 0})
+        # A finish that names no action fails the Run: its :finish record has no source.
+        # One that names an action needs that action settled completed in this Attempt.
+        if source || is_nil(target_id) do
+          with {:ok, _, s} <-
+                 commit(s, stable_id("finish:", {s.opts.run_id, key}), %{
+                   version: state.version,
+                   kind: :finish,
+                   occurrence: key,
+                   source: source,
+                   at_ms: s.opts.clock.()
+                 }),
+               do: {:ok, s}
+        else
+          with {:ok, s} <- continuation(s, key, :refusing, %{refusal: "completion_evidence"}),
+               do: internal_outcome(s, key, "refused", "completion_evidence", %{actual: 0})
+        end
       end
     else
-      {state, s} = read_state(s)
-      {action, s} = read_action(s, state, key)
+      with {:ok, state, s} <- read_state_or_halt(s) do
+        {action, s} = read_action(s, state, key)
 
-      with {:ok, s} <-
-             continuation(s, key, :running, %{
-               finish_callable: slot.callable,
-               finish: kept_finish(action)
-             }),
-           do: internal_outcome(s, key, "completed", "finished", %{actual: 0})
+        with {:ok, s} <-
+               continuation(s, key, :running, %{
+                 finish_callable: slot.callable,
+                 finish: kept_finish(action)
+               }),
+             do: internal_outcome(s, key, "completed", "finished", %{actual: 0})
+      end
     end
   end
 
   defp dispatch(s, key, %{kind: kind} = slot)
        when kind in ["resource_open", "resource_use", "resource_close"] do
-    {resource, command, s} = resource_action_command(s, key, slot)
+    with {:ok, resource, command, s} <- resource_action_command(s, key, slot) do
+      case RunResource.command(resource, command) do
+        {:ok, _} ->
+          with {:ok, s} <- continuation(s, key, :running, %{}) do
+            dispatch_resource(s, key, slot)
+          end
 
-    case RunResource.command(resource, command) do
-      {:ok, _} ->
-        with {:ok, s} <- continuation(s, key, :running, %{}) do
-          dispatch_resource(s, key, slot)
-        end
+        {:refused, reason} when reason != :id_conflict ->
+          internal_outcome(s, key, "refused", "resource_refused", %{actual: 0})
 
-      {:refused, reason} when reason != :id_conflict ->
-        internal_outcome(s, key, "refused", "resource_refused", %{actual: 0})
+        _unknown_or_conflict ->
+          case continuation(s, key, :reconcile, %{reconciliation: :resource_action_unknown}) do
+            {:ok, s} ->
+              {:error, :resource_dispatch_unknown,
+               %{s | halted: :resource_dispatch_unknown, state: nil, decoded: %{}}}
 
-      _unknown_or_conflict ->
-        case continuation(s, key, :reconcile, %{reconciliation: :resource_action_unknown}) do
-          {:ok, s} ->
-            {:error, :resource_dispatch_unknown,
-             %{s | halted: :resource_dispatch_unknown, state: nil, decoded: %{}}}
-
-          error ->
-            error
-        end
+            error ->
+              error
+          end
+      end
     end
   end
 
@@ -2641,120 +2690,124 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp resource_action_command(s, key, slot) do
     resource = s.opts.resources[slot.resource_name]
-    {state, s} = read_state(s)
-    {action, s} = read_action(s, state, key)
-    at_ms = slot[:admitted_at] || s.opts.clock.()
 
-    command = %{
-      id: slot.action_id,
-      at_ms: at_ms,
-      body:
-        {:action, action,
-         %{
-           run_id: s.opts.run_id,
-           scope: if(slot.callable == "root", do: :owner, else: :nested),
-           resource_names: s.opts.context.().resource_names
-         }, slot[:intent]}
-    }
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      {action, s} = read_action(s, state, key)
+      at_ms = slot[:admitted_at] || s.opts.clock.()
 
-    {resource, command, s}
+      command = %{
+        id: slot.action_id,
+        at_ms: at_ms,
+        body:
+          {:action, action,
+           %{
+             run_id: s.opts.run_id,
+             scope: if(slot.callable == "root", do: :owner, else: :nested),
+             resource_names: s.opts.context.().resource_names
+           }, slot[:intent]}
+      }
+
+      {:ok, resource, command, s}
+    end
   end
 
   defp activate_event_wait(s, key, slot) do
     source = s.opts.event_source
-    {state, s} = read_state(s)
 
-    activation_id =
-      event_activation_id(
-        s.opts.run_id,
-        state.control.attempt_id,
-        key,
-        source.id
-      )
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      activation_id =
+        event_activation_id(
+          s.opts.run_id,
+          state.control.attempt_id,
+          key,
+          source.id
+        )
 
-    ticket =
-      event_ticket(
-        s.opts.tenant,
-        s.opts.principal,
-        s.opts.run_id,
-        state.control.attempt_id,
-        key,
-        source.id
-      )
+      ticket =
+        event_ticket(
+          s.opts.tenant,
+          s.opts.principal,
+          s.opts.run_id,
+          state.control.attempt_id,
+          key,
+          source.id
+        )
 
-    case find_input_fenced(s, activation_id) do
-      {:ok, %{kind: :event_activation} = original, _pairing} ->
-        if valid_activation?(state, original, key, state.slots[key]) do
-          case commit(s, activation_id, original) do
-            {:ok, _, s} -> {:ok, s}
-            {:error, reason, s} -> {:error, reason, s}
-          end
-        else
-          {:error, :input_id_conflict, s}
-        end
-
-      :absent ->
-        head =
-          try do
-            source.head.(event_scope(s))
-          rescue
-            _ -> {:error, :unavailable}
-          catch
-            _, _ -> {:error, :unavailable}
-          end
-
-        with {:ok, %{revision: revision} = head} <- head,
-             :ok <- valid_activation_head(head),
-             at when is_integer(at) and at > 0 and at <= @max_time <- s.opts.clock.(),
-             {:ok, owner} <- Run.status(s.opts.run_owner, s.opts.run_id),
-             true <- is_nil(owner.outcome) and owner.current_attempt == state.control.attempt_id,
-             {current, s} = read_state(s),
-             %{phase: :ready, kind: "wait_event", attempt_id: attempt, deadline_ms: deadline} =
-               ready <- current.slots[key],
-             true <-
-               attempt == state.control.attempt_id and deadline == slot.deadline_ms and
-                 dispatch_allowed?(current, ready) do
-          if at >= deadline do
-            internal_outcome(s, key, "refused", "run_or_authority", %{actual: 0})
-          else
-            record = %{
-              version: 2,
-              kind: :event_activation,
-              id: activation_id,
-              occurrence: key,
-              attempt_id: attempt,
-              source_id: source.id,
-              source_version: source.version,
-              ticket: ticket,
-              cursor: revision,
-              deadline_ms: deadline,
-              at_ms: at
-            }
-
-            with {:ok, candidate} <- project_event_activation(current, record) do
-              if fits?(candidate) and admits?(restore_waiting(candidate)) do
-                with {:ok, _, s} <- commit(s, activation_id, record), do: {:ok, s}
-              else
-                {:defer_activation, s}
-              end
-            else
-              :invalid -> {:error, :source_unavailable, s}
+      case find_input_fenced(s, activation_id) do
+        {:ok, %{kind: :event_activation} = original, _pairing} ->
+          if valid_activation?(state, original, key, state.slots[key]) do
+            case commit(s, activation_id, original) do
+              {:ok, _, s} -> {:ok, s}
+              {:error, reason, s} -> {:error, reason, s}
             end
+          else
+            {:error, :input_id_conflict, s}
           end
-        else
-          {:error, :gap} -> {:error, :source_gap, s}
-          {:error, _} -> {:error, :source_unavailable, s}
-          _ -> {:error, :source_unavailable, s}
-        end
 
-      {:ok, _, _} ->
-        {:error, :input_id_conflict, s}
+        :absent ->
+          head =
+            try do
+              source.head.(event_scope(s))
+            rescue
+              _ -> {:error, :unavailable}
+            catch
+              _, _ -> {:error, :unavailable}
+            end
 
-      {:error, :source_gap} ->
-        {:error, :source_gap, s}
+          with {:ok, %{revision: revision} = head} <- head,
+               :ok <- valid_activation_head(head),
+               at when is_integer(at) and at > 0 and at <= @max_time <- s.opts.clock.(),
+               {:ok, owner} <- Run.status(s.opts.run_owner, s.opts.run_id),
+               true <- is_nil(owner.outcome) and owner.current_attempt == state.control.attempt_id,
+               {:ok, current, s} <- read_state_or_halt(s),
+               %{phase: :ready, kind: "wait_event", attempt_id: attempt, deadline_ms: deadline} =
+                 ready <- current.slots[key],
+               true <-
+                 attempt == state.control.attempt_id and deadline == slot.deadline_ms and
+                   dispatch_allowed?(current, ready) do
+            if at >= deadline do
+              internal_outcome(s, key, "refused", "run_or_authority", %{actual: 0})
+            else
+              record = %{
+                version: 2,
+                kind: :event_activation,
+                id: activation_id,
+                occurrence: key,
+                attempt_id: attempt,
+                source_id: source.id,
+                source_version: source.version,
+                ticket: ticket,
+                cursor: revision,
+                deadline_ms: deadline,
+                at_ms: at
+              }
 
-      {:error, _} ->
-        {:error, :source_unavailable, s}
+              with {:ok, candidate} <- project_event_activation(current, record) do
+                if fits?(candidate) and admits?(restore_waiting(candidate)) do
+                  with {:ok, _, s} <- commit(s, activation_id, record), do: {:ok, s}
+                else
+                  {:defer_activation, s}
+                end
+              else
+                :invalid -> {:error, :source_unavailable, s}
+              end
+            end
+          else
+            {:error, :storage_unknown, _} = error -> error
+            {:error, :gap} -> {:error, :source_gap, s}
+            {:error, _} -> {:error, :source_unavailable, s}
+            _ -> {:error, :source_unavailable, s}
+          end
+
+        {:ok, _, _} ->
+          {:error, :input_id_conflict, s}
+
+        {:error, :source_gap} ->
+          {:error, :source_gap, s}
+
+        {:error, _} ->
+          {:error, :source_unavailable, s}
+      end
     end
   rescue
     _ -> {:error, :source_unavailable, s}
@@ -2803,11 +2856,12 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp intent(s, key, slot) do
     descriptor = slot.intent
-    startup = Map.fetch!(s.opts.effect_intent, descriptor.binding)
 
     if check_binding(s, descriptor) != :ok do
       {:error, :changed_binding, %{s | halted: :changed_binding, state: nil, decoded: %{}}}
     else
+      startup = Map.fetch!(s.opts.effect_intent, descriptor.binding)
+
       case s.intents[key] do
         pid when is_pid(pid) ->
           if Process.alive?(pid) do
@@ -2888,39 +2942,40 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   defp internal_outcome(s, key, class, reason, correlation, result \\ nil) do
-    {state, s} = read_state(s)
-    slot = Map.fetch!(state.slots, key)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      slot = Map.fetch!(state.slots, key)
 
-    if class in ["refused", "out_of_budget"] and
-         slot.phase in [:ready, :approval, :running, :opening, :reconcile] do
-      with {:ok, s} <- continuation(s, key, :refusing, %{refusal: reason}),
-           do: internal_outcome(s, key, class, reason, correlation, result)
-    else
-      id =
-        stable_id(
-          "out:",
-          {protocol_version(s), {s.opts.identity, s.opts.run_id}, elem(key, 0), elem(key, 1),
-           :gate_refusal}
-        )
+      if class in ["refused", "out_of_budget"] and
+           slot.phase in [:ready, :approval, :running, :opening, :reconcile] do
+        with {:ok, s} <- continuation(s, key, :refusing, %{refusal: reason}),
+             do: internal_outcome(s, key, class, reason, correlation, result)
+      else
+        id =
+          stable_id(
+            "out:",
+            {protocol_version(s), {s.opts.identity, s.opts.run_id}, elem(key, 0), elem(key, 1),
+             :gate_refusal}
+          )
 
-      record = %{
-        version: protocol_version(s),
-        kind: :protocol,
-        id: id,
-        run_id: state.control.run_id,
-        attempt_id: slot.attempt_id,
-        input: internal_input(state, key, slot, class, reason, result, s.opts.clock.()),
-        correlation: Map.put(correlation, :occurrence, key),
-        context: Map.take(s.opts.context.(), [:pause_deadline])
-      }
+        record = %{
+          version: protocol_version(s),
+          kind: :protocol,
+          id: id,
+          run_id: state.control.run_id,
+          attempt_id: slot.attempt_id,
+          input: internal_input(state, key, slot, class, reason, result, s.opts.clock.()),
+          correlation: Map.put(correlation, :occurrence, key),
+          context: Map.take(s.opts.context.(), [:pause_deadline])
+        }
 
-      # The retained-input rule (settlement_admits?/3), with the actual that the engine
-      # charges here counted by admission before (deferred_growth/1): an outcome whose
-      # step must keep it for continue and cannot is not written, and the slot stays as it
-      # is for a later drain or recovery to give it again.
-      if settlement_admits?(state, record, false),
-        do: with({:ok, _, s} <- commit(s, id, record), do: {:ok, s}),
-        else: {:ok, s}
+        # The retained-input rule (settlement_admits?/3), with the actual that the engine
+        # charges here counted by admission before (deferred_growth/1): an outcome whose
+        # step must keep it for continue and cannot is not written, and the slot stays as it
+        # is for a later drain or recovery to give it again.
+        if settlement_admits?(state, record, false),
+          do: with({:ok, _, s} <- commit(s, id, record), do: {:ok, s}),
+          else: {:ok, s}
+      end
     end
   end
 
@@ -2933,24 +2988,25 @@ defmodule Elzoo.RunEngine.Coordinator do
   # step set (the kind of a source slot is never read): `:failed` comes only from a root
   # finish that names no action, and its reason says the pattern ended the Run.
   defp finish_run(s, result, key) do
-    {state, s} = read_state(s)
-    attempt = state.control.attempt_id
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      attempt = state.control.attempt_id
 
-    evidence =
-      if result in [:completed, :failed],
-        do: completion_evidence(s, state, key, attempt),
-        else: {:ok, nil}
+      evidence =
+        if result in [:completed, :failed],
+          do: completion_evidence(s, state, key, attempt),
+          else: {:ok, nil}
 
-    case evidence do
-      {:ok, evidence} ->
-        complete_run(s, state, result, evidence, attempt)
+      case evidence do
+        {:ok, evidence} ->
+          complete_run(s, state, result, evidence, attempt)
 
-      # The evidence Writer did not report a commit (an indeterminate append, a rejection
-      # or conflict): the row may or may not exist, so the engine sends no owner command
-      # and does not append again; it halts with its cache cleared, and a restart (which
-      # decides the pending stop again, recover_stop/1) is the explicit recovery.
-      :uncommitted ->
-        {:error, :delivery_unknown, %{s | halted: :delivery_unknown, state: nil, decoded: %{}}}
+        # The evidence Writer did not report a commit (an indeterminate append, a rejection
+        # or conflict): the row may or may not exist, so the engine sends no owner command
+        # and does not append again; it halts with its cache cleared, and a restart (which
+        # decides the pending stop again, recover_stop/1) is the explicit recovery.
+        :uncommitted ->
+          {:error, :delivery_unknown, %{s | halted: :delivery_unknown, state: nil, decoded: %{}}}
+      end
     end
   end
 
@@ -3049,15 +3105,16 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   defp consume_resource(s, name, resource) do
-    {state, s} = read_state(s)
-    cursor = Map.get(state.control.cursors, name, 0)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      cursor = Map.get(state.control.cursors, name, 0)
 
-    case RunResource.read(resource, cursor) do
-      {:ok, %{entries: entries}} ->
-        consume_resource_entries(s, name, resource, entries)
+      case RunResource.read(resource, cursor) do
+        {:ok, %{entries: entries}} ->
+          consume_resource_entries(s, name, resource, entries)
 
-      {:error, reason} ->
-        {:error, reason, %{s | state: nil, decoded: %{}}}
+        {:error, reason} ->
+          {:error, reason, %{s | state: nil, decoded: %{}}}
+      end
     end
   end
 
@@ -3075,55 +3132,62 @@ defmodule Elzoo.RunEngine.Coordinator do
           _, {:no_room, _} = no_room ->
             {:halt, no_room}
 
+          _, {:error, _, _} = error ->
+            {:halt, error}
+
           {input, index}, {:ok, acc} ->
-            {acc_state, acc} = read_state(acc)
+            with {:ok, acc_state, acc} <- read_state_or_halt(acc) do
+              key =
+                Enum.find_value(acc_state.slots, fn {key, slot} ->
+                  if slot.action_id == input["action_id"] and slot[:resource_name] == name,
+                    do: key
+                end)
 
-            key =
-              Enum.find_value(acc_state.slots, fn {key, slot} ->
-                if slot.action_id == input["action_id"] and slot[:resource_name] == name, do: key
-              end)
+              id = stable_id("resource:", {s.opts.run_id, name, entry.seq, index})
 
-            id = stable_id("resource:", {s.opts.run_id, name, entry.seq, index})
+              correlation = %{occurrence: key, resource: name}
+              context = Map.take(acc.opts.context.(), [:pause_deadline])
 
-            correlation = %{occurrence: key, resource: name}
-            context = Map.take(acc.opts.context.(), [:pause_deadline])
+              with {:ok, _} <- PatternStep.decode(input),
+                   native_input = Map.put(input, "version", protocol_version(acc)),
+                   {:ok, _} <- decode_step(native_input, protocol_version(acc)),
+                   {:ok, checked, correlation, acc} <-
+                     checked_ingress(acc, native_input, correlation),
+                   :ok <- pause_operand(acc, context, input["at_ms"]) do
+                record = %{
+                  version: protocol_version(acc),
+                  kind: :protocol,
+                  id: id,
+                  run_id: s.opts.run_id,
+                  attempt_id:
+                    if(key,
+                      do: acc_state.slots[key].attempt_id,
+                      else: acc_state.control.attempt_id
+                    ),
+                  input: checked,
+                  correlation: correlation,
+                  context: context
+                }
 
-            with {:ok, _} <- PatternStep.decode(input),
-                 native_input = Map.put(input, "version", protocol_version(acc)),
-                 {:ok, _} <- decode_step(native_input, protocol_version(acc)),
-                 {:ok, checked, correlation, acc} <-
-                   checked_ingress(acc, native_input, correlation),
-                 :ok <- pause_operand(acc, context, input["at_ms"]) do
-              record = %{
-                version: protocol_version(acc),
-                kind: :protocol,
-                id: id,
-                run_id: s.opts.run_id,
-                attempt_id:
-                  if(key,
-                    do: acc_state.slots[key].attempt_id,
-                    else: acc_state.control.attempt_id
-                  ),
-                input: checked,
-                correlation: correlation,
-                context: context
-              }
-
-              if settlement_admits?(acc_state, record, true) do
-                case commit(acc, id, record) do
-                  {:ok, _, acc} -> {:cont, {:ok, acc}}
-                  error -> {:halt, error}
+                if settlement_admits?(acc_state, record, true) do
+                  case commit(acc, id, record) do
+                    {:ok, _, acc} -> {:cont, {:ok, acc}}
+                    error -> {:halt, error}
+                  end
+                else
+                  {:halt, {:no_room, acc}}
                 end
               else
-                {:halt, {:no_room, acc}}
+                {:error, :unavailable, acc} -> {:halt, halt(acc, :storage_unknown)}
+                {:error, reason} -> {:halt, {:error, reason, acc}}
               end
             else
-              {:error, reason} -> {:halt, {:error, reason, acc}}
+              error -> {:halt, error}
             end
         end)
 
-      with {:ok, acc} <- result do
-        {acc_state, acc} = read_state(acc)
+      with {:ok, acc} <- result,
+           {:ok, acc_state, acc} <- read_state_or_halt(acc) do
         budget_owner = budget_owner(acc_state, name, entry.budget_command)
 
         with :ok <-
@@ -3155,13 +3219,15 @@ defmodule Elzoo.RunEngine.Coordinator do
   # record that is committed. When it is refused, the Resource's consumption stops at that
   # entry for the pass; a later pass reads it again.
   defp entry_room(s, name, entry) do
-    {state, s} = read_state(s)
-    cursor_room(s, cursor_record(s, name, entry, budget_owner(state, name, entry.budget_command)))
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      cursor_room(s, cursor_record(s, name, entry, budget_owner(state, name, entry.budget_command)))
+    end
   end
 
   defp cursor_room(s, record) do
-    {state, s} = read_state(s)
-    if cursor_admits?(state, record), do: {:ok, s}, else: {:no_room, s}
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      if cursor_admits?(state, record), do: {:ok, s}, else: {:no_room, s}
+    end
   end
 
   # The :resource_cursor record of a Resource entry, for its check and for its commit.
@@ -3198,65 +3264,74 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp resource_effects(s, name, owner, effects) do
     Enum.reduce_while(effects, {:ok, s}, fn descriptor, {:ok, acc} ->
       key = {:resource, name, descriptor.identity}
-      {acc_state, acc} = read_state(acc)
 
-      origin =
-        Enum.find(acc_state.slots, fn {_, slot} ->
-          slot[:resource_name] == name and
-            (slot[:intent] == descriptor or slot[:intent_digest] == digest(descriptor))
-        end)
+      with {:ok, acc_state, acc} <- read_state_or_halt(acc) do
+        origin =
+          Enum.find(acc_state.slots, fn {_, slot} ->
+            slot[:resource_name] == name and
+              (slot[:intent] == descriptor or slot[:intent_digest] == digest(descriptor))
+          end)
 
-      # Keep ordinary provenance even after settlement. The ready Resource only
-      # exposes its immutable close descriptor without an action in :closing.
-      result =
-        if origin do
-          {occurrence, slot} = origin
+        # Keep ordinary provenance even after settlement. The ready Resource only
+        # exposes its immutable close descriptor without an action in :closing.
+        result =
+          if origin do
+            {occurrence, slot} = origin
 
-          if slot.phase == :settled do
-            {:ok, acc}
-          else
-            with {:ok, acc, owner} <- intent(acc, occurrence, slot) do
-              if EffectIntent.status(owner).attempts > 0 do
-                # The action command was already sent to the Resource: recovery
-                # never resends it and never re-authorizes it. The slot stays
-                # open for its cursor, which settles it from the Resource log.
-                {:ok, acc}
-              else
-                if slot[:request_key] do
-                  release_waiting(acc, "replacement", %{})
+            if slot.phase == :settled do
+              {:ok, acc}
+            else
+              with {:ok, acc, owner} <- intent(acc, occurrence, slot) do
+                if EffectIntent.status(owner).attempts > 0 do
+                  # The action command was already sent to the Resource: recovery
+                  # never resends it and never re-authorizes it. The slot stays
+                  # open for its cursor, which settles it from the Resource log.
+                  {:ok, acc}
                 else
-                  state = acc_state
-                  {context, acc} = action_context(acc, occurrence, %{})
-                  {act, acc} = read_action(acc, state, occurrence)
+                  if slot[:request_key] do
+                    release_waiting(acc, "replacement", %{})
+                  else
+                    state = acc_state
 
-                  cond do
-                    state.control.lifecycle.phase == :paused ->
-                      {:ok, acc}
+                    with {:ok, context, acc} <- action_context(acc, occurrence, %{}) do
+                      {act, acc} = read_action(acc, state, occurrence)
 
-                    permitted?(state, slot, acc.opts.clock.()) and
-                      check_payload(acc, act) == :ok and
-                        match?(
-                          {:ok, %{verdict: :allow}},
-                          Authorization.decide(context.policy, context.proposal, context.authority)
-                        ) ->
-                      dispatch_resource(acc, occurrence, slot)
+                      cond do
+                        state.control.lifecycle.phase == :paused ->
+                          {:ok, acc}
 
-                    true ->
-                      internal_outcome(acc, occurrence, "refused", "resource_authority", %{
-                        actual: 0,
-                        dispatch: "not_dispatched"
-                      })
+                        permitted?(state, slot, acc.opts.clock.()) and
+                          check_payload(acc, act) == :ok and
+                            match?(
+                              {:ok, %{verdict: :allow}},
+                              Authorization.decide(
+                                context.policy,
+                                context.proposal,
+                                context.authority
+                              )
+                            ) ->
+                          dispatch_resource(acc, occurrence, slot)
+
+                        true ->
+                          internal_outcome(acc, occurrence, "refused", "resource_authority", %{
+                            actual: 0,
+                            dispatch: "not_dispatched"
+                          })
+                      end
+                    end
                   end
                 end
               end
             end
+          else
+            cleanup(acc, owner, key, descriptor)
           end
-        else
-          cleanup(acc, owner, key, descriptor)
-        end
 
-      case result do
-        {:ok, acc} -> {:cont, {:ok, acc}}
+        case result do
+          {:ok, acc} -> {:cont, {:ok, acc}}
+          other -> {:halt, other}
+        end
+      else
         other -> {:halt, other}
       end
     end)
@@ -3304,7 +3379,8 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   defp apply_control(s, id, %{kind: kind} = command, context, _at)
-       when kind in [:begin_attempt, :approval_evidence] do
+       when kind in [:begin_attempt, :approval_evidence] and not is_struct(command) and
+              is_map(context) and not is_struct(context) do
     case run_command(s, kind, Map.delete(command, :kind)) do
       # An accepted control ends like an input, at the end of a drain, and replies after it.
       {:ok, _, _} ->
@@ -3320,88 +3396,91 @@ defmodule Elzoo.RunEngine.Coordinator do
   # A pause or a continue is recorded at `at`, the clock sample that control_time/3 took and
   # checked before current/1, as it checked the command's and the context's deadlines.
   defp apply_control(s, id, %{kind: kind} = command, context, at)
-       when kind in [:pause, :continue] do
-    {state, s} = read_state(s)
+       when kind in [:pause, :continue] and not is_struct(command) and is_map(context) and
+              not is_struct(context) do
+    with {:ok, state, s} <- read_state_safe(s) do
+      event =
+        command
+        |> Map.delete(:kind)
+        |> Map.put(:control, kind)
+        |> Map.put(:at_ms, at)
+        |> Map.put(:attempt_id, state.control.attempt_id)
 
-    event =
-      command
-      |> Map.delete(:kind)
-      |> Map.put(:control, kind)
-      |> Map.put(:at_ms, at)
-      |> Map.put(:attempt_id, state.control.attempt_id)
+      context = Map.take(context, [:verified_person, :pause_deadline])
 
-    context = Map.take(context, [:verified_person, :pause_deadline])
-
-    with {:ok, record} <-
-           original_record(s, id, %{
-             version: protocol_version(s),
-             id: id,
-             kind: :lifecycle,
-             command: event,
-             context: context
-           }),
-         {:ok, _, _} <-
-           lifecycle_decide(
-             lifecycle(state, nil),
-             record.command,
-             life_context(
-               state,
-               record.context,
-               state.control.attempt_id,
-               false,
+      with {:ok, record} <-
+             original_record(s, id, %{
+               version: protocol_version(s),
+               id: id,
+               kind: :lifecycle,
+               command: event,
+               context: context
+             }),
+           {:ok, _, _} <-
+             lifecycle_decide(
+               lifecycle(state, nil),
+               record.command,
+               life_context(
+                 state,
+                 record.context,
+                 state.control.attempt_id,
+                 false,
+                 record.command.at_ms
+               ),
+               state.version
+             ),
+           {:ok, _, s} <- commit(s, id, record),
+           {:ok, state_after, s} <- read_state_or_halt(s),
+           {:ok, s} <-
+             resource_control(
+               s,
+               if(state_after.control.lifecycle.phase == :paused, do: :pause, else: :continue),
                record.command.at_ms
              ),
-             state.version
-           ),
-         {:ok, _, s} <- commit(s, id, record),
-         {state_after, s} = read_state(s),
-         {:ok, s} <-
-           resource_control(
-             s,
-             if(state_after.control.lifecycle.phase == :paused, do: :pause, else: :continue),
-             record.command.at_ms
-           ),
-         {:ok, s} <- consume_resources(s) do
-      drain(s)
-    else
-      {:error, _, _} = error -> error
-      {:error, :input_id_conflict} -> {:error, :input_id_conflict, s}
-      # The lookup of the ID could not read the journal: nothing is committed.
-      {:error, :unavailable} -> {:error, :unavailable, s}
-      _ -> {:error, :invalid_control, s}
+           {:ok, s} <- consume_resources(s) do
+        drain(s)
+      else
+        {:error, _, _} = error -> error
+        {:error, :input_id_conflict} -> {:error, :input_id_conflict, s}
+        # The lookup of the ID could not read the journal: nothing is committed.
+        {:error, :unavailable} -> {:error, :unavailable, s}
+        _ -> {:error, :invalid_control, s}
+      end
     end
   end
 
-  defp apply_control(s, id, %{kind: :cancel, attempt_id: attempt}, context, at) do
-    {state, s} = read_state(s)
-    c = state.control
+  defp apply_control(s, id, %{kind: :cancel, attempt_id: attempt} = command, context, at)
+       when not is_struct(command) and is_map(context) and not is_struct(context) do
+    with {:ok, state, s} <- read_state_safe(s) do
+      c = state.control
 
-    if attempt != c.attempt_id do
-      {:ok, s}
-    else
-      input = %{
-        "type" => "input",
-        "version" => protocol_version(s),
-        "kind" => "cancel",
-        "attempt_id" => attempt
-      }
+      if attempt != c.attempt_id do
+        {:ok, s}
+      else
+        input = %{
+          "type" => "input",
+          "version" => protocol_version(s),
+          "kind" => "cancel",
+          "attempt_id" => attempt
+        }
 
-      context = Map.merge(context, %{run_id: c.run_id, attempt_id: attempt})
+        context = Map.merge(context, %{run_id: c.run_id, attempt_id: attempt})
 
-      # The cancel's input is recorded at the control's clock sample, `at`. The AsyncWork
-      # tasks of the local work that the cancel closed are cancelled right after its commit
-      # (closed_work/3); a cancel that loses to a pending stop closes and cancels none.
-      case ingest(s, id, input, context, at) do
-        {{:ok, _}, s} ->
-          {:ok, s}
+        # The cancel's input is recorded at the control's clock sample, `at`. The AsyncWork
+        # tasks of the local work that the cancel closed are cancelled right after its commit
+        # (closed_work/3); a cancel that loses to a pending stop closes and cancels none.
+        case ingest(s, id, input, context, at) do
+          {{:ok, _}, s} ->
+            {:ok, s}
 
-        # The lookup of the ID could not read the journal: nothing is committed and the
-        # engine goes on (a halt keeps :cancel_unknown).
-        {{:error, :unavailable}, %{halted: nil} = s} ->
-          {:error, :unavailable, s}
+          # The lookup of the ID could not read the journal: nothing is committed and the
+          # engine goes on (a halt keeps :cancel_unknown).
+          {{:error, :unavailable}, %{halted: nil} = s} ->
+            {:error, :unavailable, s}
 
-        {_, s} ->
-          {:error, :cancel_unknown, s}
+          {_, s} ->
+            {:error, :cancel_unknown, s}
+        end
       end
     end
   end
@@ -3409,148 +3488,155 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp apply_control(s, _, _, _, _), do: {:error, :invalid_control, s}
 
   defp release_waiting(s, id, context, event_key \\ nil) do
-    {state, s} = read_state(s)
-    slots = if is_nil(event_key), do: state.slots, else: Map.take(state.slots, [event_key])
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      slots = if is_nil(event_key), do: state.slots, else: Map.take(state.slots, [event_key])
 
-    Enum.reduce_while(slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
-      # A running slot whose loss recovery holds in `lost` (queued behind a retained input
-      # or report, or refused for room) is owned by that loss: its approval is not
-      # released again, so its work is not dispatched a second time. Nor is running local
-      # work whose task this engine holds (`work`, kept across a replacement Unit,
-      # ELZ-482): that task is still running and its own outcome settles the slot.
-      recovering =
-        slot.phase in [:running, :reconcile] and not Map.has_key?(acc.lost, key) and
-          not MapSet.member?(acc.released, key) and
-          not (slot.kind == "local_work" and Map.has_key?(acc.work, key)) and
-          (id in ["startup", "replacement"] or
-             slot.kind in ["resource_open", "resource_use", "resource_close"])
+      Enum.reduce_while(slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
+        # A running slot whose loss recovery holds in `lost` (queued behind a retained input
+        # or report, or refused for room) is owned by that loss: its approval is not
+        # released again, so its work is not dispatched a second time. Nor is running local
+        # work whose task this engine holds (`work`, kept across a replacement Unit,
+        # ELZ-482): that task is still running and its own outcome settles the slot.
+        recovering =
+          slot.phase in [:running, :reconcile] and not Map.has_key?(acc.lost, key) and
+            not MapSet.member?(acc.released, key) and
+            not (slot.kind == "local_work" and Map.has_key?(acc.work, key)) and
+            (id in ["startup", "replacement"] or
+               slot.kind in ["resource_open", "resource_use", "resource_close"])
 
-      {acc_state, acc} = read_state(acc)
+        with {:ok, acc_state, acc} <- read_state_or_halt(acc) do
+          if (slot.phase in [:approval, :ready] or recovering) and not is_nil(slot[:request_key]) and
+               permitted?(acc_state, slot, acc.opts.clock.()) do
+            {act, acc} = read_action(acc, acc_state, key)
 
-      if (slot.phase in [:approval, :ready] or recovering) and not is_nil(slot[:request_key]) and
-           permitted?(acc_state, slot, acc.opts.clock.()) do
-        {act, acc} = read_action(acc, acc_state, key)
+            if check_payload(acc, act) == :ok do
+              with {:ok, ctx, acc} <- action_context(acc, key, context) do
+                fresh =
+                  Map.take(ctx, [
+                    :now,
+                    :max_age,
+                    :verifiers,
+                    :run,
+                    :policy,
+                    :proposal,
+                    :authority,
+                    :approver
+                  ])
 
-        if check_payload(acc, act) == :ok do
-          {ctx, acc} = action_context(acc, key, context)
+                if slot.kind not in ["tool_call", "model_call"] do
+                  fields = %{request_key: slot.request_key, context: fresh}
 
-          fresh =
-            Map.take(ctx, [
-              :now,
-              :max_age,
-              :verifiers,
-              :run,
-              :policy,
-              :proposal,
-              :authority,
-              :approver
-            ])
+                  # The targeted event belongs to the selected Attempt, not whatever
+                  # Attempt the owner's next status read might see. An owner rollover
+                  # must return stale so its Run view closes the old slot, not an
+                  # unknown_request refusal in the old Attempt.
+                  fields =
+                    if is_nil(event_key),
+                      do: fields,
+                      else: Map.put(fields, :attempt_id, slot.attempt_id)
 
-          if slot.kind not in ["tool_call", "model_call"] do
-            fields = %{request_key: slot.request_key, context: fresh}
+                  result = run_command(acc, :release_approved, fields)
 
-            # The targeted event belongs to the selected Attempt, not whatever
-            # Attempt the owner's next status read might see. An owner rollover
-            # must return stale so its Run view closes the old slot, not an
-            # unknown_request refusal in the old Attempt.
-            fields =
-              if is_nil(event_key), do: fields, else: Map.put(fields, :attempt_id, slot.attempt_id)
+                  case result do
+                    {:ok, _, %{approval: :released}} ->
+                      result =
+                        if slot.phase in [:running, :reconcile] and
+                             slot.kind in ["resource_open", "resource_use", "resource_close"],
+                           do: dispatch_resource(acc, key, slot),
+                           else: dispatch_released(acc, key, slot, event_key)
 
-            result = run_command(acc, :release_approved, fields)
+                      case result do
+                        {:ok, acc} ->
+                          {:cont, {:ok, mark_released(acc, id, slot, key)}}
 
-            case result do
-              {:ok, _, %{approval: :released}} ->
-                result =
-                  if slot.phase in [:running, :reconcile] and
-                       slot.kind in ["resource_open", "resource_use", "resource_close"],
-                     do: dispatch_resource(acc, key, slot),
-                     else: dispatch_released(acc, key, slot, event_key)
+                        other ->
+                          {:halt, other}
+                      end
 
-                case result do
-                  {:ok, acc} ->
-                    {:cont, {:ok, mark_released(acc, id, slot, key)}}
+                    reply when not is_nil(event_key) ->
+                      {:halt, targeted_event_release(acc, key, reply)}
 
-                  other ->
-                    {:halt, other}
+                    {:ok, _, %{approval: :waiting}} ->
+                      {:cont, {:ok, acc}}
+
+                    _ ->
+                      {:cont, {:ok, acc}}
+                  end
+                else
+                  result =
+                    if check_binding(acc, slot.intent) == :ok do
+                      run_command(acc, :dispatch_approved, %{
+                        request_key: slot.request_key,
+                        context: fresh,
+                        intent: %{
+                          identity: slot.intent.identity,
+                          arguments: slot.intent.arguments,
+                          binding_ref: slot.intent.binding,
+                          deadline: slot.intent.deadline_ms
+                        }
+                      })
+                    else
+                      {:error, :changed_binding}
+                    end
+
+                  case result do
+                    {:ok, _, %{classification: classification}} ->
+                      result =
+                        case classification do
+                          :dispatched ->
+                            continuation(acc, key, :running, %{})
+
+                          value when value in [:settled, :unknown] ->
+                            with {:ok, acc} <- continuation(acc, key, :running, %{}),
+                                 do:
+                                   internal_outcome(acc, key, "unknown", "lost_outcome", %{
+                                     dispatch: "unknown"
+                                   })
+
+                          :reconciliation_required ->
+                            continuation(acc, key, :reconcile, %{reconciliation: :read_only})
+
+                          :not_sent ->
+                            internal_outcome(acc, key, "refused", "not_sent", %{
+                              actual: 0,
+                              dispatch: "not_dispatched"
+                            })
+
+                          :waiting_approval ->
+                            {:ok, acc}
+                        end
+
+                      case result do
+                        {:ok, acc} ->
+                          {:cont, {:ok, mark_released(acc, id, slot, key)}}
+
+                        error ->
+                          {:halt, error}
+                      end
+
+                    {:error, :changed_binding} ->
+                      {:halt,
+                       {:error, :changed_binding,
+                        %{acc | halted: :changed_binding, state: nil, decoded: %{}}}}
+
+                    _ ->
+                      {:cont, {:ok, acc}}
+                  end
                 end
-
-              reply when not is_nil(event_key) ->
-                {:halt, targeted_event_release(acc, key, reply)}
-
-              {:ok, _, %{approval: :waiting}} ->
-                {:cont, {:ok, acc}}
-
-              _ ->
-                {:cont, {:ok, acc}}
+              else
+                error -> {:halt, error}
+              end
+            else
+              {:cont, {:ok, acc}}
             end
           else
-            result =
-              if check_binding(acc, slot.intent) == :ok do
-                run_command(acc, :dispatch_approved, %{
-                  request_key: slot.request_key,
-                  context: fresh,
-                  intent: %{
-                    identity: slot.intent.identity,
-                    arguments: slot.intent.arguments,
-                    binding_ref: slot.intent.binding,
-                    deadline: slot.intent.deadline_ms
-                  }
-                })
-              else
-                {:error, :changed_binding}
-              end
-
-            case result do
-              {:ok, _, %{classification: classification}} ->
-                result =
-                  case classification do
-                    :dispatched ->
-                      continuation(acc, key, :running, %{})
-
-                    value when value in [:settled, :unknown] ->
-                      with {:ok, acc} <- continuation(acc, key, :running, %{}),
-                           do:
-                             internal_outcome(acc, key, "unknown", "lost_outcome", %{
-                               dispatch: "unknown"
-                             })
-
-                    :reconciliation_required ->
-                      continuation(acc, key, :reconcile, %{reconciliation: :read_only})
-
-                    :not_sent ->
-                      internal_outcome(acc, key, "refused", "not_sent", %{
-                        actual: 0,
-                        dispatch: "not_dispatched"
-                      })
-
-                    :waiting_approval ->
-                      {:ok, acc}
-                  end
-
-                case result do
-                  {:ok, acc} ->
-                    {:cont, {:ok, mark_released(acc, id, slot, key)}}
-
-                  error ->
-                    {:halt, error}
-                end
-
-              {:error, :changed_binding} ->
-                {:halt,
-                 {:error, :changed_binding,
-                  %{acc | halted: :changed_binding, state: nil, decoded: %{}}}}
-
-              _ ->
-                {:cont, {:ok, acc}}
-            end
+            {:cont, {:ok, acc}}
           end
         else
-          {:cont, {:ok, acc}}
+          error -> {:halt, error}
         end
-      else
-        {:cont, {:ok, acc}}
-      end
-    end)
+      end)
+    end
   end
 
   # Only the selected native ready event is affected. A definitive approval
@@ -3603,15 +3689,16 @@ defmodule Elzoo.RunEngine.Coordinator do
   # the earlier approval reason. Genuine owner errors still follow their
   # own clauses above.
   defp targeted_event_refusal(s, key) do
-    {state, s} = read_state(s)
-    at = s.opts.clock.()
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      at = s.opts.clock.()
 
-    reason =
-      if ready_event_deadline?(state, state.slots[key], at),
-        do: "run_or_authority",
-        else: "approval_refused"
+      reason =
+        if ready_event_deadline?(state, state.slots[key], at),
+          do: "run_or_authority",
+          else: "approval_refused"
 
-    internal_outcome(s, key, "refused", reason, %{actual: 0})
+      internal_outcome(s, key, "refused", reason, %{actual: 0})
+    end
   end
 
   defp dispatch_released(s, key, slot, event_key) do
@@ -3639,116 +3726,117 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp reactivate_reconcile(acc, _key, _slot), do: {:ok, acc}
 
   defp action_context(s, key, overrides) do
-    {state, s} = read_state(s)
-    slot = state.slots[key]
-    {action, s} = read_action(s, state, key)
-    binding = choose(s, slot.kind, fn -> action end)
-    context = Map.merge(s.opts.context.(), overrides)
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      slot = state.slots[key]
+      {action, s} = read_action(s, state, key)
+      binding = choose(s, slot.kind, fn -> action end)
+      context = Map.merge(s.opts.context.(), overrides)
 
-    {Map.merge(context, %{
-       now: s.opts.clock.(),
-       proposal: Map.put(binding.proposal.(action), :tenant, s.opts.tenant),
-       authority: %{
-         proposer: s.opts.principal,
-         effect_class: binding.effect_class,
-         own: context.authority,
-         parent: state.control.callables[slot.callable].authority
-       }
-     }), s}
+      {:ok,
+       Map.merge(context, %{
+         now: s.opts.clock.(),
+         proposal: Map.put(binding.proposal.(action), :tenant, s.opts.tenant),
+         authority: %{
+           proposer: s.opts.principal,
+           effect_class: binding.effect_class,
+           own: context.authority,
+           parent: state.control.callables[slot.callable].authority
+         }
+       }), s}
+    end
   end
 
   defp recover_intents(s) do
-    {state, s} = read_state(s)
-
-    Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
-      if slot.phase in [:running, :reconcile] and
-           slot.kind in [
-             "model_call",
-             "tool_call",
-             "resource_open",
-             "resource_use",
-             "resource_close"
-           ] and
-           is_nil(slot[:request_key]) do
-        cond do
-          slot.phase == :reconcile and slot[:reconciliation] == :resource_action_unknown and
-              slot.kind in ["resource_open", "resource_use", "resource_close"] ->
-            # The initial {:action, ...} command returned unknown/conflict before
-            # confirming admission; replay the exact idempotent command (preserving
-            # slot.action_id and slot[:admitted_at]) before dispatching any intent.
-            {resource, command, acc} = resource_action_command(acc, key, slot)
-
-            result =
-              case RunResource.command(resource, command) do
-                {:ok, _} ->
-                  with {:ok, acc} <-
-                         continuation(acc, key, :running, %{reconciliation: :active}) do
-                    dispatch_resource(acc, key, slot)
-                  end
-
-                {:refused, reason} when reason != :id_conflict ->
-                  internal_outcome(acc, key, "refused", "resource_refused", %{actual: 0})
-
-                _unknown_or_conflict ->
-                  {:error, :resource_dispatch_unknown,
-                   %{acc | halted: :resource_dispatch_unknown, state: nil, decoded: %{}}}
-              end
-
-            case result do
-              {:ok, acc} -> {:cont, {:ok, acc}}
-              other -> {:halt, other}
-            end
-
-          slot.kind == "resource_close" ->
-            {:cont, {:ok, acc}}
-
-          true ->
-            with {:ok, acc, owner} <- intent(acc, key, slot) do
-              view = EffectIntent.status(owner)
-
+    with {:ok, state, s} <- read_state_or_halt(s) do
+      Enum.reduce_while(state.slots, {:ok, s}, fn {key, slot}, {:ok, acc} ->
+        if slot.phase in [:running, :reconcile] and
+             slot.kind in [
+               "model_call",
+               "tool_call",
+               "resource_open",
+               "resource_use",
+               "resource_close"
+             ] and
+             is_nil(slot[:request_key]) do
+          cond do
+            slot.phase == :reconcile and slot[:reconciliation] == :resource_action_unknown and
+                slot.kind in ["resource_open", "resource_use", "resource_close"] ->
+              # The initial {:action, ...} command returned unknown/conflict before
+              # confirming admission; replay the exact idempotent command (preserving
+              # slot.action_id and slot[:admitted_at]) before dispatching any intent.
               result =
-                cond do
-                  not view.active ->
-                    continuation(acc, key, :reconcile, %{reconciliation: :read_only})
-
-                  slot.kind in ["resource_open", "resource_use"] ->
-                    # A durable running or non-action-unknown reconcile Resource slot proves
-                    # the Resource accepted the action command, which is never sent again.
-                    # dispatch_resource/3 takes the first-dispatch decision on the intent alone.
-                    with {:ok, acc} <- dispatch_resource(acc, key, slot),
-                         {:ok, acc} <- reactivate_reconcile(acc, key, slot) do
-                      {:ok, acc}
-                    end
-
-                  view.attempts > 0 ->
-                    recover_loss(acc, key, "unknown", "lost_outcome", %{dispatch: "unknown"})
-
-                  true ->
-                    facts = %{reconciliation: :active}
-
-                    with {:ok, acc} <- continuation(acc, key, :ready, facts) do
-                      {acc_state, acc} = read_state(acc)
-
-                      if acc_state.control.lifecycle.phase == :paused do
-                        {:ok, acc}
-                      else
-                        progress(acc, key, Map.merge(slot, Map.put(facts, :phase, :ready)))
+                with {:ok, resource, command, acc} <- resource_action_command(acc, key, slot) do
+                  case RunResource.command(resource, command) do
+                    {:ok, _} ->
+                      with {:ok, acc} <-
+                             continuation(acc, key, :running, %{reconciliation: :active}) do
+                        dispatch_resource(acc, key, slot)
                       end
-                    end
+
+                    {:refused, reason} when reason != :id_conflict ->
+                      internal_outcome(acc, key, "refused", "resource_refused", %{actual: 0})
+
+                    _unknown_or_conflict ->
+                      {:error, :resource_dispatch_unknown,
+                       %{acc | halted: :resource_dispatch_unknown, state: nil, decoded: %{}}}
+                  end
                 end
 
               case result do
                 {:ok, acc} -> {:cont, {:ok, acc}}
                 other -> {:halt, other}
               end
-            else
-              other -> {:halt, other}
-            end
+
+            slot.kind == "resource_close" ->
+              {:cont, {:ok, acc}}
+
+            true ->
+              with {:ok, acc, owner} <- intent(acc, key, slot) do
+                view = EffectIntent.status(owner)
+
+                result =
+                  cond do
+                    not view.active ->
+                      continuation(acc, key, :reconcile, %{reconciliation: :read_only})
+
+                    slot.kind in ["resource_open", "resource_use"] ->
+                      # A durable running or non-action-unknown reconcile Resource slot proves
+                      # the Resource accepted the action command, which is never sent again.
+                      # dispatch_resource/3 takes the first-dispatch decision on the intent alone.
+                      with {:ok, acc} <- dispatch_resource(acc, key, slot),
+                           {:ok, acc} <- reactivate_reconcile(acc, key, slot) do
+                        {:ok, acc}
+                      end
+
+                    view.attempts > 0 ->
+                      recover_loss(acc, key, "unknown", "lost_outcome", %{dispatch: "unknown"})
+
+                    true ->
+                      facts = %{reconciliation: :active}
+
+                      with {:ok, acc} <- continuation(acc, key, :ready, facts),
+                           {:ok, acc_state, acc} <- read_state_or_halt(acc) do
+                        if acc_state.control.lifecycle.phase == :paused do
+                          {:ok, acc}
+                        else
+                          progress(acc, key, Map.merge(slot, Map.put(facts, :phase, :ready)))
+                        end
+                      end
+                  end
+
+                case result do
+                  {:ok, acc} -> {:cont, {:ok, acc}}
+                  other -> {:halt, other}
+                end
+              else
+                other -> {:halt, other}
+              end
+          end
+        else
+          {:cont, {:ok, acc}}
         end
-      else
-        {:cont, {:ok, acc}}
-      end
-    end)
+      end)
+    end
   end
 
   defp consume_resources(s) do
@@ -4045,9 +4133,11 @@ defmodule Elzoo.RunEngine.Coordinator do
     end
   end
 
-  defp read_state(s) do
-    {:ok, state, s} = read_state_safe(s)
-    {state, s}
+  defp read_state_or_halt(s) do
+    case read_state_safe(s) do
+      {:ok, state, s} -> {:ok, state, s}
+      {:error, :unavailable, s} -> halt(s, :storage_unknown)
+    end
   end
 
   defp read_state_safe(%{halted: nil, state: state} = s) when not is_nil(state) do
@@ -4155,22 +4245,26 @@ defmodule Elzoo.RunEngine.Coordinator do
   # `invalid_control` as one above that bound is; a begin_attempt and an approval_evidence
   # record none, and no sample is read for them (their `at` is nil, which is never a sample).
   defp control_time(s, command, context) do
-    command = if is_map(command), do: command, else: %{}
-    context = if is_map(context), do: context, else: %{}
-    deadlines = [command[:pause_deadline], command[:run_deadline]]
+    if is_struct(command) or is_struct(context) do
+      {:error, :invalid_control, s}
+    else
+      command = if is_map(command), do: command, else: %{}
+      context = if is_map(context), do: context, else: %{}
+      deadlines = [command[:pause_deadline], command[:run_deadline]]
 
-    with true <- Enum.all?(deadlines, &(not is_integer(&1) or &1 <= @max_time)),
-         :ok <- bounded_pause(context) do
-      if command[:kind] in [:pause, :continue, :cancel] do
-        case s.opts.clock.() do
-          at when is_integer(at) and at > 0 and at <= @max_time -> {:ok, at}
-          _ -> {:error, :invalid_control, s}
+      with true <- Enum.all?(deadlines, &(not is_integer(&1) or &1 <= @max_time)),
+           :ok <- bounded_pause(context) do
+        if command[:kind] in [:pause, :continue, :cancel] do
+          case s.opts.clock.() do
+            at when is_integer(at) and at > 0 and at <= @max_time -> {:ok, at}
+            _ -> {:error, :invalid_control, s}
+          end
+        else
+          {:ok, nil}
         end
       else
-        {:ok, nil}
+        _ -> {:error, :invalid_control, s}
       end
-    else
-      _ -> {:error, :invalid_control, s}
     end
   end
 
