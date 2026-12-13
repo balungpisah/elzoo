@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "kind": "owned",
   "providers": ["elixir", "otp"],
-  "dependencies": ["workflow/approval", "state/lease", "state/event-log", "delivery/effect-intent", "integration/sql", "workflow/run-resource"],
+  "dependencies": ["workflow/approval", "state/lease", "state/event-log", "delivery/effect-intent", "integration/sql", "workflow/run-resource", "domain/authorization"],
   "applications": ["crypto"],
   "contract": "Explicit Run source variant retaining guarded lifecycle, children, completion and Run-owned dispatch, plus release_approved committing or currently revalidating exact-action Approval without intent admission, activation, work scheduling or send, and renew/2 renewing the held lease between commands, installing only its own next-revision token and stopping on a fenced, lost or unknown renewal, with status/2 reporting renewed_since, the revision of the latest committed stream record that is not a lease renewal, rebuilt at startup; Resource retains its independent current lifetime/FIFO and reservation-before-send boundary.",
   "limits": [
