@@ -1365,4 +1365,639 @@ defmodule Elzoo.OsProcessTest do
     refute_receive {OsProcess, ^ref, _}, 300
     assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 5_000)
   end
+
+  defp owners_sup_pid(sup) do
+    sup
+    |> Supervisor.which_children()
+    |> Enum.find_value(fn
+      {DynamicSupervisor, pid, _, _} when is_pid(pid) -> pid
+      _ -> nil
+    end)
+  end
+
+  test "T33 Race (a): OwnersSup killed with running and queued requests preserves FIFO order and max_concurrent" do
+    dir = Path.join(System.tmp_dir!(), "elzoo-t33-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    order_file = Path.join(dir, "order.txt")
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 2,
+        queue_timeout_ms: 15_000,
+        grace_s: 1,
+        observe_timeout_ms: 3_000
+      )
+
+    {:ok, ref1} = OsProcess.submit(sup, spec("sleep", [30]), max_run_ms: 20_000)
+    os_pid = os_pid_of(sup, ref1)
+
+    append_spec = fn label ->
+      %{executable: @sh, args: ["-c", "echo #{label} >> #{order_file}; echo #{label}"]}
+    end
+
+    run_task =
+      Task.async(fn ->
+        OsProcess.run(sup, append_spec.("first"), max_run_ms: 10_000, await_ms: :infinity)
+      end)
+
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).queued == 1 end, 2_000)
+    {:ok, ref3} = OsProcess.submit(sup, append_spec.("second"), max_run_ms: 10_000)
+    assert %{in_flight: 1, queued: 2, capacity: 1} = OsProcess.snapshot(sup)
+
+    old_dsup = owners_sup_pid(sup)
+    old_adapter = OsProcess.adapter(sup)
+    assert is_pid(old_dsup)
+
+    capture_log(fn ->
+      Process.exit(old_dsup, :kill)
+
+      assert :ok =
+               wait_until(
+                 fn ->
+                   dsup = owners_sup_pid(sup)
+                   adapter = OsProcess.adapter(sup)
+                   is_pid(dsup) and dsup != old_dsup and is_pid(adapter) and adapter != old_adapter
+                 end,
+                 5_000
+               )
+
+      assert %{status: :unknown, reason: :owner_exit, os_pid: ^os_pid, members: []} =
+               result(ref1, 10_000)
+
+      assert members(os_pid) == []
+
+      assert {:ok, %{status: :completed, exit_code: 0, output: "first\n"}} =
+               Task.await(run_task, 15_000)
+
+      assert %{status: :completed, exit_code: 0, output: "second\n"} = result(ref3, 15_000)
+    end)
+
+    assert File.read!(order_file) == "first\nsecond\n"
+    refute_receive {OsProcess, _, _}, 300
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               5_000
+             )
+  end
+
+  test "T34a Adapter :kill preserves queued requests in FIFO order and settles expired/timed-out entries on recovery" do
+    dir = Path.join(System.tmp_dir!(), "elzoo-t34a-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    order_file = Path.join(dir, "order.txt")
+    parent = self()
+
+    hold_once = :atomics.new(1, [])
+
+    after_snapshot = fn ->
+      if :atomics.add_get(hold_once, 1, 1) == 1 do
+        send(parent, {:recovering, self()})
+
+        receive do
+          :continue -> :ok
+        after
+          5_000 -> :ok
+        end
+      end
+    end
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 4,
+        queue_timeout_ms: 10_000,
+        test_hooks: %{after_snapshot: after_snapshot}
+      )
+
+    {:ok, ref1} = OsProcess.submit(sup, spec("sleep", ["0.6"]), max_run_ms: 10_000)
+    _ = os_pid_of(sup, ref1)
+
+    append_spec = fn label ->
+      %{executable: @sh, args: ["-c", "echo #{label} >> #{order_file}; echo #{label}"]}
+    end
+
+    {:ok, ref2} = OsProcess.submit(sup, append_spec.("one"), max_run_ms: 10_000)
+    {:ok, ref3} = OsProcess.submit(sup, append_spec.("two"), max_run_ms: 10_000)
+
+    {:ok, ref_exp} =
+      OsProcess.submit(sup, spec("exit", [0]), deadline_unix_ms: System.os_time(:millisecond) + 120)
+
+    assert %{in_flight: 1, queued: 3} = OsProcess.snapshot(sup)
+
+    capture_log(fn ->
+      Process.exit(OsProcess.adapter(sup), :kill)
+      assert_receive {:recovering, recovering}, 5_000
+      # Let ref_exp's deadline pass before recovery processes queue_tid.
+      Process.sleep(160)
+      send(recovering, :continue)
+
+      assert %{status: :expired} = result(ref_exp, 5_000)
+      assert %{status: :completed, exit_code: 0} = result(ref1, 10_000)
+      assert %{status: :completed, exit_code: 0, output: "one\n"} = result(ref2, 10_000)
+      assert %{status: :completed, exit_code: 0, output: "two\n"} = result(ref3, 10_000)
+    end)
+
+    assert File.read!(order_file) == "one\ntwo\n"
+    refute_receive {OsProcess, _, _}, 300
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               5_000
+             )
+
+    # Also verify queue_timeout settled on recovery.
+    qt_once = :atomics.new(1, [])
+
+    qt_hook = fn ->
+      if :atomics.add_get(qt_once, 1, 1) == 1 do
+        Process.sleep(220)
+      end
+    end
+
+    sup_qt =
+      start(
+        max_concurrent: 1,
+        queue_limit: 1,
+        queue_timeout_ms: 150,
+        test_hooks: %{after_snapshot: qt_hook}
+      )
+
+    {:ok, r_run} = OsProcess.submit(sup_qt, spec("sleep", ["0.4"]), max_run_ms: 10_000)
+    _ = os_pid_of(sup_qt, r_run)
+    {:ok, r_qt} = OsProcess.submit(sup_qt, spec("exit", [0]), max_run_ms: 10_000)
+    assert %{in_flight: 1, queued: 1} = OsProcess.snapshot(sup_qt)
+
+    capture_log(fn ->
+      Process.exit(OsProcess.adapter(sup_qt), :kill)
+      assert %{status: :rejected, reason: :queue_timeout} = result(r_qt, 5_000)
+      assert %{status: :completed, exit_code: 0} = result(r_run, 10_000)
+    end)
+
+    refute_receive {OsProcess, ^r_qt, _}, 200
+  end
+
+  test "T34b Adapter :kill between :starting insert and queue_tid delete keeps entry queued and runs once" do
+    once = :atomics.new(1, [])
+
+    hook = fn ->
+      if :atomics.add_get(once, 1, 1) == 1, do: Process.exit(self(), :kill)
+    end
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 0,
+        queue_timeout_ms: 5_000,
+        test_hooks: %{after_starting_insert: hook}
+      )
+
+    old_adapter = OsProcess.adapter(sup)
+
+    capture_log(fn ->
+      {:ok, ref} = OsProcess.submit(sup, spec("echo", ["handoff-ok"]), max_run_ms: 5_000)
+      assert %{status: :completed, exit_code: 0, output: "handoff-ok\n"} = result(ref, 10_000)
+      refute_receive {OsProcess, ^ref, _}, 300
+    end)
+
+    assert OsProcess.adapter(sup) != old_adapter
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               5_000
+             )
+  end
+
+  test "T34c Adapter :kill between staging reply and :drain with queue_limit: 0 still executes (and times out if blocked past queue_timeout_ms)" do
+    once = :atomics.new(1, [])
+
+    hook = fn ->
+      if :atomics.add_get(once, 1, 1) == 1, do: Process.exit(self(), :kill)
+    end
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 0,
+        queue_timeout_ms: 5_000,
+        test_hooks: %{before_drain: hook}
+      )
+
+    old_adapter = OsProcess.adapter(sup)
+
+    capture_log(fn ->
+      {:ok, ref} = OsProcess.submit(sup, spec("echo", ["staged-ok"]), max_run_ms: 5_000)
+      assert %{status: :completed, exit_code: 0, output: "staged-ok\n"} = result(ref, 10_000)
+      refute_receive {OsProcess, ^ref, _}, 300
+    end)
+
+    assert OsProcess.adapter(sup) != old_adapter
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               5_000
+             )
+
+    # Recovered :staged entry with queue_limit: 0 that exceeds queue_timeout_ms while the slot
+    # is held after restart settles as rejected{queue_timeout}.
+    once_qt = :atomics.new(1, [])
+    parent = self()
+
+    sup2 =
+      start(
+        max_concurrent: 1,
+        queue_limit: 0,
+        queue_timeout_ms: 150,
+        test_hooks: %{
+          before_drain: fn ->
+            if :atomics.add_get(once_qt, 1, 1) == 1 do
+              send(parent, {:hold_before_drain, self()})
+
+              receive do
+                :die -> Process.exit(self(), :kill)
+              after
+                5_000 -> :ok
+              end
+            end
+          end
+        }
+      )
+
+    tid2 = GenServer.call(OsProcess.adapter(sup2), :tid)
+    blocker = spawn_link(fn -> Process.sleep(5_000) end)
+    on_exit(fn -> Process.exit(blocker, :kill) end)
+
+    capture_log(fn ->
+      {:ok, ref} = OsProcess.submit(sup2, spec("exit", [0]), max_run_ms: 5_000)
+      assert_receive {:hold_before_drain, adapter2}, 2_000
+      :ets.insert(tid2, {make_ref(), blocker, self(), 999_999, :running})
+      send(adapter2, :die)
+      assert %{status: :rejected, reason: :queue_timeout} = result(ref, 5_000)
+      refute_receive {OsProcess, ^ref, _}, 200
+    end)
+  end
+
+  test "T35 Race (c): callback settles expired queued entry then hits dying OwnersSup without duplicate answer or not_dispatched" do
+    dispatches = :atomics.new(1, [])
+    handles = :ets.new(:t35_handles, [:set, :public])
+
+    hook = fn ->
+      if :atomics.add_get(dispatches, 1, 1) == 2 do
+        [{:sup, sup}] = :ets.lookup(handles, :sup)
+        [{:dsup, dsup}] = :ets.lookup(handles, :dsup)
+        # Hold the supervisor across the kill so Adapter reaches DynamicSupervisor.start_child/2
+        # against the dead OwnersSup in the same callback that just expired ref2.
+        :erlang.suspend_process(sup)
+        Process.exit(dsup, :kill)
+
+        Stream.repeatedly(fn -> Process.alive?(dsup) end)
+        |> Enum.find(&(not &1))
+
+        spawn(fn ->
+          Process.sleep(20)
+          if Process.alive?(sup), do: :erlang.resume_process(sup)
+        end)
+      end
+    end
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 3,
+        queue_timeout_ms: 10_000,
+        grace_s: 1,
+        test_hooks: %{before_start_child: hook}
+      )
+
+    on_exit(fn ->
+      if Process.alive?(sup) do
+        try do
+          :erlang.resume_process(sup)
+        rescue
+          _ -> :ok
+        end
+      end
+    end)
+
+    :ets.insert(handles, {:sup, sup})
+    :ets.insert(handles, {:dsup, owners_sup_pid(sup)})
+
+    {:ok, ref1} = OsProcess.submit(sup, spec("sleep", ["0.15"]), max_run_ms: 5_000)
+    _ = os_pid_of(sup, ref1)
+
+    {:ok, ref2} =
+      OsProcess.submit(sup, spec("exit", [0]), deadline_unix_ms: System.os_time(:millisecond) + 200)
+
+    {:ok, ref3} = OsProcess.submit(sup, spec("echo", ["third"]), max_run_ms: 10_000)
+    {:ok, ref4} = OsProcess.submit(sup, spec("echo", ["fourth"]), max_run_ms: 10_000)
+    assert %{in_flight: 1, queued: 3} = OsProcess.snapshot(sup)
+
+    # Suspend Adapter briefly while ref1 exits and ref2 passes its deadline so ref1's owner :DOWN
+    # is processed first in one callback: drain expires ref2, then dispatches ref3 into dead dsup.
+    adapter = OsProcess.adapter(sup)
+    :erlang.suspend_process(adapter)
+
+    on_exit(fn ->
+      if Process.alive?(adapter), do: :erlang.resume_process(adapter)
+    end)
+
+    assert %{status: :completed, exit_code: 0} = result(ref1, 5_000)
+    Process.sleep(250)
+
+    capture_log(fn ->
+      :erlang.resume_process(adapter)
+
+      assert %{status: :expired} = result(ref2, 5_000)
+
+      assert %{status: :unknown, reason: :owner_exit_before_registration} =
+               result(ref3, 10_000)
+
+      assert %{status: :completed, exit_code: 0, output: "fourth\n"} = result(ref4, 10_000)
+    end)
+
+    refute_receive {OsProcess, ^ref2, _}, 300
+    refute_receive {OsProcess, ^ref3, _}, 300
+    refute_receive {OsProcess, ^ref4, _}, 300
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               5_000
+             )
+  end
+
+  test "T36 Race (d): dispatch after Adapter restart succeeds while the instance supervisor is suspended" do
+    sup = start(max_concurrent: 1, queue_limit: 1, queue_timeout_ms: 5_000)
+    old_adapter = OsProcess.adapter(sup)
+
+    capture_log(fn ->
+      Process.exit(old_adapter, :kill)
+
+      assert :ok =
+               wait_until(
+                 fn -> is_pid(OsProcess.adapter(sup)) and OsProcess.adapter(sup) != old_adapter end,
+                 2_000
+               )
+    end)
+
+    adapter = OsProcess.adapter(sup)
+    :erlang.suspend_process(sup)
+
+    on_exit(fn ->
+      if Process.alive?(sup), do: :erlang.resume_process(sup)
+    end)
+
+    assert {:ok, ref, _bounds} =
+             GenServer.call(
+               adapter,
+               {:submit, spec("echo", ["no-sup-deadlock"]), [max_run_ms: 5_000], self()},
+               2_000
+             )
+
+    assert %{status: :completed, exit_code: 0, output: "no-sup-deadlock\n"} = result(ref, 5_000)
+    :erlang.resume_process(sup)
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               2_000
+             )
+  end
+
+  test "T37 Race (e): run/3 survives Adapter restart on default bound and short timeout, and does not lose a late result" do
+    # Default derived bound (await_ms omitted) while Adapter restarts mid-run.
+    sup = start(max_concurrent: 1, queue_limit: 1, queue_timeout_ms: 5_000)
+    old_adapter = OsProcess.adapter(sup)
+
+    task1 =
+      Task.async(fn ->
+        OsProcess.run(sup, spec("sleep", ["0.4"]), max_run_ms: 5_000)
+      end)
+
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 1 end, 2_000)
+
+    capture_log(fn ->
+      Process.exit(old_adapter, :kill)
+
+      assert :ok =
+               wait_until(
+                 fn -> is_pid(OsProcess.adapter(sup)) and OsProcess.adapter(sup) != old_adapter end,
+                 2_000
+               )
+    end)
+
+    assert {:ok, %{status: :completed, exit_code: 0}} = Task.await(task1, 10_000)
+
+    # Short await_ms while Adapter restarts mid-wait: cancel reaches the new Adapter (no :noproc).
+    adapter2 = OsProcess.adapter(sup)
+
+    task2 =
+      Task.async(fn ->
+        OsProcess.run(sup, spec("sleep", ["30"]), max_run_ms: 20_000, await_ms: 300)
+      end)
+
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 1 end, 2_000)
+
+    capture_log(fn ->
+      Process.exit(adapter2, :kill)
+
+      assert :ok =
+               wait_until(
+                 fn -> is_pid(OsProcess.adapter(sup)) and OsProcess.adapter(sup) != adapter2 end,
+                 2_000
+               )
+    end)
+
+    assert {:error, {:no_result, ref2}} = Task.await(task2, 5_000)
+    assert is_reference(ref2)
+    assert :ok = wait_until(fn -> OsProcess.snapshot(sup).in_flight == 0 end, 5_000)
+
+    # Instance stopped mid-wait: cancel catches :noproc/:shutdown cleanly.
+    {:ok, ephem} =
+      OsProcess.start_link(
+        max_concurrent: 1,
+        queue_limit: 0,
+        queue_timeout_ms: 5_000,
+        grace_s: 1,
+        observe_timeout_ms: 1_000
+      )
+
+    task3 =
+      Task.async(fn ->
+        OsProcess.run(ephem, spec("sleep", ["30"]), max_run_ms: 20_000, await_ms: 250)
+      end)
+
+    assert :ok = wait_until(fn -> OsProcess.snapshot(ephem).in_flight == 1 end, 2_000)
+    Supervisor.stop(ephem)
+    assert {:error, {:no_result, _ref3}} = Task.await(task3, 5_000)
+
+    # Late result already in mailbox when await_ms expires is returned rather than lost.
+    assert {:ok, %{status: :expired}} =
+             OsProcess.run(sup, spec("exit", [0]),
+               deadline_unix_ms: System.os_time(:millisecond) - 10,
+               await_ms: 0
+             )
+  end
+
+  test "T38 Race (f) CAS: Owner held before select_replace loses to recovery select_delete, returns :ignore, spawns nothing and sends no second message" do
+    dir = Path.join(System.tmp_dir!(), "elzoo-t38-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    marker = Path.join(dir, "spawned.txt")
+
+    parent = self()
+    once = :atomics.new(1, [])
+
+    before_claim = fn ->
+      if :atomics.add_get(once, 1, 1) == 1 do
+        send(parent, {:owner_before_claim, self()})
+
+        receive do
+          :release -> :ok
+        after
+          5_000 -> :ok
+        end
+      end
+    end
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 0,
+        queue_timeout_ms: 5_000,
+        test_hooks: %{before_claim: before_claim}
+      )
+
+    old_adapter = OsProcess.adapter(sup)
+
+    {:ok, ref} =
+      OsProcess.submit(
+        sup,
+        %{executable: @sh, args: ["-c", "touch #{marker}"]},
+        max_run_ms: 5_000
+      )
+
+    assert_receive {:owner_before_claim, owner_pid}, 5_000
+    owner_mon = Process.monitor(owner_pid)
+
+    capture_log(fn ->
+      Process.exit(old_adapter, :kill)
+
+      assert :ok =
+               wait_until(
+                 fn -> is_pid(OsProcess.adapter(sup)) and OsProcess.adapter(sup) != old_adapter end,
+                 5_000
+               )
+
+      assert %{status: :unknown, reason: :owner_exit_before_registration} = result(ref, 5_000)
+    end)
+
+    send(owner_pid, :release)
+    assert_receive {:DOWN, ^owner_mon, :process, ^owner_pid, :normal}, 5_000
+    refute_receive {OsProcess, ^ref, _}, 400
+    refute File.exists?(marker)
+    assert %{in_flight: 0, queued: 0, capacity: 1} = OsProcess.snapshot(sup)
+  end
+
+  test "T39 Race (f) error path: Owner killed after select_replace and before init returns settles via select_delete == 0" do
+    once = :atomics.new(1, [])
+
+    after_claim = fn ->
+      if :atomics.add_get(once, 1, 1) == 1, do: Process.exit(self(), :kill)
+    end
+
+    sup =
+      start(
+        max_concurrent: 1,
+        queue_limit: 1,
+        queue_timeout_ms: 5_000,
+        test_hooks: %{after_claim: after_claim}
+      )
+
+    adapter = OsProcess.adapter(sup)
+
+    capture_log(fn ->
+      {:ok, ref} = OsProcess.submit(sup, spec("echo", ["never"]), max_run_ms: 5_000)
+      assert %{status: :unknown, reason: :owner_exit_before_registration} = result(ref, 5_000)
+      refute_receive {OsProcess, ^ref, _}, 300
+    end)
+
+    assert OsProcess.adapter(sup) == adapter
+    assert %{in_flight: 0, queued: 0, capacity: 1} = OsProcess.snapshot(sup)
+
+    assert {:ok, %{status: :completed, exit_code: 0, output: "after-t39\n"}} =
+             OsProcess.run(sup, spec("echo", ["after-t39"]), max_run_ms: 5_000)
+  end
+
+  test "T40 crash-proof recovery on foreign runs_tid rows and queue_tid isolation from :tid/info/2" do
+    sup = start(max_concurrent: 1, queue_limit: 2, queue_timeout_ms: 5_000)
+    adapter = OsProcess.adapter(sup)
+    tid = GenServer.call(adapter, :tid)
+
+    # Non-reference metadata key is never exposed by info/2.
+    assert OsProcess.info(sup, :__owners_sup__) == nil
+
+    # Plant foreign and malformed rows into public runs_tid.
+    dead = spawn(fn -> :ok end)
+    assert :ok = wait_until(fn -> not Process.alive?(dead) end, 2_000)
+    :ets.insert(tid, {:foreign_key, :value})
+    :ets.insert(tid, {"string_key", 1, 2, 3})
+    :ets.insert(tid, {make_ref(), :malformed})
+    :ets.insert(tid, {make_ref(), dead, :not_a_pid, "bad_os_pid", :running})
+
+    secret_arg = "T40_SECRET_QUEUE_ARG"
+    secret_env = "T40_SECRET_QUEUE_ENV"
+
+    {:ok, ref1} = OsProcess.submit(sup, spec("sleep", ["0.5"]), max_run_ms: 10_000)
+    _ = os_pid_of(sup, ref1)
+
+    {:ok, ref2} =
+      OsProcess.submit(
+        sup,
+        spec("echo", [secret_arg], %{env: %{set: [{"T40_SECRET", secret_env}]}}),
+        max_run_ms: 10_000
+      )
+
+    # queue_tid is separate from runs_tid (:tid / info/2 never expose queued args or env).
+    assert OsProcess.info(sup, ref2) == nil
+    runs_dump = inspect(:ets.tab2list(tid), limit: :infinity, printable_limit: :infinity)
+    refute runs_dump =~ secret_arg
+    refute runs_dump =~ secret_env
+
+    capture_log(fn ->
+      Process.exit(adapter, :kill)
+
+      assert :ok =
+               wait_until(
+                 fn -> is_pid(OsProcess.adapter(sup)) and OsProcess.adapter(sup) != adapter end,
+                 2_000
+               )
+    end)
+
+    # Recovered Adapter stays alive, redacts status, and finishes both runs.
+    recovered_adapter = OsProcess.adapter(sup)
+    assert Process.alive?(recovered_adapter)
+
+    status_dump =
+      inspect(:sys.get_status(recovered_adapter), limit: :infinity, printable_limit: :infinity)
+
+    refute status_dump =~ secret_arg
+    refute status_dump =~ secret_env
+
+    assert %{status: :completed, exit_code: 0} = result(ref1, 10_000)
+    assert %{status: :completed, exit_code: 0, output: output2} = result(ref2, 10_000)
+    assert output2 =~ secret_arg
+
+    assert :ok =
+             wait_until(
+               fn -> OsProcess.snapshot(sup) == %{in_flight: 0, queued: 0, capacity: 1} end,
+               5_000
+             )
+  end
 end

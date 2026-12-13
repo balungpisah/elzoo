@@ -13,7 +13,7 @@ defmodule Elzoo.OsProcess do
   `unknown`, because the provider masks the ending signal on those paths.
   """
   use Supervisor
-  alias Elzoo.OsProcess.{Adapter, Config, Result}
+  alias Elzoo.OsProcess.{Adapter, Config, OwnersSup, Result}
 
   @type result :: map()
 
@@ -30,22 +30,27 @@ defmodule Elzoo.OsProcess do
   @impl true
   def init(config) do
     tid = :ets.new(:elzoo_os_process_runs, [:set, :public, read_concurrency: true])
-    config = %{config | tid: tid, supervisor: self()}
+    queue_tid = :ets.new(:elzoo_os_process_queue, [:set, :public])
+    config = %{config | tid: tid, queue_tid: queue_tid}
 
     children = [
-      {DynamicSupervisor, strategy: :one_for_one, max_restarts: 1000, max_seconds: 1},
+      Supervisor.child_spec({OwnersSup, tid}, id: DynamicSupervisor),
       {Adapter, config}
     ]
 
-    Supervisor.init(children, strategy: :one_for_one)
+    Supervisor.init(children, strategy: :rest_for_one)
   end
 
   @doc """
   Submit one command. Returns `{:ok, ref}` or `{:error, {:invalid_spec, field}}`.
   The result arrives as `{Elzoo.OsProcess, ref, result}` in the caller's mailbox.
   """
-  def submit(sup, spec, opts),
-    do: GenServer.call(adapter(sup), {:submit, spec, opts, self()}, :infinity)
+  def submit(sup, spec, opts) do
+    case GenServer.call(adapter(sup), {:submit, spec, opts, self()}, :infinity) do
+      {:ok, ref, _bounds} -> {:ok, ref}
+      other -> other
+    end
+  end
 
   @doc """
   Submit and wait for the result: `{:ok, result}` or `{:error, reason}`.
@@ -65,10 +70,10 @@ defmodule Elzoo.OsProcess do
     # await_ms is checked before the submit: an invalid one dispatches no command.
     with :ok <- validate_await(opts),
          adapter = adapter(sup),
-         {:ok, ref} <- GenServer.call(adapter, {:submit, spec, opts, self()}, :infinity) do
+         {:ok, ref, bounds} <- GenServer.call(adapter, {:submit, spec, opts, self()}, :infinity) do
       bound =
         case Keyword.get(opts, :await_ms) do
-          nil -> await_bound(adapter, opts)
+          nil -> await_bound(bounds, opts)
           await_ms -> await_ms
         end
 
@@ -76,10 +81,29 @@ defmodule Elzoo.OsProcess do
         {__MODULE__, ^ref, result} -> {:ok, result}
       after
         bound ->
-          _ = GenServer.call(adapter, {:cancel, ref}, :infinity)
-          {:error, {:no_result, ref}}
+          cancel_best_effort(sup, ref)
+
+          receive do
+            {__MODULE__, ^ref, result} -> {:ok, result}
+          after
+            0 -> {:error, {:no_result, ref}}
+          end
       end
     end
+  end
+
+  defp cancel_best_effort(sup, ref) do
+    case adapter(sup) do
+      pid when is_pid(pid) -> GenServer.call(pid, {:cancel, ref}, :infinity)
+      _ -> :ok
+    end
+  catch
+    :exit, :noproc -> :ok
+    :exit, :shutdown -> :ok
+    :exit, {:noproc, _} -> :ok
+    :exit, {:shutdown, _} -> :ok
+    :exit, {:killed, _} -> :ok
+    :exit, {:normal, _} -> :ok
   end
 
   # nil (absent), :infinity or an integer of 0..4_294_967_295 milliseconds. Options that
@@ -97,9 +121,7 @@ defmodule Elzoo.OsProcess do
     end
   end
 
-  defp await_bound(adapter, opts) do
-    bounds = GenServer.call(adapter, :bounds)
-
+  defp await_bound(bounds, opts) do
     run_limit =
       [
         opts[:max_run_ms],
@@ -118,7 +140,7 @@ defmodule Elzoo.OsProcess do
   def cancel(sup, ref), do: GenServer.call(adapter(sup), {:cancel, ref}, :infinity)
 
   @doc "Inspection of one run: `%{status, os_pid, owner}` or `nil`."
-  def info(sup, ref) do
+  def info(sup, ref) when is_reference(ref) do
     with pid when is_pid(pid) <- adapter(sup),
          tid when tid != nil <- GenServer.call(pid, :tid),
          [{^ref, owner, _submitter, os_pid, status}] <- :ets.lookup(tid, ref) do
@@ -127,6 +149,8 @@ defmodule Elzoo.OsProcess do
       _ -> nil
     end
   end
+
+  def info(_sup, _ref), do: nil
 
   @doc "Inspection: `%{in_flight, queued, capacity}`. Not telemetry."
   def snapshot(sup), do: GenServer.call(adapter(sup), :snapshot)
