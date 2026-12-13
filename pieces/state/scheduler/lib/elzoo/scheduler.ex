@@ -301,7 +301,7 @@ defmodule Elzoo.Scheduler do
     case append(scheduler, stream, head.revision, first_batch) do
       {:committed, rev1} ->
         {final_rev, audit_complete} =
-          append_redefined_tail(scheduler, stream, tail_specs, rev1, 5)
+          append_redefined_tail(scheduler, stream, tail_specs, rev1, rev1, 5)
 
         {:ok,
          %{
@@ -323,26 +323,30 @@ defmodule Elzoo.Scheduler do
     end
   end
 
-  defp append_redefined_tail(_scheduler, _stream, [], revision, _retries), do: {revision, true}
+  # `committed` is the revision of the last batch this call committed (the
+  # reply's revision); `expected` is the head the next chunk is appended at,
+  # which a conflict moves to another writer's head without changing `committed`.
+  defp append_redefined_tail(_scheduler, _stream, [], committed, _expected, _retries),
+    do: {committed, true}
 
-  defp append_redefined_tail(scheduler, stream, specs, revision, retries) do
+  defp append_redefined_tail(scheduler, stream, specs, committed, expected, retries) do
     {chunk, rest} = Enum.split(specs, scheduler.limits.max_batch_size)
 
-    case append(scheduler, stream, revision, chunk) do
+    case append(scheduler, stream, expected, chunk) do
       {:committed, next_revision} ->
-        append_redefined_tail(scheduler, stream, rest, next_revision, 5)
+        append_redefined_tail(scheduler, stream, rest, next_revision, next_revision, 5)
 
       {:conflict, _} when retries > 0 ->
         case Elzoo.DurableLog.Store.read(scheduler.store, :head, [stream]) do
           {:ok, %{revision: current_rev}} ->
-            append_redefined_tail(scheduler, stream, specs, current_rev, retries - 1)
+            append_redefined_tail(scheduler, stream, specs, committed, current_rev, retries - 1)
 
           _ ->
-            {revision, false}
+            {committed, false}
         end
 
       _ ->
-        {revision, false}
+        {committed, false}
     end
   end
 

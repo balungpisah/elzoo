@@ -191,7 +191,7 @@ for the full list.
 
 ## Evidence
 
-`test/elzoo/scheduler_test.exs` (S0–S33, Memory double + manual clock),
+`test/elzoo/scheduler_test.exs` (S0–S34, Memory double + manual clock),
 `test/elzoo/scheduler_retention_test.exs` (R1–R16, retention and compaction
 on the Memory double) and `test/elzoo/scheduler_postgres_test.exs` (P1–P14,
 disposable PostgreSQL schema + real Oban) — see `piece.json` for the claims

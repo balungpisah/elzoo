@@ -1090,6 +1090,103 @@ defmodule Elzoo.SchedulerTest do
     assert {:ok, status} = Scheduler.status(s, "tail-fail")
     assert status.unsettled == 0
   end
+
+  # A rival write lands before each listed tail attempt (counted from 2, the
+  # first tail chunk); `fail_at` turns that attempt into an indeterminate append.
+  defp tail_rivalry(ctx, id, rival_attempts, fail_at) do
+    alias Elzoo.Scheduler.HookedStore
+    limits = %{TestHelper.limits() | max_batch_size: 3}
+
+    mem =
+      start_supervised!(
+        {Elzoo.DurableLog.Memory, fold: TestHelper.fold(), limits: limits},
+        id: {:tail_rivalry, id}
+      )
+
+    inner = Elzoo.DurableLog.Memory.store(mem)
+
+    {:ok, s} =
+      Scheduler.new(
+        store: HookedStore.wrap(inner),
+        oban: ctx.scheduler.oban,
+        clock: fn -> TestHelper.epoch() end,
+        timezone_database: Calendar.UTCOnlyTimeZoneDatabase,
+        max_slots_per_tick: 1
+      )
+
+    on_exit(fn -> HookedStore.clear() end)
+    stream = "scheduler/" <> id
+
+    assert {:ok, _} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule(id, overlap_policy: {:queue, 5}, catchup: :all)
+             )
+
+    for m <- 1..4, do: assert(%{^id => %{admitted: 1}} = Scheduler.tick(s, now: minute(m)))
+    parent = self()
+    counter = :atomics.new(1, [])
+
+    HookedStore.before_append(fn
+      ^stream, rows ->
+        n = :atomics.add_get(counter, 1, 1)
+        send(parent, {:attempt, n, Enum.map(rows, & &1.kind)})
+
+        if n in rival_attempts do
+          {:ok, head} = Elzoo.DurableLog.Memory.head(inner, stream)
+
+          {:ok, rival, _} =
+            Elzoo.Scheduler.Record.records(
+              stream,
+              head.revision,
+              [{"schedule_paused", Elzoo.Scheduler.Record.control_payload(TestHelper.epoch())}],
+              TestHelper.fold(),
+              limits
+            )
+
+          {:committed, _} = Elzoo.DurableLog.Memory.append(inner, stream, head.revision, rival, [])
+        end
+
+        if n == fail_at, do: :ok = Elzoo.DurableLog.Memory.fault(inner, :append, :unavailable)
+        :ok
+
+      _other, _rows ->
+        :ok
+    end)
+
+    {:ok, before} = Elzoo.DurableLog.Memory.head(inner, stream)
+
+    result =
+      Scheduler.put_schedule(s, TestHelper.schedule(id, generation: 2, overlap_policy: {:queue, 5}))
+
+    HookedStore.clear()
+    {:ok, head} = Elzoo.DurableLog.Memory.head(inner, stream)
+
+    %{
+      result: result,
+      rev1: before.revision + 3,
+      head: head.revision,
+      attempts: :atomics.get(counter, 1)
+    }
+  end
+
+  test "S34: after a rival write the audit tail still reports the revision this call committed",
+       ctx do
+    # Tail chunk 1 conflicts with a rival write, its retry at the rival's head is
+    # indeterminate: the reply names batch 1, not the rival's revision.
+    r = tail_rivalry(ctx, "tail-rival", [2], 3)
+    assert {:ok, %{audit_complete: false, revision: revision}} = r.result
+    assert revision == r.rev1
+    assert r.attempts == 3
+    assert r.head == r.rev1 + 1
+
+    # Every tail attempt (the first and its five retries) loses to a rival write.
+    r = tail_rivalry(ctx, "tail-exhausted", Enum.to_list(2..7), nil)
+    assert {:ok, %{audit_complete: false, revision: revision}} = r.result
+    assert revision == r.rev1
+    assert r.attempts == 7
+    assert r.head == r.rev1 + 6
+  end
 end
 
 # Store facade delegate over the Memory double: reads pass through, and the
