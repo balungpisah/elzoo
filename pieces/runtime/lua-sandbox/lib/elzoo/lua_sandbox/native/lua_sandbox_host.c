@@ -1423,7 +1423,7 @@ static int w_generic(lua_State *L) {
       check_format(L);
       capped = 1;
       break;
-    case W_GSUB: capped = lua_type(L, 3) != LUA_TFUNCTION; break;
+    case W_GSUB: capped = 1; break;
     case W_CHAR:
       if ((size_t)lua_gettop(L) > G.value_bytes) {
         set_sticky(STOP_VALUE);

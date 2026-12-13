@@ -149,6 +149,23 @@ defmodule Elzoo.LuaSandboxLimitsTest do
                  exe,
                  "return function() local t = {2, 1} table.sort(t, function(a, b) while true do end end) return t end"
                )
+
+      # R10-13: string.gsub with a function replacement enforces value_bytes (STOP_VALUE),
+      # not uncapped growth up to memory_bytes (STOP_MEMORY).
+      oversized_gsub = """
+      return function()
+        return (string.gsub(string.rep("a", 500), "a", function()
+          return string.rep("b", 500)
+        end))
+      end
+      """
+
+      assert {:refused, :value_size} =
+               Helper.run(exe, oversized_gsub, nil, %{
+                 value_bytes: 512,
+                 memory_bytes: 262_144,
+                 steps: 100_000
+               })
     end
 
     test "tail recursion is counted per instruction: 1000 levels fit in 4009 steps", %{
