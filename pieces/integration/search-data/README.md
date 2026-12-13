@@ -335,6 +335,13 @@ search, permissions authority, embedding quality or source authenticity is claim
 
 ## Changes
 
+- **2026-12-14 (breaking):** Chunk index validation now uses strict equality
+  (`c.index !== index`), refusing float chunk indices such as `0.0` with
+  `{:error, :invalid_chunk}`, and `check_available!/1` qualifies catalog
+  comparisons with `OPERATOR(pg_catalog.=)` and explicit `::pg_catalog.oid`
+  casts so a caller-planted `=` operator cannot spoof pgvector availability.
+  **To move:** pass integer chunk indices (`0, 1, ...`).
+
 - **2026-12-10 (breaking):** Unconditional `READ COMMITTED` enforcement, queued DDL migration protection, batched `UNNEST` inserts, availability caching, and OTP-invariant EZC1 storage encoding:
   - `put_source/5` now enforces `READ COMMITTED` transaction isolation unconditionally (both guarded and unguarded puts), refusing `REPEATABLE READ` / `SERIALIZABLE` sessions with `{:refused, :isolation}` so concurrent source replacements cannot leave duplicate versions.
   - `Migration.protect/1` queues `LOCK TABLE ... IN ACCESS EXCLUSIVE MODE` and the tenant scope scan inside `Ecto.Migration.execute/1` (executing in migration order inside the DDL transaction) and paginates distinct tenants using `COLLATE "C"` so non-C collations cannot skip tenants.

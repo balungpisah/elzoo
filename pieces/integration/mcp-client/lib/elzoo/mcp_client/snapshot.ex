@@ -32,10 +32,14 @@ defmodule Elzoo.McpClient.Snapshot do
   @schema_lists ~w(allOf anyOf oneOf prefixItems)
   @schema_single ~w(items additionalProperties not if then else contains propertyNames unevaluatedProperties unevaluatedItems)
 
-  def check(%{tools: tools}, tool, arguments) when is_list(tools) do
-    case Enum.find(tools, &(is_map(&1) and &1["name"] == tool)) do
-      %{"input_schema" => schema} when is_map(schema) -> validate(schema, arguments)
-      _ -> {:error, :unknown_tool}
+  def check(%{tools: tools} = snap, tool, arguments)
+      when not is_struct(snap) and is_list(tools) and length(tools) >= 0 do
+    case Enum.find(tools, &(is_map(&1) and not is_struct(&1) and &1["name"] == tool)) do
+      %{"input_schema" => schema} when is_map(schema) and not is_struct(schema) ->
+        validate(schema, arguments)
+
+      _ ->
+        {:error, :unknown_tool}
     end
   end
 

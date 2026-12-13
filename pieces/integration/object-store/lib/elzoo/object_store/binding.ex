@@ -279,10 +279,11 @@ defmodule Elzoo.ObjectStore.Binding.Put do
 
   def authenticate(result, req), do: B.authenticate(result, req)
 
-  def validate_result(%{"value_schema_id" => @value_schema, "value" => v}, req) do
+  def validate_result(%{"value_schema_id" => @value_schema, "value" => v}, req)
+      when is_map(v) and not is_struct(v) do
     case B.decode(req.arguments || "") do
       {:ok, a} ->
-        if v["key"] == a.key and v["sha256"] == B.hex(a.sha256) and v["bytes"] == a.bytes,
+        if v["key"] == a.key and v["sha256"] == B.hex(a.sha256) and v["bytes"] === a.bytes,
           do: :ok,
           else: :error
 
@@ -347,7 +348,8 @@ defmodule Elzoo.ObjectStore.Binding.Delete do
 
   def authenticate(result, req), do: B.authenticate(result, req)
 
-  def validate_result(%{"value_schema_id" => @value_schema, "value" => v}, req) do
+  def validate_result(%{"value_schema_id" => @value_schema, "value" => v}, req)
+      when is_map(v) and not is_struct(v) do
     case B.decode(req.arguments || "") do
       {:ok, a} -> if v["key"] == a.key, do: :ok, else: :error
       _ -> :error

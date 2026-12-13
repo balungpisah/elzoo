@@ -53,13 +53,18 @@ defmodule Elzoo.ObjectStore.Config do
   ]
 
   @doc "Validate construction options; `{:ok, config}` or `{:error, {:invalid_config, setting}}`."
-  def new(opts) when is_list(opts) or is_map(opts) do
-    opts = Map.new(opts)
+  def new(opts)
+      when (is_list(opts) and length(opts) >= 0) or (is_map(opts) and not is_struct(opts)) do
+    if is_map(opts) or Keyword.keyword?(opts) do
+      opts = Map.new(opts)
 
-    with :ok <- known_keys(opts),
-         {:ok, config} <- build(opts),
-         :ok <- check(config) do
-      {:ok, config}
+      with :ok <- known_keys(opts),
+           {:ok, config} <- build(opts),
+           :ok <- check(config) do
+        {:ok, config}
+      end
+    else
+      {:error, {:invalid_config, :options}}
     end
   end
 
@@ -135,7 +140,10 @@ defmodule Elzoo.ObjectStore.Config do
   defp bucket?(v),
     do: is_binary(v) and String.match?(v, ~r/\A[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\z/)
 
-  defp credentials_ref?({m, f, a}) when is_atom(m) and is_atom(f) and is_list(a), do: true
+  defp credentials_ref?({m, f, a})
+       when is_atom(m) and is_atom(f) and is_list(a) and length(a) >= 0,
+       do: true
+
   defp credentials_ref?(fun) when is_function(fun, 0), do: true
   defp credentials_ref?(_), do: false
 
