@@ -638,6 +638,11 @@ defmodule Elzoo.RegistryTest do
           {"jason", "https://hexdocs.pm/jason/#{version.("jason")}.1/", ~r/pinned version: jason/},
           {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html?v=1",
            ~r/pinned version: jason/},
+          # The pin must be in the path: a fragment is not read, a query is refused.
+          {"jason", "https://hexdocs.pm/jason/Jason.html##{version.("jason")}",
+           ~r/pinned version: jason/},
+          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html?v=1#decode/2",
+           ~r/pinned version: jason/},
           {"jason", "https://github.com/michalmuskala/jason", ~r/pinned version: jason/},
           # A repository tag does not tie the version to the package: any repository can carry it.
           {"jason", "https://github.com/michalmuskala/jason/tree/v#{version.("jason")}",
@@ -663,6 +668,10 @@ defmodule Elzoo.RegistryTest do
           # The revision anywhere but as the ref of the locked repository does not pin it.
           {"cure", "#{repository.("cure")}##{revision.("cure")}", ~r/pinned revision: cure/},
           {"cure", "#{repository.("cure")}?ref=#{revision.("cure")}", ~r/pinned revision: cure/},
+          {"cure", "#{repository.("cure")}/blob/main/lib/cure.ex##{revision.("cure")}",
+           ~r/pinned revision: cure/},
+          {"cure", "#{repository.("cure")}/blob/#{revision.("cure")}/lib/cure.ex?plain=1#L10",
+           ~r/pinned revision: cure/},
           {"cure", "#{repository.("cure")}/tree/main/#{revision.("cure")}",
            ~r/pinned revision: cure/},
           {"cure", "#{repository.("cure")}/tree/#{revision.("cure")}0", ~r/pinned revision: cure/},
@@ -683,6 +692,10 @@ defmodule Elzoo.RegistryTest do
           {"otp", "https://www.erlang.org/doc/apps/erts/"},
           {"cure", "#{repository.("cure")}/commit/#{revision.("cure")}"},
           {"cure", "#{repository.("cure")}/blob/#{revision.("cure")}/lib/cure.ex"},
+          # A fragment after a checked path is an anchor in the pinned page or file.
+          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html#decode/2"},
+          {"cure", "#{repository.("cure")}/blob/#{revision.("cure")}/lib/cure.ex#L10"},
+          {"ranch", "https://hex.pm/packages/ranch/#{version.("ranch")}#versions"},
           {"lua_source", "#{repository.("lua_source")}/tree/#{revision.("lua_source")}"}
         ] do
       check.(id, reference)

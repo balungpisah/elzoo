@@ -684,15 +684,16 @@ defmodule Elzoo.Registry do
           "provider lock mismatch: #{id}"
         )
 
-        # The locked repository at the exact revision: a revision elsewhere in the URL (a fragment,
-        # a query or another repository) does not pin the reference.
+        # The path names the locked repository at the exact revision. A fragment after that path (an
+        # anchor such as #L10) is allowed and not read; a query is refused. So a revision only in the
+        # fragment, in a query or in another repository does not pin the reference.
         repository = Regex.escape(String.replace_suffix(provider["url"], ".git", ""))
         revision = Regex.escape(provider["revision"])
 
         ensure!(
           Regex.match?(
             ~r{\A#{repository}/(?:tree|commit|blob)/#{revision}(?:/[^?#]*)?\z},
-            provider["reference"]
+            without_fragment(provider["reference"])
           ),
           "provider reference does not name its pinned revision: #{id}"
         )
@@ -718,7 +719,9 @@ defmodule Elzoo.Registry do
   # pinned version (hexdocs.pm/<package>/<version>/... or hex.pm/packages/<package>/<version>);
   # a repository URL is not, because it does not tie the version to the package. Only a platform
   # provider may link unversioned documentation, and not on hexdocs.pm, hex.pm or a repository host.
+  # The path is checked; a fragment after it (an anchor such as #decode/2) is allowed and not read.
   defp pinned_reference!(id, reference, package, version, unversioned_ok?) do
+    reference = without_fragment(reference)
     package = Regex.escape(package)
     version = Regex.escape(version)
     hexdocs = ~r{\Ahttps://hexdocs\.pm/#{package}/#{version}(?:/[^?#]*)?\z}
@@ -742,6 +745,8 @@ defmodule Elzoo.Registry do
         fail!("provider reference does not name its pinned version: #{id}")
     end
   end
+
+  defp without_fragment(reference), do: reference |> String.split("#", parts: 2) |> hd()
 
   defp visit!(registry, id, active, {seen, order}) do
     ensure!(id not in active, "piece dependency cycle: #{Enum.join([id | active], " -> ")}")
