@@ -104,32 +104,32 @@
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
-      "claim": "Pinned synchronous function-into, built-in steps and Finch pool/HTTP1 option translation; Finch 0.24.0/Mint 1.11.0 are its transitive transport."
+      "reference": "https://hexdocs.pm/req/Req.html",
+      "claim": "Pinned synchronous function-into, built-in steps and Finch pool/HTTP1 option translation; Finch/Mint are its transitive transport."
     },
     {
       "kind": "upstream",
       "provider": "server_sent_events",
-      "reference": "https://hexdocs.pm/server_sent_events/1.1.0/ServerSentEvents.Parser.html",
+      "reference": "https://hexdocs.pm/server_sent_events/ServerSentEvents.Parser.html",
       "claim": "Unmodified maintained incremental parser; one complete bounded raw block per call. MIT package retains its own notice."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Ordered-object decode and fixed JSON encoding after local duplicate/numeric/depth checks."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/GenServer.html",
+      "reference": "https://hexdocs.pm/elixir/GenServer.html",
       "claim": "GenServer serialization and linked Task.Supervisor lifecycle; no scheduler timing or universal cleanup proof."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/erts/erl_ext_dist.html",
-      "claim": "OTP 29.1.2 monitors, clocks, crypto SHA/HMAC and deterministic uncompressed ETF size representation."
+      "claim": "OTP monitors, clocks, crypto SHA/HMAC and deterministic uncompressed ETF size representation."
     },
     {
       "kind": "assumption",

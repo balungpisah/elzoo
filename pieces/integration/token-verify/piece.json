@@ -7,11 +7,11 @@
   "kind": "adapter",
   "providers": ["elixir", "otp", "jose", "jason"],
   "dependencies": ["domain/principal", "integration/secrets"],
-  "contract": "Offline, caller-timed verification into a domain/principal: a compact JWS bearer token of at most 8,192 bytes, header alg EdDSA or RS256 with a kid and no jwk, jku, x5u, x5c, x5t, x5t#S256, crit or b64, verified only by the configured key its kid names with that key's own algorithm through jose 1.11.13 verify_strict; strict duplicate-free claims, exact issuer and audience, exp, iat and nbf with 0..300 s leeway, then one host subject Need and an epoch check with auth_epoch equal to iat; or a prefixed API key whose canonical 32-byte secret is compared by HMAC-SHA-256 under a digest-key Credential with :crypto.hash_equals before revocation, expiry and the epoch check. Fixed failure atoms, fixed-message ArgumentError for malformed configuration, redacted configs; no network, clock, key fetch, log or telemetry.",
+  "contract": "Offline, caller-timed verification into a domain/principal: a compact JWS bearer token of at most 8,192 bytes, header alg EdDSA or RS256 with a kid and no jwk, jku, x5u, x5c, x5t, x5t#S256, crit or b64, verified only by the configured key its kid names with that key's own algorithm through jose verify_strict; strict duplicate-free claims, exact issuer and audience, exp, iat and nbf with 0..300 s leeway, then one host subject Need and an epoch check with auth_epoch equal to iat; or a prefixed API key whose canonical 32-byte secret is compared by HMAC-SHA-256 under a digest-key Credential with :crypto.hash_equals before revocation, expiry and the epoch check. Fixed failure atoms, fixed-message ArgumentError for malformed configuration, redacted configs; no network, clock, key fetch, log or telemetry.",
   "limits": [
     "No JWKS fetch or key rotation, single-use jti, ES256 or other algorithms, JWE, OIDC ceremony, refresh, session store or identity provider; the host pins public keys and owns account linking through the subject Need.",
     "Key-ID lookup timing is not constant: an unknown key ID and a wrong secret give the same result, but not the same time. Only the digest comparison is constant-time.",
-    "Signature verification is jose 1.11.13 behaviour, an upstream contract held by drift tests at the pinned version, not a local proof.",
+    "Signature verification is jose behaviour, an upstream contract held by drift tests at the pinned version, not a local proof.",
     "Secrecy is accidental-disclosure protection: no token, key, secret or digest-key byte is in a result, a raised message or captured log in the tested scenarios; no memory erasure, and a host Need may log what it receives.",
     "Needs run synchronously and can block; the host bounds their execution. Time is the caller's now_unix_s; its accuracy is a host assumption.",
     "Finite adversarial scenarios and negative controls, not proofs."
@@ -31,19 +31,19 @@
     {
       "kind": "upstream",
       "provider": "jose",
-      "reference": "https://hexdocs.pm/jose/1.11.13/JOSE.JWS.html",
-      "claim": "Pinned jose 1.11.13: JOSE.JWS.peek_protected/1, JOSE.JWK.from_map/1 and JOSE.JWS.verify_strict/3 with a one-element algorithm list returning {true, raw payload, jws} only for a valid signature by that key; refusal of alg none and of an HS256 token keyed with the RSA public PEM, and its honouring of b64 false without crit, are held by drift tests at this version."
+      "reference": "https://hexdocs.pm/jose/JOSE.JWS.html",
+      "claim": "Pinned jose: JOSE.JWS.peek_protected/1, JOSE.JWK.from_map/1 and JOSE.JWS.verify_strict/3 with a one-element algorithm list returning {true, raw payload, jws} only for a valid signature by that key; refusal of alg none and of an HS256 token keyed with the RSA public PEM, and its honouring of b64 false without crit, are held by drift tests at this version."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash_equals/2",
-      "claim": "OTP 29.1.2 crypto HMAC-SHA-256 (:crypto.mac/4) and constant-time :crypto.hash_equals/2 for equal-length binaries."
+      "claim": "OTP crypto HMAC-SHA-256 (:crypto.mac/4) and constant-time :crypto.hash_equals/2 for equal-length binaries."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html#decode/2",
+      "reference": "https://hexdocs.pm/jason/Jason.html#decode/2",
       "claim": "Pinned ordered-object decoding preserves object pairs for the recursive duplicate-key check and decodes integers and floats as distinct types."
     },
     {

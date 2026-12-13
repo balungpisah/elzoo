@@ -11,13 +11,13 @@
     "otp"
   ],
   "dependencies": [],
-  "contract": "Pure chunking of one frozen UTF-8 source (1 MiB default and hard ceiling) bound to its caller-supplied SHA-256 through text_chunker 1.0.1: ordered chunks with dense index, exact start/end byte ranges re-checked against the source before return, and per-chunk SHA-256; graphemes only (chunk_size 16..65536, default 2000; overlap at most half, default 200; :plaintext or :markdown; max_chunks default 4096, ceiling 65536); refused whole, never truncated, with a finite error table: invalid_option{name}, source_too_large, empty_source, digest_mismatch, invalid_utf8, too_many_chunks, chunker_invariant.",
+  "contract": "Pure chunking of one frozen UTF-8 source (1 MiB default and hard ceiling) bound to its caller-supplied SHA-256 through text_chunker: ordered chunks with dense index, exact start/end byte ranges re-checked against the source before return, and per-chunk SHA-256; graphemes only (chunk_size 16..65536, default 2000; overlap at most half, default 200; :plaintext or :markdown; max_chunks default 4096, ceiling 65536); refused whole, never truncated, with a finite error table: invalid_option{name}, source_too_large, empty_source, digest_mismatch, invalid_utf8, too_many_chunks, chunker_invariant.",
   "limits": [
     "No proof is claimed; finite tests over listed and seeded generated scenarios.",
     "Chunks may overlap and are not promised to partition or cover the source; overlap itself is not guaranteed (upstream).",
     "Sizes are graphemes only: no token count, byte measure, caller-supplied measure or custom strategy.",
     "No semantic quality, language detection or extraction from PDF, DOCX or HTML bytes; format selects separators only.",
-    "CPU time is bounded only through the 1 MiB source bound; the no-separator path of text_chunker 1.0.1 is quadratic and its timings are observations, not a time guarantee.",
+    "CPU time is bounded only through the 1 MiB source bound; the no-separator path of text_chunker is quadratic and its timings are observations, not a time guarantee.",
     "The digest binds the result to the bytes supplied, not to their authenticity; source ownership and retention are state/artifact's (deferred)."
   ],
   "files": [
@@ -37,20 +37,20 @@
     {
       "kind": "upstream",
       "provider": "text_chunker",
-      "reference": "https://hexdocs.pm/text_chunker/1.0.1/TextChunker.html",
-      "claim": "TextChunker.split/2 with the default RecursiveChunk strategy at 1.0.1: split points, byte ranges in TextChunker.Chunk, grapheme measure and the overlap behaviour it states as not guaranteed; named, not proved, and re-checked at runtime by the Recipe."
+      "reference": "https://hexdocs.pm/text_chunker/TextChunker.html",
+      "claim": "TextChunker.split/2 with the default RecursiveChunk strategy of the pinned text_chunker: split points, byte ranges in TextChunker.Chunk, grapheme measure and the overlap behaviour it states as not guaranteed; named, not proved, and re-checked at runtime by the Recipe."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
-      "claim": "OTP 29.1.2 crypto SHA-256 for the source and chunk digests."
+      "claim": "OTP crypto SHA-256 for the source and chunk digests."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/String.html",
-      "claim": "Elixir 1.20.4 String.valid?/1 for UTF-8 validation and String.length/1 for grapheme counts."
+      "reference": "https://hexdocs.pm/elixir/String.html",
+      "claim": "Elixir String.valid?/1 for UTF-8 validation and String.length/1 for grapheme counts."
     },
     {
       "kind": "assumption",

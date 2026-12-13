@@ -59,7 +59,7 @@ output's requested schema. It is not bound to a Port and does not change
 `build/2` or `check/3`.
 
 **Governing rule.** Every schema the checker accepts is validated as its
-canonical copy (below), and that copy validates every value as JSV 0.28.1
+canonical copy (below), and that copy validates every value as JSV
 validates it against the original schema. The checker translates the HTTPS
 spelling of draft-07 to the HTTP spelling that JSV recognizes. Apart from
 that spelling, the checker refuses where JSV would refuse the original or
@@ -88,7 +88,7 @@ reachable through them. `checked` is opaque and caller-owned, as for
 - a root `$schema` other than absent,
   `https://json-schema.org/draft/2020-12/schema` (with or without a trailing
   `#`) or `http://json-schema.org/draft-07/schema` (with or without a trailing
-  `#`; the `https://` spelling of draft-07, which JSV 0.28.1 does not know, is
+  `#`; the `https://` spelling of draft-07, which JSV does not know, is
   handed to JSV as the `http://` spelling, the same dialect). A root
   `$schema` of draft-04, draft-06, 2019-09 or any other value is refused: its
   keywords can be read with a different meaning by a 2020-12 or draft-07
@@ -97,7 +97,7 @@ reachable through them. `checked` is opaque and caller-owned, as for
   switch the dialect of that subschema;
 - in draft-07, a subschema with a list-valued `prefixItems` beside `items`
   (in map, list or boolean form). Draft-07 has no `prefixItems`, but JSV
-  0.28.1 lets its draft-07 vocabulary fall back to the 2020-12 one, whose
+  lets its draft-07 vocabulary fall back to the 2020-12 one, whose
   `prefixItems` replaces the draft-07 array check
   (`JSV.Vocabulary.V202012.Applicator` `finalize_items/1`), so `["wrong"]`
   passes `items` of type integer. A `prefixItems` alone, or one that is not
@@ -130,7 +130,7 @@ reachable through them. `checked` is opaque and caller-owned, as for
   `#` (a draft-07 plain-name anchor); and a `$ref` key whose value is not `#`
   or `#/` followed by a JSON Pointer in its URI fragment form (RFC 6901
   section 6: percent-decode the fragment, split on `/`, then `~1` is `/` and
-  `~0` is `~`; array indices are canonical decimals). JSV 0.28.1 splits first
+  `~0` is `~`; array indices are canonical decimals). JSV splits first
   and percent-decodes last, so a pointer that the two orders read differently
   (a percent-encoded `~` or `/`, such as `#/$defs/a%7E1b`) is ambiguous and
   refused; `#/$defs/x%20y` and `#/$defs/a~1b` read the same both ways and are
@@ -156,12 +156,12 @@ reachable through them. `checked` is opaque and caller-owned, as for
   resolved and followed;
 - a `$id` anywhere inside the value of the `examples` keyword (only the
   keyword counts, as for `const` and `enum`: a property named `examples` is a
-  schema). JSV 0.28.1 does not register a `$id` inside `examples` data, but a
+  schema). JSV does not register a `$id` inside `examples` data, but a
   pointer into that data takes its namespace from the `$id`, so `JSV.build/2`
   refuses such a schema when a `$ref` points into it; the checker refuses the
   `$id` there whether or not a `$ref` does;
 - in draft-07, a subschema whose `items` is a list and whose `additionalItems`
-  holds a `$id`: JSV 0.28.1 builds that `additionalItems` as an alias, and its
+  holds a `$id`: JSV builds that `additionalItems` as an alias, and its
   array check then validates no element at all, not even the `items` prefix,
   while the canonical copy (no `$id`) validates them. A map-valued `items` is
   not affected (JSV ignores `additionalItems` then, and the copy does too);
@@ -179,7 +179,7 @@ reachable through them. `checked` is opaque and caller-owned, as for
 - two subschemas that register the same resource URI with different content;
   a second subschema with an already registered URI is accepted only when it
   is equal to the first (a bundler can inline one `$id` definition twice; JSV
-  0.28.1 accepts equal content and refuses different content). In draft-07 an
+  accepts equal content and refuses different content). In draft-07 an
   equal copy that has a sibling `$ref` is refused as well: JSV keeps one
   cached copy, whose `$ref` resolves against only one of the enclosing
   resources. The same relative `$id` under two different resources resolves
@@ -196,7 +196,7 @@ reachable through them. `checked` is opaque and caller-owned, as for
   is a schema and is fine;
 - a `$ref` whose resolved target is the member named `""` of the root (a `#`
   reference inside a `$id` resource that sits at the root key `""`): the only
-  pointer to it, `#/`, is the root to JSV 0.28.1, so no canonical copy can
+  pointer to it, `#/`, is the root to JSV, so no canonical copy can
   name it;
 - a `$ref` (at a schema position or inside other literal data such as
   `default` or `examples`) whose pointer does not resolve to a map or boolean
@@ -204,7 +204,7 @@ reachable through them. `checked` is opaque and caller-owned, as for
   reference below it resolves against that subschema. In draft-07, a `$ref`
   beside a nested `$id` resolves against the enclosing resource instead when
   that resource has a `$id` of its own, and against the sibling `$id`
-  otherwise, as JSV 0.28.1 reads draft-07 (`JSV.Vocabulary.V7.Core`, which
+  otherwise, as JSV reads draft-07 (`JSV.Vocabulary.V7.Core`, which
   uses the parent namespace only when it is a URI). No document is
   fetched; a reference by the `$id` URI itself is not local and is refused
   above;
@@ -280,7 +280,7 @@ passed to `build/1,2`. No logs or telemetry are emitted.
 The reference scan and the cycle search are linear in the schema size: the
 search visits each subschema at most once (a depth-first search that marks
 finished nodes), so the 30-level `allOf` fan-out is scanned in linear time and
-only its validation is exponential. The cycle rule is syntactic: it removes every schema on which JSV 0.28.1 or a
+only its validation is exponential. The cycle rule is syntactic: it removes every schema on which JSV or a
 validator that follows references eagerly can recurse without consuming the
 value. An acyclic schema can still be expensive (for example nested `allOf`
 pairs that double the work at each level); the work bound stops it. The bounds
@@ -310,7 +310,7 @@ escape.
 
 ## Reuse, trust and limits
 
-JSV 0.28.1 is used with `resolver: [], formats: false, atoms: false,
+JSV is used with `resolver: [], formats: false, atoms: false,
 warnings: :silence` and `cast: false` validation. Default dialect is 2020-12;
 explicit `$schema` must be `https://json-schema.org/draft/2020-12/schema`.
 Local fragment references and the embedded standard meta-schema work.
@@ -351,8 +351,8 @@ and output bindings; it executes none of those boundaries.
 ## Pinned validator fit and evidence
 
 The test `pinned validator fit cases and integer controls have the documented
-divergence` exercises JSV 0.28.1 with the settings above and ex_json_schema
-0.11.5 using direct resolve/validate. `invalid` means validation refusal; all builds succeed except the stated Ex
+divergence` exercises JSV with the settings above and ex_json_schema
+using direct resolve/validate. `invalid` means validation refusal; all builds succeed except the stated Ex
 dialect refusal. (An earlier revision of this table also had a column for the
 repository-only `Elzoo.McpClient.Snapshot.check/3` probe; it was never
 test-backed and was removed when the untrusted checker was added.

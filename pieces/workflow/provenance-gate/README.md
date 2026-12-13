@@ -28,7 +28,7 @@ The manifest names three Cure equality proofs for deterministic refusal,
 mandatory witnessing and manual edits. Fatal-warning type checking and a
 trust-closure audit cover the pure Cure source. ExUnit exercises the public
 translation, negative compile controls and the compiler-free BEAM interface.
-There is no monitor. The upstream contracts are Cure 0.40.0 reduction and
-tag erasure, Elixir 1.20.5 and OTP 29.2. The host must authenticate actors,
+There is no monitor. The upstream contracts are Cure reduction and
+tag erasure, Elixir and OTP. The host must authenticate actors,
 verify the witness is a distinct authorized Scribe and supply honest facts.
 Human assent does not change the origin of an AI suggestion into a manual edit.

@@ -31,14 +31,14 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/GenServer.html",
+      "reference": "https://hexdocs.pm/elixir/GenServer.html",
       "claim": "Pinned Elixir GenServer calls, registration and transient child specifications; call timeout/exit without reply is uncertain."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
-      "claim": "OTP 29.1.2 links, monitors, SHA-256, deterministic external-term encoding and safe decoding are upstream contracts, not local proofs."
+      "claim": "OTP links, monitors, SHA-256, deterministic external-term encoding and safe decoding are upstream contracts, not local proofs."
     },
     {
       "kind": "assumption",

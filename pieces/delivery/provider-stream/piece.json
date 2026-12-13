@@ -70,19 +70,19 @@
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
+      "reference": "https://hexdocs.pm/req/Req.html",
       "claim": "Pinned function-into body callback that waits per call, through the unchanged Transport of delivery/data-stream (HTTP/1, retry and redirect off)."
     },
     {
       "kind": "upstream",
       "provider": "server_sent_events",
-      "reference": "https://hexdocs.pm/server_sent_events/1.1.0/ServerSentEvents.Parser.html",
+      "reference": "https://hexdocs.pm/server_sent_events/ServerSentEvents.Parser.html",
       "claim": "Unmodified parse/1 on each complete raw block of at most 65536 bytes."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Decodes each event's data and the joined tool arguments; encodes the POST body."
     },
     {

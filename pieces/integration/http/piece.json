@@ -28,7 +28,7 @@
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
+      "reference": "https://hexdocs.pm/req/Req.html",
       "claim": "Relies on the pinned provider implementation and public contract."
     }
   ],

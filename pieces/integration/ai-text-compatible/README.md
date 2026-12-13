@@ -3,7 +3,7 @@
 An OpenAI-compatible Chat Completions provider of `integration/ai-text`
 (`Elzoo.AiText.Compatible`, implementing `Elzoo.AiText.Provider`), for one HTTPS
 base URL per endpoint that the host or a tenant gives (a self-hosted or
-regional model), through `req_llm` 1.31 (Apache-2.0; adopted, not copied).
+regional model), through `req_llm` (Apache-2.0; adopted, not copied).
 Apache-2.0.
 
 Because the base URL may be a tenant's, it is admitted through
@@ -76,8 +76,8 @@ its documented provider-callback API: `ReqLLM.Providers.LMStudio.prepare_request
 ...)` with the model `%{provider: :lmstudio, id: id}`, then `Req.request/1`.
 
 This Piece uses `ReqLLM.Providers.LMStudio`, not `ReqLLM.Providers.VLLM`
-(amended in the Contract by coordinator decision, 2026-11-24), because at
-1.30.0 the vLLM provider declares no provider option, so it refuses `response_format` (both under `provider_options` and as a top-level
+(amended in the Contract by coordinator decision, 2026-11-24), because in the
+`req_llm` release pinned at that decision the vLLM provider declares no provider option, so it refuses `response_format` (both under `provider_options` and as a top-level
 option, checked by a probe), and structured output could not be sent. The LM
 Studio provider is `req_llm`'s other OpenAI-compatible Chat Completions provider
 with the same default encoding (`ReqLLM.Provider.Defaults`), the same `POST
@@ -117,7 +117,7 @@ request and:
    gives the return time of the call part of the send and those Limits) last,
    and never sets `connect_options` (`Req.merge/2` would replace the
    host's as a whole). A keyword `finch` option from the host keeps its pool
-   name and settings but loses its own `receive_timeout`: Req 0.7.5 merges that
+   name and settings but loses its own `receive_timeout`: Req merges that
    one after the top-level timeout (`Req.Finch.build/1`), so it would override
    the interface's. Every `finch` entry is rewritten in place, so a repeated key keeps
    `Req.merge/2`'s last-wins order.
@@ -283,8 +283,8 @@ source `:unknown`. `total_tokens` is not used.
     of its one-slot pool, where the duplicate waits for the slot;
   - a server that sends one body byte and then only waits for the close fails
     all three cases on the bytes sent up to the deadline.
-- **Upstream.** `req_llm` 1.30.0 Chat Completions encoding through the LM
-  Studio provider and its documented provider-callback API; Req 0.7.5 steps,
+- **Upstream.** `req_llm` Chat Completions encoding through the LM
+  Studio provider and its documented provider-callback API; Req steps,
   `Req.Request.drop_options/2`, `Req.merge/2` option validation and the `:plug`
   and `:adapter` test transports.
 - The address pinning is the host's transport Need; the resolver, the policy and

@@ -30,19 +30,19 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/GenServer.html",
+      "reference": "https://hexdocs.pm/elixir/GenServer.html",
       "claim": "Relies on GenServer serialization and call exit/timeout semantics; Process.send_after delivers renewal/deadline messages without a delivery-latency guarantee."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/erts/erlang.html#send_after/3",
-      "claim": "OTP 29.1.2 process mailbox and timer semantics; no physical cancellation or cross-node clock guarantee inferred."
+      "claim": "OTP process mailbox and timer semantics; no physical cancellation or cross-node clock guarantee inferred."
     },
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Retained resource records (Store record version 1, JSON payload version 1 with the complete state or version 2 with a state patch) use JSON objects, arrays, string tags and explicit base64 bytes through the existing JSON implementation."
     },
     {

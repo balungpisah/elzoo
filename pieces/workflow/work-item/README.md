@@ -20,8 +20,8 @@ restate those of `workflow/delegation`, which this Piece does not call.
 Select `workflow/work-item` with `mix elzoo.take`; the dependency-closed copy is owned by the
 consuming application. See [consuming](../../../docs/consuming.md). Piece dependencies:
 `state/tenant-isolation` (the floor, its migration helper, `transact/3` and `verify/3`) and
-`workflow/untrusted-content` (the marked intent). No Cure source. Providers: `ecto_sql` 3.14.0
-and `postgrex` 0.23.0, `elixir`, `otp` (`:crypto` SHA-256); the tests also use `telemetry`.
+`workflow/untrusted-content` (the marked intent). No Cure source. Providers: `ecto_sql`
+and `postgrex`, `elixir`, `otp` (`:crypto` SHA-256); the tests also use `telemetry`.
 Exact versions and claim-level grounding are in [piece.json](piece.json).
 
 ## Migration

@@ -28,7 +28,7 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir term equality, list membership and String.valid?/1; ready domain/principal check/2 and delegate/2 and domain/authorization validate_authority/1 are reused unchanged."
     },
     {

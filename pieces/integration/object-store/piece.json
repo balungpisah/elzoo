@@ -69,8 +69,8 @@
     {
       "kind": "upstream",
       "provider": "req_s3",
-      "reference": "https://hexdocs.pm/req_s3/0.2.5/ReqS3.html",
-      "claim": "Relies on req_s3 0.2.5: s3:// URL translation with an explicit endpoint and credentials, ListObjectsV2 XML decoding of the bucket GET, and presign_url/1 with explicit credentials, region, endpoint, method and expiry; it has no multipart upload and its environment fallbacks are never reached because every option is passed (probe P13, test S12)."
+      "reference": "https://hexdocs.pm/req_s3/ReqS3.html",
+      "claim": "Relies on req_s3: s3:// URL translation with an explicit endpoint and credentials, ListObjectsV2 XML decoding of the bucket GET, and presign_url/1 with explicit credentials, region, endpoint, method and expiry; it has no multipart upload and its environment fallbacks are never reached because every option is passed (probe P13, test S12)."
     },
     {
       "kind": "upstream",
@@ -81,13 +81,13 @@
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
-      "claim": "Relies on Req 0.7.5 AWS SigV4 signing (UNSIGNED-PAYLOAD for a streamed body), receive and connect timeouts, retry: false and the into: response callback; Finch/Mint transport is upstream."
+      "reference": "https://hexdocs.pm/req/Req.html",
+      "claim": "Relies on Req AWS SigV4 signing (UNSIGNED-PAYLOAD for a streamed body), receive and connect timeouts, retry: false and the into: response callback; Finch/Mint transport is upstream."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on the 4_294_967_295 ms receive-timeout bound."
     },
     {

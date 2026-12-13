@@ -15,7 +15,7 @@ not mark it; the host marks retrieved chunks with `workflow/untrusted-content`.
 
 Select `assembly/knowledge-ingest` with `mix elzoo.take`; the dependency-closed copy is owned by
 the consuming application. Piece dependencies and claim-level grounding are in
-[piece.json](piece.json). Providers: `oban` 2.24.2, `ecto_sql` 3.14.0, `postgrex` 0.23.0,
+[piece.json](piece.json). Providers: `oban`, `ecto_sql`, `postgrex`,
 `elixir`, `otp`.
 
 ## Host composition
@@ -267,13 +267,13 @@ a superuser or `BYPASSRLS` role ignores them.
 
 ## Grounding, operations and limits
 
-- Tests (`test/elzoo/*.exs`) on a disposable PostgreSQL 19 with pgvector, a real Oban 2.24.2
+- Tests (`test/elzoo/*.exs`) on a disposable PostgreSQL 19 with pgvector, a real Oban
   instance (drained, so no real backoff, snooze or wait runs, except group 6, which runs the
   queue and a Lifeline that meets the Lifeline Need, with the orphaned job's `attempted_at`
   moved back past `rescue_after`), a scripted provider that counts its calls and a real
   `state/artifact` store over the disposable MinIO; the intent Store on `integration/sql` except
   the Memory cases. Listed scenarios pass; they are not proofs.
-- Upstream: Oban 2.24.2 uniqueness, snooze (`attempt - 1`), Lifeline rescue and the `:infinity`
+- Upstream: Oban uniqueness, snooze (`attempt - 1`), Lifeline rescue and the `:infinity`
   timeout; PostgreSQL row locks and READ COMMITTED; the ready Contracts of the dependencies.
 - Telemetry `inherited` (Oban and Ecto events; no Elzoo event). Config `supported` at
   construction only. Control `supported`: `cancel/3` and `resubmit/3`; Oban queue pause is

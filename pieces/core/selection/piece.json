@@ -10,7 +10,8 @@
   ],
   "dependencies": [
     "core/assembly",
-    "core/edge"
+    "core/edge",
+    "core/port"
   ],
   "contract": "Pure interface/delivery compatibility and explicit-rank selection, with ambiguity rejection and deterministic presentation for well-formed duplicate-free sets.",
   "limits": [
@@ -36,7 +37,7 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure type checking, structural equality and record/Result/tuple erasure."
     },
     {
