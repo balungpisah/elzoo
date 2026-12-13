@@ -299,6 +299,9 @@ defmodule Elzoo.Lease do
         {:error, :unavailable} ->
           {:error, :unavailable}
       end
+    else
+      {:error, {:rejected, reason}} -> {:rejected, reason}
+      other -> other
     end
   end
 
@@ -311,7 +314,10 @@ defmodule Elzoo.Lease do
     with {:ok, key, owner, revision} <- fence(held),
          :ok <- if(items == [], do: :ok, else: {:error, {:invalid, :items}}),
          :ok <-
-           if(is_list(records) and records != [], do: :ok, else: {:error, {:invalid, :records}}),
+           if(is_list(records) and not List.improper?(records) and records != [],
+             do: :ok,
+             else: {:error, {:invalid, :records}}
+           ),
          :ok <- caller_records(records) do
       lease.module.single(lease.backend, key, fn ctx ->
         if ctx.revision != revision do
@@ -511,7 +517,7 @@ defmodule Elzoo.Lease do
   defp items(_key, _request, [], _lease), do: {:ok, []}
 
   defp items(key, request, items, lease) do
-    if is_list(items) and
+    if is_list(items) and not List.improper?(items) and
          Enum.all?(items, fn
            {destination, payload} ->
              Codec.destination?(destination) and

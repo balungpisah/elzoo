@@ -122,47 +122,49 @@ defmodule Elzoo.Lease.Record do
   validation (`Elzoo.DurableLog.preflight/3`, `validate_row/3`) refuses them.
   """
   def records(key, expected, specs, fold, limits) do
-    nonce = :crypto.strong_rand_bytes(16)
-
-    rows =
-      specs
-      |> Enum.with_index(expected + 1)
-      |> Enum.map(fn {{kind, version, payload}, sequence} ->
-        row = %Log.Record{
-          stream: key,
-          sequence: sequence,
-          kind: kind,
-          schema_version: version,
-          payload: payload,
-          nonce: nonce
-        }
-
-        %{row | digest: Log.digest(row)}
-      end)
-
-    tuples = Enum.map(specs, fn {kind, version, payload} -> {kind, version, payload} end)
-
     with :ok <-
            Log.preflight(
-             %{stream: key, expected: expected, records: tuples, outbox: []},
+             %{stream: key, expected: expected, records: specs, outbox: []},
              fold,
              limits
            ),
-         true <- Enum.all?(rows, &(Log.validate_row(&1, fold, limits) == :ok)) do
-      request = %{
-        operation: :append,
-        stream: key,
-        expected: expected,
-        target: expected + length(rows),
-        nonce: nonce,
-        digest: Codec.hash(Enum.map(rows, &Log.canonical_bytes/1)),
-        records: rows
-      }
+         true <- Enum.all?(specs, &match?({_, _, _}, &1)) do
+      nonce = :crypto.strong_rand_bytes(16)
 
-      {:ok, rows, request}
+      rows =
+        specs
+        |> Enum.with_index(expected + 1)
+        |> Enum.map(fn {{kind, version, payload}, sequence} ->
+          row = %Log.Record{
+            stream: key,
+            sequence: sequence,
+            kind: kind,
+            schema_version: version,
+            payload: payload,
+            nonce: nonce
+          }
+
+          %{row | digest: Log.digest(row)}
+        end)
+
+      if Enum.all?(rows, &(Log.validate_row(&1, fold, limits) == :ok)) do
+        request = %{
+          operation: :append,
+          stream: key,
+          expected: expected,
+          target: expected + length(rows),
+          nonce: nonce,
+          digest: Codec.hash(Enum.map(rows, &Log.canonical_bytes/1)),
+          records: rows
+        }
+
+        {:ok, rows, request}
+      else
+        {:error, {:rejected, :record_too_large}}
+      end
     else
       {:rejected, reason} -> {:error, {:rejected, reason}}
-      false -> {:error, {:rejected, :record_too_large}}
+      false -> {:error, {:rejected, :unknown_kind}}
     end
   end
 end
