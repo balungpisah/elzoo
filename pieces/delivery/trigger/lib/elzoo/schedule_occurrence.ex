@@ -229,13 +229,18 @@ defmodule Elzoo.ScheduleOccurrence do
   History retention is the idempotency Piece's own: unbounded, volatile.
   """
   def consumer_dedup(histories, {:OccurrenceId, schedule_id, generation, instant} = id, value)
-      when is_map(histories) and is_integer(value) do
+      when is_map(histories) and not is_struct(histories) and is_integer(value) do
     if valid_id?(id) do
       history = Map.get(histories, schedule_id, [])
-      message = apply(@idempotency, :message, [0, generation, instant, value])
 
-      {:Transition, next, output} = apply(@idempotency, :receiver, [history, message])
-      {:ok, Map.put(histories, schedule_id, next), if(output == :none, do: :suppress, else: :emit)}
+      if valid_dedup_history?(history) do
+        message = apply(@idempotency, :message, [0, generation, instant, value])
+
+        {:Transition, next, output} = apply(@idempotency, :receiver, [history, message])
+        {:ok, Map.put(histories, schedule_id, next), if(output == :none, do: :suppress, else: :emit)}
+      else
+        {:error, :invalid_delivery}
+      end
     else
       {:error, :invalid_id}
     end
@@ -244,8 +249,9 @@ defmodule Elzoo.ScheduleOccurrence do
   def consumer_dedup(_, _, _), do: {:error, :invalid_delivery}
 
   @doc "Retire a schedule's idempotency history; later presentations emit again."
-  def forget_schedule(histories, schedule_id) when is_map(histories) and is_binary(schedule_id),
-    do: {:ok, Map.delete(histories, schedule_id)}
+  def forget_schedule(histories, schedule_id)
+      when is_map(histories) and not is_struct(histories) and is_binary(schedule_id),
+      do: {:ok, Map.delete(histories, schedule_id)}
 
   def forget_schedule(_, _), do: {:error, :invalid_schedule_id}
 
@@ -374,6 +380,15 @@ defmodule Elzoo.ScheduleOccurrence do
 
   defp valid_id?({:OccurrenceId, sid, gen, slot}),
     do: is_binary(sid) and sid != "" and is_integer(gen) and gen >= 0 and is_integer(slot)
+
+  defp valid_dedup_history?([]), do: true
+
+  defp valid_dedup_history?([{:Message, sender, incarnation, sequence, value} | tail])
+       when is_integer(sender) and is_integer(incarnation) and is_integer(sequence) and
+              is_integer(value),
+       do: valid_dedup_history?(tail)
+
+  defp valid_dedup_history?(_), do: false
 
   defp proper_list?([]), do: true
   defp proper_list?([_ | tail]), do: proper_list?(tail)
