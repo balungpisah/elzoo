@@ -418,6 +418,54 @@ defmodule Elzoo.LuaSandboxLimitsTest do
              }) == {:refused, :value_size}
     end
 
+    test "a capped call whose string-table growth fails is no value stop: Lua keeps the table",
+         %{executable: exe} do
+      # Each new short string that a capped library call interns can grow the string table
+      # (8 bytes for each slot); a growth over the cap of the call fails, and Lua keeps the
+      # table as it was. 3,000 interned strings pass 2 * 1,024 + 8,192 bytes of slots.
+      limits = %{value_bytes: 1_024}
+
+      for make <- [
+            "string.format('k%d', i)",
+            "table.concat({'k', i})",
+            "(string.gsub('k', 'k', 'k' .. i))",
+            "select(2, pcall(string.format, 'k%d', i))"
+          ] do
+        source =
+          Helper.function_source(
+            "local t = {} for i = 1, 3000 do t[i] = #{make} end return {#t, t[3000]}"
+          )
+
+        assert {:ok, %{value: [3000, "k3000"]}} = Helper.run(exe, source, nil, limits), make
+      end
+
+      # the same strings built in Lua, outside a capped call, were never refused
+      assert {:ok, %{value: [3000, "k3000"]}} =
+               Helper.run(
+                 exe,
+                 Helper.function_source(
+                   "local t = {} for i = 1, 3000 do t[i] = 'k' .. i end return {#t, t[3000]}"
+                 ),
+                 nil,
+                 limits
+               )
+
+      # a buffer that the call needs over the cap is still the sticky value_size stop, also
+      # inside pcall: eleven copies of 1,024 bytes pass 10,240 bytes
+      for call <- [
+            "string.format(string.rep('%s', 11), #{String.duplicate("s, ", 10)}s)",
+            "select(2, pcall(string.format, string.rep('%s', 11), #{String.duplicate("s, ", 10)}s))",
+            "table.concat({#{String.duplicate("s, ", 10)}s})"
+          ] do
+        source =
+          Helper.function_source(
+            "local s = string.rep('x', 1024) local r = #{call} return 'marker'"
+          )
+
+        assert Helper.run(exe, source, nil, limits) == {:refused, :value_size}, call
+      end
+    end
+
     test "string.format with a wide width", %{executable: exe} do
       # `%99d` is the widest width the pinned runtime accepts: 99 bytes
       wide = "return function() return #string.format('%99d', 1) end"

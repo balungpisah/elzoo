@@ -80,6 +80,7 @@ static struct {
   size_t value_bytes;
   int armed;
   size_t alloc_cap;
+  int cap_hit; /* an allocation over alloc_cap failed in the current capped call */
   long long steps, steps_limit;
   long long depth, depth_limit;
   unsigned poll_counter;
@@ -682,7 +683,10 @@ static void *host_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
     }
   }
   if (G.alloc_cap && nsize > G.alloc_cap) {
-    set_sticky(STOP_VALUE);
+    /* Not a stop by itself: Lua tolerates some failed allocations (a string-table
+    ** resize, a stack shrink) and keeps going. The capped wrapper decides: an
+    ** allocation that the call needed raises, and that error is value_size. */
+    G.cap_hit = 1;
     return NULL;
   }
   if (nsize > old && (nsize - old > G.mem_limit || G.live + (nsize - old) > G.mem_limit)) {
@@ -1432,9 +1436,20 @@ static int w_generic(lua_State *L) {
   lua_pushvalue(L, lua_upvalueindex(1));
   lua_insert(L, 1);
   saved = G.alloc_cap;
-  if (capped) G.alloc_cap = cap_value();
+  if (capped) {
+    G.alloc_cap = cap_value();
+    G.cap_hit = 0;
+  }
   st = lua_pcall(L, n, LUA_MULTRET, 0);
   G.alloc_cap = saved;
+  if (capped) {
+    /* Every allocation that the library needs raises when it fails (luaM_saferealloc_,
+    ** the luaL_Buffer box, lua_checkstack callers), so a call that returned normally
+    ** lost only tolerated growth. A call that failed after a refused allocation
+    ** is the sticky value_size stop, whatever error it raised. */
+    if (st != LUA_OK && G.cap_hit) set_sticky(STOP_VALUE);
+    G.cap_hit = 0;
+  }
   if (G.sticky) return stop_raise(L);
   if (st != LUA_OK) return lua_error(L);
   return lua_gettop(L);

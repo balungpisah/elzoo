@@ -293,8 +293,13 @@ observations of listed scenarios, not a proof and not a security claim.
 2. **`counted_sticky_limits`** (`lua_sandbox_limits_test.exs`): exact boundary and
    boundary + 1 of counted steps and call depth with known sources, string and memory
    bombs, value size at the cap and cap + 1, initialization, parser and allocation
-   failures. Negative controls: an off-by-one step comparison, and no scoped allocation
-   cap.
+   failures. A capped library call (`string.format`, `table.concat`, `string.gsub`) that
+   interns 3,000 new short strings under `value_bytes` 1,024 returns normally, also inside
+   `pcall`, though a growth of the string table over the cap failed; a buffer over the cap
+   that the call needs is still the sticky `value_size`, also inside `pcall`. Negative
+   controls: an off-by-one step comparison, no scoped allocation cap, the cap as a sticky
+   stop on every failed allocation (the string-table test fails), and no stop after a
+   failed capped call (the needed-buffer and pack tests fail).
 3. **`no_catching_or_continuation`** (`lua_sandbox_sticky_test.exs`): each stop through
    nested `pcall`, handler errors, repeated catches and callbacks never yields a
    post-stop marker; `xpcall` and coroutines are unreachable; a stopped real child ends
@@ -505,6 +510,13 @@ build or install step with `Mix.Project.deps_paths()[:lua_source]` and a build d
 outside that checkout. `examples/elzoo/lua_sandbox.exs` shows the call and evaluates 42.
 
 ## Changes
+
+- 2026-12-13: an allocation over the per-call cap of a capped library call is no longer a
+  stop by itself. Lua tolerates some failed allocations, such as the growth of its string
+  table, and the call then returns normally; before, the run ended with `value_size`
+  (for example 3,000 results of `string.format('k%d', i)` under `value_bytes` 1,024). A
+  capped call that fails after an allocation over the cap is still the sticky
+  `value_size` stop. Not breaking: only runs that were refused now pass.
 
 - 2026-12-13 (breaking): binding arguments are metered on every path, and
   `string.format` refuses non-finite text.
