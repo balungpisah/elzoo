@@ -13,7 +13,6 @@ defmodule Elzoo.OsProcessMappingTest do
       {Result.rejected(:queue_timeout), "rejected", "not_dispatched", "unavailable"},
       {Result.rejected(:spawn_failed), "rejected", "not_dispatched", "permanent"},
       {Result.rejected(:cancelled), "rejected", "not_dispatched", "permanent"},
-      {Result.rejected(:adapter_stopped), "rejected", "not_dispatched", "unavailable"},
       {Result.expired(%{deadline_unix_ms: 1}), "timed_out", "not_dispatched", "unclassified"},
       {Result.terminated(:kill, :sigkill, "", false, 100), "timed_out", "dispatched",
        "unclassified"},

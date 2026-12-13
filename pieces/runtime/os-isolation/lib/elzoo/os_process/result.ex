@@ -97,9 +97,8 @@ defmodule Elzoo.OsProcess.Result do
 
   # ---- result constructors (atom-keyed maps)
 
-  def rejected(reason)
-      when reason in [:queue_full, :queue_timeout, :spawn_failed, :cancelled, :adapter_stopped],
-      do: %{status: :rejected, reason: reason}
+  def rejected(reason) when reason in [:queue_full, :queue_timeout, :spawn_failed, :cancelled],
+    do: %{status: :rejected, reason: reason}
 
   def expired(request), do: %{status: :expired, deadline_unix_ms: request.deadline_unix_ms}
 
@@ -176,7 +175,7 @@ defmodule Elzoo.OsProcess.Result do
 
           :rejected ->
             class =
-              if result.reason in [:queue_full, :queue_timeout, :adapter_stopped],
+              if result.reason in [:queue_full, :queue_timeout],
                 do: "unavailable",
                 else: "permanent"
 

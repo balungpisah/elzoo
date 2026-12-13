@@ -37,10 +37,7 @@ defmodule Elzoo.OsProcess do
       {Adapter, config}
     ]
 
-    # :rest_for_one: a restart of the owners' DynamicSupervisor also restarts the Adapter, so
-    # the Adapter never holds the pid of a supervisor that is gone, and its recover/1 reports
-    # the owners that ended with that supervisor.
-    Supervisor.init(children, strategy: :rest_for_one)
+    Supervisor.init(children, strategy: :one_for_one)
   end
 
   @doc """

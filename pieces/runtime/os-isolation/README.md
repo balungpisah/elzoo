@@ -48,15 +48,12 @@ yourself: a consumer that already configured or started erlexec keeps its
 configuration, and the Piece then uses it as is. `cwd: nil` inherits the VM's
 working
 directory. The child's environment is `set` plus the
-`inherit` names present in the VM environment; everything else is unset. A
-name in `inherit` or `set` is non-empty UTF-8 without `=` or NUL. The
+`inherit` names present in the VM environment; everything else is unset. The
 child's stdin is `/dev/null`. stdout and stderr are merged into `output` in
 arrival order, bounded by `max_output_bytes` (`truncated: true` beyond it).
 
 `run/3` waits `queue_timeout_ms + run limit + grace + observation + 5 s`
-(`bounds/1` exposes the instance values); `await_ms` (`:infinity` or an
-integer of 0..4_294_967_295 milliseconds, checked before the submit, else
-`{:error, {:invalid_spec, :await_ms}}` with no command dispatched) ends the wait
+(`bounds/1` exposes the instance values); a shorter `await_ms` ends the wait
 early, cancels the run (acceptance only) and returns `{:error, {:no_result,
 ref}}`; the late result message still arrives, except when the owner is
 killed between retiring its registry row and sending the result (the declared
@@ -102,7 +99,7 @@ so queue residence can only shorten a run, never restart its deadline.
 | status | fields | when |
 | --- | --- | --- |
 | `completed` | `exit_code` (0..255, `128 + signal` for a self-ended child), `output`, `truncated`, `leftovers: :none \| :reaped`, `os_pid` | the leader exited and the group was observed empty afterwards |
-| `rejected` | `reason: :queue_full \| :queue_timeout \| :spawn_failed \| :cancelled \| :adapter_stopped` | nothing was dispatched |
+| `rejected` | `reason: :queue_full \| :queue_timeout \| :spawn_failed \| :cancelled` | nothing was dispatched |
 | `expired` | `deadline_unix_ms` | the deadline passed before dispatch |
 | `terminated` | `cause: :deadline`, `stage: :term \| :kill`, … | **not produced with this provider**: erlexec reports the ending signal but not who sent it (see `signal_after_deadline`) |
 | `unknown` | `reason`, `cause`, `os_pid`, `members`, `output`, `truncated`, `exit_code` | see below |
@@ -144,7 +141,7 @@ Adapter result is the paired sidecar carrying stage and members.
 | Adapter result | outcome / dispatch | error_class or value |
 | --- | --- | --- |
 | `completed` | completed / dispatched | `value` `%{"exit_code", "output", "truncated"}`, schema `elzoo/os-process-completed` v1 |
-| `rejected{queue_full \| queue_timeout \| adapter_stopped}` | rejected / not_dispatched | `unavailable` |
+| `rejected{queue_full \| queue_timeout}` | rejected / not_dispatched | `unavailable` |
 | `rejected{spawn_failed \| cancelled}` | rejected / not_dispatched | `permanent` |
 | `expired` | timed_out / not_dispatched | `unclassified` |
 | `terminated` | timed_out / dispatched | `unclassified` |
@@ -169,22 +166,14 @@ observation, unless the owner had already retired its registry row as finished,
 the step immediately before it sends the result: an owner killed after the send
 gives only that result, and one killed between the two steps gives none, so the
 caller's `run/3` wait ends with `{:error, {:no_result, ref}}` (a declared
-residual); if the Adapter stops or crashes, running owners finish and reply,
-each queued request that it did not hand to an owner gets `rejected{adapter_stopped}`
-(nothing was dispatched; the Adapter traps exits so that its stop answers its queue;
-a dispatch whose call to the owners' supervisor exits stops the Adapter with its current
-state, so a request that the same step already answered is not answered again; the
-Adapter finds that supervisor once after its start, never during a dispatch),
-and the restarted Adapter rebuilds its slots from the registry. A killed Adapter
-answers nothing for its queued requests (declared residual), so a `run/3` with
-`await_ms: :infinity` then waits without end. An observer of a dead owner starts on
-the Adapter's start signal, or when that Adapter ends first: with its registry row
+residual); if the Adapter dies, running owners finish and reply, and the
+restarted Adapter rebuilds its slots from the registry; requests in its queue are
+lost with it and get no answer, so a `run/3` waits for its bound (with
+`await_ms: :infinity`, without end). An observer of a dead owner starts on the
+Adapter's start signal, or when that Adapter ends first: with its registry row
 written it starts and the restarted Adapter counts it (and sends the signal again);
 without the row it ends, and the restarted Adapter observes the group from the
-owner's row. The instance supervisor is `:rest_for_one`: if the `DynamicSupervisor`
-of owners dies, its owners end with it (the provider stops their groups) and the
-Adapter restarts after it, as when the Adapter dies, and reports each such run
-`unknown{owner_exit}` after its observation. If the VM exits, the port program's `finalize` stops every child.
+owner's row. If the VM exits, the port program's `finalize` stops every child.
 
 ## Transition table and tests
 
@@ -205,7 +194,7 @@ Adapter restarts after it, as when the Adapter dies, and reports each such run
 | T20 | provider stops reporting | `unknown{no_exit_notification}` |
 | T21a/T21b | owner dies before / after `os_pid` is recorded | `unknown{owner_exit_before_registration}` / `unknown{owner_exit}` |
 | T22/T23 | Adapter dies / Adapter and owner die | result still delivered, slots rebuilt / group stopped by the provider |
-| T31/T32 | Adapter stops with queued requests / Adapter killed between an observer's row and its start signal, or before the row | `rejected{adapter_stopped}` once for each queued request / `unknown{owner_exit}` once, slot released |
+| T32 | Adapter killed between an observer's registry row and its start signal, or before the row | `unknown{owner_exit}` once, slot released |
 | T24/T25 | provider application stops / port program killed | group stopped and `unknown{port_closed}` / `unknown{port_closed, members}` with the orphan |
 | T26 | `pgrep` fails | `unknown{observation_failed}` |
 | T27/T28 | output bound / environment allowlist and cwd | `truncated: true` / only allowlisted names |
@@ -222,8 +211,7 @@ macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
 
-- **2026-12-13 (breaking):** Request checks before dispatch and a supervisor that restarts
-  the Adapter with its owners' supervisor:
+- **2026-12-13 (breaking):** Request checks before dispatch and a recoverable observer start:
   - `env.inherit` names follow the rule of `env.set` names (non-empty UTF-8 without `=`
     or NUL). Before, such a name (for example `"A=B"` or `""`) was accepted at submit and
     then crashed the run's Owner; now the submit returns `{:error, {:invalid_spec, :env}}`.
@@ -231,19 +219,10 @@ macOS and Ubuntu; no cross-platform or universal-cleanup claim.
     too large or non-integer value other than `:infinity`) dispatched the command and then
     raised in the wait; now `run/3` returns `{:error, {:invalid_spec, :await_ms}}` and
     dispatches nothing. An explicit `await_ms: nil` now waits the derived bound.
-  - The instance supervisor is `:rest_for_one` (before `:one_for_one`): a restart of the
-    owners' `DynamicSupervisor` also restarts the Adapter, so a submit after it starts a run
-    (before, the Adapter kept the dead supervisor's pid and crashed on that submit); requests
-    queued in the Adapter then end as when the Adapter dies.
-  - A request queued in the Adapter when the Adapter stops or crashes now gets
-    `rejected{adapter_stopped}` (`rejected` / `not_dispatched`, error class
-    `unavailable`); before, it got no answer, and a `run/3` with `await_ms: :infinity`
-    waited without end. The `rejected` reasons gain `:adapter_stopped`.
-  - An observer of a dead owner whose Adapter was killed before it sent the start
-    signal now starts (or ends, if its row was not written); before, it waited without
-    end, the run got no result and its slot was never released.
-  To move: send valid names and `await_ms` values; handle the `:invalid_spec` errors
-  and the `rejected` reason `:adapter_stopped` (safe to submit again: nothing ran).
+  - An observer of a dead owner whose Adapter died before it sent the start signal now
+    starts (or ends, if its registry row was not written); before, it waited without end,
+    the run got no result and its slot was never released. No API change.
+  To move: send valid names and `await_ms` values; handle the `:invalid_spec` errors.
 
 - **2026-12-10 (breaking):** Hardened request validation, secret redaction, monitor isolation,
   and deadline attribution:
