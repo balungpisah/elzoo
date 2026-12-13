@@ -31,6 +31,7 @@ defmodule Elzoo.PaymentLifecycle do
   @max_body 65_536
   @max_headers 64
   @comp "comp/charge"
+  @event_tag "elzoo-payment-event/2"
   @charge_adapter "elzoo/payment-lifecycle/charge"
   @refund_adapter "elzoo/payment-lifecycle/refund"
   @refusals [
@@ -548,14 +549,16 @@ defmodule Elzoo.PaymentLifecycle do
   defp headers?(_, _), do: false
 
   # The provider Need checks the signature over the raw body before parsing; a refusal, a raise
-  # or an event outside the Contract's shape is verification_failed.
+  # or an event outside the Contract's shape is verification_failed. The event keeps the amount's
+  # Codec bytes, which event_step/2 decodes, and its version-free value bytes for event_bytes/1.
   defp verified(lc, raw, headers) do
     case lc.provider.verify_event(raw, headers) do
       {:ok, %{event_id: id, operation: op, state: s, amount: amount, provider_ref: ref} = e}
       when map_size(e) == 5 and s in [:succeeded, :pending, :failed] ->
         with true <- text?(id, 256) and text?(ref, 256) and operation?(op),
-             {:ok, bytes} <- positive(amount) do
-          {:ok, %{e | amount: bytes}}
+             {:ok, bytes} <- positive(amount),
+             {:ok, value_bytes} <- Codec.value_bytes(amount) do
+          {:ok, Map.put(%{e | amount: bytes}, :value_bytes, value_bytes)}
         else
           _ -> {:error, :verification_failed}
         end
@@ -569,6 +572,8 @@ defmodule Elzoo.PaymentLifecycle do
     _, _ -> {:error, :verification_failed}
   end
 
+  # The canonical bytes of a verified event: the framed fields of elzoo-payment-event/2 with the
+  # amount's version-free value bytes, so a redelivery after an ISO 4217 registry update is equal.
   defp event_bytes(e) do
     {kind, payment_id, refund_id} =
       case e.operation do
@@ -577,15 +582,47 @@ defmodule Elzoo.PaymentLifecycle do
       end
 
     frame([
-      "elzoo-payment-event/1",
+      @event_tag,
       e.event_id,
       kind,
       payment_id,
       refund_id,
       state_text(e.state),
-      e.amount,
+      e.value_bytes,
       e.provider_ref
     ])
+  end
+
+  # A stored body in the canonical form of event_bytes/1. A row written before the v2 format
+  # (elzoo-payment-event/1, the amount as its versioned Codec bytes) is read as v2: its amount
+  # field becomes the value bytes of the same alpha, numeric code, exponent and minor units, with
+  # no registry lookup, so no v1 writer is needed and the old snapshot need not be held.
+  defp canonical_event(body) do
+    case unframe(body) do
+      {:ok, [@event_tag | _]} ->
+        body
+
+      {:ok, ["elzoo-payment-event/1", id, kind, payment_id, refund_id, state, amount, ref]} ->
+        case String.split(amount, " ") do
+          ["elzoo-money/1", _version, alpha, numeric, exponent, units] ->
+            frame([
+              @event_tag,
+              id,
+              kind,
+              payment_id,
+              refund_id,
+              state,
+              Enum.join(["elzoo-money-value/1", alpha, numeric, exponent, units], " "),
+              ref
+            ])
+
+          _ ->
+            nil
+        end
+
+      _ ->
+        nil
+    end
   end
 
   defp stored_event(lc, tenant, event_id) do
@@ -601,12 +638,13 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp duplicate(lc, tenant, event_id, body, p, t) do
     case stored_event(lc, tenant, event_id) do
-      {^body, applied} ->
-        {:ok,
-         %{duplicate: true, applied: applied, state: t && t.state, compensation: compensation(p)}}
-
-      {_, _} ->
-        {:error, :conflict}
+      {stored, applied} ->
+        if canonical_event(stored) == body do
+          {:ok,
+           %{duplicate: true, applied: applied, state: t && t.state, compensation: compensation(p)}}
+        else
+          {:error, :conflict}
+        end
 
       nil ->
         {:error, :unavailable}
