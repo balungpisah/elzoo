@@ -150,10 +150,12 @@ defmodule Elzoo.RetentionErasure.Migration do
 
   @doc """
   Verify at startup that `repo` connects as a non-bypass role and that all three tenant-scoped
-  vault tables in `prefix` plus the `Elzoo.TenantIsolation` setting readers pass
-  `Elzoo.TenantIsolation.verify/3` (`tenant_column: "tenant"`, `space_column: nil`) and retain
-  the permissive `elzoo_tenant_allow` (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`)
-  policy so key and entry deletion cannot be silently hidden by a narrowed permissive policy.
+  vault tables in `prefix` (including any `pg_inherits` child tables or partitions) plus the
+  `Elzoo.TenantIsolation` setting readers pass `Elzoo.TenantIsolation.verify/3`
+  (`tenant_column: "tenant"`, `space_column: nil`), retain the permissive `elzoo_tenant_allow`
+  (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`) policy on every relation, and carry no
+  extra `RESTRICTIVE` policy beyond `elzoo_tenant_floor` so key and entry deletion cannot be
+  silently hidden from `erase/3`.
   Catalog inspection runs inside a rolled-back read-only transaction (or savepoint when already
   in a caller transaction) with `search_path = pg_catalog, pg_temp` and `quote_all_identifiers = 'off'`
   pinned locally.
@@ -202,18 +204,43 @@ defmodule Elzoo.RetentionErasure.Migration do
              query(
                repo,
                """
+               WITH RECURSIVE tree AS (
+                 SELECT c.oid, 0 AS depth
+                 FROM pg_catalog.pg_class c
+                 JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+                 WHERE n.nspname OPERATOR(pg_catalog.=) $1
+                   AND c.relname OPERATOR(pg_catalog.=) $2
+                   AND (c.relkind::pg_catalog.text OPERATOR(pg_catalog.=) 'r'::pg_catalog.text
+                        OR c.relkind::pg_catalog.text OPERATOR(pg_catalog.=) 'p'::pg_catalog.text)
+                 UNION
+                 SELECT child.oid, t.depth + 1
+                 FROM tree t
+                 JOIN pg_catalog.pg_inherits i ON i.inhparent OPERATOR(pg_catalog.=) t.oid
+                 JOIN pg_catalog.pg_class child ON child.oid OPERATOR(pg_catalog.=) i.inhrelid
+               ),
+               dedup AS (
+                 SELECT oid, pg_catalog.min(depth) AS depth
+                 FROM tree
+                 GROUP BY oid
+               )
                SELECT
-                 p.polpermissive,
-                 p.polcmd::pg_catalog.text,
-                 p.polroles OPERATOR(pg_catalog.=) '{0}'::pg_catalog.oid[],
-                 pg_catalog.pg_get_expr(p.polqual, p.polrelid),
-                 pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)
-               FROM pg_catalog.pg_policy p
-               JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) p.polrelid
-               JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
-               WHERE n.nspname OPERATOR(pg_catalog.=) $1
-                 AND c.relname OPERATOR(pg_catalog.=) $2
-                 AND p.polname OPERATOR(pg_catalog.=) 'elzoo_tenant_allow'
+                 allow_p.polpermissive,
+                 allow_p.polcmd::pg_catalog.text,
+                 allow_p.polroles OPERATOR(pg_catalog.=) '{0}'::pg_catalog.oid[],
+                 pg_catalog.pg_get_expr(allow_p.polqual, allow_p.polrelid),
+                 pg_catalog.pg_get_expr(allow_p.polwithcheck, allow_p.polrelid),
+                 EXISTS (
+                   SELECT 1
+                   FROM pg_catalog.pg_policy extra
+                   WHERE extra.polrelid OPERATOR(pg_catalog.=) t.oid
+                     AND NOT extra.polpermissive
+                     AND extra.polname OPERATOR(pg_catalog.<>) 'elzoo_tenant_floor'::pg_catalog.name
+                 )
+               FROM dedup t
+               LEFT JOIN pg_catalog.pg_policy allow_p
+                 ON allow_p.polrelid OPERATOR(pg_catalog.=) t.oid
+                 AND allow_p.polname OPERATOR(pg_catalog.=) 'elzoo_tenant_allow'::pg_catalog.name
+               ORDER BY t.depth, t.oid
                """,
                [prefix, table]
              ) do
@@ -222,9 +249,16 @@ defmodule Elzoo.RetentionErasure.Migration do
     end
 
     case run_read_only(repo, run) do
-      {:ok, [[true, "*", true, "true", "true"]]} -> :ok
-      {:ok, _} -> {:error, :floor_changed}
-      :unavailable -> {:error, :unavailable}
+      {:ok, [_ | _] = rows} ->
+        if Enum.all?(rows, &(&1 == [true, "*", true, "true", "true", false])),
+          do: :ok,
+          else: {:error, :floor_changed}
+
+      {:ok, _} ->
+        {:error, :floor_changed}
+
+      :unavailable ->
+        {:error, :unavailable}
     end
   end
 

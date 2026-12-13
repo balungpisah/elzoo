@@ -324,6 +324,15 @@ PostgreSQL's, AES-GCM is OTP's via `integration/encryption`. No Cure law is sele
 
 ## Changes
 
+- **2026-12-14 (breaking):** `Migration.verify_scoped/2` now traverses `pg_inherits`
+  child tables/partitions for all three vault tables, requires `elzoo_tenant_allow`
+  (`FOR ALL TO PUBLIC USING (true) WITH CHECK (true)`) on every relation in the
+  hierarchy, and refuses any extra `RESTRICTIVE` RLS policy beyond
+  `elzoo_tenant_floor` with `{:error, :floor_changed}` (an extra `RESTRICTIVE`
+  policy could silently hide vault keys or entries from `erase/3` while still
+  returning `:ok`). **To move:** remove any extra `RESTRICTIVE` policies from vault
+  tables and install `elzoo_tenant_allow` on any inherited child tables or partitions.
+
 - **2026-12-13 (breaking):** every call checks the handle's repo and prefix again, as
   `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
   handle that `vault/1` or `scoped_vault/1` did not build, with a prefix other than the quoted

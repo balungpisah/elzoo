@@ -845,6 +845,47 @@ defmodule Elzoo.RetentionErasureScopedTest do
       on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_subj) end)
       admin!(~s|DROP POLICY elzoo_tenant_allow ON "#{p_subj}".elzoo_vault_subjects|)
       assert Migration.verify_scoped(AppRepo, p_subj) == {:error, :floor_changed}
+
+      # R10-4: extra RESTRICTIVE policy on any vault table (hides rows from erase/3) -> :floor_changed:
+      for table <- ~w(elzoo_vault_subjects elzoo_vault_keys elzoo_vault_entries) do
+        p_rest = Harness.install_scoped!(ScopedAdminRepo, role)
+        on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_rest) end)
+
+        admin!(
+          ~s|CREATE POLICY deny_vault_extra ON "#{p_rest}".#{table} AS RESTRICTIVE FOR DELETE TO PUBLIC USING (false)|
+        )
+
+        assert Migration.verify_scoped(AppRepo, p_rest) == {:error, :floor_changed}
+      end
+
+      # R10-4: inherited child table missing elzoo_tenant_allow or carrying extra RESTRICTIVE policy -> :floor_changed:
+      p_child = Harness.install_scoped!(ScopedAdminRepo, role)
+      on_exit(fn -> Harness.drop!(ScopedAdminRepo, p_child) end)
+
+      admin!(
+        ~s|CREATE TABLE "#{p_child}".elzoo_vault_keys_child () INHERITS ("#{p_child}".elzoo_vault_keys)|
+      )
+
+      admin!(~s|ALTER TABLE "#{p_child}".elzoo_vault_keys_child ENABLE ROW LEVEL SECURITY|)
+      admin!(~s|ALTER TABLE "#{p_child}".elzoo_vault_keys_child FORCE ROW LEVEL SECURITY|)
+
+      admin!(
+        ~s|CREATE POLICY elzoo_tenant_floor ON "#{p_child}".elzoo_vault_keys_child AS RESTRICTIVE FOR ALL TO PUBLIC USING (tenant = (SELECT "#{p_child}".elzoo_tenant_id())) WITH CHECK (tenant = (SELECT "#{p_child}".elzoo_tenant_id()))|
+      )
+
+      assert Migration.verify_scoped(AppRepo, p_child) == {:error, :floor_changed}
+
+      admin!(
+        ~s|CREATE POLICY elzoo_tenant_allow ON "#{p_child}".elzoo_vault_keys_child AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true)|
+      )
+
+      assert Migration.verify_scoped(AppRepo, p_child) == :ok
+
+      admin!(
+        ~s|CREATE POLICY deny_child_extra ON "#{p_child}".elzoo_vault_keys_child AS RESTRICTIVE FOR SELECT TO PUBLIC USING (false)|
+      )
+
+      assert Migration.verify_scoped(AppRepo, p_child) == {:error, :floor_changed}
     end
 
     test "verify_scoped/2 and all scoped vault operations honor Ecto dynamic repos via get_dynamic_repo/0",
