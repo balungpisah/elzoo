@@ -787,6 +787,7 @@ defmodule Elzoo.AggregationTest do
         %{join | branches: %URI{}},
         put_in(join.branches["a"].result, %URI{}),
         put_in(join.branches["a"].status, :fulfilled),
+        put_in(join.branches["a"].status, :missing),
         put_in(settled.branches["a"].result, %{"outcome" => "bogus"})
       ]
 
@@ -794,7 +795,24 @@ defmodule Elzoo.AggregationTest do
         refute Aggregation.valid_state?(bad), inspect(bad)
         assert {:error, :invalid_state} = Aggregation.status(bad)
         assert {:error, :invalid_state} = Aggregation.accept(bad, completed("a"))
+        assert {:error, :invalid_state} = Aggregation.mark_lost(bad, "a", :killed)
+        assert {:error, :invalid_state} = Aggregation.decision(bad, 1_000)
       end
+
+      {:ok, bounded, _} = new_join(["a"], deadline_unix_ms: 10_000)
+      {expired, %{decision: :expired}} = Aggregation.decision(bounded, 10_000)
+      assert Aggregation.valid_state?(expired)
+
+      refute Aggregation.valid_state?(
+               put_in(expired.branches["a"].result, %{
+                 "outcome" => "completed",
+                 "value_digest" => "x"
+               })
+             )
+
+      refute Aggregation.valid_state?(
+               put_in(expired.branches["a"].loss, %{kind: :killed, recorded_unix_ms: 1_000})
+             )
     end
   end
 end

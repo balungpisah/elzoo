@@ -682,6 +682,9 @@ defmodule Elzoo.Aggregation do
   defp settled_evidence_ok?(:timed_out, result, loss, false),
     do: not is_nil(result) or not is_nil(loss)
 
+  defp settled_evidence_ok?(:missing, _result, _loss, false), do: false
+  defp settled_evidence_ok?(:missing, result, loss, true), do: is_nil(result) and is_nil(loss)
+
   defp settled_evidence_ok?(_status, _result, _loss, _closed), do: true
 
   defp valid_loss?(%{kind: kind, recorded_unix_ms: at} = loss) when not is_struct(loss) do

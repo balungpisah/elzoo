@@ -253,6 +253,13 @@ Evidence concerns these recorded bytes and named claims, not downstream edits.
   **To move:** pass non-negative Unix millisecond timestamps (`>= 0`) to `now`
   and `decision/2`.
 - **2026-12-14** (breaking): `valid_state?/1` (and therefore `accept/2`,
+  `mark_lost/3`, `status/1`, `decision/2`, and `Runner`) now also rejects open
+  joins (`closed: false`) containing a `:missing` branch (which previously
+  caused `accept/2`/`mark_lost/3`/`Runner` to crash in `conflict?/2` and
+  `decision/2` to close prematurely), and requires `:missing` branches on closed
+  joins to have `result: nil` and `loss: nil`. **To move:** only construct
+  `:missing` branches via `expire/2` (which closes the join).
+- **2026-12-14** (breaking): `valid_state?/1` (and therefore `accept/2`,
   `mark_lost/3`, `status/1`, and `decision/2`) now refuses Elixir structs for
   the join map, `branches`, branch records, `result`, and `loss`, requires
   stored `result` maps to carry a valid `"outcome"`, and requires settled
