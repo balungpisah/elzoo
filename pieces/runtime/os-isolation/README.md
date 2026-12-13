@@ -153,36 +153,68 @@ Adapter result is the paired sidecar carrying stage and members.
 
 ## Processes
 
-One supervisor per instance owns an ETS registry of runs (`ref → owner,
-submitter, os_pid, status`), a `DynamicSupervisor` of owners and the Adapter
-GenServer. The Adapter admits (slots by `Elzoo.Backpressure`, zero-queue
-counter; the FIFO is Adapter policy), queues and dispatches. Each run has one
-owner GenServer that writes its registry row, calls `exec:run` with
-`[{group, 0}, kill_group, link, stdout, stderr, {timeout, remaining},
-{kill_timeout, grace_s}, {env, [clear | allowlist]}, {cd, cwd}]`, monitors the
-provider proxy, accumulates output, observes the group with `pgrep -g` after
-the exit notification and replies to the submitter itself. With `link`, erlexec
-produces no synthetic `'DOWN'`; the proxy's exit reason (`normal`,
-`{exit_status, S}`, `port_closed`) arrives through the link and the monitor
-after all output messages. If an owner dies, the provider stops the group
-through the link and the Adapter reports `unknown{owner_exit}` after its own
-observation, unless the owner had already retired its registry row as finished,
-the step immediately before it sends the result: an owner killed after the send
-gives only that result, and one killed between the two steps gives none, so the
-caller's `run/3` wait ends with `{:error, {:no_result, ref}}` (a declared
-residual); if the Adapter dies, running owners finish and reply, and the
-restarted Adapter rebuilds its slots from the registry; requests in its queue are
-lost with it and get no answer, so a `run/3` waits for its bound (with
-`await_ms: :infinity`, without end). An observer of a dead owner starts on the
-Adapter's start signal, or when that Adapter ends first: with its registry row
-written it starts and the restarted Adapter counts it (and sends the signal again);
-without the row it ends, and the restarted Adapter observes the group from the
-owner's row. If the VM exits, the port program's `finalize` stops every child.
+One `:rest_for_one` supervisor per instance owns two ETS tables — a public runs
+registry (`ref → owner, submitter, os_pid, status`, plus the current owners
+supervisor pid under a non-reference metadata key and transient `:starting`
+handoff rows) and a separate pending-queue table (not returned by `:tid` or
+`info/2`) — a thin `DynamicSupervisor` of owners (`Elzoo.OsProcess.OwnersSup`),
+and the Adapter GenServer. The Adapter admits (slots by `Elzoo.Backpressure`,
+zero-queue counter; the FIFO is Adapter policy), stages every admitted request
+in the pending-queue table before returning its internal `{:ok, ref, bounds}`
+reply (`submit/3` still returns `{:ok, ref}`) and draining in
+`{:continue, :drain}`, and dispatches to the live `OwnersSup` without calling
+`Supervisor.which_children/1`. Handoff inserts `{ref, :starting, submitter}`
+into the runs table before deleting `ref` from the pending-queue table;
+`Owner.init/1` atomically claims `{ref, :starting, submitter}` via
+`:ets.select_replace/2` before trapping exits or spawning, and recovery or a
+failed `start_child` linearizes against it via `:ets.select_delete/2`, so an
+in-flight dispatch never double-runs and never answers `not_dispatched`.
 
-Declared defect: after the owners' DynamicSupervisor restarts, the Adapter keeps
-its stale pid and crashes on its next dispatch. Requests still in its queue get
-no answer: a `submit/3` caller gets no result message, and `run/3` with
-`await_ms: :infinity` waits without end. Set a finite `await_ms`.
+Each run has one owner GenServer that calls `exec:run` with `[{group, 0},
+kill_group, link, stdout, stderr, {timeout, remaining}, {kill_timeout,
+grace_s}, {env, [clear | allowlist]}, {cd, cwd}]`, monitors the provider proxy,
+accumulates output, observes the group with `pgrep -g` after the exit
+notification and replies to the submitter itself. With `link`, erlexec produces
+no synthetic `'DOWN'`; the proxy's exit reason (`normal`, `{exit_status, S}`,
+`port_closed`) arrives through the link and the monitor after all output
+messages. If an owner dies, the provider stops the group through the link and
+the Adapter reports `unknown{owner_exit}` after its own observation, unless the
+owner had already retired its registry row as finished, the step immediately
+before it sends the result: an owner killed after the send gives only that
+result, and one killed between the two steps gives none, so the caller's
+`run/3` wait ends with `{:error, {:no_result, ref}}` (a declared residual).
+
+If the Adapter dies, running owners finish and reply, and the restarted Adapter
+rebuilds its slots from the runs table, settles any unclaimed `:starting`
+handoff as `unknown{owner_exit_before_registration}`, and restores pending
+requests from the pending-queue table in strict FIFO order (respecting
+`max_concurrent` while running owners or dead-owner observers still hold slots);
+the bounded in-memory history of recently cancelled queued refs (last 1024)
+resets on Adapter restart, so a repeated `cancel/2` of a pre-restart cancelled
+queued ref answers `{:error, :unknown_run}`.
+If `OwnersSup` dies, `:rest_for_one` restarts `OwnersSup` (which publishes its
+new pid) and then restarts the Adapter: running owners die and are observed as
+`unknown{owner_exit}`, while requests still waiting in the pending-queue table
+survive and run in FIFO order once slots free up. A recovered `:staged` request
+that finds all slots temporarily occupied after a restart is armed with a queue
+timer from its admission `queue_deadline_mono` (even when `queue_limit: 0`), so
+after a restart it can end as `rejected{queue_timeout}` (or `expired` if its
+deadline passes first), whereas without a restart a `:staged` request never gets
+`queue_timeout`.
+
+An observer of a dead owner starts on the Adapter's start signal, or when that
+Adapter ends first: with its registry row written it starts and the restarted
+Adapter counts it (and sends the signal again); without the row it ends, and the
+restarted Adapter observes the group from the owner's row. If the VM exits, the
+port program's `finalize` stops every child.
+
+Declared residuals: an Adapter killed in the adjacent step between deleting a
+pending request from its queue table (on cancel, timeout, or expiry) and sending
+the result gives no result, and stopping the entire instance supervisor destroys
+both ETS tables so pending requests get no answer (a `run/3` with `await_ms:
+:infinity` waits without end; set a finite `await_ms`). A dispatch that hits a
+dying `OwnersSup` in the window before `:rest_for_one` stops the Adapter settles
+conservatively as `unknown{owner_exit_before_registration}`.
 
 ## Transition table and tests
 
@@ -204,6 +236,10 @@ no answer: a `submit/3` caller gets no result message, and `run/3` with
 | T21a/T21b | owner dies before / after `os_pid` is recorded | `unknown{owner_exit_before_registration}` / `unknown{owner_exit}` |
 | T22/T23 | Adapter dies / Adapter and owner die | result still delivered, slots rebuilt / group stopped by the provider |
 | T32 | Adapter killed between an observer's registry row and its start signal, or before the row | `unknown{owner_exit}` once, slot released |
+| T33/T34 | `OwnersSup` or Adapter killed with running and queued/staged requests | running observed `unknown{owner_exit}` (on `OwnersSup` kill) or finishes normally (on Adapter kill); pending preserved and completed in FIFO order (or `expired`/`rejected{queue_timeout}` if past deadline) |
+| T35 | Expired queued request settled then next dispatch hits dying `OwnersSup` | expired entry answered once; in-flight dispatch settled once as `unknown{owner_exit_before_registration}` (never `not_dispatched`) |
+| T36/T37 | Dispatch while instance supervisor is suspended / `run/3` across Adapter restart | no supervisor deadlock; `run/3` does not exit on stale Adapter pid and checks mailbox before `{:error, {:no_result, ref}}` |
+| T38/T39/T40 | Linearized `:starting` CAS (`select_replace` vs `select_delete`), failed `start_child` after claim, foreign ETS rows and `queue_tid` isolation | single settlement, no duplicate run, crash-proof recovery, `queue_tid` not exposed via `:tid`/`info/2` |
 | T24/T25 | provider application stops / port program killed | group stopped and `unknown{port_closed}` / `unknown{port_closed, members}` with the orphan |
 | T26 | `pgrep` fails | `unknown{observation_failed}` |
 | T27/T28 | output bound / environment allowlist and cwd | `truncated: true` / only allowlisted names |
@@ -219,6 +255,23 @@ semantics. No Cure proof is claimed. Observations are finite and taken on
 macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
+
+- **2026-12-13 (not breaking):** Restart and queue-ownership redesign (ADR-0006):
+  - Instance supervisor switched to `:rest_for_one` with `Elzoo.OsProcess.OwnersSup`
+    publishing its pid to `runs_tid`, and pending requests stored in a separate
+    supervisor-owned ETS table (`queue_tid`, not exposed via `:tid` or `info/2`) so
+    queued and staged requests survive `OwnersSup` and Adapter restarts in strict FIFO
+    order instead of being dropped.
+  - Admission stages requests in `queue_tid` before returning the Adapter's internal
+    `{:ok, ref, bounds}` reply (`submit/3` still returns `{:ok, ref}`) and dispatches
+    in `{:continue, :drain}` using insert-before-delete handoff plus atomic ETS CAS
+    (`select_replace` in `Owner.init/1` vs `select_delete` in recovery and
+    `start_child` error cleanup), preventing double runs and false `not_dispatched`.
+    A recovered `:staged` request that finds all slots temporarily occupied after a
+    restart is armed with a queue timer from its admission `queue_deadline_mono` (even
+    when `queue_limit: 0`), so after a restart it can end as `rejected{queue_timeout}`.
+  - `run/3` receives `bounds` in the submit reply and resolves the live Adapter on
+    timeout cancel (catching restart/shutdown exits and checking the mailbox `after 0`).
 
 - **2026-12-13 (breaking):** Request checks before dispatch and a recoverable observer start:
   - `env.inherit` names follow the rule of `env.set` names (non-empty UTF-8 without `=`

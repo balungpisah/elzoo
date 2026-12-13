@@ -19,7 +19,7 @@
     "Not security isolation: no sandbox, container, seccomp, path confinement or network isolation; no shell parsing; stdin is /dev/null.",
     "The provider reports the leader's ending signal but not who sent it: a SIGTERM or SIGKILL reported at or after the deadline instant is unknown{signal_after_deadline} (terminated is never produced with this provider); terminations the provider performs on request (cancel, caller or owner death) report no ending signal and are unknown; a member that still survives past the observation bound (for example when kill_timeout exceeds observe_timeout_ms), a descendant that leaves the group, and the provider port program's own death are declared residuals.",
     "An owner killed between retiring its run's registry row as finished and sending the result (adjacent steps) gives no result, so the caller's run/3 wait ends with {:error, {:no_result, ref}}: a declared residual.",
-    "Declared defect: after the owners' DynamicSupervisor restarts, the Adapter keeps its stale pid and crashes on its next dispatch; requests still in its queue get no answer, so a submit caller gets no result message and run/3 with await_ms :infinity waits without end. Callers should set a finite await_ms.",
+    "An Adapter killed in the adjacent step between deleting a pending request from its queue table (on cancel, timeout, or expiry) and sending the result gives no result, and stopping the entire instance supervisor destroys both ETS tables so pending requests get no answer (a run/3 with await_ms: :infinity waits without end; set a finite await_ms). A dispatch that hits a dying OwnersSup in the window before :rest_for_one stops the Adapter settles conservatively as unknown{owner_exit_before_registration}.",
     "An exec failure after pre-dispatch validation is reported by the provider as exit 1 and appears as completed; cwd nil inherits the VM's working directory; when the VM runs as root the port program and children run as provider_user (default nobody); group observation with pgrep reports what the process table shows, not a proof of cleanup; one OS at a time."
   ],
   "files": [
@@ -27,6 +27,7 @@
     "lib/elzoo/os_process/adapter.ex",
     "lib/elzoo/os_process/config.ex",
     "lib/elzoo/os_process/owner.ex",
+    "lib/elzoo/os_process/owners_sup.ex",
     "lib/elzoo/os_process/provider.ex",
     "lib/elzoo/os_process/result.ex",
     "test/elzoo/os_process_fixture.sh",
@@ -38,7 +39,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/os_process_test.exs",
-      "claim": "Named real-process scenarios (transition rows T1-T23 including T13b at-exit SIGKILL escalation, T26-T29, controls C1-C3, review findings F1-F7, R2 and R3, H6 (env.inherit names and await_ms refused before any dispatch), T32 (an Adapter killed through a test hook after an observer's registry row and before its start signal, or before the row: the run reports unknown{owner_exit} once, the slot is released and an observer without a row ends; negative control: an observer that waits only for its start signal gives no result and keeps the slot, or never ends), self-signal after the deadline B1, T8/T10/T30, provider protocol P1, consumer priv dir) with group emptiness observed by the test's own pgrep; finite observations on one OS per run, not proofs."
+      "claim": "Named real-process scenarios (transition rows T1-T23 including T13b at-exit SIGKILL escalation, T26-T29, controls C1-C3, review findings F1-F7, R2 and R3, H6 (env.inherit names and await_ms refused before any dispatch), T32 (an Adapter killed through a test hook after an observer's registry row and before its start signal, or before the row: the run reports unknown{owner_exit} once, the slot is released and an observer without a row ends; negative control: an observer that waits only for its start signal gives no result and keeps the slot, or never ends), T33-T40 (ADR-0006 restart and queue-ownership races (a)-(f): OwnersSup restart with running and queued requests preserving FIFO order and max_concurrent, Adapter :kill preserving queued and staged requests including insert-before-delete and queue_limit: 0 staging kills, expired-then-dying-OwnersSup callback without duplicate answer, dispatch while instance supervisor is suspended, run/3 resilience across Adapter restarts with default bound and short timeout plus late-result mailbox check, linearized ETS CAS select_replace vs select_delete and failed start_child select_delete == 0 path, crash-proof recovery on foreign rows and queue_tid API isolation), self-signal after the deadline B1, T8/T10/T30, provider protocol P1, consumer priv dir) with group emptiness observed by the test's own pgrep; finite observations on one OS per run, not proofs."
     },
     {
       "kind": "test",

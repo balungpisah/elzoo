@@ -26,37 +26,49 @@ defmodule Elzoo.OsProcess.Owner do
 
   @impl true
   def init(args) do
-    Process.flag(:trap_exit, true)
-    :ets.insert(args.tid, {args.ref, self(), args.submitter, nil, :spawning})
-    submitter_mon = Process.monitor(args.submitter)
+    run_hook_config(args.config, :before_claim)
 
-    state = %{
-      tid: args.tid,
-      ref: args.ref,
-      submitter: args.submitter,
-      submitter_mon: submitter_mon,
-      request: args.request,
-      remaining_ms: args.remaining_ms,
-      config: args.config,
-      proxy: nil,
-      mref: nil,
-      os_pid: nil,
-      output: [],
-      bytes: 0,
-      truncated: false,
-      terminal: nil,
-      terminated_at: nil,
-      cancel: nil,
-      dropped: false,
-      dispatched_at: nil,
-      timeout_ms: nil,
-      safety: nil,
-      observe_until: nil,
-      observe_failures: 0,
-      saw_members: false
-    }
+    claimed =
+      :ets.select_replace(args.tid, [
+        {{args.ref, :starting, args.submitter}, [],
+         [{{args.ref, self(), args.submitter, nil, :spawning}}]}
+      ])
 
-    {:ok, state, {:continue, :spawn}}
+    if claimed == 1 do
+      run_hook_config(args.config, :after_claim)
+      Process.flag(:trap_exit, true)
+      submitter_mon = Process.monitor(args.submitter)
+
+      state = %{
+        tid: args.tid,
+        ref: args.ref,
+        submitter: args.submitter,
+        submitter_mon: submitter_mon,
+        request: args.request,
+        remaining_ms: args.remaining_ms,
+        config: args.config,
+        proxy: nil,
+        mref: nil,
+        os_pid: nil,
+        output: [],
+        bytes: 0,
+        truncated: false,
+        terminal: nil,
+        terminated_at: nil,
+        cancel: nil,
+        dropped: false,
+        dispatched_at: nil,
+        timeout_ms: nil,
+        safety: nil,
+        observe_until: nil,
+        observe_failures: 0,
+        saw_members: false
+      }
+
+      {:ok, state, {:continue, :spawn}}
+    else
+      :ignore
+    end
   end
 
   @impl true
@@ -454,8 +466,10 @@ defmodule Elzoo.OsProcess.Owner do
     ]
   end
 
-  defp run_hook(state, name) do
-    case Map.get(state.config.test_hooks, name) do
+  defp run_hook(state, name), do: run_hook_config(state.config, name)
+
+  defp run_hook_config(config, name) do
+    case Map.get(config.test_hooks, name) do
       nil -> :ok
       fun -> fun.()
     end
