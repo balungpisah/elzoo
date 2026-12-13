@@ -43,6 +43,7 @@ defmodule Elzoo.CheckSelection do
   @prose_fields ~w(contract limits grounding operations)
   # The only files below pieces/<id>/ that a prose-only change may modify.
   @prose_files ~w(README.md piece.json)
+  @catalogue "registry/catalogue.json"
   def prose_fields, do: @prose_fields
 
   # ELZ-463 (#1302): the limit of the copied consumer of its own (the `new_piece_consumer` tests of
@@ -398,13 +399,25 @@ defmodule Elzoo.CheckSelection do
   defp skip_prose_only(selection, _root, _base), do: selection
 
   @doc """
-  Whether the change of ready Piece `id` since `base` (commits, working tree and untracked files) is prose only,
-  so its copied consumer of its own would build byte-identical code, `mix.exs`, configuration and closure. True
-  only when every changed path below `pieces/<id>/` is a modified regular README or `piece.json` (no
-  untracked path there; no addition, deletion, rename, symlink or mode change), and the `piece.json` of the base
-  and of the working tree both decode to JSON objects with `"status": "ready"` that are equal without the prose
-  fields contract, limits, grounding and operations. Any Git error, a missing or malformed
-  manifest, or any other difference gives false: the consumer runs.
+  Whether the change of ready Piece `id` since `base` (commits, working tree and untracked files) is prose only:
+  the Piece's own contribution to its copied consumer (its copied files, its part of `mix.exs` and of the
+  configuration, its declared dependencies) is byte-identical to the base. A changed dependency or shared file is
+  not part of this answer; a changed dependency keeps its own consumer by its own change, and full-suite pull
+  requests and `main` run the aggregate.
+
+  True only when all of these hold:
+
+  - every changed path below `pieces/<id>/` is a modified regular README or `piece.json` (no untracked path
+    there; no addition, deletion, rename, symlink or mode change);
+  - the `piece.json` of the base and of the working tree both decode to JSON objects with `"status": "ready"`
+    that are strictly equal (`===`, so 1 and 1.0 differ) without the prose fields contract, limits, grounding
+    and operations;
+  - `registry/catalogue.json` of the base and of the working tree (a regular file) each hold exactly one row for
+    `id`, with `"status": "ready"` and the manifest `pieces/<id>/piece.json`, and the two rows are strictly
+    equal. So a first promotion to ready, or a catalogue row that adds or changes a key, runs the consumer.
+
+  Any Git error, a missing or malformed manifest or catalogue, or any other difference gives false: the consumer
+  runs.
   """
   def prose_only_piece?(root, base, id)
       when is_binary(root) and is_binary(base) and base != "" and is_binary(id) do
@@ -431,13 +444,18 @@ defmodule Elzoo.CheckSelection do
            git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", dir]),
          {:ok, []} <- nul_paths(untracked),
          {:ok, [_ | _] = changed} <- prose_modifications(raw, Enum.map(@prose_files, &(dir <> &1))),
-         true <- Enum.all?(changed, &(special_entry(Path.join(root, &1)) == nil)),
+         true <- Enum.all?(changed, &(regular(Path.join(root, &1)) == :ok)),
          {:ok, old} <- git(root, ["cat-file", "blob", "#{resolved}:#{manifest}"]),
          {:ok, %{"status" => "ready"} = old} <- Jason.decode(old),
          :ok <- regular(Path.join(root, manifest)),
          {:ok, new} <- File.read(Path.join(root, manifest)),
-         {:ok, %{"status" => "ready"} = new} <- Jason.decode(new) do
-      Map.drop(old, @prose_fields) == Map.drop(new, @prose_fields)
+         {:ok, %{"status" => "ready"} = new} <- Jason.decode(new),
+         {:ok, old_index} <- git(root, ["cat-file", "blob", "#{resolved}:#{@catalogue}"]),
+         {:ok, old_row} <- catalogue_row(old_index, id, manifest),
+         :ok <- regular(Path.join(root, @catalogue)),
+         {:ok, new_index} <- File.read(Path.join(root, @catalogue)),
+         {:ok, new_row} <- catalogue_row(new_index, id, manifest) do
+      old_row === new_row and Map.drop(old, @prose_fields) === Map.drop(new, @prose_fields)
     else
       _ -> false
     end
@@ -466,6 +484,17 @@ defmodule Elzoo.CheckSelection do
       end)
     else
       :error
+    end
+  end
+
+  # The one catalogue row of `id`, when it is ready and names `manifest`; anything else is :error.
+  defp catalogue_row(bytes, id, manifest) do
+    with {:ok, %{"entries" => entries}} when is_list(entries) <- Jason.decode(bytes),
+         [%{"status" => "ready", "manifest" => ^manifest} = row] <-
+           Enum.filter(entries, &match?(%{"id" => ^id}, &1)) do
+      {:ok, row}
+    else
+      _ -> :error
     end
   end
 

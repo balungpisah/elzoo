@@ -56,8 +56,12 @@ change of the Piece since the comparison base is prose only:
   modification of the regular file `README.md` or `piece.json` (no new,
   deleted or renamed file, symlink or mode change); and
 - the `piece.json` of the base and of the working tree both decode to JSON
-  objects with `"status": "ready"`, and they are equal without `contract`,
-  `limits`, `grounding` and `operations`.
+  objects with `"status": "ready"`, and they are strictly equal (`1` and `1.0`
+  differ) without `contract`, `limits`, `grounding` and `operations`; and
+- `registry/catalogue.json` of the base and of the working tree each hold
+  exactly one row for the Piece, with `"status": "ready"` and the manifest
+  `pieces/<id>/piece.json`, and the two rows are strictly equal. A first
+  promotion to ready, or a row that adds or changes a key, runs the consumer.
 
 Any Git error, a missing or malformed manifest, or any other difference runs the
 consumer. The log prints one `ELZOO OWN CONSUMER SKIPPED: <id> (prose-only: ...)`

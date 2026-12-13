@@ -1341,6 +1341,23 @@ defmodule Elzoo.CheckSelectionTest do
     "operations" => %{"telemetry" => [], "config" => [], "control" => []}
   }
 
+  @prose_row %{
+    "id" => "workflow/approval",
+    "summary" => "Approval.",
+    "disposition" => "adapt",
+    "phase" => "demand-led",
+    "status" => "ready",
+    "manifest" => "pieces/workflow/approval/piece.json"
+  }
+  @other_row %{
+    "id" => "runtime/unit",
+    "summary" => "Unit.",
+    "disposition" => "adapt",
+    "phase" => "demand-led",
+    "status" => "ready",
+    "manifest" => "pieces/runtime/unit/piece.json"
+  }
+
   describe "prose-only own consumers" do
     test "the prose fields are exactly contract, limits, grounding and operations" do
       assert Selection.prose_fields() == ~w(contract limits grounding operations)
@@ -1481,6 +1498,128 @@ defmodule Elzoo.CheckSelectionTest do
       end
     end
 
+    test "a changed catalogue row of the Piece keeps the own consumer beside a README change",
+         ctx do
+      rows = [
+        Map.put(@prose_row, "applications", ["inets"]),
+        Map.put(@prose_row, "install_configuration", [
+          %{"line" => "config :x, y: 1", "reason" => "r"}
+        ]),
+        Map.put(@prose_row, "summary", "Another summary."),
+        Map.put(@prose_row, "coverage", "standalone"),
+        Map.delete(@prose_row, "phase"),
+        Map.put(@prose_row, "manifest", "pieces/workflow/other/piece.json")
+      ]
+
+      for row <- rows do
+        {root, base} = prose_tree()
+        write_piece_file(root, @readme, "changed")
+        write_catalogue(root, [row, @other_row])
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(row)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+
+      # Two rows for the Piece in the head.
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      write_catalogue(root, [@prose_row, @other_row, @prose_row])
+      refute Selection.prose_only_piece?(root, base, @prose_id)
+    end
+
+    test "a first promotion to ready in the catalogue keeps the own consumer beside a README change",
+         ctx do
+      planned =
+        @prose_row
+        |> Map.delete("manifest")
+        |> Map.merge(%{"status" => "planned", "reason" => "Not yet."})
+
+      for base_rows <- [
+            [planned, @other_row],
+            [@other_row],
+            [Map.put(@prose_row, "status", "planned"), @other_row]
+          ] do
+        {root, base} = prose_tree(:ready, base_rows)
+        write_piece_file(root, @readme, "changed")
+        write_catalogue(root, [@prose_row, @other_row])
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(base_rows)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+
+      # The same row on both sides, but not a ready row with this manifest.
+      for row <- [
+            planned,
+            Map.put(@prose_row, "status", "planned"),
+            Map.delete(@prose_row, "manifest")
+          ] do
+        {root, base} = prose_tree(:ready, [row, @other_row])
+        write_piece_file(root, @readme, "changed")
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect(row)
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+    end
+
+    test "a missing, untracked, malformed or deleted catalogue keeps the own consumer", ctx do
+      # No catalogue at the base; the head adds it, untracked or committed.
+      for state <- [:working, :committed] do
+        {root, base} = prose_tree(:ready, :none)
+        write_piece_file(root, @readme, "changed")
+        write_catalogue(root, [@prose_row, @other_row])
+        record_change(root, state)
+        refute Selection.prose_only_piece?(root, base, @prose_id), "#{state}"
+        assert_own(ctx, root, base, [@prose_id], [])
+      end
+
+      for {base_rows, head} <- [
+            {"not JSON", [@prose_row, @other_row]},
+            {~s({"entries": {}}), [@prose_row, @other_row]},
+            {:ready, "not JSON"},
+            {:ready, ~s({"schema_version": 1})},
+            {:ready, :deleted}
+          ] do
+        {root, base} = prose_tree(:ready, base_rows)
+        write_piece_file(root, @readme, "changed")
+
+        if head == :deleted,
+          do: File.rm!(catalogue_path(root)),
+          else: write_catalogue(root, head)
+
+        refute Selection.prose_only_piece?(root, base, @prose_id), inspect({base_rows, head})
+        assert Selection.from_git(ctx.registry, base, root).new_piece_consumers == [@prose_id]
+        assert {:ok, script} = Selection.changed_piece_consumers(ctx.registry, base, root)
+        assert script.new_piece_consumers == [@prose_id]
+      end
+
+      # A catalogue that is a symlink in the working tree.
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      File.rename!(catalogue_path(root), Path.join(root, "registry/target.json"))
+      File.ln_s!("target.json", catalogue_path(root))
+      refute Selection.prose_only_piece?(root, base, @prose_id)
+    end
+
+    test "a change of another Piece's catalogue row does not affect the Piece", ctx do
+      added =
+        @other_row
+        |> Map.delete("manifest")
+        |> Map.merge(%{"id" => "state/new-one", "status" => "planned", "reason" => "Later."})
+
+      {root, base} = prose_tree()
+      write_piece_file(root, @readme, "changed")
+      write_catalogue(root, [added, Map.put(@other_row, "summary", "Changed."), @prose_row])
+      assert Selection.prose_only_piece?(root, base, @prose_id)
+      assert_own(ctx, root, base, [], [@prose_id])
+    end
+
+    test "a number that changes only its type in piece.json keeps the own consumer", ctx do
+      {root, base} = prose_tree()
+      bytes = Jason.encode!(@prose_manifest)
+      float = String.replace(bytes, ~s("schema_version":1,), ~s("schema_version":1.0,))
+      assert float != bytes
+      write_piece_file(root, "piece.json", float)
+      refute Selection.prose_only_piece?(root, base, @prose_id)
+      assert_own(ctx, root, base, [@prose_id], [])
+    end
+
     test "a Git error, a bad argument or an unchanged Piece is never prose only", ctx do
       {root, base} = prose_tree()
       write_piece_file(root, @readme, "changed")
@@ -1586,7 +1725,9 @@ defmodule Elzoo.CheckSelectionTest do
     end
   end
 
-  defp prose_tree(manifest \\ :ready) do
+  # The base: the Piece (unless :absent) and a catalogue (rows :ready by default, :none for no file, a list of
+  # rows, or raw bytes), committed.
+  defp prose_tree(manifest \\ :ready, rows \\ :ready) do
     root = git_fixture()
 
     if manifest != :absent do
@@ -1597,12 +1738,32 @@ defmodule Elzoo.CheckSelectionTest do
         :none -> :ok
         bytes -> write_piece_file(root, "piece.json", bytes)
       end
-
-      record_change(root, :committed)
     end
 
+    case rows do
+      :ready -> write_catalogue(root, [@prose_row, @other_row])
+      :none -> :ok
+      bytes when is_binary(bytes) -> write_catalogue(root, bytes)
+      rows when is_list(rows) -> write_catalogue(root, rows)
+    end
+
+    record_change(root, :committed)
     {root, git!(root, ["rev-parse", "HEAD"]) |> String.trim()}
   end
+
+  defp write_catalogue(root, bytes) when is_binary(bytes) do
+    File.mkdir_p!(Path.join(root, "registry"))
+    File.write!(catalogue_path(root), bytes)
+  end
+
+  defp write_catalogue(root, rows),
+    do:
+      write_catalogue(
+        root,
+        Jason.encode!(%{"schema_version" => 1, "entries" => rows}, pretty: true) <> "\n"
+      )
+
+  defp catalogue_path(root), do: Path.join(root, "registry/catalogue.json")
 
   defp write_piece(root) do
     for relative <-

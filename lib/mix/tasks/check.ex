@@ -12,7 +12,10 @@ defmodule Mix.Tasks.Check do
   affected ready IDs. The aggregate shards, whole-catalogue test and Ash spike remain outside the selected gate.
   One of the root tests plans the export of every ready Piece into one destination. Each ready Piece that the change touches and that has no
   per-ID consumer runs its own tests once in a copied consumer of its own (ELZ-463: also one that was ready
-  at the base; affected mode does the same for its diff). It refuses any other change.
+  at the base; affected mode does the same for its diff), unless its change since the base is prose only
+  (`Elzoo.CheckSelection.prose_only_piece?/3`: only its README and the prose fields of its `piece.json`, with
+  its catalogue row unchanged); a skipped Piece is named in the log and its Piece tests still run. It refuses any
+  other change.
   """
 
   use Mix.Task
