@@ -90,6 +90,37 @@ defmodule Elzoo.JournalTest do
     assert Harness.truth(p) == before
   end
 
+  # A shadow current_setting(text) in the test schema that answers 'read committed', found
+  # before pg_catalog by an explicit session search_path on one pinned connection of the
+  # repeatable read Repo. The Piece refuses a caller's transaction, so the search_path is set
+  # for the session (and reset after), not with SET LOCAL. Inside a repeatable read
+  # transaction the unqualified call reads the shadow; then `fun` calls the Piece.
+  defp shadowed(p, fun) do
+    Harness.q!(
+      OwnerRepo,
+      ~s{CREATE FUNCTION "#{p}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$}
+    )
+
+    RepeatableRepo.checkout(fn ->
+      Harness.q!(RepeatableRepo, ~s{SET search_path TO "#{p}", pg_catalog})
+
+      try do
+        {:ok, control} =
+          RepeatableRepo.transaction(fn ->
+            Harness.q!(
+              RepeatableRepo,
+              "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+            )
+          end)
+
+        assert control == [["read committed", "repeatable read"]]
+        fun.()
+      after
+        Harness.q!(RepeatableRepo, "RESET search_path")
+      end
+    end)
+  end
+
   # `fun`'s result and the statements it sent to AppRepo, read from the Repo's query telemetry,
   # without transaction control and the set_config pair of TenantIsolation.transact/3.
   defp statements(fun) do
@@ -366,13 +397,13 @@ defmodule Elzoo.JournalTest do
       v = Registry.latest(default)
 
       # Forged checked values: the struct with a closure that Registry did not make, alone and
-      # with the registry keys that journal/1's key-shape check reads.
+      # merged into the default's registry keys.
       forged = [
         %Registry.Checked{read: fn -> default end},
         Map.merge(default, %{__struct__: Registry.Checked, read: fn -> default end})
       ]
 
-      # Each raw map has the versions list and snapshots map that journal/1 checks per call.
+      # Raw maps with the registry keys that Registry.valid?/1 refuses.
       for registry <-
             [
               %{versions: ["bogus"], snapshots: %{}},
@@ -407,6 +438,87 @@ defmodule Elzoo.JournalTest do
       refute kept === newer
       assert Registry.versions(kept) == newer.versions
       assert %Journal{registry: ^checked} = Journal.new(repo: AppRepo, prefix: p, registry: checked)
+    end
+
+    test "a journal value whose registry new/1 did not keep is refused on every call, reverse/3 included",
+         %{j: j, p: p} do
+      open!(j, "revenue", eur(), true)
+      open!(j, "wallet", eur(), false)
+      assert {:ok, :applied} = post(j, "sale", eur(), [{"revenue", -100}, {"wallet", 100}])
+      v = Registry.latest(Registry.default())
+
+      # new/1 keeps the default itself or a checked value, never a raw map: the registry keys
+      # alone, and a valid raw registry that new/1 would have checked, are both forged here.
+      raw =
+        Registry.build!([
+          Harness.derived(v, [], [{"current\tISK\t352\t0\t", "current\tISK\t352\t2\t"}])
+        ])
+
+      for registry <- [
+            %{versions: ["bogus"], snapshots: %{}},
+            %{versions: [v], snapshots: %{}},
+            raw
+          ] do
+        forged = %{j | registry: registry}
+        refute Journal.valid?(forged)
+        refused(p, :invalid, fn -> reverse(forged, "undo", "sale") end)
+
+        refused(p, :invalid, fn -> post(forged, "op-x", eur(), [{"revenue", -1}, {"wallet", 1}]) end)
+
+        refused(p, :invalid, fn ->
+          Journal.open_account(forged, "T1", %{
+            account_id: "x",
+            currency: eur(),
+            allow_negative: true
+          })
+        end)
+
+        assert Journal.balance(forged, "T1", "wallet") == {:error, :invalid}
+        assert history(forged, "wallet") == {:error, :invalid}
+      end
+
+      # valid?/1 is the same per-call check without a call: true for what new/1 builds.
+      assert Journal.valid?(j)
+      assert Journal.valid?(Journal.new(repo: AppRepo, prefix: p, registry: raw))
+      refute Journal.valid?(%{j | prefix: "Not-an-identifier"})
+      refute Journal.valid?(%{j | repo: nil})
+      refute Journal.valid?(%{repo: AppRepo, prefix: p, registry: Registry.default()})
+
+      assert units(j, "wallet") == 100
+      assert reverse(j, "undo", "sale") == {:ok, :applied}
+    end
+
+    test "after a registry code upgrade a journal value holding the earlier default is invalid",
+         %{j: j, p: p} do
+      open!(j, "a", eur(), true)
+      open!(j, "b", eur(), true)
+      assert {:ok, :applied} = post(j, "op", eur(), [{"a", 1}, {"b", -1}])
+
+      # new/1 under an earlier code revision kept that revision's compiled default. A test cannot
+      # reload Elzoo.Money.Registry, so the struct gets a valid default-shaped registry that such
+      # a revision compiles from an earlier extract: new/1 itself never stores it.
+      earlier = Registry.build!([Harness.derived("2026-06-01", [], [])])
+      assert Registry.valid?(earlier)
+      refute earlier === Registry.default()
+      old = %{j | registry: earlier}
+      refute Journal.valid?(old)
+
+      refused(p, :invalid, fn -> post(old, "op-2", eur(), [{"a", 1}, {"b", -1}]) end)
+      refused(p, :invalid, fn -> reverse(old, "undo", "op") end)
+
+      refused(p, :invalid, fn ->
+        Journal.open_account(old, "T1", %{account_id: "c", currency: eur(), allow_negative: true})
+      end)
+
+      assert Journal.balance(old, "T1", "a") == {:error, :invalid}
+      assert history(old, "a") == {:error, :invalid}
+
+      # An equal copy of the current default passes; the value new/1 builds again works.
+      copy = :erlang.binary_to_term(:erlang.term_to_binary(Registry.default()))
+      assert copy === Registry.default()
+      assert Journal.valid?(%{j | registry: copy})
+      assert units(%{j | registry: copy}, "a") == 1
+      assert units(Journal.new(repo: AppRepo, prefix: p), "a") == 1
     end
 
     test "the default, a raw custom registry and its checked value give the same results",
@@ -805,6 +917,17 @@ defmodule Elzoo.JournalTest do
       assert results == List.duplicate({:error, :in_transaction}, 5)
     end
 
+    test "a search_path that shadows current_setting does not open the isolation gate",
+         %{j: j, p: p} do
+      open!(j, "a", eur(), true)
+      open!(j, "b", eur(), true)
+      rr = Journal.new(repo: RepeatableRepo, prefix: p)
+
+      shadowed(p, fn ->
+        refused(p, :isolation, fn -> post(rr, "op", eur(), [{"a", 1}, {"b", -1}]) end)
+      end)
+    end
+
     test "a Repo at repeatable read gets isolation from every write, with nothing committed",
          %{j: j, p: p} do
       rr = Journal.new(repo: RepeatableRepo, prefix: p)
@@ -919,6 +1042,27 @@ defmodule Elzoo.JournalTest do
     assert history(j2, "isk-a") == {:error, :registry}
     assert {:ok, %Amount{minor_units: 0}} = Journal.balance(j2, "T1", "eur-a")
     assert units(j, "isk-a") == 5
+  end
+
+  test "10 a reversal whose accounts' identity the registry holds in no version is registry",
+       %{j: j, p: p} do
+    isk = currency("ISK")
+    open!(j, "isk-a", isk, true)
+    open!(j, "isk-b", isk, true)
+    assert {:ok, :applied} = post(j, "op", isk, [{"isk-a", 5}, {"isk-b", -5}])
+
+    # One version only, in which ISK has exponent 2: the identity {ISK, 352, 0} is held nowhere.
+    other =
+      Registry.build!([
+        Harness.derived("2027-01-01", [], [{"current\tISK\t352\t0\t", "current\tISK\t352\t2\t"}])
+      ])
+
+    j2 = Journal.new(repo: AppRepo, prefix: p, registry: other)
+    refused(p, :registry, fn -> reverse(j2, "undo", "op") end)
+
+    # The journal whose registry holds the identity reverses it.
+    assert reverse(j, "undo", "op") == {:ok, :applied}
+    assert {units(j, "isk-a"), units(j, "isk-b")} == {0, 0}
   end
 
   # ------------------------------------------------------------ 11

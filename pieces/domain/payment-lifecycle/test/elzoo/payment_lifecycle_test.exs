@@ -9,6 +9,7 @@ defmodule Elzoo.PaymentLifecycleTest do
   alias Elzoo.EffectIntent, as: Intent
   alias Elzoo.EffectIntent.StoreHost
   alias Elzoo.Money
+  alias Elzoo.Money.{Codec, Registry}
   alias Elzoo.PaymentLifecycle, as: PL
 
   alias Elzoo.PaymentLifecycleTest.{
@@ -101,6 +102,78 @@ defmodule Elzoo.PaymentLifecycleTest do
     do: PL.record(lc, tenant, %{operation: op, attempt: attempt, fallback: fallback})
 
   defp comp(id), do: %{kind: :refund, payment_id: id, refund_id: "comp/charge", amount: :remaining}
+
+  # A shadow current_setting(text) in the test schema that answers 'read committed', found
+  # before pg_catalog by an explicit session search_path on one pinned connection of the
+  # repeatable read Repo. The Piece refuses a caller's transaction, so the search_path is set
+  # for the session (and reset after), not with SET LOCAL. Inside a repeatable read
+  # transaction the unqualified call reads the shadow; then `fun` calls the Piece.
+  defp shadowed(p, fun) do
+    Harness.q!(
+      OwnerRepo,
+      ~s{CREATE FUNCTION "#{p}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$}
+    )
+
+    RepeatableRepo.checkout(fn ->
+      Harness.q!(RepeatableRepo, ~s{SET search_path TO "#{p}", pg_catalog})
+
+      try do
+        {:ok, control} =
+          RepeatableRepo.transaction(fn ->
+            Harness.q!(
+              RepeatableRepo,
+              "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+            )
+          end)
+
+        assert control == [["read committed", "repeatable read"]]
+        fun.()
+      after
+        Harness.q!(RepeatableRepo, "RESET search_path")
+      end
+    end)
+  end
+
+  # Fields as a 32-bit big-endian byte length and the bytes, as the Piece frames them.
+  defp frame(fields), do: IO.iodata_to_binary(Enum.map(fields, &[<<byte_size(&1)::32>>, &1]))
+
+  # The held domain/money extract with its version (and current publication date) set to
+  # `version`: one snapshot of a multi-snapshot registry.
+  defp extract(version) do
+    held = Registry.latest(Registry.default())
+    dir = Registry.module_info(:compile)[:source] |> to_string() |> Path.dirname()
+
+    Path.join([dir, "iso4217", held <> ".tsv"])
+    |> File.read!()
+    |> String.replace("# version\t#{held}", "# version\t#{version}")
+    |> String.replace("# current_published\t#{held}", "# current_published\t#{version}")
+  end
+
+  defp stored_body(p, event_id) do
+    {:ok, [[body]]} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "SELECT body FROM #{Harness.table(p, :events)} WHERE tenant = $1 AND event_id = $2",
+           ["T1", event_id]
+         )}
+      end)
+
+    body
+  end
+
+  defp insert_event!(p, event_id, payment_id, body, applied) do
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "INSERT INTO #{Harness.table(p, :events)} (tenant, event_id, payment_id, body, applied) VALUES ($1, $2, $3, $4, $5)",
+           ["T1", event_id, payment_id, body, applied]
+         )}
+      end)
+  end
 
   # The ready effect-intent owner over a volatile Memory Store, acknowledged for the tests.
   defp owner(ctx, binding, admission) do
@@ -556,6 +629,83 @@ defmodule Elzoo.PaymentLifecycleTest do
 
       # The same event ID with other bytes is a conflict.
       assert event(ctx.lc, "ev-p1", {:charge, "p1"}, :succeeded, {"EUR", 100}, "ch_x") ==
+               {:error, :conflict}
+    end
+
+    test "a redelivery across an ISO 4217 registry update is a duplicate; stored v1 rows still match",
+         ctx do
+      paid!(ctx.lc, "p1")
+
+      # The stored bytes are elzoo-payment-event/2 with the amount's version-free value bytes.
+      assert stored_body(ctx.p, "ev-p1") ==
+               frame([
+                 "elzoo-payment-event/2",
+                 "ev-p1",
+                 "charge",
+                 "p1",
+                 "",
+                 "succeeded",
+                 "elzoo-money-value/1 EUR 978 2 100",
+                 "ch_1"
+               ])
+
+      # Two snapshots: an earlier one and the held one. The default registry verifies every
+      # redelivery below under the held version.
+      held = Registry.latest(Registry.default())
+      registry = Registry.build!([extract("2026-06-01"), extract(held)])
+      assert registry.versions == ["2026-06-01", held]
+
+      for {id, version} <- [{"ev-old", "2026-06-01"}, {"ev-held", held}] do
+        {:ok, c} = Money.parse("EUR", registry: registry, version: version)
+        {:ok, a} = Money.from_minor_units(c, 100, registry: registry)
+
+        assert Codec.encode(a, registry: registry) ==
+                 {:ok, "elzoo-money/1 #{version} EUR 978 2 100"}
+
+        # The row the elzoo-payment-event/1 writer stored under that snapshot.
+        {:ok, bytes} = Codec.encode(a, registry: registry)
+        v1 = frame(["elzoo-payment-event/1", id, "charge", "p1", "", "succeeded", bytes, "ch_1"])
+        insert_event!(ctx.p, id, "p1", v1, false)
+        before = Harness.truth(ctx.p)
+
+        assert event(ctx.lc, id, {:charge, "p1"}, :succeeded) ==
+                 {:ok,
+                  %{duplicate: true, applied: false, state: :succeeded, compensation: comp("p1")}}
+
+        # Nothing changed, and the stored v1 row is kept as it was.
+        assert Harness.truth(ctx.p) == before
+        assert stored_body(ctx.p, id) == v1
+
+        # Another amount or provider ref under the same event ID is still a conflict.
+        assert event(ctx.lc, id, {:charge, "p1"}, :succeeded, {"EUR", 99}) == {:error, :conflict}
+
+        assert event(ctx.lc, id, {:charge, "p1"}, :succeeded, {"EUR", 100}, "ch_x") ==
+                 {:error, :conflict}
+      end
+
+      # A v1 row of a refund event (a non-empty refund_id) under the earlier snapshot.
+      {:ok, c} = Money.parse("EUR", registry: registry, version: "2026-06-01")
+      {:ok, a} = Money.from_minor_units(c, 10, registry: registry)
+      {:ok, bytes} = Codec.encode(a, registry: registry)
+
+      v1 =
+        frame(["elzoo-payment-event/1", "ev-ref", "refund", "p1", "r1", "succeeded", bytes, "re_1"])
+
+      insert_event!(ctx.p, "ev-ref", "p1", v1, false)
+
+      assert event(ctx.lc, "ev-ref", {:refund, "p1", "r1"}, :succeeded, {"EUR", 10}, "re_1") ==
+               {:ok, %{duplicate: true, applied: false, state: nil, compensation: comp("p1")}}
+
+      assert event(ctx.lc, "ev-ref", {:refund, "p1", "r2"}, :succeeded, {"EUR", 10}, "re_1") ==
+               {:error, :conflict}
+
+      # A v1 row whose money field has a version token that is not a date is not the Codec form:
+      # its redelivery is a conflict, as for any stored body of other bytes.
+      bad = String.replace(bytes, " 2026-06-01 ", " 2026-6-1 ")
+      v1 = frame(["elzoo-payment-event/1", "ev-bad", "charge", "p1", "", "succeeded", bad, "ch_1"])
+      insert_event!(ctx.p, "ev-bad", "p1", v1, false)
+
+      assert event(ctx.lc, "ev-bad", {:charge, "p1"}, :succeeded, {"EUR", 10}) ==
                {:error, :conflict}
     end
 
@@ -1087,6 +1237,21 @@ defmodule Elzoo.PaymentLifecycleTest do
         end)
 
       assert results == List.duplicate({:error, :in_transaction}, 6)
+    end
+
+    test "a search_path that shadows current_setting does not open the isolation gate", ctx do
+      {:ok, rr} = new(RepeatableRepo, ctx.p)
+      before = Harness.truth(ctx.p)
+
+      shadowed(ctx.p, fn ->
+        assert PL.create(rr, "T1", %{
+                 payment_id: "p-shadow",
+                 approved: %{amount: eur(1), recipient: "m"},
+                 approval_ref: "x"
+               }) == {:error, :isolation}
+      end)
+
+      assert Harness.truth(ctx.p) == before
     end
 
     test "a repeatable read Repo gets isolation with nothing written", ctx do
