@@ -471,7 +471,7 @@ defmodule Elzoo.AiBatch.AnthropicTest do
     assert {:outcome, _, {:refused, :not_found, %{retry_after: nil}}} = delivery
   end
 
-  test "H7 a batch id up to the interface's 256-byte bound is created, read and cancelled with one request each; 257 bytes is refused at cancel admission with no request",
+  test "H7 a batch id up to the interface's 256-byte bound is created, read (status and results) and cancelled with one request each; 257 bytes is refused at cancel admission, status and results with no request",
        ctx do
     assert Elzoo.AiModel.Job.max_provider_job_id_bytes() == 256
 
@@ -495,6 +495,19 @@ defmodule Elzoo.AiBatch.AnthropicTest do
         end)
 
       assert {:ok, %{state: :running}} = AiBatch.status(c, job)
+      assert [%{method: "GET"}] = AnthropicStub.requests(agent)
+
+      # Results: one GET on the id's results path.
+      lines = for i <- Conformance.ids(), do: AnthropicStub.succeeded(i, AnthropicStub.message("x"))
+
+      {c, agent} =
+        read(ctx, fn {"GET", path, _} ->
+          assert path == @path <> "/" <> id <> "/results"
+          results_reply(lines)
+        end)
+
+      assert {:ok, %{items: items}} = AiBatch.results(c, job, 0, join(c))
+      assert length(items) == length(Conformance.ids())
       assert [%{method: "GET"}] = AnthropicStub.requests(agent)
 
       # Cancel through a started owner: the request reaches the stub on the id's path.
@@ -522,6 +535,7 @@ defmodule Elzoo.AiBatch.AnthropicTest do
              AiBatch.admit_cancel(c, Conformance.cancel_declaration(job, "cancel-257", 10_000))
 
     assert {:error, :invalid_request} = AiBatch.status(c, job)
+    assert {:error, :invalid_request} = AiBatch.results(c, job, 0, join(c))
     assert AnthropicStub.requests(agent) == []
 
     # A create answer naming a 257-byte id is malformed.
