@@ -3,14 +3,23 @@ defmodule Elzoo.Jobs.Relay do
   @moduledoc """
   Polls one ELZ-009 outbox stream with the unchanged single-stream
   `Elzoo.Outbox.pending/3` and hands each pending item to `handle`.
-  `handle` returns `:done` (the item is acked) or `{:skip, reason}` (left
-  pending). A skipped item does not stop the pass: later items of the same page
-  are still handled. Because `pending/3` returns the oldest `limit` items and
-  has no offset, a full page of permanently skipped items blocks later items
-  (stated limit). Delivery to `handle` is at-least-once.
+  `handle` returns `:done` (the item is acked), `{:skip, reason}` (left
+  pending) or `{:dead_letter, reason}`. A dead-lettered item, or a skip whose
+  atom reason is listed in `dead_letter_reasons`, is acked only after the
+  `dead_letter` sink returned `:ok`; without a sink, or when the sink fails,
+  it stays pending and is reported as `{:skip, {:dead_letter, reason}}`
+  (`:no_dead_letter_sink` without a sink). A skipped item does not stop the
+  pass: later items of the same page are still handled. Because `pending/3`
+  returns the oldest `limit` items and has no offset, a full page of
+  permanently skipped items blocks later items (stated limit). A pass that
+  makes no progress backs off exponentially up to `max_backoff_ms`. Delivery to
+  `handle` is at-least-once.
 
   Config (construction time, fixed): `store`, `stream`, `handle`, `limit`,
-  `interval_ms` (`:manual` disables the timer). Control: OTP start/stop only.
+  `interval_ms` (`:manual` disables the timer), `max_backoff_ms`,
+  `dead_letter` (arity-2 sink) and `dead_letter_reasons` (atoms; a non-empty
+  list without a `dead_letter` sink is refused at start). Control: OTP
+  start/stop only.
   """
   use GenServer
   import Bitwise, only: [bsl: 2]
@@ -60,6 +69,7 @@ defmodule Elzoo.Jobs.Relay do
       is_integer(state.limit) and state.limit > 0 and
       (is_nil(state.dead_letter) or is_function(state.dead_letter, 2)) and
       is_list(state.dead_letter_reasons) and Enum.all?(state.dead_letter_reasons, &is_atom/1) and
+      (state.dead_letter_reasons == [] or is_function(state.dead_letter, 2)) and
       (state.interval == :manual or
          (is_integer(state.interval) and state.interval > 0 and
             is_integer(state.max_backoff) and state.max_backoff >= state.interval))
@@ -188,7 +198,9 @@ defmodule Elzoo.Jobs.Relay do
     end
   end
 
-  defp deliver_dead_letter(%{dead_letter: nil}, _item, _reason), do: :ok
+  # No sink: never ack (an ack would drop the item); it stays pending.
+  defp deliver_dead_letter(%{dead_letter: nil}, _item, _reason),
+    do: {:error, :no_dead_letter_sink}
 
   defp deliver_dead_letter(%{dead_letter: fun}, item, reason) do
     case fun.(item, reason) do
