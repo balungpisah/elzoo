@@ -14,7 +14,6 @@
   ],
   "dependencies": [
     "delivery/backpressure",
-    "delivery/retry-timeout",
     "delivery/time"
   ],
   "contract": "Volatile single-owner first-failure circuit admission over fuse: cold probation, one recovery probe, holder/incarnation/epoch-bound one-use observations, retained expired probe fence, monotonic minimum cooldown and permanently latched provider-incarnation failure; bounded permit bookkeeping through unchanged Backpressure, no Effect, queue, retry or physical resource bound.",

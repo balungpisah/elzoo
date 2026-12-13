@@ -218,6 +218,12 @@ can be established, not permission to admit a probe.
 
 ## Changes
 
+- **2026-12-13 (breaking):** Removed unused `delivery/retry-timeout` from
+  `dependencies` (which also removes `core/envelope`, `delivery/dead-letter`,
+  and `delivery/request-reply` from this Piece's exported closure). No code or
+  API change. To move: if your consumer relied on those Pieces being pulled in
+  transitively through `delivery/circuit-breaker`, select them explicitly.
+
 - ELZ-416 (2026-11-26): the copied-source test now expects telemetry 1.4.3
   (before 1.4.2), the root pin. A consumer moves its lock to telemetry 1.4.3
   with this revision. No code or API change.

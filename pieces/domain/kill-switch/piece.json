@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "kind": "owned",
   "providers": ["cure", "elixir"],
-  "dependencies": ["assembly/checked-command", "workflow/approval", "workflow/pattern-step"],
+  "dependencies": ["assembly/checked-command", "workflow/pattern-step"],
   "contract": "Pure tenant, recipe and tool suspension over the \"switches\" field of a tenant control resource. prepare/3 is an assembly/checked-command preparer that engages or releases one switch {engaged_at, id, kind, reason} for payload exactly {op, kind, id, reason} and facts exactly {now}, writing only \"switches\" as a canonical list (0..64 entries, unique and sorted by {kind, id, reason}) and answering {engaged, revision}; refusals in the order invalid_request, reserved_reason (byte prefix lifecycle), cross_tenant, already_engaged / not_engaged / too_many. engage/2 and release/2 are the list transitions behind it and accept reserved reasons. check/2 over the exact CheckedCommand.resource/3 return and a target {tenant, recipe, tool} returns :allow or {:deny, code} with kill_switch_unavailable for a missing, unreadable, other-tenant or malformed read or a malformed target, then tenant_suspended, recipe_suspended, tool_suspended; it never raises. Fixed codes never echo an ID. No I/O, clock, process, storage, telemetry or log.",
   "limits": [
     "A switch takes effect at the host's next resource/3 read before a call; a call already running uses the read it started with. Gates are pure and fixed at construction, so the host builds a CheckedCommand handle over a fresh read before each execute/3 or release/4.",

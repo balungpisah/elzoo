@@ -15,10 +15,8 @@
     "assembly/ingest-dedup-accumulate",
     "runtime/adapter",
     "runtime/host",
-    "core/wiring",
     "integration/json",
     "core/envelope",
-    "runtime/unit",
     "delivery/idempotency"
   ],
   "contract": "Strict integer JSON ingress through validated wiring, codecs, Adapter and supervised volatile Units with neutral outer DeliveryResults in fused or hop placement.",

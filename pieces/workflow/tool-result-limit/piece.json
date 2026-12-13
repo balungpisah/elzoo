@@ -10,8 +10,7 @@
     "workflow/untrusted-content",
     "state/artifact",
     "state/event-log",
-    "delivery/effect-intent",
-    "workflow/pattern-step"
+    "delivery/effect-intent"
   ],
   "applications": ["crypto"],
   "contract": "Bounded tool results: the pure decide/3 gives a marked text result of at most the declared bound unchanged, a store action payload and a bounded pending for larger text and each binary result up to the Artifact bound, and the note over_artifact_max above it; settle/3 turns the outcome class of the store action into a marked value whose content is one notice line, for text with a UTF-8 prefix preview, of at most the declared bound, with the Artifact reference or the note store_refused or store_unknown. The effect-intent Adapter reads the committed log record of the outcome, checks its bytes against the arguments and puts them once into state/artifact, with a sealed receipt digest and three attested no-send tags.",
@@ -36,7 +35,7 @@
     {"kind": "upstream", "provider": "otp", "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html", "claim": "OTP :crypto SHA-256 of the result bytes and of the canonical receipt, and HMAC-SHA-256 of the seal."},
     {"kind": "upstream", "provider": "jason", "reference": "https://hexdocs.pm/jason/Jason.html", "claim": "Pinned Jason encodes an ordered object without white space for the canonical arguments and receipt, and decodes the arguments."},
     {"kind": "upstream", "provider": "cure", "reference": "https://github.com/cure-lang/cure-lang", "claim": "Pinned Cure compilation, reduction checking and BEAM decision semantics; compiler soundness not locally proved."},
-    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/", "claim": "Pinned Elixir Base decode64 refuses unpadded and non-alphabet base64; the Contracts of workflow/untrusted-content, state/artifact, state/event-log, delivery/effect-intent and workflow/pattern-step are used unchanged."},
+    {"kind": "upstream", "provider": "elixir", "reference": "https://hexdocs.pm/elixir/", "claim": "Pinned Elixir Base decode64 refuses unpadded and non-alphabet base64; the Contracts of workflow/untrusted-content, state/artifact, state/event-log and delivery/effect-intent are used unchanged."},
     {"kind": "assumption", "claim": "The caller applies decide/3 to each tool result and never to an instruction body, sends the store payload as a tool_call action hidden from the model and keeps pending; the host binding finds the record of the applied outcome, makes the intent identity and arguments, gives the receipt from the sink to the engine, states artifact_max_bytes, media_type and encoding truthfully, does not prune the log stream while a store action is open and reconciles uncertain staging with Elzoo.Artifact.status/3."}
   ],
   "operations": {
