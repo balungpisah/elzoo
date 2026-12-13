@@ -347,6 +347,29 @@ defmodule Elzoo.LedgerCheckoutTest do
     Task.await(task, 10_000)
   end
 
+  # A top-up with an allowance whose stale holder is held inside the grant Need while a
+  # replacement takes the expired lease, is refused the grant and compensates the checkout to
+  # :compensated. Returns the stale resume/3 task and the process holding the grant.
+  defp stale_grant!(ctx, id) do
+    short = %{ctx.b | lease_ms: 150}
+    open!(short, top_up(id, grant: "g-" <> id))
+    charged!(%{ctx | b: short}, id)
+    Allowance.script(:grant, [{:hold, self()}, {:error, :refused}])
+    stale = Task.async(fn -> resume(short, id) end)
+    assert_receive {:holding_grant, holder}, 5_000
+    assert holder == stale.pid
+    await_lease_free!(ctx.p, id)
+
+    assert {:ok, %{state: :compensating, wait: %{step: :charge, for: :refund_intent, admission: a}}} =
+             resume(ctx.b, id)
+
+    refund!(ctx, id, a)
+    assert resume(ctx.b, id) == {:ok, %{state: :compensated, wait: nil}}
+    assert %{state: :failed, failure: :refused} = step(ctx.b, id, :allowance)
+    assert %{state: :compensated} = step(ctx.b, id, :wallet)
+    {stale, holder}
+  end
+
   # ------------------------------------------------------------ 1
 
   test "1 an invoice payment completes: one charge, one application, one settle operation",
@@ -1137,6 +1160,169 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert_rows!(ctx)
     end
 
+    test "a stale wallet post that lands after the checkout is :compensated is reversed and its step recorded :compensated",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      open!(short, top_up("c-stale-wallet", to: "wallet:bob"))
+      charged!(%{ctx | b: short}, "c-stale-wallet")
+
+      # Hold the stale holder right after verify_step_lease commits for :wallet, before the post.
+      stale = held(short, "c-stale-wallet", [@steps_insert, @steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-wallet")
+
+      # The replacement's post names no open account (:unknown_account): the charge is refunded.
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(ctx.b, "c-stale-wallet")
+
+      refund!(ctx, "c-stale-wallet", a)
+      assert resume(ctx.b, "c-stale-wallet") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :failed, failure: :unknown_account} = step(ctx.b, "c-stale-wallet", :wallet)
+      revision = get!(ctx.b, "c-stale-wallet").revision
+
+      # The account opens; the stale post applies, its record is fenced, and the late effect is
+      # reversed and recorded on its step.
+      {:ok, :applied} =
+        Journal.open_account(ctx.journal, "T1", %{
+          account_id: "wallet:bob",
+          currency: eur_currency(),
+          allow_negative: false
+        })
+
+      assert release(stale) == {:error, :unavailable}
+
+      assert %{state: :compensated, failure: :unknown_account, revision: after_revision} =
+               get!(ctx.b, "c-stale-wallet")
+
+      assert after_revision == revision + 1
+
+      assert %{
+               state: :compensated,
+               result: :applied,
+               failure: nil,
+               compensation: %{
+                 kind: :reverse,
+                 operation_id: "checkout/c-stale-wallet/c/wallet",
+                 reverses: "checkout/c-stale-wallet/wallet"
+               }
+             } = step(ctx.b, "c-stale-wallet", :wallet)
+
+      assert ["checkout/c-stale-wallet/c/wallet", "checkout/c-stale-wallet/wallet"] in operations(
+               ctx
+             )
+
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
+      assert resume(ctx.b, "c-stale-wallet") == {:ok, %{state: :compensated, wait: nil}}
+      assert get!(ctx.b, "c-stale-wallet").revision == after_revision
+      assert_rows!(ctx)
+    end
+
+    test "a stale grant that lands after the checkout is :compensated is revoked and its step recorded :compensated",
+         ctx do
+      {stale, holder} = stale_grant!(ctx, "c-stale-grant")
+      revision = get!(ctx.b, "c-stale-grant").revision
+      send(holder, :grant)
+      assert Task.await(stale, 10_000) == {:error, :unavailable}
+
+      assert %{state: :compensated, failure: :refused, revision: after_revision} =
+               get!(ctx.b, "c-stale-grant")
+
+      assert after_revision == revision + 1
+
+      assert %{
+               state: :compensated,
+               result: :granted,
+               failure: nil,
+               compensation: %{kind: :revoke, grant_id: "g-c-stale-grant"}
+             } = step(ctx.b, "c-stale-grant", :allowance)
+
+      assert [_] = for({:revoke, _, %{grant_id: "g-c-stale-grant"}} <- Log.entries(), do: :revoke)
+      assert resume(ctx.b, "c-stale-grant") == {:ok, %{state: :compensated, wait: nil}}
+      assert_rows!(ctx)
+    end
+
+    test "a stale grant whose revoke answers :retry on a :compensated checkout reopens it :compensating, never :needs_operator",
+         ctx do
+      {stale, holder} = stale_grant!(ctx, "c-stale-retry")
+      Allowance.script(:revoke, [:unavailable])
+      send(holder, :grant)
+      assert Task.await(stale, 10_000) == {:error, :unavailable}
+
+      # The step holds the late grant with its compensation; the checkout is listed again.
+      assert %{state: :compensating, failure: :refused} = get!(ctx.b, "c-stale-retry")
+
+      assert %{
+               state: :succeeded,
+               result: :granted,
+               failure: nil,
+               compensation: %{kind: :revoke, grant_id: "g-c-stale-retry"}
+             } = step(ctx.b, "c-stale-retry", :allowance)
+
+      assert {:ok, %{checkout_ids: ["c-stale-retry"]}} = list(ctx.b, :open)
+      assert {:ok, %{checkout_ids: []}} = list(ctx.b, :needs_operator)
+
+      # The host's next resume/3 runs the revoke again and settles the checkout.
+      assert resume(ctx.b, "c-stale-retry") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :compensated} = step(ctx.b, "c-stale-retry", :allowance)
+      assert length(for({:revoke, _, _} <- Log.entries(), do: :revoke)) == 2
+      assert_rows!(ctx)
+    end
+
+    test "a stale charge reconciled on a :compensated checkout waits for its refund intent through resume/3, never :needs_operator",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      open!(short, top_up("c-stale-refund"))
+      charged!(%{ctx | b: short}, "c-stale-refund")
+
+      # Hold the stale holder right after verify_step_lease commits for :charge, before it reads
+      # the succeeded payment.
+      stale = held(short, "c-stale-refund", [@steps_insert, "commit", "commit"])
+      await_lease_free!(ctx.p, "c-stale-refund")
+
+      # The rows a replacement leaves after it recorded the charge failed: nothing to
+      # compensate, so the checkout is :compensated. The scripted provider cannot make one
+      # payment read failed by the replacement and succeeded by the stale holder, so the test
+      # writes these rows as the owner.
+      Harness.scoped(
+        "T1",
+        ~s{UPDATE "#{ctx.p}".elzoo_checkout_steps SET state = 'failed', failure = 'payment_failed', revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = 'charge'},
+        ["T1", "c-stale-refund"]
+      )
+
+      Harness.scoped(
+        "T1",
+        ~s{UPDATE "#{ctx.p}".elzoo_checkout_checkouts SET state = 'compensated', failure = 'payment_failed', revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2},
+        ["T1", "c-stale-refund"]
+      )
+
+      # A replacement's resume/3 takes the expired lease, finds it :compensated and clears it.
+      assert resume(ctx.b, "c-stale-refund") == {:ok, %{state: :compensated, wait: nil}}
+
+      # The stale holder reads the succeeded payment, is fenced, and opens the refund.
+      assert release(stale) == {:error, :unavailable}
+      assert [{"comp/charge", 100, _pending}] = refunds(ctx, "c-stale-refund")
+      assert %{state: :compensating, failure: :payment_failed} = get!(ctx.b, "c-stale-refund")
+
+      assert %{
+               state: :succeeded,
+               result: :succeeded,
+               failure: nil,
+               compensation: %{kind: :refund, refund_id: "comp/charge"}
+             } = step(ctx.b, "c-stale-refund", :charge)
+
+      assert {:ok, %{checkout_ids: ["c-stale-refund"]}} = list(ctx.b, :open)
+
+      # The normal drive loop waits for that refund's intent and settles it.
+      assert {:ok,
+              %{state: :compensating, wait: %{step: :charge, for: :refund_intent, admission: a}}} =
+               resume(ctx.b, "c-stale-refund")
+
+      refund!(ctx, "c-stale-refund", a)
+      assert resume(ctx.b, "c-stale-refund") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :compensated} = step(ctx.b, "c-stale-refund", :charge)
+      assert refunds(ctx, "c-stale-refund") == [{"comp/charge", 100, :succeeded}]
+      assert_rows!(ctx)
+    end
+
     test "an active replacement observing :duplicate after a stale holder recorded :applied completes without :conflict",
          ctx do
       short = %{ctx.b | lease_ms: 150}
@@ -1507,6 +1693,31 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert resume(plain, "c14") == {:error, :invalid}
       assert Log.piece_calls(self(), mark) == []
       assert get!(ctx.b, "c14").steps == []
+    end
+
+    test "a binding that new/1 did not build is :invalid on every call with nothing called", ctx do
+      open!(ctx.b, top_up("c17", grant: "g17"))
+      mark = Log.mark()
+
+      for forged <- [
+            %{ctx.b | payments: ctx.inv},
+            %{ctx.b | payments: nil},
+            %{ctx.b | invoices: ctx.lc},
+            %{ctx.b | journal: %{}},
+            %{ctx.b | journal: ctx.inv},
+            %{ctx.b | allowance: %{grant: &Allowance.grant/1}},
+            %{ctx.b | allowance: %{grant: :grant, revoke: :revoke}},
+            %{ctx.b | allowance: :none}
+          ] do
+        assert resume(forged, "c17") == {:error, :invalid}
+        assert get(forged, "c17") == {:error, :invalid}
+        assert list(forged, :open) == {:error, :invalid}
+        assert LC.open(forged, "T1", top_up("c18")) == {:error, :invalid}
+      end
+
+      assert Log.entries() |> Enum.drop(mark) == []
+      assert %{state: :running, steps: []} = get!(ctx.b, "c17")
+      assert {:ok, %{checkout_ids: ["c17"]}} = list(ctx.b, :open)
     end
 
     test "in_transaction, isolation, unknown checkout and bad requests", ctx do

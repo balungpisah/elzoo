@@ -196,6 +196,16 @@ further compensation runs and the checkout is `:needs_operator`, with the compen
 still recorded. When every compensation is done the checkout is `:compensated` (also when the
 first step failed, with none to run). All steps succeeded makes it `:completed`.
 
+**A late effect after `:compensated`.** A stale holder (see "One holder per checkout") whose
+step's effect lands after a replacement recorded that step `failed` and finished the
+compensation runs that effect's compensation at once. Under the checkout's row lock, and only
+while the checkout is still `:compensated` and the step `failed`, it records the outcome on
+the step with the effect's result and compensation: compensated makes the step `compensated`;
+a definite failure makes it `compensation_failed` and the checkout `:needs_operator`; a
+compensation that waits (a `:refund_intent`) or answers `:retry` makes the step `succeeded`
+and the checkout `:compensating` again, so `list_running/3` lists it and the next
+`resume/3` runs that compensation like any other until it is definite.
+
 ## The host's side
 
 - **Intents.** The checkout drives no intent. A `:charge_intent` or `:refund_intent` wait
@@ -255,6 +265,28 @@ Telemetry: none (`log: false`). Config: the binding from `new/1`, fixed. Control
 own; the host owns the intents, the Needs and when to resume.
 
 ## Changes
+
+- **2026-12-13 (breaking):** a stale holder's late effect on a `:compensated` checkout is now
+  recorded on its step. Before, a compensation that completed left the step `failed` with no
+  result, and a compensation that waited for a `:refund_intent` or answered `:retry` (a
+  charge's refund, a revoke Need that was unavailable) marked the step
+  `compensation_failed` with `:unexpected` and the checkout `:needs_operator`, with the
+  refund admission dropped. Now the first makes the step `compensated`, and the second makes
+  the step `succeeded` and the checkout `:compensating` again, so the host's next
+  `resume/3` drives that compensation to its end. What breaks: a `:compensated` checkout can
+  return to `:compensating` and be listed by `list_running/3` with `state: :open`, and a
+  step can move from `failed` to `compensated` or `succeeded`. **To move:** resume every
+  checkout that `list_running/3` lists, as before; a checkout that an earlier revision stopped
+  `:needs_operator` with a `compensation_failed` step of reason `:unexpected` after
+  `:compensated` stays for an operator, who checks and runs that step's compensation.
+- **2026-12-13 (breaking):** `open/3`, `resume/3`, `get/3` and `list_running/3` check
+  the binding by the rules of `new/1` on every call: `payments` an
+  `%Elzoo.PaymentLifecycle{}`, `invoices` an `%Elzoo.Invoice{}`, `journal` an
+  `%Elzoo.Journal{}` and `allowance` `nil` or `%{grant, revoke}` of one-arity functions.
+  Another value is `{:error, :invalid}` before any query or call. Before, a struct updated
+  with another value reached the steps, where for example a payments value of another Piece
+  failed the charge definitely and compensated the checkout. **To move:** build every binding
+  with `new/1` and never update its fields.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
