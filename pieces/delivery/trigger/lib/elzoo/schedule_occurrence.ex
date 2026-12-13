@@ -71,13 +71,16 @@ defmodule Elzoo.ScheduleOccurrence do
 
   def encode_id(_), do: {:error, :invalid_id}
 
-  @doc "Inverse of encode_id/1."
+  @doc """
+  Inverse of encode_id/1. Only the canonical text encode_id/1 produces decodes: a
+  leading zero, a plus sign or `-0` is refused, so two texts never name one id.
+  """
   def decode_id(text) when is_binary(text) do
     with [generation, instant, schedule_id] <- String.split(text, ":", parts: 3),
          {generation, ""} <- Integer.parse(generation),
          {instant, ""} <- Integer.parse(instant),
          id = {:OccurrenceId, schedule_id, generation, instant},
-         true <- valid_id?(id) do
+         {:ok, ^text} <- encode_id(id) do
       {:ok, id}
     else
       _ -> {:error, :invalid_encoded_id}

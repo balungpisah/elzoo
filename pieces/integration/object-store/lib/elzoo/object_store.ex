@@ -18,6 +18,14 @@ defmodule Elzoo.ObjectStore do
   the deadline or on caller death; a deadline reached after dispatch is `unknown{deadline}`,
   never `absent` or
   `committed`. `presign/3` performs no I/O.
+
+  Deadline options of every call that performs I/O: `deadline_ms` (the remaining time, 1..
+  4_294_967_295 ms; default the Config's `default_deadline_ms`) or `deadline_unix_ms` (an absolute
+  integer UTC Unix-millisecond instant, converted to the remaining time against `now_unix_ms`).
+  `now_unix_ms` is the clock read for `deadline_unix_ms` only: a 0-arity function returning integer
+  Unix milliseconds (default the OS clock). Both deadlines given, a remaining time outside the
+  bound, a non-integer `deadline_unix_ms`, a `now_unix_ms` that is not a 0-arity function, returns
+  a non-integer or raises, exits or throws are `refused{invalid_request}` before any connection.
   """
 
   alias Elzoo.ObjectStore.{Config, Presigned, Request, Result}
@@ -167,14 +175,17 @@ defmodule Elzoo.ObjectStore do
   A presigned URL for `key` (no I/O). Options: `method` (`:get` default, or `:put`; under the
   `:gcs` dialect `:put` is `refused{invalid_request}`: an object uploaded through such a URL would
   carry no `x-amz-meta-elzoo-sha256`),
-  `expires_s` (1..`presign_max_s`, default `presign_default_s`), `now` (a `DateTime`, default
-  the current UTC time). Returns `{:ok, %Elzoo.ObjectStore.Presigned{}}` or a refused result.
+  `expires_s` (1..`presign_max_s`, default `presign_default_s`), `now` (a `%DateTime{}`, default
+  the current UTC time; a non-UTC value is converted to UTC and truncated to whole seconds before
+  signing and computing `expires_at`; any other value, or one that cannot be converted, is
+  `refused{invalid_request}`). Returns `{:ok, %Elzoo.ObjectStore.Presigned{}}` or a refused
+  result.
   """
   def presign(%Config{} = c, key, opts \\ []) do
     base = Result.base(c, :presign, %{key: key})
     method = Keyword.get(opts, :method, :get)
     expires = Keyword.get(opts, :expires_s, c.presign_default_s)
-    now = Keyword.get(opts, :now, DateTime.utc_now()) |> DateTime.truncate(:second)
+    now = presign_now(Keyword.get(opts, :now, DateTime.utc_now()))
 
     cond do
       check_key(key, base) != :ok ->
@@ -184,10 +195,13 @@ defmodule Elzoo.ObjectStore do
         check_declaration(opts, :presign, base)
 
       method not in presign_methods(c) or
-          not (is_integer(expires) and expires in 1..c.presign_max_s) ->
+        not (is_integer(expires) and expires in 1..c.presign_max_s) or
+          now == :error ->
         Result.refused(base, :invalid_request, :local)
 
       true ->
+        {:ok, now} = now
+
         case Config.resolve_credentials(c) do
           {:ok, ak, sk} ->
             presigned(c, key, method, expires, now, ak, sk, base)
@@ -204,6 +218,21 @@ defmodule Elzoo.ObjectStore do
       _ -> [:get, :put]
     end
   end
+
+  # The signing instant. SigV4's X-Amz-Date and credential-scope date are UTC, and Req formats the
+  # given DateTime as it is, so a %DateTime{} in another zone is shifted to UTC (from its own offsets;
+  # no time-zone database is consulted) and truncated to whole seconds. Anything else, or a struct
+  # the shift cannot read, is :error.
+  defp presign_now(%DateTime{calendar: Calendar.ISO} = now) do
+    case DateTime.shift_zone(now, "Etc/UTC", Calendar.UTCOnlyTimeZoneDatabase) do
+      {:ok, utc} -> {:ok, DateTime.truncate(utc, :second)}
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp presign_now(_), do: :error
 
   defp presigned(c, key, method, expires, now, ak, sk, base) do
     url =
@@ -273,8 +302,10 @@ defmodule Elzoo.ObjectStore do
           ms
 
         {nil, at} when is_integer(at) ->
-          now = Keyword.get(opts, :now_unix_ms, fn -> System.os_time(:millisecond) end).()
-          at - now
+          case now_unix_ms(opts) do
+            {:ok, now} -> at - now
+            :error -> :invalid
+          end
 
         _ ->
           :invalid
@@ -283,6 +314,26 @@ defmodule Elzoo.ObjectStore do
     if is_integer(ms) and ms >= 1 and ms <= Config.timer_max(),
       do: {:ok, ms},
       else: Result.refused(base, :invalid_request, :local)
+  end
+
+  # The clock behind deadline_unix_ms: a 0-arity function returning integer Unix milliseconds
+  # (default the OS clock). Any other value, another result or a raise, exit or throw from the
+  # function is a local invalid_request, never a crash of the caller.
+  defp now_unix_ms(opts) do
+    case Keyword.get(opts, :now_unix_ms, fn -> System.os_time(:millisecond) end) do
+      clock when is_function(clock, 0) ->
+        try do
+          case clock.() do
+            now when is_integer(now) -> {:ok, now}
+            _ -> :error
+          end
+        catch
+          _, _ -> :error
+        end
+
+      _ ->
+        :error
+    end
   end
 
   defp content_type(opts, base) do
