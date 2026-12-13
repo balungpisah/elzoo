@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.PieceReferences do
-  @moduledoc "Checks compiled Piece code against its declared copy closure."
+  @moduledoc "Checks compiled Piece code against its declared dependencies and copy closure."
 
+  alias Cure.Compiler.{Lexer, Parser}
+  alias Cure.Compiler.Parser.FixityScan
   alias Elzoo.Registry
 
   @baseline ~w(erts kernel stdlib compiler elixir logger)a
 
   def check!(registry, compile_path) do
-    {sources, cure_modules} = ownership_index(registry)
+    {sources, cure_modules, cure_uses} = ownership_index(registry)
 
     beams =
       for path <- Path.wildcard(Path.join(compile_path, "*.beam")), into: %{} do
@@ -36,13 +38,35 @@ defmodule Elzoo.PieceReferences do
           into: %{},
           do: {id, closure(registry, id, app_dependencies)}
 
-    violations =
+    beam_violations =
       for {module, {beam, owners}} <- beams,
           id <- owners,
           violation <-
             ownership_violations(id, module, owners) ++
               references(beam, id, module, beams, closures[id], applications, platform),
           do: violation
+
+    # Cure writes one BEAM per source file, named after its first module, and
+    # erases type-only imports. So the `use` imports of the source count for
+    # the Piece that owns the file, whatever BEAMs exist.
+    use_violations =
+      for {id, imports} <- cure_uses,
+          {kinds, _otp, _packages} <- List.wrap(closures[id]),
+          {importer, source} <- imports,
+          target = String.to_atom("Cure." <> source),
+          owners = cure_owners(target, beams, cure_modules),
+          kind = module_kind(owners, kinds),
+          do: message(id, String.to_atom("Cure." <> importer), target, kind)
+
+    # Two Pieces may declare the same Cure module, also one without a BEAM.
+    cure_duplicates =
+      for {module, owners} <- cure_modules,
+          owners = Enum.uniq(owners),
+          id <- owners,
+          violation <- ownership_violations(id, String.to_atom(module), owners),
+          do: violation
+
+    violations = beam_violations ++ use_violations ++ cure_duplicates
 
     case Enum.sort(Enum.uniq(violations)) do
       [] ->
@@ -54,28 +78,115 @@ defmodule Elzoo.PieceReferences do
   end
 
   defp ownership_index(registry) do
-    Enum.reduce(registry.entries, {%{}, %{}}, fn {id, piece}, index ->
-      Enum.reduce(Map.get(piece, "files", []), index, fn file, {sources, cure_modules} ->
+    Enum.reduce(registry.entries, {%{}, %{}, %{}}, fn {id, piece}, index ->
+      Enum.reduce(Map.get(piece, "files", []), index, fn file, {sources, cure_modules, uses} ->
         path = Path.expand(Path.join(piece["directory"], file), registry.root)
 
         case Path.split(file) do
           ["lib" | _] ->
-            {Map.update(sources, path, [id], &[id | &1]), cure_modules}
+            {Map.update(sources, path, [id], &[id | &1]), cure_modules, uses}
 
           ["cure" | _] ->
-            if Path.extname(file) == ".cure" do
-              [_, name] = Regex.run(~r/^\s*mod[ \t]+([\w.]+)/m, File.read!(path))
-              {sources, Map.update(cure_modules, "Cure." <> name, [id], &[id | &1])}
-            else
-              {sources, cure_modules}
-            end
+            if Path.extname(file) == ".cure",
+              do: index_cure(path, id, {sources, cure_modules, uses}),
+              else: {sources, cure_modules, uses}
 
           _ ->
-            {sources, cure_modules}
+            {sources, cure_modules, uses}
         end
       end)
     end)
   end
+
+  defp index_cure(path, id, {sources, cure_modules, uses}) do
+    {modules, references} = cure_source!(path)
+
+    cure_modules =
+      Enum.reduce(
+        modules,
+        cure_modules,
+        &Map.update(&2, "Cure." <> &1, [id], fn ids -> [id | ids] end)
+      )
+
+    {sources, cure_modules, Map.update(uses, id, references, &(&1 ++ references))}
+  end
+
+  # A Cure module may have no BEAM of its own (a later module of a file), so
+  # its owners come from the source index; other targets from their BEAM.
+  defp cure_owners(target, beams, cure_modules) do
+    case beams[target] do
+      {_, owners} -> owners
+      nil -> cure_modules[Atom.to_string(target)]
+    end
+  end
+
+  # The references are those of Cure's own dependency discovery, the
+  # functions that Cure.Compiler.DepGraph applies to a parsed file:
+  # FixityScan.collect_uses/1 (every `use` in the file, also outside a
+  # module, with grouped imports expanded) and
+  # FixityScan.collect_qualified_targets/2 (modules named by qualified calls
+  # and types). DepGraph.scan/2 is not usable here: it resolves imports as it
+  # parses, and for an import outside the scanned files it falls back to a
+  # harvest that drops every module after the first. The declared modules
+  # mirror DepGraph's private collect_declared_modules/1. The parser skips
+  # comments and string literals.
+  defp cure_source!(path) do
+    with {:ok, tokens} <- Lexer.tokenize(File.read!(path), emit_events: false),
+         {:ok, ast} <- Parser.parse(tokens, emit_events: false),
+         [first | _] = modules <- declared_modules(ast) do
+      uses = FixityScan.collect_uses(ast)
+
+      references =
+        for {importer, node} <- top_level(ast, first),
+            reference <-
+              FixityScan.collect_uses(node) ++ FixityScan.collect_qualified_targets(node, uses),
+            uniq: true,
+            do: {importer, reference.target}
+
+      {modules, references}
+    else
+      _ -> raise ArgumentError, "Cure source declares no parsable module: #{path}"
+    end
+  end
+
+  @module_containers [:module, :proof]
+
+  defp declared_modules(ast) do
+    ast
+    |> walk([], fn
+      {:container, meta, _}, acc when is_list(meta) ->
+        if meta[:container_type] in @module_containers, do: [meta[:name] | acc], else: acc
+
+      {:lift_module, meta, _}, acc when is_list(meta) ->
+        [meta[:module] | acc]
+
+      _, acc ->
+        acc
+    end)
+    |> Enum.reverse()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+  end
+
+  defp walk({_tag, _meta, children} = node, acc, fun), do: walk(children, fun.(node, acc), fun)
+  defp walk(list, acc, fun) when is_list(list), do: Enum.reduce(list, acc, &walk(&1, &2, fun))
+  defp walk(_other, acc, _fun), do: acc
+
+  # Each top-level module reports its own references; a reference outside any
+  # module (a file-level `use`) reports under the first module of the file.
+  defp top_level(ast, first) do
+    items = with {:block, _, items} when is_list(items) <- ast, do: items
+    for item <- List.wrap(items), do: {module_name(item) || first, item}
+  end
+
+  defp module_name({:container, meta, _}) when is_list(meta),
+    do: if(meta[:container_type] in @module_containers, do: binary(meta[:name]))
+
+  defp module_name({:lift_module, meta, _}) when is_list(meta), do: binary(meta[:module])
+  defp module_name(_item), do: nil
+
+  defp binary(name) when is_binary(name), do: name
+  defp binary(_name), do: nil
 
   defp ownership_violations(id, module, owners) do
     for other <- owners, other != id, do: message(id, module, other, "duplicate ownership")
@@ -84,6 +195,7 @@ defmodule Elzoo.PieceReferences do
   defp closure(registry, id, app_dependencies) do
     pieces = Registry.select!(registry, [id])
     ids = MapSet.new(pieces, & &1["id"])
+    direct = MapSet.new([id | registry.entries[id]["dependencies"]])
 
     otp = pieces |> Enum.flat_map(&Map.get(&1, "applications", [])) |> MapSet.new()
 
@@ -93,7 +205,7 @@ defmodule Elzoo.PieceReferences do
           package = registry.providers[provider]["package"],
           do: String.to_atom(package)
 
-    {ids, otp, app_closure(packages, app_dependencies, MapSet.new())}
+    {{ids, direct}, otp, app_closure(packages, app_dependencies, MapSet.new())}
   end
 
   defp app_closure([], _dependencies, seen), do: seen
@@ -158,8 +270,17 @@ defmodule Elzoo.PieceReferences do
 
   defp module_kind([], _ids), do: "root module"
 
-  defp module_kind(owners, ids) do
-    if Enum.any?(owners, &MapSet.member?(ids, &1)), do: nil, else: "outside Piece closure"
+  defp module_kind(owners, {closure, direct}) do
+    cond do
+      Enum.any?(owners, &MapSet.member?(direct, &1)) ->
+        nil
+
+      owner = Enum.find(owners, &MapSet.member?(closure, &1)) ->
+        "transitive-only Piece dependency; declare #{owner} in dependencies"
+
+      true ->
+        "outside Piece closure"
+    end
   end
 
   defp prefixed_module?(atom) when is_atom(atom) do

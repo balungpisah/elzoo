@@ -2,7 +2,7 @@ defmodule Elzoo.RegistryTest do
   use ExUnit.Case, async: true
   @root File.cwd!()
 
-  test "compiled Piece references stay in their declared closure" do
+  test "compiled Piece references stay in their declared dependencies and closure" do
     assert :ok =
              Elzoo.PieceReferences.check!(Elzoo.Registry.load!(@root), Mix.Project.compile_path())
   end

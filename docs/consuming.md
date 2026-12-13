@@ -69,10 +69,15 @@ This table summarizes the sections below; it adds no Contract or claim.
 
 A Piece's manifest declares the other Pieces it needs in `dependencies`,
 external packages in `providers`, and additional platform applications in
-`applications`. The Registry check reads compiled `lib/` and `cure/` code and
-compares known module references and imported applications with those
-declarations across the Piece's dependency closure. It excludes examples,
-tests and names constructed at runtime.
+`applications`. `dependencies` names every Piece whose modules the Piece uses
+directly, also when another dependency already brings that Piece into the
+closure. The Registry check reads compiled `lib/` and `cure/` code. It also
+reads the module dependencies that Cure's own scan finds in each Cure source
+(`use` imports and qualified calls and types), because Cure erases type-only
+references from the BEAM. A known module reference must belong to the Piece
+itself or to a declared dependency. Imported applications are compared with the
+declarations across the Piece's dependency closure. The check excludes
+examples, tests and names constructed at runtime.
 
 ## Copy
 
