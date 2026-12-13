@@ -140,30 +140,43 @@ defmodule Elzoo.AuditLog.Migration do
   # `btree (((table_pk[2])::text), transaction_id)`, read with quote_all_identifiers off;
   # `:invalid` when it is that index but invalid; else `:valid`. `query` runs one statement with
   # its parameters and returns the rows. The statement saves the caller's
-  # quote_all_identifiers, turns it off, reads the definition, then sets the saved value back
-  # (each step a MATERIALIZED CTE that the next one reads, so they run in that order), so after
-  # it returns current_setting reads what it read before, inside an explicit transaction too.
-  # If the statement raises, its transaction is aborted and the rollback restores the setting.
+  # quote_all_identifiers and search_path, turns quoting off and pins search_path to pg_catalog,
+  # reads the definition, then sets both saved values back (each step a MATERIALIZED CTE that
+  # the next one reads, so they run in that order), so after it returns current_setting reads
+  # what it read before, inside an explicit transaction too. Every relation, function and
+  # operator it names is pg_catalog's, so no object on the caller's search_path stands in for
+  # one, and the pinned path renders the definition the same under any caller path. If the
+  # statement raises, its transaction is aborted and the rollback restores the settings.
   def stream_index_state(query, carbonite) do
     case query.(
            """
            WITH saved AS MATERIALIZED (
-             SELECT current_setting('quote_all_identifiers') AS value),
-           unquoted AS MATERIALIZED (
-             SELECT pg_catalog.set_config('quote_all_identifiers', 'off', true) AS setting FROM saved),
+             SELECT pg_catalog.current_setting('quote_all_identifiers') AS quoting,
+                    pg_catalog.current_setting('search_path') AS path),
+           pinned AS MATERIALIZED (
+             SELECT pg_catalog.set_config('quote_all_identifiers', 'off', true),
+                    pg_catalog.set_config('search_path', 'pg_catalog', true)
+             FROM saved),
            found AS MATERIALIZED (
              SELECT i.indisvalid AS valid,
-                    t.relname = 'changes' AND t.relnamespace = n.oid AND NOT i.indisunique
-                      AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) =
-                            'btree (((table_pk[2])::text), transaction_id)' AS same
-             FROM unquoted, pg_index i
-             JOIN pg_class c ON c.oid = i.indexrelid
-             JOIN pg_namespace n ON n.oid = c.relnamespace
-             JOIN pg_class t ON t.oid = i.indrelid
-             WHERE n.nspname = $1 AND c.relname = $2),
+                    t.relname OPERATOR(pg_catalog.=) 'changes'::pg_catalog.name
+                      AND t.relnamespace OPERATOR(pg_catalog.=) n.oid
+                      AND NOT i.indisunique
+                      AND pg_catalog.split_part(pg_catalog.pg_get_indexdef(i.indexrelid),
+                                                ' USING ', 2)
+                          OPERATOR(pg_catalog.=)
+                            'btree (((table_pk[2])::text), transaction_id)'::pg_catalog.text
+                        AS same
+             FROM pinned, pg_catalog.pg_index i
+             JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.indexrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+             JOIN pg_catalog.pg_class t ON t.oid OPERATOR(pg_catalog.=) i.indrelid
+             WHERE n.nspname OPERATOR(pg_catalog.=) $1::pg_catalog.name
+               AND c.relname OPERATOR(pg_catalog.=) $2::pg_catalog.name),
            restored AS MATERIALIZED (
-             SELECT pg_catalog.set_config('quote_all_identifiers', saved.value, true) AS setting
-             FROM saved, (SELECT count(*) FROM found) AS read)
+             SELECT pg_catalog.set_config('search_path', saved.path, true),
+                    pg_catalog.set_config('quote_all_identifiers', saved.quoting, true)
+             FROM saved, pinned, (SELECT pg_catalog.count(*) FROM found) AS read)
            SELECT found.valid, found.same FROM restored LEFT JOIN found ON true
            """,
            [carbonite, stream_index_name()]
