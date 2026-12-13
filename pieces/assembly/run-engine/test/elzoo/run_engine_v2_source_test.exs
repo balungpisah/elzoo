@@ -298,6 +298,7 @@ defmodule Elzoo.RunEngine.V2SourceReleaseProbe do
     reply =
       Agent.get_and_update(mode, fn
         {:persistent, reply} = armed -> {reply, armed}
+        {:persistent_count, reply, count} -> {reply, {:persistent_count, reply, count + 1}}
         reply -> {reply, nil}
       end)
 
@@ -362,8 +363,9 @@ defmodule Elzoo.RunEngineV2SourceTest do
     engine = start(c)
 
     result = RunEngine.input(engine, "start", start_input_v2(), verified())
+    _ = :sys.get_state(engine)
     assert result in [{:ok, :applied}, {:error, :source_gap}]
-    assert Agent.get(calls, & &1.heads) == 1
+    assert Agent.get(calls, & &1.heads) == 5
     assert Agent.get(calls, & &1.reads) == 0
     assert activation_records(c) == []
 
@@ -372,8 +374,9 @@ defmodule Elzoo.RunEngineV2SourceTest do
     engine = start(c)
 
     result = RunEngine.input(engine, "start", start_input_v2(), verified())
+    _ = :sys.get_state(engine)
     assert result in [{:ok, :applied}, {:error, :source_unavailable}]
-    assert Agent.get(calls, & &1.heads) == 1
+    assert Agent.get(calls, & &1.heads) == 5
     assert Agent.get(calls, & &1.reads) == 0
     assert activation_records(c) == []
 
@@ -388,8 +391,9 @@ defmodule Elzoo.RunEngineV2SourceTest do
     c = v2_fixture(source(calls))
     engine = start(c)
     result = RunEngine.input(engine, "start", start_input_v2(), verified())
+    _ = :sys.get_state(engine)
     assert result in [{:ok, :applied}, {:error, :source_unavailable}]
-    assert Agent.get(calls, & &1.heads) == 1
+    assert Agent.get(calls, & &1.heads) == 5
     assert Agent.get(calls, & &1.reads) == 0
     assert activation_records(c) == []
 
@@ -1588,7 +1592,7 @@ defmodule Elzoo.RunEngineV2SourceTest do
 
         sampled = Agent.get(calls, & &1.heads)
         Agent.update(calls, &%{&1 | head: {:ok, %{revision: 3, low_water: 0}}})
-        Agent.update(mode, fn _ -> reply end)
+        Agent.update(mode, fn _ -> {:persistent_count, reply, 0} end)
 
         message = %{
           "type" => "input",
@@ -1600,7 +1604,10 @@ defmodule Elzoo.RunEngineV2SourceTest do
         }
 
         assert {:error, ^reason} = RunEngine.input(engine, "release-error", message, verified())
-        assert Agent.get(mode, & &1) == nil
+        _ = :sys.get_state(engine)
+
+        expected_hits = if reason == :delivery_unknown, do: 1, else: 2
+        assert {:persistent_count, ^reply, ^expected_hits} = Agent.get(mode, & &1)
         assert %{phase: :ready, request_key: ^key} = unit_state(c).slots[{1, 0}]
         assert %{phase: :checking, action_id: "later"} = unit_state(c).slots[{2, 0}]
         assert activation_records(c) == []

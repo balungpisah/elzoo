@@ -315,6 +315,7 @@ defmodule Elzoo.RunEngine.Coordinator do
   def handle_call({:control, id, command, context}, _, s) do
     result =
       with :ok <- if(s.halted, do: {:error, s.halted, s}, else: :ok),
+           :ok <- if(text?(id, 160), do: :ok, else: {:error, :invalid_control, s}),
            {:ok, at} <- control_time(s, command, context),
            {:ok, s} <- current(s),
            do: apply_control(s, id, command, context, at)
