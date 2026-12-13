@@ -1287,4 +1287,138 @@ defmodule Elzoo.DurableJobTest do
     assert {:ok, [_still_pending]} =
              Elzoo.Outbox.pending(f.store, Run.submission_stream(f.queue), 10)
   end
+
+  # Every Run-stream read answers a full 1,000-row page one sequence further
+  # on, below a far head, so the Writer's replay never ends; reads are counted.
+  defmodule EndlessStore do
+    @moduledoc false
+    @filler List.duplicate(:filler, 999)
+    @head %{revision: 1_000_000_000, low_water: 0}
+    def store(counter), do: {__MODULE__, %{counter: counter}}
+    def capabilities(_), do: %{append_visibility: :atomic}
+    def head(_, _), do: {:ok, @head}
+
+    def read({_, %{counter: counter}}, _stream, from, 1_000) do
+      :counters.add(counter, 1, 1)
+      {:ok, [%{sequence: from} | @filler], @head}
+    end
+  end
+
+  # The Run Writer's head read reports itself and then waits until its process dies.
+  defmodule StalledStore do
+    @moduledoc false
+    def store(parent), do: {__MODULE__, %{parent: parent}}
+    def capabilities(_), do: %{append_visibility: :atomic}
+
+    def head({_, %{parent: parent}}, _stream) do
+      send(parent, {:stalled_head, self()})
+      Process.sleep(:infinity)
+    end
+  end
+
+  # The cancel task's internal {tag_ref, :started | :result, _} replies left in
+  # this process's mailbox, after giving a late one time to arrive.
+  defp late_replies do
+    Process.sleep(500)
+    {:messages, messages} = Process.info(self(), :messages)
+
+    for {ref, tag, _} = message when is_reference(ref) and tag in [:started, :result] <- messages,
+        do: message
+  end
+
+  # Runs fun with the queue's registered config replaced by cfg, then restores it.
+  defp with_config(queue, cfg, fun) do
+    original = :persistent_term.get({DurableJob, queue})
+    :persistent_term.put({DurableJob, queue}, cfg)
+
+    try do
+      fun.()
+    after
+      :persistent_term.put({DurableJob, queue}, original)
+    end
+  end
+
+  @tag timeout: 120_000
+  test "a Run stream past the Writer's replay bound is refused for good, never snoozed", %{
+    prefix: prefix
+  } do
+    f = flow(prefix, :postgres)
+    :ok = Oban.pause_queue(f.oban, queue: f.queue)
+    {:ok, _} = submit(f, "endless")
+    {:ok, [item]} = Outbox.pending(f.store, Run.submission_stream(f.queue), 10)
+    cfg = :persistent_term.get({DurableJob, f.queue})
+    counter = :counters.new(1, [])
+    endless = %{cfg | store: EndlessStore.store(counter)}
+
+    job = %Oban.Job{
+      id: 1,
+      attempt: 1,
+      args: %{"v" => 1, "queue" => f.queue, "job_key" => "endless"}
+    }
+
+    previous = Process.flag(:trap_exit, true)
+
+    try do
+      assert DurableJob.perform(endless, job) == {:cancel, :replay_too_long}
+      assert :counters.get(counter, 1) == 10_000
+      assert DurableJob.relay(endless, item) == {:skip, :replay_too_long}
+
+      assert with_config(f.queue, endless, fn ->
+               DurableJob.cancel(f.queue, "endless", "operator")
+             end) == {:error, :replay_too_long}
+
+      assert :counters.get(counter, 1) == 30_000
+    after
+      Process.flag(:trap_exit, previous)
+    end
+  end
+
+  @tag timeout: 120_000
+  test "a cancel whose task start times out leaves no late reply in the caller's mailbox", %{
+    prefix: prefix
+  } do
+    f = flow(prefix, :postgres)
+    :ok = Oban.pause_queue(f.oban, queue: f.queue)
+    {:ok, _} = submit(f, "late-start")
+    {:ok, _} = relay!(f.queue)
+    tasks = :"Elixir.Elzoo.DurableJob.tasks.#{f.queue}"
+    :ok = :sys.suspend(tasks)
+
+    result =
+      try do
+        DurableJob.cancel(f.queue, "late-start", "operator")
+      after
+        :sys.resume(tasks)
+      end
+
+    assert {:indeterminate, %{operation: :cancel, job_key: "late-start", cause: :timeout}} =
+             result
+
+    # The queued start request still runs the cancel after the resume, and its
+    # task finishes after sending its result.
+    poll(fn -> phase(f, "late-start") == :cancelled end)
+    poll(fn -> Task.Supervisor.children(tasks) == [] end)
+    assert late_replies() == []
+  end
+
+  @tag timeout: 120_000
+  test "a cancel whose result times out leaves no reply or monitor message in the caller's mailbox",
+       %{prefix: prefix} do
+    f = flow(prefix, :postgres)
+    cfg = :persistent_term.get({DurableJob, f.queue})
+    # Result timeout: 3 * 100 + 5_000 ms.
+    stalled = %{cfg | store: StalledStore.store(self()), writer_timeout: 100}
+    tasks = :"Elixir.Elzoo.DurableJob.tasks.#{f.queue}"
+
+    result =
+      with_config(f.queue, stalled, fn -> DurableJob.cancel(f.queue, "late-result", "operator") end)
+
+    assert {:indeterminate, %{operation: :cancel, job_key: "late-result", cause: :timeout}} =
+             result
+
+    assert_received {:stalled_head, writer}
+    poll(fn -> not Process.alive?(writer) and Task.Supervisor.children(tasks) == [] end)
+    assert late_replies() == []
+    refute_received {:DOWN, _, :process, _, _}
+  end
 end
