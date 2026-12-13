@@ -11,6 +11,11 @@ defmodule Elzoo.MemoryRecord.RepeatableRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The connections of one test whose search_path names a schema ahead of pg_catalog.
+defmodule Elzoo.MemoryRecord.ShadowRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.MemoryRecord.TestMigration do
   @moduledoc false
   use Ecto.Migration

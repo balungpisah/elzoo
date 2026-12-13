@@ -544,7 +544,7 @@ defmodule Elzoo.Quota do
 
   # Step 4: the level is the consumer's Need; transact/3 cannot set it.
   defp isolation(q) do
-    case rows(q, "SELECT current_setting('transaction_isolation')", []) do
+    case rows(q, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
       [["read committed"]] -> :ok
       _ -> {:error, :isolation}
     end

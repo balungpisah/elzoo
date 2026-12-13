@@ -25,7 +25,9 @@ defmodule Elzoo.WebhookOutTest do
     Harness,
     IsoRepo,
     Migration,
+    OwnerRepo,
     RaceRepo,
+    ShadowRepo,
     TestBinding
   }
 
@@ -1218,6 +1220,40 @@ defmodule Elzoo.WebhookOutTest do
         end)
 
       assert results == List.duplicate({:error, :in_transaction}, 6)
+      assert Harness.truth(ctx.prefix, "elzoo_webhook_endpoints") == []
+    end
+
+    # A search_path that names a schema with its own current_setting(text) ahead of pg_catalog:
+    # inside a REPEATABLE READ transaction the unqualified call reads that schema's answer. The
+    # isolation check reads pg_catalog.current_setting and still refuses the write.
+    test "a current_setting ahead of pg_catalog does not pass the isolation check", %{ctx: ctx} do
+      shadow = "elzoo_shadow_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+      Harness.q!(OwnerRepo, ~s(CREATE SCHEMA "#{shadow}"))
+      on_exit(fn -> Harness.q!(OwnerRepo, ~s(DROP SCHEMA "#{shadow}" CASCADE)) end)
+
+      Harness.q!(
+        OwnerRepo,
+        ~s|CREATE FUNCTION "#{shadow}".current_setting(text) RETURNS text LANGUAGE sql AS $$SELECT 'read committed'::text$$|
+      )
+
+      Harness.q!(OwnerRepo, ~s(GRANT USAGE ON SCHEMA "#{shadow}" TO "#{ctx.role}"))
+
+      Harness.start!(
+        ShadowRepo,
+        Harness.app_opts(ctx.role, [
+          "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ"
+        ]) ++ [parameters: [search_path: ~s("#{shadow}", pg_catalog)]]
+      )
+
+      levels =
+        "SELECT current_setting('transaction_isolation'), pg_catalog.current_setting('transaction_isolation')"
+
+      # The control: the shadow answers the unqualified call; the level is REPEATABLE READ.
+      assert {:ok, [["read committed", "repeatable read"]]} =
+               ShadowRepo.transaction(fn -> Harness.q!(ShadowRepo, levels) end)
+
+      {:ok, sr} = hooks(ctx, repo: ShadowRepo)
+      assert {:error, :isolation} = register(sr, endpoint("e1"))
       assert Harness.truth(ctx.prefix, "elzoo_webhook_endpoints") == []
     end
 
