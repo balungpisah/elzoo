@@ -2885,6 +2885,99 @@ defmodule Elzoo.AuditLog.PostgresTest do
     end
   end
 
+  test "R9-2 verify refuses helper search_path/SECURITY DEFINER tamper and non-pg_catalog elzoo_capture_on overload; stream_index_state resists pg_temp.text",
+       c do
+    shadow = "audr9_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    ddl!("CREATE SCHEMA #{shadow}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE") end)
+
+    assert verify_modes(c) == {:ok, :ok}
+
+    # 1. Helper proconfig hijack (set_transaction_id and jsonb_redact_keys)
+    ddl!(
+      "ALTER FUNCTION #{c.carbonite}.set_transaction_id() SET search_path = #{shadow}, pg_catalog"
+    )
+
+    assert verify_modes(c) == @ns
+    ddl!("ALTER FUNCTION #{c.carbonite}.set_transaction_id() RESET search_path")
+    assert verify_modes(c) == {:ok, :ok}
+
+    ddl!(
+      "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) SET search_path = #{shadow}, pg_catalog"
+    )
+
+    assert verify_modes(c) == @ns
+
+    # Pinned pg_catalog, pg_temp is still accepted on a helper, while empty (after RESET) is default.
+    ddl!(
+      "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) SET search_path = pg_catalog, pg_temp"
+    )
+
+    assert verify_modes(c) == {:ok, :ok}
+
+    ddl!(
+      "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) RESET search_path"
+    )
+
+    assert verify_modes(c) == {:ok, :ok}
+
+    # 2. Helper altered to SECURITY DEFINER
+    ddl!("ALTER FUNCTION #{c.carbonite}.set_transaction_id() SECURITY DEFINER")
+    assert verify_modes(c) == @ns
+    ddl!("ALTER FUNCTION #{c.carbonite}.set_transaction_id() SECURITY INVOKER")
+    assert verify_modes(c) == {:ok, :ok}
+
+    ddl!(
+      "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) SECURITY DEFINER"
+    )
+
+    assert verify_modes(c) == @ns
+
+    ddl!(
+      "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) SECURITY INVOKER"
+    )
+
+    assert verify_modes(c) == {:ok, :ok}
+
+    # 3. Non-pg_catalog elzoo_capture_on(shadow.text) overload granted EXECUTE to app role
+    ddl!("CREATE DOMAIN #{shadow}.text AS pg_catalog.text")
+    ddl!("GRANT USAGE ON SCHEMA #{shadow} TO #{app()}")
+
+    ddl!("""
+    CREATE FUNCTION #{c.carbonite}.elzoo_capture_on(expected_prefix #{shadow}.text)
+    RETURNS pg_catalog.bool LANGUAGE sql STABLE
+    AS $$ SELECT true $$
+    """)
+
+    ddl!("GRANT EXECUTE ON FUNCTION #{c.carbonite}.elzoo_capture_on(#{shadow}.text) TO #{app()}")
+    assert verify_modes(c) == @ns
+    ddl!("DROP FUNCTION #{c.carbonite}.elzoo_capture_on(#{shadow}.text)")
+    assert verify_modes(c) == {:ok, :ok}
+
+    # 4. Session pg_temp.text domain does not break stream_index_state/2 or verify/3
+    assert {:ok, :valid} =
+             TestRepo.transaction(fn ->
+               query!(TestRepo, "CREATE DOMAIN pg_temp.text AS pg_catalog.text")
+
+               state =
+                 Elzoo.AuditLog.Migration.stream_index_state(
+                   &query!(TestRepo, &1, &2).rows,
+                   c.carbonite
+                 )
+
+               query!(TestRepo, "DROP DOMAIN pg_temp.text")
+               state
+             end)
+
+    assert {:ok, :ok} =
+             AppRepo.transaction(fn ->
+               query!(AppRepo, "CREATE DOMAIN pg_temp.text AS pg_catalog.text")
+               verified = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+               query!(AppRepo, "DROP DOMAIN pg_temp.text")
+               verified
+             end)
+  end
+
   defp session(repo),
     do:
       query!(

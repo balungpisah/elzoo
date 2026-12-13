@@ -412,11 +412,24 @@ defmodule Elzoo.AuditLog do
       rows.(
         """
         SELECT p.proname,
-               ARRAY(SELECT ty.typname::text FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY u(o, i)
-                     JOIN pg_type ty ON ty.oid = u.o ORDER BY u.i),
+               ARRAY(SELECT ty_ns.nspname::text
+                     FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY u(o, i)
+                     JOIN pg_type ty ON ty.oid = u.o
+                     JOIN pg_namespace ty_ns ON ty_ns.oid = ty.typnamespace
+                     ORDER BY u.i),
+               ARRAY(SELECT ty.typname::text
+                     FROM unnest(p.proargtypes::oid[]) WITH ORDINALITY u(o, i)
+                     JOIN pg_type ty ON ty.oid = u.o
+                     ORDER BY u.i),
                p.prosecdef, coalesce(p.proconfig, '{}'), p.prosrc, p.proowner,
+               l.lanname::text, p.prokind::text, p.proretset,
+               ret_ns.nspname::text, ret_ty.typname::text,
                has_function_privilege(current_user, p.oid, 'EXECUTE')
-        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_language l ON l.oid = p.prolang
+        JOIN pg_type ret_ty ON ret_ty.oid = p.prorettype
+        JOIN pg_namespace ret_ns ON ret_ns.oid = ret_ty.typnamespace
         WHERE n.nspname = $1
         """,
         [carbonite]
@@ -566,7 +579,9 @@ defmodule Elzoo.AuditLog do
           end
         end) and Enum.uniq_by(f.triggers, &Enum.at(&1, 1)) == f.triggers
 
-    names = for [name, args | _] <- f.functions, do: {name, args}
+    names =
+      for [name, arg_ns, arg_types | _] <- f.functions,
+          do: {name, Enum.zip(arg_ns, arg_types)}
 
     plain_table = match?([["r", _, false, false | _]], f.table)
 
@@ -619,25 +634,35 @@ defmodule Elzoo.AuditLog do
 
   # :not_secured: every other rule.
   defp secured(f) do
-    by_name = Map.new(f.functions, fn [name, args | rest] -> {{name, args}, rest} end)
+    keyed =
+      for [name, arg_ns, arg_types | rest] <- f.functions,
+          do: {{name, Enum.zip(arg_ns, arg_types)}, rest}
+
+    by_name = Map.new(keyed)
     [[_, _, _, _, member_of_table_owner, trigger_privilege, truncate_privilege]] = f.table
 
-    definer_specs =
-      for {name, args} <- Definitions.functions(), name in Definitions.definers(), do: {name, args}
-
     checks = [
+      # no duplicate {name, qualified_arg_types} keys in the catalog projection
+      map_size(by_name) == length(keyed),
       # triggers must be non-deferrable so SET CONSTRAINTS ALL DEFERRED cannot defer capture
       Enum.all?(f.triggers ++ f.audit_triggers, fn row ->
         Enum.at(row, 9) == false and Enum.at(row, 10) == false
       end),
-      # the definers, with the one fixed search_path
-      Enum.all?(definer_specs, fn spec ->
-        match?([true, [config], _, _, _] when config in @search_paths, by_name[spec])
-      end),
-      # the bodies of the five functions are this version's
-      Enum.all?(Definitions.functions(), fn {name, args} ->
-        match?([_, _, _, _, _], by_name[{name, args}]) and
-          Enum.at(by_name[{name, args}], 2) == Definitions.body(name, f.carbonite)
+      # the five functions: exact signature, language, return type, security/search_path, and body
+      Enum.all?(Definitions.function_specs(), fn {name, args, definer?, lang, {ret_ns, ret_ty}} ->
+        case by_name[{name, args}] do
+          [secdef, config, body, _owner, ^lang, "f", false, ^ret_ns, ^ret_ty, _exec] ->
+            body == Definitions.body(name, f.carbonite) and
+              if definer? do
+                secdef == true and match?([cfg] when cfg in @search_paths, config)
+              else
+                secdef == false and
+                  (config == [] or match?([cfg] when cfg in @search_paths, config))
+              end
+
+          _ ->
+            false
+        end
       end),
       # the audit tables: plain, no rule, no row security, no policy
       Enum.all?(~w(transactions changes triggers), fn name ->
@@ -647,11 +672,11 @@ defmodule Elzoo.AuditLog do
       length(f.audit_triggers) == 1,
       # one owner, not a superuser, that the calling role is not a member of
       match?([_], f.owners) and f.owner_facts == [[false, false]],
-      # the calling role's audit-schema privileges are USAGE and EXECUTE on elzoo_capture_on(text)
+      # the calling role's audit-schema privileges are USAGE and EXECUTE on elzoo_capture_on(pg_catalog.text)
       match?([[_, false]], f.schema),
       Enum.all?(f.relations, fn row -> List.last(row) == false end),
-      Enum.all?(f.functions, fn [name, args | rest] ->
-        List.last(rest) == false or {name, args} == {"elzoo_capture_on", ["text"]}
+      Enum.all?(keyed, fn {{name, args}, rest} ->
+        List.last(rest) == false or {name, args} == {"elzoo_capture_on", [{"pg_catalog", "text"}]}
       end),
       # the Store schema: calling role is neither a member of its owner nor granted CREATE
       match?([[_, false, false]], f.store_schema),

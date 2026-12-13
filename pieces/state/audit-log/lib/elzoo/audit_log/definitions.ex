@@ -28,6 +28,21 @@ defmodule Elzoo.AuditLog.Definitions do
   @doc "The definer functions."
   def definers, do: ["elzoo_attribute", "capture_changes", "elzoo_capture_on"]
 
+  @doc """
+  Expected catalog metadata for each of the five functions:
+  `{name, [{arg_ns, arg_type}], definer?, lang, {ret_ns, ret_type}}`.
+  """
+  def function_specs do
+    [
+      {"elzoo_attribute", [], true, "plpgsql", {"pg_catalog", "trigger"}},
+      {"capture_changes", [], true, "plpgsql", {"pg_catalog", "trigger"}},
+      {"jsonb_redact_keys", [{"pg_catalog", "jsonb"}, {"pg_catalog", "_varchar"}], false, "plpgsql",
+       {"pg_catalog", "jsonb"}},
+      {"set_transaction_id", [], false, "plpgsql", {"pg_catalog", "trigger"}},
+      {"elzoo_capture_on", [{"pg_catalog", "text"}], true, "sql", {"pg_catalog", "bool"}}
+    ]
+  end
+
   @doc "The statement that (re)creates `name` in the audit schema `prefix`; `create` is `CREATE` or `CREATE OR REPLACE`."
   def ddl(name, prefix, create \\ "CREATE OR REPLACE")
 
