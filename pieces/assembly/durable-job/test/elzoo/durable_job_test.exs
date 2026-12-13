@@ -1381,7 +1381,7 @@ defmodule Elzoo.DurableJobTest do
     :ok = Oban.pause_queue(f.oban, queue: f.queue)
     {:ok, _} = submit(f, "late-start")
     {:ok, _} = relay!(f.queue)
-    tasks = :"Elixir.Elzoo.DurableJob.tasks.#{f.queue}"
+    tasks = :"#{DurableJob}.tasks.#{f.queue}"
     :ok = :sys.suspend(tasks)
 
     result =
@@ -1408,7 +1408,7 @@ defmodule Elzoo.DurableJobTest do
     cfg = :persistent_term.get({DurableJob, f.queue})
     # Result timeout: 3 * 100 + 5_000 ms.
     stalled = %{cfg | store: StalledStore.store(self()), writer_timeout: 100}
-    tasks = :"Elixir.Elzoo.DurableJob.tasks.#{f.queue}"
+    tasks = :"#{DurableJob}.tasks.#{f.queue}"
 
     result =
       with_config(f.queue, stalled, fn -> DurableJob.cancel(f.queue, "late-result", "operator") end)
