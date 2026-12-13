@@ -116,10 +116,71 @@ defmodule Elzoo.PieceReferencesTest do
                  fn -> PieceReferences.check!(registry, ctx.root) end
   end
 
+  test "rejects a Piece module reached only through another dependency", ctx do
+    registry = put_in(ctx.registry, [:entries, "w"], piece("w", ["lib/w.ex"], ["z"]))
+
+    compile(ctx.root, "w/lib/w.ex", """
+    defmodule ReferenceFixture.W do
+      def f, do: ReferenceFixture.Y.f()
+    end
+    """)
+
+    error = assert_raise ArgumentError, fn -> PieceReferences.check!(registry, ctx.root) end
+
+    assert error.message =~
+             "w: ReferenceFixture.W references ReferenceFixture.Y " <>
+               "(transitive-only Piece dependency; declare y in dependencies)"
+
+    refute error.message =~ "outside Piece closure"
+
+    direct = put_in(registry, [:entries, "w", "dependencies"], ["z", "y"])
+    assert :ok = PieceReferences.check!(direct, ctx.root)
+  end
+
+  test "counts a Cure use line as a reference although the BEAM drops it", ctx do
+    write(ctx.root, "y/cure/y.cure", "mod ReferenceFixture.YCure\n  fn f() -> Int = 1\n")
+
+    write(
+      ctx.root,
+      "w/cure/w.cure",
+      "mod ReferenceFixture.WCure\n  use Std.Option\n  use ReferenceFixture.YCure\n"
+    )
+
+    compile(ctx.root, "y/beam/y_cure.ex", ~s(defmodule :"Cure.ReferenceFixture.YCure" do\nend))
+    compile(ctx.root, "w/beam/w_cure.ex", ~s(defmodule :"Cure.ReferenceFixture.WCure" do\nend))
+
+    registry =
+      ctx.registry
+      |> update_in([:entries, "y", "files"], &["cure/y.cure" | &1])
+      |> put_in([:entries, "w"], piece("w", ["cure/w.cure"], ["z"]))
+
+    error = assert_raise ArgumentError, fn -> PieceReferences.check!(registry, ctx.root) end
+
+    assert error.message =~
+             ~s(w: :"Cure.ReferenceFixture.WCure" references :"Cure.ReferenceFixture.YCure" ) <>
+               "(transitive-only Piece dependency; declare y in dependencies)"
+
+    outside = put_in(registry, [:entries, "w", "dependencies"], [])
+    error = assert_raise ArgumentError, fn -> PieceReferences.check!(outside, ctx.root) end
+
+    assert error.message =~
+             ~s(w: :"Cure.ReferenceFixture.WCure" references :"Cure.ReferenceFixture.YCure" ) <>
+               "(outside Piece closure)"
+
+    direct = put_in(registry, [:entries, "w", "dependencies"], ["z", "y"])
+    assert :ok = PieceReferences.check!(direct, ctx.root)
+  end
+
   defp discard(root, module) do
     File.rm!(Path.join(root, Atom.to_string(module) <> ".beam"))
     :code.purge(module)
     :code.delete(module)
+  end
+
+  defp write(root, file, content) do
+    path = Path.join(root, file)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, content)
   end
 
   defp piece(id, files, dependencies \\ []) do

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.PieceReferences do
-  @moduledoc "Checks compiled Piece code against its declared copy closure."
+  @moduledoc "Checks compiled Piece code against its declared dependencies and copy closure."
 
   alias Elzoo.Registry
 
   @baseline ~w(erts kernel stdlib compiler elixir logger)a
 
   def check!(registry, compile_path) do
-    {sources, cure_modules} = ownership_index(registry)
+    {sources, cure_modules, cure_uses} = ownership_index(registry)
 
     beams =
       for path <- Path.wildcard(Path.join(compile_path, "*.beam")), into: %{} do
@@ -39,9 +39,10 @@ defmodule Elzoo.PieceReferences do
     violations =
       for {module, {beam, owners}} <- beams,
           id <- owners,
+          uses = Map.get(cure_uses, Atom.to_string(module), []),
           violation <-
             ownership_violations(id, module, owners) ++
-              references(beam, id, module, beams, closures[id], applications, platform),
+              references(beam, id, module, uses, beams, closures[id], applications, platform),
           do: violation
 
     case Enum.sort(Enum.uniq(violations)) do
@@ -53,25 +54,32 @@ defmodule Elzoo.PieceReferences do
     end
   end
 
+  # Cure erases type-only imports from the BEAM, so a `use` line in the
+  # source counts as a reference of the module that the file declares.
   defp ownership_index(registry) do
-    Enum.reduce(registry.entries, {%{}, %{}}, fn {id, piece}, index ->
-      Enum.reduce(Map.get(piece, "files", []), index, fn file, {sources, cure_modules} ->
+    Enum.reduce(registry.entries, {%{}, %{}, %{}}, fn {id, piece}, index ->
+      Enum.reduce(Map.get(piece, "files", []), index, fn file, {sources, cure_modules, uses} ->
         path = Path.expand(Path.join(piece["directory"], file), registry.root)
 
         case Path.split(file) do
           ["lib" | _] ->
-            {Map.update(sources, path, [id], &[id | &1]), cure_modules}
+            {Map.update(sources, path, [id], &[id | &1]), cure_modules, uses}
 
           ["cure" | _] ->
             if Path.extname(file) == ".cure" do
-              [_, name] = Regex.run(~r/^\s*mod[ \t]+([\w.]+)/m, File.read!(path))
-              {sources, Map.update(cure_modules, "Cure." <> name, [id], &[id | &1])}
+              source = File.read!(path)
+              [_, name] = Regex.run(~r/^\s*mod[ \t]+([\w.]+)/m, source)
+              used = for [_, use] <- Regex.scan(~r/^\s*use[ \t]+([\w.]+)/m, source), do: use
+              module = "Cure." <> name
+
+              {sources, Map.update(cure_modules, module, [id], &[id | &1]),
+               Map.update(uses, module, used, &(used ++ &1))}
             else
-              {sources, cure_modules}
+              {sources, cure_modules, uses}
             end
 
           _ ->
-            {sources, cure_modules}
+            {sources, cure_modules, uses}
         end
       end)
     end)
@@ -84,6 +92,7 @@ defmodule Elzoo.PieceReferences do
   defp closure(registry, id, app_dependencies) do
     pieces = Registry.select!(registry, [id])
     ids = MapSet.new(pieces, & &1["id"])
+    direct = MapSet.new([id | registry.entries[id]["dependencies"]])
 
     otp = pieces |> Enum.flat_map(&Map.get(&1, "applications", [])) |> MapSet.new()
 
@@ -93,7 +102,7 @@ defmodule Elzoo.PieceReferences do
           package = registry.providers[provider]["package"],
           do: String.to_atom(package)
 
-    {ids, otp, app_closure(packages, app_dependencies, MapSet.new())}
+    {{ids, direct}, otp, app_closure(packages, app_dependencies, MapSet.new())}
   end
 
   defp app_closure([], _dependencies, seen), do: seen
@@ -117,15 +126,17 @@ defmodule Elzoo.PieceReferences do
     end
   end
 
-  defp references(beam, id, module, beams, {ids, otp, packages}, applications, platform) do
+  defp references(beam, id, module, uses, beams, {ids, otp, packages}, applications, platform) do
     {:ok, {^module, chunks}} =
       :beam_lib.chunks(beam, [:atoms, :literals, :attributes, :imports], [:allow_missing_chunks])
 
     referenced_atoms =
       term_atoms([chunks[:atoms], chunks[:literals], chunks[:attributes]], MapSet.new())
 
+    used_modules = for use <- uses, into: MapSet.new(), do: String.to_atom("Cure." <> use)
+
     module_violations =
-      for target <- referenced_atoms,
+      for target <- MapSet.union(referenced_atoms, used_modules),
           {_, owners} <- List.wrap(beams[target]),
           kind = module_kind(owners, ids),
           do: message(id, module, target, kind)
@@ -158,8 +169,17 @@ defmodule Elzoo.PieceReferences do
 
   defp module_kind([], _ids), do: "root module"
 
-  defp module_kind(owners, ids) do
-    if Enum.any?(owners, &MapSet.member?(ids, &1)), do: nil, else: "outside Piece closure"
+  defp module_kind(owners, {closure, direct}) do
+    cond do
+      Enum.any?(owners, &MapSet.member?(direct, &1)) ->
+        nil
+
+      owner = Enum.find(owners, &MapSet.member?(closure, &1)) ->
+        "transitive-only Piece dependency; declare #{owner} in dependencies"
+
+      true ->
+        "outside Piece closure"
+    end
   end
 
   defp prefixed_module?(atom) when is_atom(atom) do
