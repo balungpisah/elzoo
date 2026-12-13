@@ -200,6 +200,13 @@ stamp (clock regression) refuses every operation except `seize`.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `Lease.new/1` now refuses struct `limits` maps and
+  struct `opts` with `{:error, {:invalid, :limits}}` / `{:error, {:invalid, :opts}}`,
+  and returns `{:error, {:invalid, :opts}}` for non-keyword or improper `opts`
+  lists (previously struct `limits` was accepted via `Map.get/3`, non-keyword
+  lists could return a different error reason, and struct or improper `opts`
+  raised). **To move:** pass a keyword list for `opts` and a plain map for
+  `limits`.
 - **2026-12-13:** `write/4` preflight rejections (such as an empty batch, an
   unsupported version, or an oversized record) now return `{:rejected, reason}`
   as documented instead of `{:error, {:rejected, reason}}`, and malformed
