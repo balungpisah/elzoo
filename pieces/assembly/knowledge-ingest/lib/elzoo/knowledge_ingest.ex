@@ -552,7 +552,8 @@ defmodule Elzoo.KnowledgeIngest do
       is_map(seam) and not is_struct(seam) and
       case probe(embedding) do
         {:ok, p} ->
-          p.max_input_bytes >= 8_000 and limits == probe_limits(p) and request?(request, p, search)
+          p.max_input_bytes >= 8_000 and limits === probe_limits(p) and
+            request?(request, p, search)
 
         _ ->
           false

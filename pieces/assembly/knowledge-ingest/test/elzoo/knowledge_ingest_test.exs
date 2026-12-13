@@ -163,6 +163,7 @@ defmodule Elzoo.KnowledgeIngestTest do
           %{c | limits: nil},
           %{c | limits: %{max_input_bytes: 8_000}},
           %{c | limits: %{c.limits | max_inputs: c.limits.max_inputs + 1}},
+          %{c | limits: %{c.limits | max_inputs: c.limits.max_inputs * 1.0}},
           %{c | artifact: nil},
           %{c | artifact_scopes: ["a" | "b"]},
           %{c | intent: nil},
