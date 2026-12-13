@@ -18,7 +18,8 @@ response decoding from Anthropic's documented format, usage and cache-counter
 translation, failure mapping and the conformance stubs. One Elzoo response step
 is prepended so it runs before every Req and `req_llm` response step: it copies
 the status, the `request-id` and `retry-after` headers (bounded, printable) and
-the raw body, then **halts every response**. A Req `into:` collector retains at
+the raw body, then **halts every response**. A Req `into:` collector
+(`Elzoo.Http.BoundedBody` of `integration/http`) retains at
 most 4 MiB of wire body bytes (after HTTP framing), stops before appending an
 overflowing receive chunk, and discards an oversized body. The accumulator and
 the current chunk may coexist; this is not a bound on BEAM heap, TLS or kernel

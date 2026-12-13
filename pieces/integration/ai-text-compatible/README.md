@@ -127,7 +127,8 @@ it runs before every Req and `req_llm` response step, copies the status, the
 `x-request-id` and `retry-after` headers (bounded, printable) and the raw body,
 then halts every response; one Elzoo error step halts a transport exception
 unchanged. So exactly one exchange happens, no redirect is followed and no retry
-happens. The body is bounded while it is received to 4 MiB of wire bytes, as in
+happens. The body is bounded while it is received (`Elzoo.Http.BoundedBody` of `integration/http`) to 4
+MiB of wire bytes, as in
 `integration/ai-text-openai`: the chunk that crosses the bound halts the
 transfer and the received body is dropped, so a larger response of any status
 (also a 429 or 503) is `unknown{malformed_response}`, never classified by

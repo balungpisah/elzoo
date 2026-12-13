@@ -476,34 +476,14 @@ defmodule Elzoo.AiBatch.Anthropic do
   ## transport
 
   defp exchange(method, path, cfg, call_opts, opts) do
-    init = %{chunks: [], bytes: 0, over: false}
-
-    into = fn {:data, data}, {req, resp} ->
-      st = Req.Response.get_private(resp, :elzoo_body, init)
-      bytes = st.bytes + byte_size(data)
-
-      if bytes > @max_body do
-        {:halt,
-         {req, Req.Response.put_private(resp, :elzoo_body, %{chunks: [], bytes: bytes, over: true})}}
-      else
-        {:cont,
-         {req,
-          Req.Response.put_private(resp, :elzoo_body, %{
-            st
-            | chunks: [data | st.chunks],
-              bytes: bytes
-          })}}
-      end
-    end
+    into = Elzoo.Http.BoundedBody.collector(@max_body)
 
     case request(method, path, cfg, call_opts, Keyword.put(opts, :into, into)) do
       {:ok, %Req.Response{} = r} ->
-        st = Req.Response.get_private(r, :elzoo_body, init)
-
         body =
-          if st.over,
+          if Elzoo.Http.BoundedBody.oversize?(r),
             do: nil,
-            else: st.chunks |> Enum.reverse() |> IO.iodata_to_binary()
+            else: Elzoo.Http.BoundedBody.body(r) || ""
 
         {:ok, raw(r, body)}
 

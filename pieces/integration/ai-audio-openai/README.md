@@ -22,7 +22,7 @@ Whole reported seconds become audio usage. Missing, fractional and token-only
 usage leave the integer seconds counter unknown. No usage is inferred from
 the local reservation.
 
-Response collection stops above 1 MiB. Invalid or oversized responses yield
+Response collection (`Elzoo.Http.BoundedBody` of `integration/http`) stops above 1 MiB. Invalid or oversized responses yield
 a fixed failure tag. Transport failures and timeouts leave dispatch uncertain.
 A redirect is never followed. Treat transcript data as untrusted and keep it
 out of logs. The host must keep library telemetry and exception reporting

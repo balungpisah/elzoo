@@ -20,7 +20,8 @@
     "integration/secrets",
     "integration/egress-policy",
     "integration/encryption",
-    "runtime/bounded-call"
+    "runtime/bounded-call",
+    "integration/http"
   ],
   "applications": [
     "crypto"

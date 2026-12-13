@@ -321,7 +321,7 @@ defmodule Elzoo.AiText.Compatible do
     _ -> {:transport, :unavailable}
   end
 
-  # Req 0.7.5 merges a keyword `finch` option's own `receive_timeout` after the
+  # The pinned Req merges a keyword `finch` option's own `receive_timeout` after the
   # top-level one (Req.Finch.build/1), so the host's would win over the
   # interface's; it is removed and the pool name and other settings are kept.
   # Every entry is rewritten in place, so a repeated `finch` key keeps Req.merge/2's
@@ -337,32 +337,11 @@ defmodule Elzoo.AiText.Compatible do
   # Req `into:` function: accumulates the body up to 4 MiB of wire bytes using an
   # iodata chunk list and byte counter; a larger body stops the transfer and is
   # marked oversize (never kept, never classified by status).
-  def bounded({:data, data}, {request, response}) do
-    size = (response.private[:elzoo_bytes] || 0) + byte_size(data)
-
-    if size > @max_raw_bytes do
-      resp =
-        %{response | body: ""}
-        |> Req.Response.put_private(:elzoo_oversize, true)
-        |> Req.Response.put_private(:elzoo_chunks, nil)
-        |> Req.Response.put_private(:elzoo_bytes, size)
-
-      {:halt, {request, resp}}
-    else
-      chunks = [data | response.private[:elzoo_chunks] || []]
-
-      resp =
-        %{response | body: ""}
-        |> Req.Response.put_private(:elzoo_chunks, chunks)
-        |> Req.Response.put_private(:elzoo_bytes, size)
-
-      {:cont, {request, resp}}
-    end
-  end
+  def bounded(event, acc), do: Elzoo.Http.BoundedBody.collect(event, acc, @max_raw_bytes)
 
   @doc false
   def capture({request, response}) do
-    oversize = response.private[:elzoo_oversize] == true
+    oversize = Elzoo.Http.BoundedBody.oversize?(response)
     body = if oversize, do: nil, else: collected_body(response)
 
     raw = %{
@@ -377,10 +356,8 @@ defmodule Elzoo.AiText.Compatible do
   end
 
   defp collected_body(response) do
-    case response.private[:elzoo_chunks] do
-      chunks when is_list(chunks) -> chunks |> Enum.reverse() |> IO.iodata_to_binary()
-      _ -> if is_binary(response.body), do: response.body, else: nil
-    end
+    Elzoo.Http.BoundedBody.body(response) ||
+      if(is_binary(response.body), do: response.body, else: nil)
   end
 
   @doc false

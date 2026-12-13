@@ -8,6 +8,7 @@ defmodule Elzoo.ObjectStore.Request do
   # credential) and no exception term leaves this process. runtime/bounded-call stops it at the
   # deadline or on caller death (no link to the caller).
 
+  alias Elzoo.Http.BoundedBody
   alias Elzoo.ObjectStore.{Config, Result}
 
   @tag :elzoo_object_store_body
@@ -124,7 +125,7 @@ defmodule Elzoo.ObjectStore.Request do
 
     case resp.status do
       200 ->
-        if resp.private[:elzoo_over] do
+        if BoundedBody.oversize?(resp) do
           Result.refused(base, :too_large, :adapter)
         else
           body = collected(resp)
@@ -310,26 +311,11 @@ defmodule Elzoo.ObjectStore.Request do
     )
   end
 
-  defp capped(max) do
-    fn {:data, data}, {req, resp} ->
-      n = (resp.private[:elzoo_n] || 0) + byte_size(data)
+  # At most max body bytes; past that the transfer halts and the prefix received before the
+  # overflowing chunk is kept, so body_code/1 can read an error code from a large error body.
+  defp capped(max), do: BoundedBody.collector(max, on_overflow: :keep_prefix)
 
-      if n > max do
-        {:halt, {req, Req.Response.put_private(resp, :elzoo_over, true)}}
-      else
-        acc = [resp.private[:elzoo_acc] || [] | data]
-
-        resp =
-          resp
-          |> Req.Response.put_private(:elzoo_n, n)
-          |> Req.Response.put_private(:elzoo_acc, acc)
-
-        {:cont, {req, resp}}
-      end
-    end
-  end
-
-  defp collected(resp), do: IO.iodata_to_binary(resp.private[:elzoo_acc] || [])
+  defp collected(resp), do: BoundedBody.body(resp) || ""
 
   defp body_code(%{body: %{"Error" => %{"Code" => code}}}) when is_binary(code), do: code
 

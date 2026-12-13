@@ -1033,11 +1033,16 @@ defmodule Elzoo.HttpJobTest do
     within_bound = fn bytes -> assert bytes < div(total, 2) end
     within_bound.(run.())
 
-    mutation("elzoo/http_job/adapter.ex", "<= Wire.limit() do", "<= 1_000_000_000 do", fn ->
-      bytes = run.()
-      assert bytes == total
-      assert_raise ExUnit.AssertionError, fn -> within_bound.(bytes) end
-    end)
+    mutation(
+      "elzoo/http_job/adapter.ex",
+      "collector(Wire.limit())",
+      "collector(1_000_000_000)",
+      fn ->
+        bytes = run.()
+        assert bytes == total
+        assert_raise ExUnit.AssertionError, fn -> within_bound.(bytes) end
+      end
+    )
 
     within_bound.(run.())
   end

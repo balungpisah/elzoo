@@ -25,7 +25,8 @@
   ],
   "dependencies": [
     "integration/ai-embedding",
-    "integration/ai-model"
+    "integration/ai-model",
+    "integration/http"
   ],
   "install_configuration": [
     {

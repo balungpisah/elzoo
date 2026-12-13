@@ -15,7 +15,8 @@
     "core/envelope",
     "core/effect",
     "delivery/effect-intent",
-    "runtime/bounded-call"
+    "runtime/bounded-call",
+    "integration/http"
   ],
   "applications": [
     "crypto"

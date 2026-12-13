@@ -72,8 +72,8 @@ are harmless for items that do not use the feature is an unverified assumption.
   body and `meta`, the outer beta value); `submit/2` sends the staged body
   unchanged and rechecks the staged beta value against the allowed set (sorted,
   deduplicated) before sending, sending nothing otherwise.
-- Response bodies are read through a bounded collector (4 MiB; error bodies 64
-  KiB); results stream under the interface's page, line and scan bounds and stop
+- Response bodies are read through a bounded collector (4 MiB, `Elzoo.Http.BoundedBody`
+  of `integration/http`; error bodies of a results stream 64 KiB); results stream under the interface's page, line and scan bounds and stop
   as soon as the page is complete. Each page re-reads from the start (no
   provider paging).
 

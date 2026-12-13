@@ -13,7 +13,8 @@
     "otp"
   ],
   "dependencies": [
-    "integration/ai-audio"
+    "integration/ai-audio",
+    "integration/http"
   ],
   "applications": [],
   "contract": "Elzoo.AiAudio.Provider for POST /v1/audio/transcriptions with an injected bearer credential, fixed model, optional language and JSON format. No HTTP retries or redirects. Bounded response collection, fixed failure tags, redacted wire and exchange inspection and volatile JSON transcript decoding.",
