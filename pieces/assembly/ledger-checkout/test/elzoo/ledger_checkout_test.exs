@@ -401,6 +401,59 @@ defmodule Elzoo.LedgerCheckoutTest do
     {stale, holder}
   end
 
+  # A code upgrade of Elzoo.Money.Registry for the time of `fun`: its source is compiled again in
+  # memory with one more extract, the held one at a later version (EUR unchanged), so default/0
+  # is a new value that still holds every earlier version. The binding's journal value is not
+  # changed: it holds the earlier default, as after a hot code upgrade. The object code held
+  # before is loaded again after.
+  defp registry_upgrade(fun) do
+    mods = [Money.Registry, Money.Registry.Checked]
+    held = for m <- mods, do: :code.get_object_code(m)
+    source = to_string(Money.Registry.module_info(:compile)[:source])
+    anchor = "@default Source.build!(Enum.map(@extracts, &File.read!/1))"
+    text = File.read!(source)
+    assert String.contains?(text, anchor)
+
+    later = ~S"""
+    @default Source.build!(
+               Enum.map(@extracts, &File.read!/1) ++
+                 [
+                   String.replace(
+                     File.read!(List.last(@extracts)),
+                     "\t" <> Path.basename(List.last(@extracts), ".tsv"),
+                     "\t2027-01-01"
+                   )
+                 ]
+             )
+    """
+
+    earlier = Money.Registry.default()
+    conflict = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      Code.compile_string(String.replace(text, anchor, later), source)
+      refute Money.Registry.default() === earlier
+
+      assert Money.Registry.versions(Money.Registry.default()) ==
+               Money.Registry.versions(earlier) ++ ["2027-01-01"]
+
+      fun.()
+    after
+      for {m, beam, path} <- held do
+        :code.purge(m)
+        {:module, ^m} = :code.load_binary(m, path, beam)
+      end
+
+      Code.put_compiler_option(:ignore_module_conflict, conflict)
+      assert Money.Registry.default() === earlier
+    end
+  end
+
+  # The queries the test process made since `mark`.
+  defp own_queries(mark),
+    do: for({:query, pid, sql} <- Enum.drop(Log.entries(), mark), pid == self(), do: sql)
+
   # ------------------------------------------------------------ 1
 
   test "1 an invoice payment completes: one charge, one application, one settle operation",
@@ -1644,6 +1697,109 @@ defmodule Elzoo.LedgerCheckoutTest do
   end
 
   # ------------------------------------------------------------ the interface's bounds
+
+  describe "a code upgrade of Elzoo.Money.Registry" do
+    test "after the charge the old binding is :invalid before any query; a binding built again credits once, no refund",
+         ctx do
+      before = balances(ctx)
+      open!(ctx.b, top_up("cu"))
+      charged!(ctx, "cu")
+
+      registry_upgrade(fn ->
+        refute Journal.valid?(ctx.journal)
+        mark = Log.mark()
+        assert resume(ctx.b, "cu") == {:error, :invalid}
+        assert LC.open(ctx.b, "T1", top_up("cu-2")) == {:error, :invalid}
+        assert get(ctx.b, "cu") == {:error, :invalid}
+        assert list(ctx.b, :open) == {:error, :invalid}
+        assert binding(AppRepo, ctx.p, ctx.lc, ctx.inv, ctx.journal) == {:error, :invalid}
+        assert own_queries(mark) == []
+
+        journal = Journal.new(repo: AppRepo, prefix: ctx.p)
+        assert Journal.valid?(journal)
+        {:ok, b} = binding(AppRepo, ctx.p, ctx.lc, ctx.inv, journal)
+
+        assert %{state: :running, failure: nil, steps: [%{step: :charge, state: :started}]} =
+                 get!(b, "cu")
+
+        assert resume(b, "cu") == {:ok, %{state: :completed, wait: nil}}
+
+        assert %{state: :completed, failure: nil, steps: [charge, wallet]} = get!(b, "cu")
+        assert %{step: :charge, state: :succeeded} = charge
+        assert %{step: :wallet, state: :succeeded, result: :applied} = wallet
+        assert [_] = Script.calls(:charge)
+        assert Script.calls(:refund) == []
+        assert refunds(ctx, "cu") == []
+        assert operations(ctx) == [["checkout/cu/wallet", nil]]
+        after_ = balances(%{ctx | journal: journal})
+        assert after_["wallet:alice"] == before["wallet:alice"] + 100
+        assert after_["float"] == before["float"] - 100
+      end)
+    end
+
+    test "an upgrade while resume/3 holds the wallet step: :invalid, the step left :started, no refund; a binding built again credits once",
+         ctx do
+      open!(ctx.b, top_up("cm"))
+      charged!(ctx, "cm")
+      task = held(ctx.b, "cm", [@steps_insert, @steps_insert])
+
+      registry_upgrade(fn ->
+        assert release(task) == {:error, :invalid}
+        await_lease_free!(ctx.p, "cm")
+
+        journal = Journal.new(repo: AppRepo, prefix: ctx.p)
+        {:ok, b} = binding(AppRepo, ctx.p, ctx.lc, ctx.inv, journal)
+
+        assert %{state: :running, failure: nil, steps: [charge, wallet]} = get!(b, "cm")
+        assert %{step: :charge, state: :succeeded} = charge
+        assert %{step: :wallet, state: :started, failure: nil, result: nil} = wallet
+        assert operations(ctx) == []
+        assert Script.calls(:refund) == []
+        assert refunds(ctx, "cm") == []
+
+        assert resume(b, "cm") == {:ok, %{state: :completed, wait: nil}}
+        assert %{state: :completed, steps: [_, %{step: :wallet, state: :succeeded}]} = get!(b, "cm")
+        assert [_] = Script.calls(:charge)
+        assert refunds(ctx, "cm") == []
+        assert operations(ctx) == [["checkout/cm/wallet", nil]]
+      end)
+    end
+
+    test "an upgrade while resume/3 compensates: the wallet reversal is :invalid, the step left :succeeded, never :needs_operator; a binding built again reverses once",
+         ctx do
+      Allowance.script(:grant, [{:error, :refused}])
+      open!(ctx.b, top_up("cb", grant: "g-cb"))
+      charged!(ctx, "cb")
+      task = held(ctx.b, "cb", [@steps_update, @steps_update, @steps_update])
+
+      registry_upgrade(fn ->
+        assert release(task) == {:error, :invalid}
+        await_lease_free!(ctx.p, "cb")
+
+        journal = Journal.new(repo: AppRepo, prefix: ctx.p)
+        {:ok, b} = binding(AppRepo, ctx.p, ctx.lc, ctx.inv, journal)
+
+        assert %{state: :compensating, failure: :refused, steps: [_, wallet, allowance]} =
+                 get!(b, "cb")
+
+        assert %{step: :wallet, state: :succeeded, failure: nil} = wallet
+        assert %{step: :allowance, state: :failed, failure: :refused} = allowance
+        assert operations(ctx) == [["checkout/cb/wallet", nil]]
+
+        assert {:ok,
+                %{state: :compensating, wait: %{step: :charge, for: :refund_intent, admission: a}}} =
+                 resume(b, "cb")
+
+        refund!(%{ctx | b: b}, "cb", a)
+        assert resume(b, "cb") == {:ok, %{state: :compensated, wait: nil}}
+
+        assert operations(ctx) == [
+                 ["checkout/cb/c/wallet", "checkout/cb/wallet"],
+                 ["checkout/cb/wallet", nil]
+               ]
+      end)
+    end
+  end
 
   describe "bounds" do
     test "new/1 takes exactly its keys and validates lease_ms", ctx do
