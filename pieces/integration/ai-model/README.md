@@ -31,7 +31,9 @@ configuration, no external dependency (Elixir and OTP only). Apache-2.0.
 - **Job** (`Elzoo.AiModel.Job`): `job_ref` `%{provider, provider_job_id,
   submitted_at}` and `job_state` `:pending | :running | :ending | {:ended, counts}
   | :expired | :cancelled | :failed`, counts `%{succeeded, errored, cancelled,
-  expired}`.
+  expired}`. A `provider_job_id` is 1..256 bytes:
+  `Elzoo.AiModel.Job.max_provider_job_id_bytes/0` is the one bound that every Piece
+  checking a provider job id reads.
 - **Stream chunk** (`Elzoo.AiModel.StreamChunk`): `%{seq, kind, payload}`, kind
   `:text_delta | :tool_delta | :usage | :finish`. The shape only; streaming is a
   later slice.

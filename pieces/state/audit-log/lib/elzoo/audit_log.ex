@@ -707,9 +707,11 @@ defmodule Elzoo.AuditLog do
         q.("SET LOCAL lock_timeout = '2s'", [])
         q.("SET LOCAL statement_timeout = '10s'", [])
 
-        q.("SELECT set_config('elzoo_audit.attribution', '', true), set_config($1, '', true)", [
-          "#{carbonite}.override_mode"
-        ])
+        q.(
+          "SELECT pg_catalog.set_config('elzoo_audit.attribution', '', true), " <>
+            "pg_catalog.set_config($1, '', true)",
+          ["#{carbonite}.override_mode"]
+        )
 
         repo.rollback({__MODULE__, probe_steps(repo, table, stream, nonce, digest)})
       end)
@@ -764,15 +766,15 @@ defmodule Elzoo.AuditLog do
   end
 
   defp clear_attribution(repo) do
-    SQL.query!(repo, "SELECT set_config('elzoo_audit.attribution', '', true)", [], log: false)
+    sql = "SELECT pg_catalog.set_config('elzoo_audit.attribution', '', true)"
+    SQL.query!(repo, sql, [], log: false)
     :ok
   end
 
   defp covered_insert(repo, table, insert, row, stream, covered) do
     in_savepoint(repo, fn ->
-      SQL.query!(repo, "SELECT set_config('elzoo_audit.attribution', $1, true)", [covered],
-        log: false
-      )
+      sql = "SELECT pg_catalog.set_config('elzoo_audit.attribution', $1, true)"
+      SQL.query!(repo, sql, [covered], log: false)
 
       case SQL.query(repo, insert, row, log: false) do
         {:ok, _} ->

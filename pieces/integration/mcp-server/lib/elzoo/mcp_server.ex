@@ -222,7 +222,7 @@ defmodule Elzoo.McpServer do
   end
 
   defp bots?(bots) do
-    is_list(bots) and length(bots) <= @max_bots and Enum.all?(bots, &bot?/1) and
+    list?(bots) and length(bots) <= @max_bots and Enum.all?(bots, &bot?/1) and
       length(Enum.uniq_by(bots, & &1.name)) == length(bots)
   end
 
@@ -238,6 +238,10 @@ defmodule Elzoo.McpServer do
   defp bot?(_), do: false
 
   defp text?(t, max), do: is_binary(t) and byte_size(t) in 1..max and String.valid?(t)
+
+  # A proper list: `length/1` and `Enum` raise on an improper tail, so a host list is checked
+  # with this before either touches it.
+  defp list?(value), do: is_list(value) and not List.improper?(value)
 
   # A Need's result as {:ok, result}, or :need_failed when it raises, throws or exits.
   defp need(fun) do
@@ -275,8 +279,10 @@ defmodule Elzoo.McpServer do
     [?{, Enum.intersperse(pairs, ?,), ?}]
   end
 
-  defp encode(list) when is_list(list),
-    do: [?[, Enum.intersperse(Enum.map(list, &encode/1), ?,), ?]]
+  defp encode(list) when is_list(list) do
+    if not list?(list), do: throw(:not_json)
+    [?[, Enum.intersperse(Enum.map(list, &encode/1), ?,), ?]]
+  end
 
   defp encode(term), do: scalar(term)
 
