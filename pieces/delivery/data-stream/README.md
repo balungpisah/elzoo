@@ -179,7 +179,8 @@ worker context and usage. Status contains only the eight declared safe fields.
 ## Needs, evidence and limits
 
 Direct Pieces: core/effect, delivery/backpressure, delivery/effect-intent,
-integration/ai-model. The inherited Store/checkpoint/SQL closure remains real.
+integration/ai-model, state/event-log. The inherited checkpoint/SQL closure
+remains real.
 Direct providers: Req, Jason, server_sent_events, Elixir,
 OTP; inherited Cure.
 Consumer applications include req (starts Finch), jason, server_sent_events,
