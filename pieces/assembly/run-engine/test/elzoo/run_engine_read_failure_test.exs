@@ -41,6 +41,7 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
   end
 
   defp reply(nil, reply), do: reply
+  defp reply(fun, reply) when is_function(fun, 1), do: fun.(reply)
   defp reply(:unavailable, _), do: {:error, :unavailable}
   # A reply that the Store layer does not accept: DurableLog.read/4 gives {:error, :malformed}.
   defp reply(:malformed, _), do: {:error, :gap}
@@ -97,6 +98,7 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
   def head({__MODULE__, %{head_control: hc}} = adapter, stream) do
     case Agent.get(hc, & &1) do
       nil -> delegate(adapter, :head, [stream])
+      fun when is_function(fun, 2) -> fun.(stream, fn -> delegate(adapter, :head, [stream]) end)
       fault -> fault
     end
   end
@@ -129,6 +131,30 @@ defmodule Elzoo.RunEngineReadFailureTest.ReadFaultStore do
 
   defp delegate({__MODULE__, %{store: {module, _} = store}}, operation, args),
     do: apply(module, operation, [store | args])
+end
+
+defmodule Elzoo.RunEngineReadFailureTest.RunStatusFaultProxy do
+  use GenServer
+
+  def init(state), do: {:ok, state}
+
+  def handle_call({:status, _run_id} = req, _from, state) do
+    reply = GenServer.call(state.target, req)
+
+    case Agent.get_and_update(state.arm, fn
+           fun when is_function(fun, 0) -> {fun, false}
+           other -> {nil, other}
+         end) do
+      fun when is_function(fun, 0) -> fun.()
+      nil -> :ok
+    end
+
+    {:reply, reply, state}
+  end
+
+  def handle_call(req, _from, state) do
+    {:reply, GenServer.call(state.target, req), state}
+  end
 end
 
 defmodule Elzoo.RunEngineReadFailureTest.KeyedCorruptLookupStore do
@@ -2008,6 +2034,417 @@ defmodule Elzoo.RunEngineReadFailureTest do
       ReadFaultStore.fail_head(store, nil)
       assert {:ok, %{reconciliation: nil}} = RunEngine.status(engine)
       assert {:ok, %{run_deadline: _}} = RunEngine.deadlines(engine)
+    end
+  end
+
+  def crash_local_work, do: raise("simulated local work crash")
+
+  describe "R9-6 coordinator and transition hardening" do
+    test "pre-commit input/4 returns {:error, :unavailable} without crashing or halting when Unit dies and Checkpoint.recover fails, and post-commit drain/control halts cleanly with :storage_unknown" do
+      # 1a. Pre-commit input/4: Unit dies right after original_record scan, before submit_ingress read_state_safe
+      c = fixture()
+      {engine, store} = start_faulty(c)
+      assert {:ok, :applied} = send_input(engine)
+
+      ReadFaultStore.fail_next_scan(store, fn reply ->
+        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        ReadFaultStore.fail_head(store, {:error, :unavailable})
+        reply
+      end)
+
+      assert {:error, :unavailable} = RunEngine.input(engine, "r9-precommit", wake(), verified())
+      assert Process.alive?(engine)
+
+      ReadFaultStore.fail_head(store, nil)
+      assert {:ok, %{reconciliation: nil}} = RunEngine.status(engine)
+      assert {:ok, :applied} = RunEngine.input(engine, "r9-precommit", wake(), verified())
+
+      # 1b. Post-commit / recovery sync_run: Unit dies during Run.status right before read_state_or_halt
+      # -> halts cleanly with :storage_unknown without crashing Coordinator.
+      c2 =
+        fixture(pattern: {TestPattern, :step, %{requests: [request([action("lw", "local_work")])]}})
+
+      arm = start_supervised!({Agent, fn -> false end}, id: make_ref())
+
+      {:ok, run_proxy} =
+        GenServer.start_link(
+          Elzoo.RunEngineReadFailureTest.RunStatusFaultProxy,
+          %{target: c2.run, arm: arm}
+        )
+
+      {engine2, store2} = start_faulty(c2, run_owner: run_proxy)
+      assert {:ok, :applied} = send_input(engine2)
+      wait_for(engine2, &match?(%{phase: :settled}, &1.slots[{1, 0}]))
+
+      Agent.update(arm, fn _ ->
+        fn ->
+          assert :ok = DynamicUnits.stop(c2.directory, c2.prefix)
+          ReadFaultStore.fail_head(store2, {:error, :unavailable})
+        end
+      end)
+
+      assert {:error, :storage_unknown} =
+               RunEngine.control(
+                 engine2,
+                 "r9-begin-attempt",
+                 %{kind: :begin_attempt, attempt_id: "attempt-2"},
+                 %{}
+               )
+
+      assert Process.alive?(engine2)
+      ReadFaultStore.fail_head(store2, nil)
+      assert {:ok, %{reconciliation: :storage_unknown}} = RunEngine.status(engine2)
+      GenServer.stop(run_proxy)
+    end
+
+    test "restarting with an omitted effect_intent binding stops cleanly with :changed_binding instead of KeyError" do
+      c =
+        fixture(
+          pattern: {TestPattern, :step, %{requests: [request([action("tool", "tool_call")])]}}
+        )
+
+      engine = start(c)
+      assert {:ok, :applied} = send_input(engine)
+      assert_receive {:effect_started, provider, _}, 5_000
+      GenServer.stop(engine)
+
+      opts =
+        c.opts
+        |> Keyword.put(:name, {:via, Registry, {Elzoo.RunEngine.TestRegistry, make_ref()}})
+        |> Keyword.put(:effect_intent, %{})
+
+      assert {:error, :changed_binding} = RunEngine.start_link(opts)
+      send(provider, {:result, %{"ok" => true}})
+    end
+
+    test "admit_zero_estimate_wait enforces admits?/1 and denies record_size instead of violating @stop_room" do
+      c = fixture(protocol_version: 2)
+      engine = start(c)
+      base = snapshot(c)
+      GenServer.stop(engine)
+
+      wait_slot = %{
+        action_id: "wait-1",
+        kind: "wait_event",
+        callable: "root",
+        attempt_id: base.control.attempt_id,
+        phase: :allowed,
+        verdict: %{verdict: :allow}
+      }
+
+      # Fill state with settled filler slots below the 8 MiB slots_bytes bound so `base` satisfies admits?/1,
+      # then binary-search exact padding so adding zero-estimate wait facts exceeds slots_bytes / admits?/1.
+      chunk = String.duplicate("a", 120_000)
+
+      filler_slots =
+        for i <- 2..65, into: %{{1, 0} => wait_slot} do
+          {{i, 0},
+           %{
+             phase: :settled,
+             kind: "local_work",
+             callable: "root",
+             attempt_id: base.control.attempt_id,
+             pad: chunk
+           }}
+        end
+
+      state = %{base | slots: filler_slots}
+      assert Elzoo.RunEngine.Capacity.admits?(state)
+
+      # Add more 120 KiB chunks while admits?/1 stays true, then binary-search exact byte padding.
+      state =
+        Enum.reduce(66..75, state, fn i, acc ->
+          cand =
+            put_in(acc.slots[{i, 0}], %{
+              phase: :settled,
+              kind: "local_work",
+              callable: "root",
+              attempt_id: base.control.attempt_id,
+              pad: chunk
+            })
+
+          if Elzoo.RunEngine.Capacity.admits?(cand), do: cand, else: acc
+        end)
+
+      pad_len =
+        Enum.reduce(17..0//-1, 0, fn bit, acc ->
+          cand = acc + Bitwise.bsl(1, bit)
+
+          cand_state =
+            put_in(state.slots[{76, 0}], %{
+              phase: :settled,
+              kind: "local_work",
+              callable: "root",
+              attempt_id: base.control.attempt_id,
+              pad: String.duplicate("z", cand)
+            })
+
+          if Elzoo.RunEngine.Capacity.admits?(cand_state), do: cand, else: acc
+        end)
+
+      state =
+        put_in(state.slots[{76, 0}], %{
+          phase: :settled,
+          kind: "local_work",
+          callable: "root",
+          attempt_id: base.control.attempt_id,
+          pad: String.duplicate("z", max(0, pad_len - 200))
+        })
+
+      assert Elzoo.RunEngine.Capacity.admits?(state)
+
+      for payload_size <- [400, 2_000] do
+        admission = %{
+          version: 2,
+          kind: :admission,
+          occurrence: {1, 0},
+          at_ms: 1_000,
+          facts: %{
+            estimate: 0,
+            unit: "credits",
+            deadline_ms: 50_000,
+            binding_id: "wait-binding",
+            binding_version: 1,
+            action: %{
+              "id" => "wait-1",
+              "kind" => "wait_event",
+              "payload" => String.duplicate("b", payload_size)
+            }
+          }
+        }
+
+        {:Transition, next, :none} = Elzoo.RunEngine.Transition.step(state, admission)
+        assert next.slots[{1, 0}].phase == :refusing
+        assert next.slots[{1, 0}].refusal == "record_size"
+        assert Elzoo.RunEngine.Capacity.fits?(next)
+        assert Elzoo.RunEngine.Capacity.admits?(next)
+      end
+    end
+
+    test "local_work loss preserves refusal schema_version 1 when binding declares a non-1 result schema version" do
+      c =
+        fixture(pattern: {TestPattern, :step, %{requests: [request([action("lw", "local_work")])]}})
+
+      port = %{
+        "id" => "result",
+        "direction" => "input",
+        "schema_id" => "result",
+        "schema_version" => 2
+      }
+
+      {:ok, compiled} = Elzoo.PayloadSchema.build(port, %{})
+      v2_entry = %{port: port, compiled: compiled, digest: :crypto.hash(:sha256, "{}")}
+      schemas = Map.put(c.opts[:schemas], {"result", 2}, v2_entry)
+
+      local_binding =
+        c.opts[:bindings]["local_work"]
+        |> Map.put(:result, {"result", 2})
+        |> Map.put(:work, fn _ -> {__MODULE__, :crash_local_work, []} end)
+
+      bindings = Map.put(c.opts[:bindings], "local_work", local_binding)
+      engine = start(c, schemas: schemas, bindings: bindings)
+      assert {:ok, :applied} = send_input(engine)
+
+      wait_for(engine, fn s ->
+        match?(%{phase: :settled}, s.slots[{1, 0}])
+      end)
+
+      assert view(engine).slots[{1, 0}].outcome == "failed"
+
+      local_records =
+        for row <- rows(c), row.kind == "input" do
+          {1, {id, rec}} = :erlang.binary_to_term(row.payload, [:safe])
+          {id, rec}
+        end
+        |> Enum.filter(fn {id, _} -> String.starts_with?(id, "local:") end)
+
+      assert [{_id, rec}] = local_records
+      assert rec.input["schema_id"] == "elzoo.run-engine.refusal"
+      assert rec.input["schema_version"] == 1
+      assert rec.input["payload"]["reason"] == "local_lost"
+    end
+
+    test "struct operands passed to input/4 and control/4 return typed errors without crashing Coordinator" do
+      c = fixture()
+      engine = start(c)
+      assert {:ok, :applied} = send_input(engine)
+
+      assert {:error, :invalid_input} = RunEngine.input(engine, "s1", %URI{}, verified())
+      assert {:error, :invalid_input} = RunEngine.input(engine, "s2", wake(), %URI{})
+      assert {:error, :invalid_control} = RunEngine.control(engine, "c1", %URI{}, %{})
+
+      assert {:error, :invalid_control} =
+               RunEngine.control(engine, "c2", %{kind: :pause, pause_deadline: 50_000}, %URI{})
+
+      assert Process.alive?(engine)
+      assert {:ok, %{reconciliation: nil}} = RunEngine.status(engine)
+    end
+
+    test "pre-write read_state_safe failure queues direct and buffered local_work outcomes without loss" do
+      parent = self()
+      faults_remaining = :atomics.new(1, signed: true)
+      :atomics.put(faults_remaining, 1, 0)
+
+      c =
+        fixture(pattern: {TestPattern, :step, %{requests: [request([action("lw", "local_work")])]}})
+
+      fault_store = ReadFaultStore.new(c.opts[:store])
+
+      local_binding =
+        Map.put(c.opts[:bindings]["local_work"], :work, fn _ ->
+          {__MODULE__, :gated_local_work, [parent]}
+        end)
+
+      bindings = Map.put(c.opts[:bindings], "local_work", local_binding)
+
+      orig_context = c.opts[:context]
+
+      context = fn ->
+        remaining = :atomics.get(faults_remaining, 1)
+
+        if remaining > 0 do
+          :atomics.put(faults_remaining, 1, remaining - 1)
+          :ok = Elzoo.DynamicUnits.stop(c.opts[:directory], c.opts[:identity])
+          ReadFaultStore.fail_head(fault_store, {:error, :unavailable})
+        end
+
+        orig_context.()
+      end
+
+      engine = start(c, store: fault_store, bindings: bindings, context: context)
+      assert {:ok, :applied} = send_input(engine)
+      assert_receive {:local_work_started, worker_pid}, 5_000
+
+      # Release the one-shot AsyncWork task. Direct delivery hits fault #1 inside
+      # commit_local_work (after current/1, before read_state_safe/1) and must buffer
+      # the outcome in pending_local instead of dropping it.
+      :atomics.put(faults_remaining, 1, 2)
+      send(worker_pid, :finish)
+
+      wait_for_condition(fn -> :atomics.get(faults_remaining, 1) == 1 end)
+      assert {:error, :unavailable} = RunEngine.status(engine)
+
+      # Restore storage so Unit replacement runs flush_pending_local. Flushing hits
+      # fault #2 inside commit_local_work after popping the head and must restore the
+      # outcome at the front of pending_local.
+      ReadFaultStore.fail_head(fault_store, nil)
+      assert {:error, :unavailable} = send_input(engine)
+      assert :atomics.get(faults_remaining, 1) == 0
+
+      # Restore storage permanently: the next Unit replacement must flush and commit
+      # the original local_work outcome exactly once.
+      ReadFaultStore.fail_head(fault_store, nil)
+      assert {:ok, _} = send_input(engine)
+
+      wait_for(engine, fn s -> match?(%{phase: :settled}, s.slots[{1, 0}]) end)
+      assert view(engine).slots[{1, 0}].outcome == "completed"
+
+      local_records =
+        for row <- rows(c), row.kind == "input" do
+          {1, {id, rec}} = :erlang.binary_to_term(row.payload, [:safe])
+          {id, rec}
+        end
+        |> Enum.filter(fn {id, _} -> String.starts_with?(id, "local:") end)
+
+      assert [{_id, rec}] = local_records
+      assert rec.input["outcome"] == "completed"
+      assert rec.input["payload"] == %{"ok" => true}
+    end
+
+    test "v2 outside_event preflight read failure returns {:error, :unavailable} without halting" do
+      requests = [
+        request_v2([action("wait", "wait_event")]),
+        request_v2([action("after", "ask_person")])
+      ]
+
+      c = fixture(protocol_version: 2, pattern: {TestPattern, :step, %{requests: requests}})
+      store = ReadFaultStore.new(c.store)
+      read = start_supervised!({Agent, fn -> %{arm: nil, reply: nil} end}, id: make_ref())
+
+      source = %{
+        id: "events",
+        version: 1,
+        head: fn _ -> {:ok, %{revision: 0, low_water: 0}} end,
+        read: fn _, _ ->
+          {arm, reply} = Agent.get_and_update(read, &{{&1.arm, &1.reply}, %{&1 | arm: nil}})
+          with {fault, skip} <- arm, do: ReadFaultStore.fail_next_scan(store, fault, skip)
+          reply
+        end
+      }
+
+      engine = start(c, store: store, event_source: source)
+      assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+      scope = %{tenant: "tenant", principal: "principal", run_id: "run"}
+      limits = %{max_records: 65_536, max_bytes: 536_870_912}
+      {:ok, %{waits: [wait]}} = RunEngine.event_waits(engine, scope, limits)
+      payload = %{"accepted" => true}
+
+      event = %{
+        id: "event",
+        source_id: wait.source_id,
+        correlation_id: wait.correlation_id,
+        sequence: 1,
+        schema_id: "result",
+        schema_version: 1,
+        payload: payload
+      }
+
+      preflight_fault = fn reply ->
+        :ok = Elzoo.DynamicUnits.stop(c.opts[:directory], c.opts[:identity])
+        ReadFaultStore.fail_head(store, {:error, :unavailable})
+        reply
+      end
+
+      Agent.update(read, fn _ ->
+        %{
+          arm: {preflight_fault, 0},
+          reply: {:ok, %{head: %{revision: 1, low_water: 0}, event: event}}
+        }
+      end)
+
+      input = %{
+        "type" => "input",
+        "version" => 2,
+        "kind" => "outside_event",
+        "action_id" => wait.action_id,
+        "source_id" => wait.source_id,
+        "correlation_id" => wait.correlation_id,
+        "event_id" => "event",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => payload
+      }
+
+      context = verified(%{occurrence: wait.occurrence, actual: 0, dispatch: "not_dispatched"})
+
+      assert {:error, :unavailable} = RunEngine.input(engine, "ev-preflight", input, context)
+      refute ReadFaultStore.armed?(store)
+
+      ReadFaultStore.fail_head(store, nil)
+      assert %{reconciliation: nil} = view(engine)
+    end
+  end
+
+  def gated_local_work(parent) do
+    send(parent, {:local_work_started, self()})
+
+    receive do
+      :finish -> %{"ok" => true}
+    after
+      10_000 -> %{"error" => "timed_out"}
+    end
+  end
+
+  defp wait_for_condition(fun, tries \\ 100) do
+    if fun.() do
+      :ok
+    else
+      if tries > 0 do
+        Process.sleep(10)
+        wait_for_condition(fun, tries - 1)
+      else
+        flunk("condition not met within timeout")
+      end
     end
   end
 end
