@@ -236,8 +236,10 @@ The `:gcs` dialect:
   `integration/http` (`Elzoo.Http.BoundedBody`, now a direct dependency) with a cap of 64 KiB plus
   8 KiB per requested key (`page_size`), and decodes the XML only after that check. Before, the
   whole body was buffered and decoded with no bound. A 200 page over the cap is now
-  `unknown{unexpected}` where it was `listed` (or decoded and then refused as malformed); an
-  error body over the cap is classified from its first bytes, as put, get and delete already did.
+  `unknown{unexpected}` where it was `listed` (or decoded and then refused as malformed). A list
+  error body is no longer decoded: its code is read from its first bytes, as put, get and delete
+  already did, so an empty or malformed `application/xml` error body is classified by its status
+  (for example a 403 is `refused{denied}`) where it was `unknown{adapter_error}`.
   Put, get and delete use the same collector with unchanged results. **To move:** nothing for a
   provider that answers ListObjectsV2 pages of at most `page_size` keys of at most 1,024 bytes;
   a caller that saw `unknown{unexpected}` from list asks for a smaller `page_size`.

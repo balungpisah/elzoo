@@ -139,12 +139,27 @@ defmodule Elzoo.ObjectStoreStubTest do
     end
 
     test "an error body over the cap is classified from its first bytes" do
-      body =
-        "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchBucket</Code>" <>
-          String.duplicate(" ", @list_cap) <> "</Error>"
+      prefix = "<?xml version='1.0' encoding='UTF-8'?><Error><Code>NoSuchBucket</Code>"
+      body = prefix <> String.duplicate(" ", @list_cap) <> "</Error>"
+      raw = H.response(404, @xml, body)
+      # The head and the code first, then a pause, then the padding: the client has read the
+      # prefix before the flood, so :keep_prefix keeps it whatever the socket read sizes are.
+      split = byte_size(raw) - byte_size(body) + byte_size(prefix)
+      parts = [binary_part(raw, 0, split), binary_part(raw, split, byte_size(raw) - split)]
+      {port, _ref} = H.stub({:parts, parts, 50})
+      assert %{status: :refused, reason: :no_such_bucket} = OS.list(H.stub_config(port), "p/")
+    end
 
-      {c, _} = stub_reply(404, @xml, body)
-      assert %{status: :refused, reason: :no_such_bucket} = OS.list(c, "p/")
+    test "an empty or malformed XML error body is classified by its status, never decoded" do
+      for {status, body, reason} <- [
+            {403, "", :denied},
+            {403, "<Error><Code>AccessDenied", :denied},
+            {500, "", :server_error},
+            {503, "<?xml version='1.0'?><Error><Co", :server_error}
+          ] do
+        {c, _} = stub_reply(status, @xml, body)
+        assert {^status, %{reason: ^reason}} = {status, OS.list(c, "p/")}
+      end
     end
   end
 

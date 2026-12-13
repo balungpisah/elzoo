@@ -184,28 +184,25 @@ defmodule Elzoo.ObjectStore.Request do
       [{"list-type", "2"}, {"prefix", prefix}, {"max-keys", Integer.to_string(page_size)}] ++
         if(continuation, do: [{"continuation-token", continuation}], else: [])
 
+    # The page body is collected under the cap. list_body/1 runs after Req's own response steps
+    # and before req_s3's :req_s3_decode_body, which ReqS3.handle_s3_url/1 appends while the
+    # request runs: a 200 within the cap gets its collected body for req_s3 to decode; any other
+    # response halts the pipeline, so an oversize page or an error body is never decoded.
     resp =
-      Req.request!(req,
+      req
+      |> Req.Request.append_response_steps(elzoo_list_body: &list_body/1)
+      |> Req.request!(
         method: :get,
         url: "s3://#{config.bucket}",
         params: params,
+        decode_body: true,
         into: capped(list_body_cap(page_size))
       )
 
-    # The body is decoded only after the cap check: an oversize page is never decoded. An
-    # oversize error body keeps its prefix for body_code/1, as on the other operations.
     cond do
-      resp.status == 200 and BoundedBody.oversize?(resp) ->
-        Result.unknown(base, :unexpected)
-
-      resp.status == 200 ->
-        listed(list_xml(resp), page_size, base)
-
-      BoundedBody.oversize?(resp) ->
-        Result.classify_error(base, resp.status, body_code(resp), :list)
-
-      true ->
-        Result.classify_error(base, resp.status, body_code(%{resp | body: list_xml(resp)}), :list)
+      resp.status == 200 and BoundedBody.oversize?(resp) -> Result.unknown(base, :unexpected)
+      resp.status == 200 -> listed(resp.body, page_size, base)
+      true -> Result.classify_error(base, resp.status, body_code(resp), :list)
     end
   end
 
@@ -333,17 +330,11 @@ defmodule Elzoo.ObjectStore.Request do
   # the envelope.
   defp list_body_cap(page_size), do: 65_536 + page_size * 8_192
 
-  # The list body decoded as req_s3 decodes a bucket GET: an application/xml body through
-  # ReqS3.XML.parse_s3/1; any other body stays a binary.
-  defp list_xml(resp) do
-    body = collected(resp)
-
-    if match?(["application/xml" <> _], resp.headers["content-type"]),
-      do: ReqS3.XML.parse_s3(body),
-      else: body
+  defp list_body({request, response}) do
+    if response.status == 200 and not BoundedBody.oversize?(response),
+      do: {request, %{response | body: collected(response)}},
+      else: Req.Request.halt(request, response)
   end
-
-  defp body_code(%{body: %{"Error" => %{"Code" => code}}}) when is_binary(code), do: code
 
   defp body_code(resp) do
     body =

@@ -81,8 +81,9 @@ defmodule Elzoo.ObjectStoreTestHelper do
   `{:reply, raw_response}` reads the request head (and the declared body) and answers;
   `:silent` reads and never answers; `{:sequence, [raw_response, ...]}` answers each accepted
   connection with the next response of the list, in order (a connection after the last one gets
-  the last response again); `{:proxy, port, cut_after}` forwards the first `cut_after` request bytes
-  to `127.0.0.1:port`, then closes both sides.
+  the last response again); `{:parts, [binary, ...], pause_ms}` answers with the parts of one raw
+  response, pausing `pause_ms` after each part but the last; `{:proxy, port, cut_after}` forwards
+  the first `cut_after` request bytes to `127.0.0.1:port`, then closes both sides.
   Every accepted connection is reported to `owner` as `{:stub_connection, ref}`. In every mode
   but `:proxy`, the request head that was read (request line and headers) is sent to `owner` as
   `{:stub_request, ref, head}` before any reply is written; `request_headers/1` parses it.
@@ -127,6 +128,20 @@ defmodule Elzoo.ObjectStoreTestHelper do
   defp serve(socket, {:reply, response}, to) do
     report(to, read_request(socket))
     :gen_tcp.send(socket, response)
+    :gen_tcp.close(socket)
+  end
+
+  defp serve(socket, {:parts, parts, pause_ms}, to) do
+    report(to, read_request(socket))
+    last = length(parts) - 1
+
+    parts
+    |> Enum.with_index()
+    |> Enum.each(fn {part, i} ->
+      :gen_tcp.send(socket, part)
+      if i < last, do: Process.sleep(pause_ms)
+    end)
+
     :gen_tcp.close(socket)
   end
 
