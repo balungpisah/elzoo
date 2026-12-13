@@ -684,8 +684,16 @@ defmodule Elzoo.Registry do
           "provider lock mismatch: #{id}"
         )
 
+        # The locked repository at the exact revision: a revision elsewhere in the URL (a fragment,
+        # a query or another repository) does not pin the reference.
+        repository = Regex.escape(String.replace_suffix(provider["url"], ".git", ""))
+        revision = Regex.escape(provider["revision"])
+
         ensure!(
-          String.contains?(provider["reference"], provider["revision"]),
+          Regex.match?(
+            ~r{\A#{repository}/(?:tree|commit|blob)/#{revision}(?:/[^?#]*)?\z},
+            provider["reference"]
+          ),
           "provider reference does not name its pinned revision: #{id}"
         )
 
@@ -706,35 +714,32 @@ defmodule Elzoo.Registry do
     end
   end
 
-  # A Hex documentation or package reference must name the provider's own package and its
-  # pinned version; a repository tree/tag reference its pinned version. Only a platform provider
-  # may link unversioned documentation outside hexdocs.pm and hex.pm (the OTP documentation).
+  # A Hex provider's reference is the documentation or package page of its own package at its
+  # pinned version (hexdocs.pm/<package>/<version>/... or hex.pm/packages/<package>/<version>);
+  # a repository URL is not, because it does not tie the version to the package. Only a platform
+  # provider may link unversioned documentation, and not on hexdocs.pm, hex.pm or a repository host.
   defp pinned_reference!(id, reference, package, version, unversioned_ok?) do
-    pinned = "provider reference does not name its pinned version: #{id}"
+    package = Regex.escape(package)
+    version = Regex.escape(version)
+    hexdocs = ~r{\Ahttps://hexdocs\.pm/#{package}/#{version}(?:/[^?#]*)?\z}
+    hexpm = ~r{\Ahttps://hex\.pm/packages/#{package}/#{version}/?\z}
+    other_package = ~r{\Ahttps://(?:hexdocs\.pm|hex\.pm/packages)/(?!#{package}(?:[/?#]|\z))[^/?#]}
 
-    case reference_version(reference) do
-      {:hex, ^package, segment} -> ensure!(segment in [version, "v" <> version], pinned)
-      {:hex, _, _} -> fail!("provider reference names another package: #{id}")
-      {:repository, segment} -> ensure!(segment in [version, "v" <> version], pinned)
-      :unversioned -> ensure!(unversioned_ok?, pinned)
-    end
-  end
-
-  defp reference_version(reference) do
-    hex = ~r{\Ahttps://(?:hexdocs\.pm|hex\.pm/packages)/([\w-]+)(?:/([^/?#]*))?}
-
-    repository =
-      ~r{\Ahttps://(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?(?:tree|blob|releases/tag)/([^/?#]+)}
+    pinned_host =
+      ~r{\Ahttps://(?:[\w-]+\.)*(?:hexdocs\.pm|hex\.pm|github\.com|gitlab\.com)(?:[/?#:]|\z)}i
 
     cond do
-      match = Regex.run(hex, reference, capture: :all_but_first) ->
-        {:hex, hd(match), Enum.at(match, 1)}
+      Regex.match?(hexdocs, reference) or Regex.match?(hexpm, reference) ->
+        :ok
 
-      match = Regex.run(repository, reference, capture: :all_but_first) ->
-        {:repository, hd(match)}
+      Regex.match?(other_package, reference) ->
+        fail!("provider reference names another package: #{id}")
+
+      unversioned_ok? and not Regex.match?(pinned_host, reference) ->
+        :ok
 
       true ->
-        :unversioned
+        fail!("provider reference does not name its pinned version: #{id}")
     end
   end
 

@@ -628,30 +628,62 @@ defmodule Elzoo.RegistryTest do
     end
 
     version = &@providers[&1]["version"]
+    revision = &@providers[&1]["revision"]
+    repository = &String.replace_suffix(@providers[&1]["url"], ".git", "")
+    zeros = String.duplicate("0", 40)
     # 0.0.0 and an all-zero revision can never be a real pin.
     for {id, reference, expected} <- [
           {"jason", "https://hexdocs.pm/jason/0.0.0/Jason.html", ~r/pinned version: jason/},
           {"jason", "https://hexdocs.pm/jason/Jason.html", ~r/pinned version: jason/},
+          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}.1/", ~r/pinned version: jason/},
+          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html?v=1",
+           ~r/pinned version: jason/},
           {"jason", "https://github.com/michalmuskala/jason", ~r/pinned version: jason/},
+          # A repository tag does not tie the version to the package: any repository can carry it.
+          {"jason", "https://github.com/michalmuskala/jason/tree/v#{version.("jason")}",
+           ~r/pinned version: jason/},
+          {"fuse", "https://github.com/jlouis/fuse/tree/#{version.("fuse")}",
+           ~r/pinned version: fuse/},
+          {"fuse", "https://github.com/someone/other/tree/#{version.("fuse")}",
+           ~r/pinned version: fuse/},
           {"jason", "https://hexdocs.pm/other/#{version.("jason")}/Other.html",
            ~r/names another package: jason/},
+          {"jason", "https://hexdocs.pm/jasonx/#{version.("jason")}/",
+           ~r/names another package: jason/},
           {"ranch", "https://hex.pm/packages/ranch/0.0.0", ~r/pinned version: ranch/},
+          {"ranch", "https://hex.pm/packages/ranch/#{version.("ranch")}/extra",
+           ~r/pinned version: ranch/},
           {"ranch", "https://hex.pm/packages/other/#{version.("ranch")}",
            ~r/names another package: ranch/},
-          {"fuse", "https://github.com/jlouis/fuse/tree/0.0.0", ~r/pinned version: fuse/},
           {"elixir", "https://hexdocs.pm/elixir/0.0.0/", ~r/pinned version: elixir/},
           {"elixir", "https://hexdocs.pm/elixir/", ~r/pinned version: elixir/},
-          {"cure", "https://github.com/cure-lang/cure-lang/tree/#{String.duplicate("0", 40)}",
+          {"otp", "https://github.com/erlang/otp", ~r/pinned version: otp/},
+          {"otp", "https://hexdocs.pm/stdlib/", ~r/names another package: otp/},
+          {"cure", "#{repository.("cure")}/tree/#{zeros}", ~r/pinned revision: cure/},
+          # The revision anywhere but as the ref of the locked repository does not pin it.
+          {"cure", "#{repository.("cure")}##{revision.("cure")}", ~r/pinned revision: cure/},
+          {"cure", "#{repository.("cure")}?ref=#{revision.("cure")}", ~r/pinned revision: cure/},
+          {"cure", "#{repository.("cure")}/tree/main/#{revision.("cure")}",
            ~r/pinned revision: cure/},
-          {"lua_source", "https://github.com/lua/lua", ~r/pinned revision: lua_source/}
+          {"cure", "#{repository.("cure")}/tree/#{revision.("cure")}0", ~r/pinned revision: cure/},
+          {"cure", "https://github.com/someone/cure-lang/tree/#{revision.("cure")}",
+           ~r/pinned revision: cure/},
+          {"yamerl", "https://github.com/yakaz/yamerl/tree/#{revision.("yamerl")}",
+           ~r/pinned revision: yamerl/},
+          {"lua_source", repository.("lua_source"), ~r/pinned revision: lua_source/}
         ] do
       assert_raise ArgumentError, expected, fn -> check.(id, reference) end
     end
 
     for {id, reference} <- [
-          {"fuse", "https://github.com/jlouis/fuse/tree/v#{version.("fuse")}"},
+          {"fuse", "https://hex.pm/packages/fuse/#{version.("fuse")}"},
+          {"ranch", "https://hex.pm/packages/ranch/#{version.("ranch")}/"},
+          {"jason", "https://hexdocs.pm/jason/#{version.("jason")}/Jason.html"},
           {"elixir", "https://hexdocs.pm/elixir/#{version.("elixir")}/GenServer.html"},
-          {"otp", "https://www.erlang.org/doc/apps/erts/"}
+          {"otp", "https://www.erlang.org/doc/apps/erts/"},
+          {"cure", "#{repository.("cure")}/commit/#{revision.("cure")}"},
+          {"cure", "#{repository.("cure")}/blob/#{revision.("cure")}/lib/cure.ex"},
+          {"lua_source", "#{repository.("lua_source")}/tree/#{revision.("lua_source")}"}
         ] do
       check.(id, reference)
     end
