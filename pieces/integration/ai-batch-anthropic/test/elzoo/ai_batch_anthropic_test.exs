@@ -131,10 +131,10 @@ defmodule Elzoo.AiBatch.AnthropicTest do
     {delivery, AnthropicStub.requests(agent), pid, c}
   end
 
-  defp cancel(ctx, respond, ref \\ "cancel-1") do
+  defp cancel(ctx, respond, ref \\ "cancel-1", job \\ @job) do
     {agent, plug} = AnthropicStub.start(respond)
     c = config(ctx, plug)
-    {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, ref, 10_000))
+    {:ok, a} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(job, ref, 10_000))
     pid = owner(c.cancel_binding, c, a, ctx)
     {:ok, :dispatched} = Intent.advance(pid, :dispatch)
     settled(pid)
@@ -469,6 +469,75 @@ defmodule Elzoo.AiBatch.AnthropicTest do
       cancel(ctx, fn _ -> {404, [], AnthropicStub.error("not_found_error")} end, "c404")
 
     assert {:outcome, _, {:refused, :not_found, %{retry_after: nil}}} = delivery
+  end
+
+  test "H7 a batch id up to the interface's 256-byte bound is created, read and cancelled with one request each; 257 bytes is refused at cancel admission with no request",
+       ctx do
+    assert AiBatch.max_provider_job_id_bytes() == 256
+
+    for n <- [128, 129, 256] do
+      id = "msgbatch_" <> String.duplicate("a", n - 9)
+      job = %{@job | provider_job_id: id}
+
+      # Create: the provider's id of n bytes is the delivered job reference.
+      {delivery, [_], _, _} =
+        submit(ctx, fn {"POST", @path, _} ->
+          AnthropicStub.ok(AnthropicStub.batch("in_progress", %{"processing" => 4}, id))
+        end)
+
+      assert {:outcome, _, {:submitted, %{job_ref: %{provider_job_id: ^id}}}} = delivery
+
+      # Status: one GET on the id's path.
+      {c, agent} =
+        read(ctx, fn {"GET", path, _} ->
+          assert path == @path <> "/" <> id
+          AnthropicStub.ok(AnthropicStub.batch("in_progress", %{}, id))
+        end)
+
+      assert {:ok, %{state: :running}} = AiBatch.status(c, job)
+      assert [%{method: "GET"}] = AnthropicStub.requests(agent)
+
+      # Cancel through a started owner: the request reaches the stub on the id's path.
+      {delivery, [req], _, _} =
+        cancel(
+          ctx,
+          fn {"POST", path, _} ->
+            assert path == @path <> "/" <> id <> "/cancel"
+            AnthropicStub.ok(AnthropicStub.batch("canceling", %{"processing" => 2}, id))
+          end,
+          "cancel-#{n}",
+          job
+        )
+
+      assert Conformance.check_write(:cancel_accepted, delivery, 1) == :ok
+      assert req.path == @path <> "/" <> id <> "/cancel"
+    end
+
+    # 257 bytes: refused at cancel admission and by the reads, before any request.
+    id = "msgbatch_" <> String.duplicate("a", 257 - 9)
+    job = %{@job | provider_job_id: id}
+    {c, agent} = read(ctx, fn _ -> raise "no request expected" end)
+
+    assert {:error, {:refused, :invalid_request, _}} =
+             AiBatch.admit_cancel(c, Conformance.cancel_declaration(job, "cancel-257", 10_000))
+
+    assert {:error, :invalid_request} = AiBatch.status(c, job)
+    assert AnthropicStub.requests(agent) == []
+
+    # A create answer naming a 257-byte id is malformed.
+    {delivery, [_], _, _} =
+      submit(ctx, fn {"POST", @path, _} ->
+        AnthropicStub.ok(AnthropicStub.batch("in_progress", %{"processing" => 4}, id))
+      end)
+
+    assert {:outcome, _, {:unknown, :malformed_response, %{orphans: []}}} = delivery
+
+    # The character rule stays: a non-URL-safe id is refused before any request.
+    {agent, plug} = AnthropicStub.start(fn _ -> raise "no request expected" end)
+    opts = %{credential: @key, receive_timeout_ms: 1000, provider_config: %{plug: plug}}
+    assert {:failure, :provider_invalid_request, _} = Anthropic.cancel("msgbatch_a/b", opts)
+    assert {:failure, :provider_invalid_request, _} = Anthropic.status("msgbatch_a.b", opts)
+    assert AnthropicStub.requests(agent) == []
   end
 
   ## results

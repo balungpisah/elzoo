@@ -243,10 +243,17 @@ defmodule Elzoo.AiBatch.Anthropic do
   # A job id is a path segment: only id characters are sent; any other id is
   # refused before a request (reported as the provider's invalid-request tag).
   defp segment(id) do
-    if is_binary(id) and id =~ ~r/\A[A-Za-z0-9_-]{1,128}\z/,
+    if job_id?(id),
       do: {:ok, id},
       else: {:failure, :provider_invalid_request, %{}}
   end
+
+  # A batch id: URL-safe id characters, 1 byte up to the interface's one provider job id
+  # bound, so every id that submit, status, results and cancel admission accept is sent.
+  defp job_id?(id),
+    do:
+      is_binary(id) and byte_size(id) in 1..Elzoo.AiBatch.max_provider_job_id_bytes() and
+        id =~ ~r/\A[A-Za-z0-9_-]+\z/
 
   @impl true
   def results(id, page, call_opts) do
@@ -432,7 +439,7 @@ defmodule Elzoo.AiBatch.Anthropic do
   defp batch(body) when is_binary(body) do
     with {:ok, %{"type" => "message_batch", "id" => id, "processing_status" => ps} = b} <-
            Jason.decode(body),
-         true <- is_binary(id) and id =~ ~r/\A[A-Za-z0-9_-]{1,128}\z/,
+         true <- job_id?(id),
          %{} = counts <- b["request_counts"],
          {:ok, state} <- job_state(ps, counts) do
       {:ok, b, state}

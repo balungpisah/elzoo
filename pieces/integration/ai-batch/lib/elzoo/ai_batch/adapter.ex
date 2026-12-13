@@ -70,9 +70,12 @@ defmodule Elzoo.AiBatch.Adapter do
         },
         schema
       ) do
-    if map_size(v) == 3 and Elzoo.AiModel.text?(r, 256) and hex64?(d) and hex64?(s),
-      do: :ok,
-      else: :error
+    # The reference is the provider job id (submit and cancel results).
+    if map_size(v) == 3 and
+         Elzoo.AiModel.text?(r, Elzoo.AiBatch.max_provider_job_id_bytes()) and hex64?(d) and
+         hex64?(s),
+       do: :ok,
+       else: :error
   end
 
   def validate_result(_, _), do: :error
