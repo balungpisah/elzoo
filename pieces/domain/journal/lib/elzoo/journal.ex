@@ -81,10 +81,11 @@ defmodule Elzoo.Journal do
 
   defp identifier?(name), do: is_binary(name) and name =~ ~r/\A[a-z_][a-z0-9_]{0,62}\z/
 
-  # The per-call registry check of journal/1; new/1 ran the deep check once. A checked value by
-  # Registry.valid?/1 (constant time for it), any other value by its key shape.
+  # The per-call registry check of journal/1: only what new/1 keeps, the compiled default (by
+  # ===) or a genuine checked value of Registry.check/1 (Registry.valid?/1, constant time for
+  # it). Any other value, a raw map of the registry keys included, is refused.
   defp registry?(%Money.Registry.Checked{} = registry), do: Money.Registry.valid?(registry)
-  defp registry?(registry), do: match?(%{versions: [_ | _], snapshots: %{}}, registry)
+  defp registry?(registry), do: registry === Money.Registry.default()
 
   # ── accounts ────────────────────────────────────────────────────────────
 
@@ -377,7 +378,8 @@ defmodule Elzoo.Journal do
   defp reversed(_j, _tenant, nil), do: {:error, :unavailable}
 
   # Steps 6-9 over `[{account_id, minor_units}]`. `identity` nil (a reversal) takes the
-  # accounts' own identity.
+  # accounts' own identity, which the journal's registry must hold in some version (:registry),
+  # as post/3 checks the membership of every amount before any query.
   defp apply_postings(j, tenant, operation_id, identity, postings) do
     ids = Enum.map(postings, &elem(&1, 0))
 
@@ -389,11 +391,13 @@ defmodule Elzoo.Journal do
       )
       |> Map.new(fn [id, alpha, numeric, minor] -> {id, {alpha, numeric, minor}} end)
 
+    reversal? = identity == nil
     identity = identity || found |> Map.values() |> List.first()
 
     cond do
       map_size(found) != length(ids) -> {:error, :unknown_account}
       Enum.any?(found, fn {_, i} -> i != identity end) -> {:error, :currency_mismatch}
+      reversal? and not match?({:ok, _}, currency(j, identity)) -> {:error, :registry}
       true -> lock_and_write(j, tenant, operation_id, postings, Enum.sort(ids))
     end
   end

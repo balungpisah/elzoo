@@ -81,7 +81,9 @@ journal = Elzoo.Journal.new(repo: MyApp.Repo, prefix: "ledger")
   `check/1` (one walk of a raw registry) and the journal keeps its checked value, never the raw
   map, so no later call walks a custom registry (see Limits for a copy of the default and code
   upgrades). Else, including a checked value forged in Elixir code,
-  the fixed `ArgumentError`.
+  the fixed `ArgumentError`. Every other function checks the journal value by the same rule:
+  a struct whose registry is neither the compiled default itself (`===`) nor a genuine checked
+  value, a raw registry map included, is `:invalid` before any query.
 - `open_account(journal, tenant, %{account_id, currency, allow_negative})`: `currency` is a
   registry member with an integer numeric code and minor unit. The account stores the identity
   `{alpha, numeric, minor_unit}`, not its registry version or status. Order: shape
@@ -144,8 +146,10 @@ in-place version; match on the members and keys you use.
 `:not_reversible`, and an operation already reversed by another ID is `:already_reversed` (the
 unique `reverses` key decides a race; the insert names no conflict target, so an equal request
 racing on both keys is still `{:ok, :duplicate}`). It skips step 5: a reversal of postings in a now-retired
-currency is accepted. Steps 6–9 apply to the negated postings, so a reversal that would take a
-wallet below zero is `:insufficient_funds`.
+currency is accepted. Step 6 applies to the negated postings, and then an accounts' currency
+identity that the journal's registry holds in no version is `:registry` (the membership that
+`post/3` checks in step 1, read as `balance/3` reads it). Steps 7–9 follow, so a reversal that
+would take a wallet below zero is `:insufficient_funds`.
 
 `balance/3` and `history/3` check the shape, then `:in_transaction`, then run one read under
 the tenant scope (no isolation check).
@@ -212,6 +216,14 @@ only when present, so existing digests, and the duplicates they decide, stay equ
 
 ## Changes
 
+- **2026-12-13 (breaking):** every call checks the journal value's registry by the rule of
+  `new/1`: the compiled default itself or a genuine checked value of
+  `Elzoo.Money.Registry.check/1`. Before, any map with a `versions` list and a `snapshots`
+  map passed, and `reverse/3` wrote with it. And `reverse/3` refuses, with `:registry` and
+  nothing committed, a reversal whose accounts' currency identity the journal's registry holds
+  in no version; before, it posted the negation. **To move:** build every journal value with
+  `new/1` and never update its registry; reverse with a journal whose registry holds the
+  account's currency (a registry is append-only, so one that opened the account holds it).
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

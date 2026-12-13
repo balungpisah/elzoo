@@ -409,6 +409,46 @@ defmodule Elzoo.JournalTest do
       assert %Journal{registry: ^checked} = Journal.new(repo: AppRepo, prefix: p, registry: checked)
     end
 
+    test "a journal value whose registry new/1 did not keep is refused on every call, reverse/3 included",
+         %{j: j, p: p} do
+      open!(j, "revenue", eur(), true)
+      open!(j, "wallet", eur(), false)
+      assert {:ok, :applied} = post(j, "sale", eur(), [{"revenue", -100}, {"wallet", 100}])
+      v = Registry.latest(Registry.default())
+
+      # new/1 keeps the default itself or a checked value, never a raw map: the registry keys
+      # alone, and a valid raw registry that new/1 would have checked, are both forged here.
+      raw =
+        Registry.build!([
+          Harness.derived(v, [], [{"current\tISK\t352\t0\t", "current\tISK\t352\t2\t"}])
+        ])
+
+      for registry <- [
+            %{versions: ["bogus"], snapshots: %{}},
+            %{versions: [v], snapshots: %{}},
+            raw
+          ] do
+        forged = %{j | registry: registry}
+        refused(p, :invalid, fn -> reverse(forged, "undo", "sale") end)
+
+        refused(p, :invalid, fn -> post(forged, "op-x", eur(), [{"revenue", -1}, {"wallet", 1}]) end)
+
+        refused(p, :invalid, fn ->
+          Journal.open_account(forged, "T1", %{
+            account_id: "x",
+            currency: eur(),
+            allow_negative: true
+          })
+        end)
+
+        assert Journal.balance(forged, "T1", "wallet") == {:error, :invalid}
+        assert history(forged, "wallet") == {:error, :invalid}
+      end
+
+      assert units(j, "wallet") == 100
+      assert reverse(j, "undo", "sale") == {:ok, :applied}
+    end
+
     test "the default, a raw custom registry and its checked value give the same results",
          %{p: p} do
       default = Registry.default()
@@ -919,6 +959,27 @@ defmodule Elzoo.JournalTest do
     assert history(j2, "isk-a") == {:error, :registry}
     assert {:ok, %Amount{minor_units: 0}} = Journal.balance(j2, "T1", "eur-a")
     assert units(j, "isk-a") == 5
+  end
+
+  test "10 a reversal whose accounts' identity the registry holds in no version is registry",
+       %{j: j, p: p} do
+    isk = currency("ISK")
+    open!(j, "isk-a", isk, true)
+    open!(j, "isk-b", isk, true)
+    assert {:ok, :applied} = post(j, "op", isk, [{"isk-a", 5}, {"isk-b", -5}])
+
+    # One version only, in which ISK has exponent 2: the identity {ISK, 352, 0} is held nowhere.
+    other =
+      Registry.build!([
+        Harness.derived("2027-01-01", [], [{"current\tISK\t352\t0\t", "current\tISK\t352\t2\t"}])
+      ])
+
+    j2 = Journal.new(repo: AppRepo, prefix: p, registry: other)
+    refused(p, :registry, fn -> reverse(j2, "undo", "op") end)
+
+    # The journal whose registry holds the identity reverses it.
+    assert reverse(j, "undo", "op") == {:ok, :applied}
+    assert {units(j, "isk-a"), units(j, "isk-b")} == {0, 0}
   end
 
   # ------------------------------------------------------------ 11
