@@ -15,6 +15,11 @@ defmodule Elzoo.InvoiceTest.RepeatableRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The connections of one test whose search_path names a schema ahead of pg_catalog.
+defmodule Elzoo.InvoiceTest.ShadowRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.InvoiceTest.FaultRepo do
   @moduledoc false
   # A test-only Repo wrapper: a second AppRepo pool registered under this module's name, so

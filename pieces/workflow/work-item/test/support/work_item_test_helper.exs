@@ -11,6 +11,11 @@ defmodule Elzoo.WorkItem.RepeatableRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The connections of one test whose search_path names a schema ahead of pg_catalog.
+defmodule Elzoo.WorkItem.ShadowRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 # The Repos of the crash case: one a writer process starts and dies with, one started after.
 defmodule Elzoo.WorkItem.WriterRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres

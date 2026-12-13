@@ -19,6 +19,11 @@ defmodule Elzoo.WebhookOut.IsoRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The connections of one test whose search_path names a schema ahead of pg_catalog.
+defmodule Elzoo.WebhookOut.ShadowRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 # Started and killed inside one test: its connections drop.
 defmodule Elzoo.WebhookOut.CrashRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
