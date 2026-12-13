@@ -495,6 +495,10 @@ defmodule Elzoo.RegistryTest do
       {"PostgreSQL version", "on PostgreSQL 19 tables", "PostgreSQL 19"},
       {"PostgreSQL version", "on PostgreSQL 16 or later", "PostgreSQL 16"},
       {"PostgreSQL version", "using **PostgreSQL**: 17 rows", "**PostgreSQL**: 17"},
+      {"PostgreSQL version", "Finite PostgreSQL19/vector scenarios", "PostgreSQL19"},
+      {"PostgreSQL version", "tested on Postgres 19 nodes", "Postgres 19"},
+      {"PostgreSQL version", "with PG 19 indexes", "PG 19"},
+      {"PostgreSQL version", "image pg19 container", "pg19"},
       {"provider revision", "compiled by Cure commit 20824806 here", "Cure commit 20824806"},
       {"provider revision", "built by `cure` `208248063d64e621782cd26dd30698ee42850a89`",
        "`cure` `208248063d64e621782cd26dd30698ee42850a89`"},
@@ -737,16 +741,25 @@ defmodule Elzoo.RegistryTest do
     workflow = Path.join(root, ".github/workflows/symbolic-check.yml")
     original_workflow = File.read!(workflow)
 
-    # Drift in even one of the 7 service images fails closed.
-    drifted = String.replace(original_workflow, "-pg19-", "-pg18-", global: false)
-    refute drifted == original_workflow
-    File.write!(workflow, drifted)
+    # Drift in even one of the 7 service images fails closed, including quoted YAML values.
+    for quote <- ["", "\"", "'"] do
+      drifted =
+        Regex.replace(
+          ~r/^(\s*image:\s*)([^\s#'"\n]+-pg)19(-[^\s#'"\n]+)/m,
+          original_workflow,
+          "\\1#{quote}\\218\\3#{quote}",
+          global: false
+        )
 
-    assert_raise ArgumentError,
-                 ~r/postgresql pin mismatch with \.github\/workflows\/symbolic-check\.yml: postgresql/,
-                 fn ->
-                   Elzoo.Registry.load!(root)
-                 end
+      refute drifted == original_workflow
+      File.write!(workflow, drifted)
+
+      assert_raise ArgumentError,
+                   ~r/postgresql pin mismatch with \.github\/workflows\/symbolic-check\.yml: postgresql/,
+                   fn ->
+                     Elzoo.Registry.load!(root)
+                   end
+    end
 
     # Removing all service images fails closed too.
     File.write!(workflow, "name: empty\n")
@@ -798,6 +811,7 @@ defmodule Elzoo.RegistryTest do
           "//hexdocs.pm/jason/Jason.html",
           "/Jason.html",
           "../other/Other.html",
+          "%2e%2e/1.0.0/Jason.html",
           "./Jason.html",
           "Jason.html?v=1",
           "Jason.html?v=1#decode/2",

@@ -84,8 +84,9 @@ permissions. The migration checks ownership and privileges of the role and its
 memberships. Keep the runtime role unable to create objects in the schema,
 write the marker, truncate records, change triggers or set
 `session_replication_role`. The migration also refuses `CREATEROLE` on the
-runtime role or its memberships. PostgreSQL allows roles with that attribute
-to grant membership in other nonsuperuser roles.
+runtime role or its memberships. Earlier PostgreSQL majors allow roles with that
+attribute to grant membership in other nonsuperuser roles, and the pinned major
+still permits creating and administering roles.
 The definer trigger updates the qualified marker using a fixed search path.
 Its PUBLIC execution privilege is revoked.
 

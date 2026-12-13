@@ -379,7 +379,9 @@ defmodule Elzoo.Registry do
     segments = String.split(path, "/")
 
     ensure!(
-      path != "" and Enum.all?(segments, &(&1 not in ["", ".", ".."])),
+      path != "" and
+        Regex.match?(~r/\A[A-Za-z0-9._~!$&'()*+,;=:@\/-]+\z/, path) and
+        Enum.all?(segments, &(&1 not in ["", ".", ".."])),
       "invalid upstream page path #{inspect(page)}: #{id}"
     )
 
@@ -474,10 +476,11 @@ defmodule Elzoo.Registry do
        )},
       # A name joined to its version ("OTP29.1.2", "Pgvector0.4.2"); a bare integer suffix is no version.
       {"provider version", Regex.compile!("(?<![\\w-])(?:#{names})#{version}", "i")},
-      # PostgreSQL versions are often written as a bare 1-2 digit major ("PostgreSQL 19");
-      # 5-digit SQLSTATE codes such as "PostgreSQL (25001)" are not matched.
+      # PostgreSQL versions are often written as a bare 1-2 digit major ("PostgreSQL 19",
+      # "PostgreSQL19", "Postgres 19", "PG 19", "pg19"); 5-digit SQLSTATE codes such as
+      # "PostgreSQL (25001)" are not matched.
       {"PostgreSQL version",
-       ~r{(?<![\w-])(?:\*\*|`)?postgresql(?:\*\*|`)?(?:\s+(?:server|major|version))?(?:\s*[:\-/@]\s*|\s+\(?)(?:\*\*|`)?v?[1-9]\d?(?:\.\d+)*(?![\w]|\.\d)}i},
+       ~r{(?<![\w-])(?:\*\*|`)?(?:postgresql|postgres(?!ql|x)|pg)(?:\*\*|`)?(?:\s+(?:server|major|version))?(?:\s*[:\-/@]\s*|\s+\(?|)(?:\*\*|`)?v?[1-9]\d?(?:\.\d+)*(?![\w]|\.\d)}i},
       {"pinned dependency tuple",
        Regex.compile!("\\{:(?:#{dependencies}),\\s*\"(?:==|~>|>=)?\\s*v?\\d+\\.\\d+", "i")},
       git_names != "" &&
@@ -859,19 +862,44 @@ defmodule Elzoo.Registry do
               "invalid postgresql major version: #{id}"
             )
 
+            {:ok, _} = Application.ensure_all_started(:yaml_elixir)
             workflow = File.read!(source!(root, ".github/workflows/symbolic-check.yml"))
 
+            parsed =
+              case YamlElixir.read_from_string(workflow) do
+                {:ok, %{} = doc} -> doc
+                _ -> fail!("cannot parse .github/workflows/symbolic-check.yml: #{id}")
+              end
+
             images =
-              ~r/^\s*image:\s*pgvector\/pgvector:[^\s#]+/m
-              |> Regex.scan(workflow)
-              |> List.flatten()
+              case parsed["jobs"] do
+                %{} = jobs ->
+                  Enum.flat_map(jobs, fn
+                    {_, %{"services" => %{} = services}} ->
+                      for {svc_name, %{"image" => image}} <- services,
+                          is_binary(image) and
+                            (svc_name == "postgres" or
+                               String.starts_with?(image, "pgvector/pgvector:") or
+                               Regex.match?(~r/\A(?:[^\/]+\/)*postgres(?::|@|\z)/, image)),
+                          do: image
+
+                    _ ->
+                      []
+                  end)
+
+                _ ->
+                  []
+              end
 
             ensure!(
               images != [],
               "no PostgreSQL service images in .github/workflows/symbolic-check.yml: #{id}"
             )
 
-            expected = ~r/-pg#{Regex.escape(provider["version"])}-/
+            major = Regex.escape(provider["version"])
+
+            expected =
+              ~r/\A(?:pgvector\/pgvector:[^\s]*-pg#{major}(?:-|@|\z)|(?:[^\/]+\/)*postgres:#{major}(?:-|\.|@|\z))/
 
             ensure!(
               Enum.all?(images, &Regex.match?(expected, &1)),

@@ -63,7 +63,7 @@
     {
       "kind": "monitor",
       "file": "test/elzoo/durable_log_postgres_test.exs",
-      "claim": "Local step-4 test observation: pinned PostgreSQL, fsync=on, synchronous_commit=on. Test prints actual settings; not a production or all-execution claim."
+      "claim": "Local step-4 test observation on an earlier PostgreSQL major than the pinned one: fsync=on, synchronous_commit=on. Test prints actual settings; not a production or all-execution claim."
     },
     {
       "kind": "upstream",
