@@ -24,7 +24,8 @@ conversations resolved (`enforce_admins: true`, no force pushes).
        `check-piece` (`mix check --piece HEAD^1`), which covers formatting,
        compilation, ledger/registry/closure checks, classifier guard, tests of
        changed and dependent Pieces, ordinary root tests, and per-ID or
-       standalone copied consumers for changed ready Pieces.
+       standalone copied consumers for changed ready Pieces (a prose-only
+       change skips its standalone consumer; see below).
      - **Spike only** (`spikes/ash_foundation/**` or `spikes/gleam_ui/**`): runs
        `check-spike` (running `mix elzoo.ash_spike` when Ash changed).
      - **Shared/full PRs** (and every `push` to `main` or `workflow_dispatch`):
@@ -40,6 +41,40 @@ conversations resolved (`enforce_admins: true`, no force pushes).
 2. **`.github/workflows/symbolic-gleam.yml`** (status check: `gleam-hosted`)
    - Builds and checks `spikes/gleam_ui` (pinned OTP, Node, Gleam, Playwright)
      and verifies `manifest.toml` and `package-lock.json` remain unchanged.
+
+## Standalone consumers of changed Pieces
+
+Each changed ready Piece outside the per-ID consumer inventory gets a
+standalone copied consumer (`new_piece_consumer:<id>` in
+`test/export_test.exs`): `check-piece` runs it through `mix check --piece`,
+and `check-root-b` runs it through
+`scripts/check-changed-piece-consumers.exs`. Both select from Git
+(`Elzoo.CheckSelection.prose_only_piece?/3`) and skip this consumer when the
+change of the Piece since the comparison base is prose only:
+
+- every changed or untracked path below `pieces/<id>/` is an in-place
+  modification of the regular file `README.md` or `piece.json` (no new,
+  deleted or renamed file, symlink or mode change); and
+- the `piece.json` of the base and of the working tree both decode to JSON
+  objects with `"status": "ready"`, and they are strictly equal (`1` and `1.0`
+  differ) without `contract`, `limits`, `grounding` and `operations`; and
+- `registry/catalogue.json` of the base and of the working tree each hold
+  exactly one row for the Piece, with `"status": "ready"` and the manifest
+  `pieces/<id>/piece.json`, and the two rows are strictly equal. A first
+  promotion to ready, or a row that adds or changes a key, runs the consumer.
+
+Any Git error, a missing or malformed manifest, or any other difference runs the
+consumer. The log prints one `ELZOO OWN CONSUMER SKIPPED: <id> (prose-only: ...)`
+line for each skipped Piece. The skip never removes the tests in
+`pieces/<id>/test`, the tests of dependants, the root tests or a per-ID consumer
+of the inventory. A selection from a path list alone
+(`Elzoo.CheckSelection.for_changes/2`) never skips.
+
+Residual risk (Piece-only PRs only; full-suite PRs and post-merge main still run
+check-aggregate): a Piece test that branches differently when Elzoo.Registry is
+absent, or reads .elzoo/pieces/<id>/{piece.json,README.md} only in an isolated
+copied consumer, is not re-executed in new_piece_consumer on prose-only diffs
+until post-merge main runs check-aggregate.
 
 ## CI safety guards
 

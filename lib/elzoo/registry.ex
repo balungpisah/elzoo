@@ -4,6 +4,10 @@ defmodule Elzoo.Registry do
   @kinds ~w(owned adapter recipe)
   @grounding ~w(proof type test upstream assumption monitor)
   @faces ~w(telemetry config control)
+  # The closed key set of a catalogue entry. A ready entry is merged with its manifest, so a key outside this set
+  # could add a manifest-owned field (files, providers, applications, install_configuration, ...) that
+  # validate_piece!/5 never checks; the Registry refuses it.
+  @catalogue_keys ~w(id summary disposition phase status manifest reason coverage)
 
   def load!(root \\ File.cwd!()) do
     root = Path.expand(root)
@@ -17,7 +21,19 @@ defmodule Elzoo.Registry do
 
     entries =
       Enum.map(Map.fetch!(index, "entries"), fn entry ->
+        ensure!(is_map(entry), "catalogue entry must be an object: #{inspect(entry)}")
         id!(entry["id"])
+
+        case Enum.sort(Map.keys(entry) -- @catalogue_keys) do
+          [] ->
+            :ok
+
+          extra ->
+            fail!(
+              "catalogue entry #{entry["id"]} has keys outside the catalogue schema: " <>
+                Enum.join(extra, ", ")
+            )
+        end
 
         if manifest = entry["manifest"] do
           piece = json!(root, manifest)
