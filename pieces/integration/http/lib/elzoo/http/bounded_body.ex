@@ -23,6 +23,8 @@ defmodule Elzoo.Http.BoundedBody do
   @type acc :: {Req.Request.t(), Req.Response.t()}
   @type on_overflow :: :discard | :keep_prefix
 
+  @opts_message "opts must be a keyword list with only on_overflow: :discard or :keep_prefix"
+
   @doc """
   Returns a Req `into:` function that keeps at most `cap` body bytes.
 
@@ -37,6 +39,9 @@ defmodule Elzoo.Http.BoundedBody do
     mode = on_overflow!(opts)
     fn event, acc -> collect(event, acc, cap, mode) end
   end
+
+  def collector(cap, _opts) when is_integer(cap) and cap >= 0,
+    do: raise(ArgumentError, @opts_message)
 
   def collector(_cap, _opts), do: raise(ArgumentError, "cap must be a non-negative integer")
 
@@ -93,12 +98,12 @@ defmodule Elzoo.Http.BoundedBody do
   def bytes(%Req.Response{private: private}), do: private[:elzoo_bytes] || 0
 
   defp on_overflow!(opts) do
-    case Keyword.validate(opts, on_overflow: :discard) do
-      {:ok, [on_overflow: mode]} when mode in [:discard, :keep_prefix] ->
-        mode
-
-      _ ->
-        raise ArgumentError, "on_overflow must be :discard or :keep_prefix, the only option"
+    with true <- Keyword.keyword?(opts),
+         {:ok, [on_overflow: mode]} when mode in [:discard, :keep_prefix] <-
+           Keyword.validate(opts, on_overflow: :discard) do
+      mode
+    else
+      _ -> raise ArgumentError, @opts_message
     end
   end
 end

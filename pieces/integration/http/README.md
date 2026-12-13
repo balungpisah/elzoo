@@ -38,8 +38,11 @@ What each choice bounds:
   :keep_prefix` keeps the chunks received before the overflowing one (at most `cap` bytes), for a
   caller that reads an error code from the start of a large error body.
 
-Set `compressed: false` (or `raw: true`) when the decoded size matters: the cap counts what is
-received, and a decompression step after it is not bounded by it.
+On the `into:` path the pinned Req does not decompress: its `compressed` step adds no
+`accept-encoding` header when `into:` is set, and its `decompress_body` step skips the response. A
+server can still send a content-encoded body; it stays encoded and the cap counts its encoded bytes.
+The bound does not cover a decompression the caller does on `BoundedBody.body/1`: bound that
+separately.
 
 This directory is a source bundle. See [consumption instructions](../../../docs/consuming.md) for copying selected pieces into a project.
 

@@ -1319,8 +1319,9 @@ defmodule Elzoo.OauthClientTest do
 
   test "14c M5b: a shadow current_setting ahead of pg_catalog does not open the isolation gate",
        ctx do
-    q = begin!(ctx.b, "s")
-    assert connect(ctx.b, "sc", "acme") == {:ok, :applied}
+    # The rows that calls/2 reaches: the pending state, and the live connection "ic".
+    q = begin!(ctx.b, "i")
+    assert connect(ctx.b, "ic", "acme") == {:ok, :applied}
     shadow = Harness.start_shadow!(ctx.role)
 
     on_exit(fn ->

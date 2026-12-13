@@ -84,17 +84,17 @@ defmodule Elzoo.Http.BoundedBodyTest do
   end
 
   test "a malformed cap or option raises before any request" do
-    for {cap, opts} <- [
-          {-1, []},
-          {1.0, []},
-          {:infinity, []},
-          {1, [on_overflow: :keep]},
-          {1, [other: true]},
-          {1, [on_overflow: :discard, on_overflow: :keep_prefix]},
-          {1, [:discard]},
-          {1, :discard}
+    for {cap, opts, message} <- [
+          {-1, [], ~r/\Acap /},
+          {1.0, [], ~r/\Acap /},
+          {:infinity, [], ~r/\Acap /},
+          {1, [on_overflow: :keep], ~r/\Aopts /},
+          {1, [other: true], ~r/\Aopts /},
+          {1, [on_overflow: :discard, on_overflow: :keep_prefix], ~r/\Aopts /},
+          {1, [:discard], ~r/\Aopts /},
+          {1, :discard, ~r/\Aopts /}
         ] do
-      assert_raise ArgumentError, fn -> BoundedBody.collector(cap, opts) end
+      assert_raise ArgumentError, message, fn -> BoundedBody.collector(cap, opts) end
     end
   end
 end
