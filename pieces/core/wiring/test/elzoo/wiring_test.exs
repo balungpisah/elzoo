@@ -34,6 +34,24 @@ defmodule Elzoo.WiringTest do
     assert Elzoo.Wiring.accept(hop, "ingest-dedup", hop_message) == {:ok, hop_message}
   end
 
+  test "R9-17 improper units, edges, and ports lists return typed errors instead of raising" do
+    wiring = examples().fused
+    [unit | _] = wiring["units"]
+    [edge | _] = wiring["edges"]
+    [port | _] = unit["ports"]
+
+    assert Elzoo.Wiring.validate(Map.put(wiring, "units", [unit | :bad_tail])) ==
+             {:error, :invalid_shape}
+
+    assert Elzoo.Wiring.validate(Map.put(wiring, "edges", [edge | :bad_tail])) ==
+             {:error, :invalid_shape}
+
+    bad_unit = Map.put(unit, "ports", [port | :bad_tail])
+
+    assert Elzoo.Wiring.validate(Map.put(wiring, "units", [bad_unit])) ==
+             {:error, {:unit, 0, :invalid_shape}}
+  end
+
   test "unknown routes, incompatible schemas/versions and wrong producers fail" do
     wiring = examples().fused
     assert Elzoo.Wiring.accept(wiring, "missing", message()) == {:error, {:route, :unknown_edge}}

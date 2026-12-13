@@ -21,7 +21,8 @@ defmodule Elzoo.Wiring do
   end
 
   defp inspect_wiring(%{"version" => 1, "units" => units, "edges" => edges} = wiring)
-       when map_size(wiring) == 3 and is_list(units) and is_list(edges) do
+       when map_size(wiring) == 3 and is_list(units) and length(units) >= 0 and
+              is_list(edges) and length(edges) >= 0 do
     with {:ok, bindings} <- bindings(units),
          {:ok, edges, connected} <- edges(edges, bindings),
          :ok <- required_routes(bindings, connected) do
@@ -34,7 +35,7 @@ defmodule Elzoo.Wiring do
   defp bindings(units) do
     Enum.reduce_while(Enum.with_index(units), {:ok, %{}, MapSet.new()}, fn
       {%{"id" => id, "ports" => ports} = unit, index}, {:ok, bindings, ids}
-      when map_size(unit) == 2 and is_binary(id) and is_list(ports) ->
+      when map_size(unit) == 2 and is_binary(id) and is_list(ports) and length(ports) >= 0 ->
         cond do
           not String.valid?(id) or id == "" ->
             {:halt, {:error, {:unit, index, :invalid_id}}}
