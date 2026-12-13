@@ -147,13 +147,27 @@ failure. The decisions are those of `workflow/state-machine`'s decision table.
 Relay results per outbox item (`Elzoo.Jobs.Relay` acks only `:done`):
 `:done` when the `accepted` record commits and the Oban job is persisted, when
 an accepted Run's job is persisted again, when the Run starts with `cancelled`,
-or when it is terminal; `{:skip, :malformed}` for a payload without a valid job
-key; `{:skip, :foreign_run}` when the Run was accepted from another submission;
+or when it is terminal; `{:skip, :malformed}` for a payload that is not a valid
+request; `{:skip, :foreign_run}` when the Run was accepted from another submission;
 `{:skip, :indeterminate}`, `{:skip, :contended}`, `{:skip, {:rejected, reason}}`,
 `{:skip, :damaged}`, `{:skip, :replay_too_long}`, `{:skip, :unavailable}`, `{:skip, :unique_lock_held}` and
 `{:skip, {:insert, reason}}` otherwise.
 
 ## Changes
+
+- **2026-12-13:**
+  - `Run.reduce_run/4` now validates stored `"accepted"` record `"request"` maps
+    against `Run.request/5` invariants (`job_key`, bounded proper integer
+    `input`, `max_attempts` in `1..20`, integer `deadline_ms` and
+    `submitted_ms`, and valid `RetryTimeout.policy/1`) and raises on malformed
+    requests so `DurableLog.replay/3` classifies such streams as `:damaged`. The
+    relay applies the same validation before appending `"accepted"` to a Run
+    stream, returning `{:skip, :malformed}` without creating a damaged Run.
+    **To move:** repair or discard any stream containing a malformed `"accepted"`
+    record (records written by `Run.request/5` already pass).
+  - `relay_process/1` now returns `nil` when the queue has not been started
+    instead of allocating a registered-name atom. **To move:** start the queue
+    first if a registered relay process name is expected.
 
 - **2026-12-13 (breaking):** A Run stream whose replay fills the Writer's
   bound (`state/event-log` now stops such a Writer with

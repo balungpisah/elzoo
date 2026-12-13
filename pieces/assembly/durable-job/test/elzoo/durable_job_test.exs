@@ -1421,4 +1421,80 @@ defmodule Elzoo.DurableJobTest do
     assert late_replies() == []
     refute_received {:DOWN, _, :process, _, _}
   end
+
+  test "relay_process/1 allocates no atoms, Run.request/5 guards malformed policy/input, and reduce_run/4 rejects malformed accepted requests" do
+    # 1. relay_process/1 reads config(queue) and never creates atoms for unknown or non-binary queues.
+    unknown_q = "unknown-queue-#{System.unique_integer([:positive])}"
+    expected_atom = "#{DurableJob}.relay.#{unknown_q}"
+    assert_raise ArgumentError, fn -> String.to_existing_atom(expected_atom) end
+    assert DurableJob.relay_process(unknown_q) == nil
+    assert DurableJob.relay_process({:not, :binary}) == nil
+    assert_raise ArgumentError, fn -> String.to_existing_atom(expected_atom) end
+
+    # 2. Run.request/5 refuses non-keyword policy and improper input lists without raising.
+    assert {:error, {:invalid, :job_key}} = Run.request(:bad_key, [1], %{max_attempts: 3}, 10, 0)
+    assert {:error, {:invalid, :input}} = Run.request("k", [1 | 2], [], 10, 0)
+    assert {:error, {:invalid, :max_attempts}} = Run.request("k", [1], %{max_attempts: 3}, 10, 0)
+    assert {:error, {:invalid, :max_attempts}} = Run.request("k", [1], nil, 10, 0)
+
+    assert {:error, {:invalid, :max_attempts}} =
+             Run.request("k", [1], [{:max_attempts, 3} | :bad], 10, 0)
+
+    # 3. reduce_run/4 raises ArgumentError on malformed "accepted" request maps so replay classifies :damaged.
+    {:ok, valid_req} = Run.request("k1", [1, 2], [], 5_000, 1_000)
+
+    for bad_req <- [
+          %{},
+          Map.delete(valid_req, "deadline_ms"),
+          Map.put(valid_req, "deadline_ms", nil),
+          Map.delete(valid_req, "submitted_ms"),
+          Map.put(valid_req, "submitted_ms", nil),
+          Map.put(valid_req, "max_attempts", "bad"),
+          Map.put(valid_req, "max_attempts", 0),
+          Map.put(valid_req, "base_backoff_ms", -1),
+          Map.put(valid_req, "job_key", "bad/key"),
+          Map.put(valid_req, "input", "not-a-list"),
+          Map.put(valid_req, "input", List.duplicate(1, 65))
+        ] do
+      payload = Run.encode(%{"request" => bad_req, "submission" => "jobs/q/1/1"})
+
+      assert_raise ArgumentError, fn ->
+        Run.reduce_run(Run.run_fold().initial, "accepted", 1, payload)
+      end
+    end
+
+    # Control: a canonical request reduces cleanly.
+    ok_payload = Run.encode(%{"request" => valid_req, "submission" => "jobs/q/1/1"})
+    reduced = Run.reduce_run(Run.run_fold().initial, "accepted", 1, ok_payload)
+    assert reduced.phase == :requested
+    assert reduced.request == valid_req
+  end
+
+  test "relay skips digest-valid outbox item with valid job_key but malformed request body without touching the Run stream",
+       %{prefix: prefix} do
+    f = flow(prefix, :memory)
+    {:ok, valid_req} = Run.request("bad-body-job", [1], [], 5_000, 1_000)
+    bad_payload = Run.encode(Map.put(valid_req, "input", List.duplicate(1, 65)))
+
+    fold = %{Run.store_fold() | initial: 0, reduce: fn n, _, _, _ -> n + 1 end}
+
+    {:ok, w} =
+      Writer.start_link(
+        store: f.store,
+        stream: Run.submission_stream(f.queue),
+        fold: fold,
+        limits: Run.limits()
+      )
+
+    {:committed, 1} =
+      Writer.append(w, [{"requested", 1, bad_payload}], [{"jobs", bad_payload}])
+
+    GenServer.stop(w)
+
+    assert {:ok, %{acked: [], dead_lettered: [], skipped: [{_key, :malformed}]}} =
+             relay!(f.queue)
+
+    assert {:ok, %{revision: 0}} =
+             Elzoo.DurableLog.Store.read(f.store, :head, [Run.run_stream(f.queue, "bad-body-job")])
+  end
 end
