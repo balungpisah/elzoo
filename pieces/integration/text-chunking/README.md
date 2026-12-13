@@ -1,7 +1,7 @@
 # integration/text-chunking
 
 Bounded text chunking with byte offsets to a frozen source (ELZ-081). A pure Recipe over
-[`text_chunker`](https://hexdocs.pm/text_chunker/1.0.1/TextChunker.html) 1.0.1 (MIT): the
+[`text_chunker`](https://hexdocs.pm/text_chunker/TextChunker.html) (MIT): the
 caller hands over the source binary, its SHA-256 and an opaque reference; `text_chunker` chooses
 the cut points; Elzoo owns the bounds, the digest binding, the offset re-check, the dense index,
 the content digest and the error table. No I/O, no process, no storage, no embedding, no
@@ -73,7 +73,7 @@ through a private test seam (`__chunk__/5`) that injects the split function.
 
 **Chunk-count pre-check.** Before splitting, `String.length(source) > max_chunks * chunk_size`
 refuses `:too_many_chunks` without calling upstream. It is a sound necessary refusal only under two
-named, version-pinned upstream assumptions of `text_chunker` 1.0.1 that its public `split/2`
+named, version-pinned upstream assumptions of `text_chunker` that its public `split/2`
 interface does not promise:
 
 - **U1** every returned chunk has at most `chunk_size` graphemes;
@@ -84,7 +84,7 @@ proof). The post-check on the actual result is the sole authority for (e).
 
 ## Bounds and time
 
-`text_chunker` 1.0.1 falls back to grapheme slicing for text without separators, and that path
+`text_chunker` falls back to grapheme slicing for text without separators, and that path
 is quadratic in the remaining text (each step re-measures and re-slices the remainder). Scratch
 probe observations on one shared host (not a benchmark, not a guarantee): 1 MiB of `x` at the
 defaults about 5.6 s, 2 MiB about 23.5 s, 1 MiB of four-byte emoji about 14.3 s; 1 MiB of prose
@@ -101,7 +101,7 @@ text-chunking ...`.
 
 ## Needs and operations
 
-Needs: none (no credential, no configuration read, no process). Providers: `text_chunker` 1.0.1
+Needs: none (no credential, no configuration read, no process). Providers: `text_chunker`
 (its one requirement `nimble_options` comes with it), Elixir, OTP `crypto`.
 
 - Telemetry `not_applicable`: a pure function with no I/O or lifecycle to observe.
@@ -124,7 +124,7 @@ No durability or delivery claim.
   without the root Application. The database-free `check-consumers` job runs fixed per-ID
   consumers only and does not select this Piece. The evidence is a green exact-head run of
   `check-consumers-db`, cited in the PR.
-- Upstream contract: `text_chunker` 1.0.1 split points and byte ranges, overlap behaviour; OTP
+- Upstream contract: `text_chunker` split points and byte ranges, overlap behaviour; OTP
   `:crypto` SHA-256; Elixir `String.valid?/1` and `String.length/1`.
 - Assumptions: U1 and U2 above; the caller's digest is of the bytes it means to cite (the Recipe
   checks consistency, not authenticity).

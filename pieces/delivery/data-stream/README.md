@@ -92,7 +92,7 @@ Only the surviving submitting caller receives
 
 ## Protocol and accounting
 
-Req 0.7.5 synchronous function-into is configured with retry/redirect off, raw
+Req synchronous function-into is configured with retry/redirect off, raw
 and decode_body false. Fixed connection options select only HTTP1, connect
 5,000 ms and pool idle 60,000 ms. They pass through Req.Finch.pool_options to
 the current Finch options interface, avoiding deprecated request options.
@@ -107,7 +107,7 @@ Validate 200 protocol headers even with no data callback. Non-200 classification
 is status-only and takes priority over discarded-body size. Total bytes cap:
 4,194,304 plus one observed overflowing chunk. Each **whole raw block**, including
 comments, unknown fields, BOM, line endings and separator, is capped at 65,536
-before the maintained server_sent_events 1.1.0 parser. At most 65,536 delimited
+before the maintained server_sent_events parser. At most 65,536 delimited
 blocks; one incremental parser state; LF/CR/CRLF and split BOM/UTF8 are handled.
 Boundary CR's possible LF is resolved before emitting. EOF resolves real CR;
 it never appends a separator or flushes unfinished data into an event.
@@ -181,8 +181,8 @@ worker context and usage. Status contains only the eight declared safe fields.
 Direct Pieces: core/effect, delivery/backpressure, delivery/effect-intent,
 integration/ai-model, state/event-log. The inherited checkpoint/SQL closure
 remains real.
-Direct providers: Req 0.7.5, Jason 1.4.5, server_sent_events 1.1.0, Elixir 1.20.5,
-OTP 29.1.3; inherited Cure commit 208248063d64e621782cd26dd30698ee42850a89.
+Direct providers: Req, Jason, server_sent_events, Elixir,
+OTP; inherited Cure.
 Consumer applications include req (starts Finch), jason, server_sent_events,
 crypto, cure and the inherited ecto_sql/postgrex closure. No catalogue Application,
 ReqLLM, fuse, synchronous provider or ambient dotenv is needed.

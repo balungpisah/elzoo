@@ -34,26 +34,26 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/explicit-locking.html",
-      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE and FOR SHARE), READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING waiting on a concurrent uncommitted insert, unique indexes with distinct NULLs, transaction rollback and row-level security are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/explicit-locking.html",
+      "claim": "PostgreSQL 16 row locks (SELECT ... FOR UPDATE and FOR SHARE), READ COMMITTED re-reads after a lock wait, INSERT ... ON CONFLICT DO NOTHING waiting on a concurrent uncommitted insert, unique indexes with distinct NULLs, transaction rollback and row-level security are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 results and rollback, in_transaction?/0 and Ecto.Migration.execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern and integer arithmetic for the text rule and the number of a series."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html",
-      "claim": "OTP 29.1.2 :crypto.hash(:sha256, iodata) computes the request digest of create/3 and credit_note/3."
+      "claim": "OTP :crypto.hash(:sha256, iodata) computes the request digest of create/3 and credit_note/3."
     },
     {
       "kind": "assumption",

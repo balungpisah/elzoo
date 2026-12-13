@@ -27,7 +27,7 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Pinned Elixir exact term equality and integer arithmetic; ready PatternStep decode/open/accept validation and settlement are reused unchanged."
     },
     {

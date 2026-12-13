@@ -159,7 +159,7 @@ Direct Pieces: `delivery/data-stream` (its private `Framer` and
 `Transport.request/5`, `headers/2`, `endpoint/1`, unchanged),
 `integration/ai-text` (`Request.decode/1`), `integration/ai-model`,
 `runtime/bounded-call` (`run/2`). Direct
-providers: Req 0.7.5, Jason, server_sent_events 1.1.0, Elixir, OTP.
+providers: Req, Jason, server_sent_events, Elixir, OTP.
 
 ## Evidence
 
@@ -189,7 +189,7 @@ providers: Req 0.7.5, Jason, server_sent_events 1.1.0, Elixir, OTP.
   model on one day, not a proof and not the provider's Contract.
   `PROVENANCE.md` there lists the request, the members and the form. The Piece
   did not build the recorded request body.
-- Upstream: Req 0.7.5 through the reused `Transport`; server_sent_events 1.1.0
+- Upstream: Req through the reused `Transport`; server_sent_events
   on each raw block; Anthropic's
   [Streaming messages](https://platform.claude.com/docs/en/build-with-claude/streaming),
   [Claude API errors](https://platform.claude.com/docs/en/api/errors) and

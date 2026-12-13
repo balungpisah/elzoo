@@ -36,8 +36,8 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
-      "claim": "Relies on Elixir 1.20.4 String.valid?/1 and Regex for text checks; not a local proof."
+      "reference": "https://hexdocs.pm/elixir/",
+      "claim": "Relies on Elixir String.valid?/1 and Regex for text checks; not a local proof."
     },
     {
       "kind": "assumption",

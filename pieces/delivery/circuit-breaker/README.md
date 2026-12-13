@@ -1,7 +1,7 @@
 # delivery/circuit-breaker
 
 `Elzoo.CircuitBreaker` serializes volatile local circuit permits over unmodified
-fuse 2.5.0. One classified failure trips; one current healthy recovery probe
+fuse. One classified failure trips; one current healthy recovery probe
 closes probation. It performs no Effect, task spawning, waiting or retry.
 Apache-2.0; fuse remains MIT with its upstream notices.
 
@@ -201,9 +201,9 @@ consumers. The copied-source scenario runs all other circuit tests from freshly
 compiled source, then a compiler-free VM with its own supervisor/clock and
 fuse startup. It reuses pinned upstream dependency artifacts, not catalogue
 BEAMs; no cold dependency download or consumer release-assembly claim.
-Upstream contracts: fuse 2.5.0 API/stats/reset behavior, telemetry 1.4.2 and
-Elixir 1.20.4 / OTP 29.1.2 supervision, monitors, timers and monotonic clock;
-Cure commit 208248063d64e621782cd26dd30698ee42850a89. Assumptions remain truthful
+Upstream contracts: fuse API/stats/reset behavior, telemetry and
+Elixir/OTP supervision, monitors, timers and monotonic clock;
+pinned Cure. Assumptions remain truthful
 observations, trusted host/clock, bounded static names and exclusive mutation.
 
 Copy with the [source-consumption instructions](../../../docs/consuming.md).

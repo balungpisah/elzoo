@@ -404,7 +404,7 @@ if a copy would notice it), not a relaxation here.
 
 ## Evidence
 
-### Proof (selected laws, pinned Cure 20824806 (balungpisah fork of a004c335))
+### Proof (selected laws, pinned cure provider)
 
 Cure checks these laws over the named Cure functions and the Cure
 `BudgetState` record (see "Cure and Elixir split"). They run through
@@ -452,7 +452,7 @@ They do not cover the full transition. These are test-grounded, not proved:
 
 - **The L3/L4 link.** The step from a first settle or release to "the
   second call finds the closed entry" (lookup by `cost_ref` after `replace`,
-  and value equality) is tested, not proved. Pinned Cure 20824806 (balungpisah fork of a004c335) cannot
+  and value equality) is tested, not proved. The pinned cure provider cannot
   reduce native `==` on symbolic values. For
   `fn refl_int(k: Int) -> Equivalent(Bool, k == k, True()) = reflexive(True())`
   (and the same for `String`) it fails with
@@ -578,9 +578,9 @@ law-specific control.
 
 ### Upstream contract
 
-OTP 29.1.2 `GenServer.call` mailbox serialization, exit and timeout semantics
+OTP `GenServer.call` mailbox serialization, exit and timeout semantics
 (default 5000 ms in `GenServer.call/2`); Supervisor `:temporary` restart
-semantics; Elixir 1.20.4; `:crypto.strong_rand_bytes/1`; pinned Cure
+semantics; Elixir; `:crypto.strong_rand_bytes/1`; pinned Cure
 compilation and reduction checking.
 
 ## Operational applicability (docs/operational-contracts.md)

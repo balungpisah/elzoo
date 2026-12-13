@@ -1,6 +1,6 @@
 # integration/notification
 
-One email through Swoosh 1.30.0's SMTP adapter and its transport gen_smtp 1.3.0,
+One email through Swoosh's SMTP adapter and its transport gen_smtp,
 as a `delivery/effect-intent` Adapter admitted from a `core/effect`
 declaration. Provider acceptance (`250` after `DATA`) is recorded as
 acceptance, never as inbox delivery. Plain SMTP with STARTTLS is the only
@@ -163,7 +163,7 @@ the Adapter's own result, not provider authentication.
 Tests run against gen_smtp's own `gen_smtp_server` on 127.0.0.1 inside the test
 VM, on an ephemeral port, with run-time generated test certificates; no real
 mail and no CI service. The Cure file type-checks the stage/reply
-classification. Upstream: Swoosh 1.29.3, gen_smtp 1.3.0, ranch 2.3.0, OTP ssl
+classification. Upstream: Swoosh, gen_smtp, ranch, OTP ssl
 and crypto, SMTP reply semantics (RFC 5321) as named, not proved. No inbox
 delivery, receipt, bounce, provider-authenticity or exactly-once claim; no
 SMTPUTF8; no implicit TLS (port 465). Apache-2.0 covers this source; Swoosh is

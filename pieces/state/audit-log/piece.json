@@ -15,7 +15,8 @@
   ],
   "dependencies": [
     "integration/sql",
-    "delivery/effect-intent"
+    "delivery/effect-intent",
+    "state/event-log"
   ],
   "applications": [],
   "contract": "Transaction-local attributed audit of elzoo_log_records changes made through a binding of the ready PostgreSQL Store: one Carbonite audit transaction and change per committed append/retention inside the Store's own transaction (via :before_write SET LOCAL elzoo_audit.attribution); typed refusal of missing attribution at bind, immediate database refusal of uncovered writes once the migration is installed (no Carbonite override_mode bypass); exclusions; dated retention selection; bounded stream and unfiltered reads (max_changes 1..10000, returning {:error, {:page_too_large, tx_id}} for a single oversized transaction with read_transaction/4 change-ID pagination) through the migration's stream index on changes ((table_pk[2])::text, transaction_id). verify/3, read-only and always rolled back, binds the write path and Carbonite's configuration row to this version's triggers and five function bodies (including elzoo_capture_on(text)) and to one non-superuser audit owner that the calling role cannot act as; verify/4 with probe: true also shows the refusal of uncovered writes by effect in a transaction that is always rolled back.",
@@ -58,25 +59,25 @@
     {
       "kind": "upstream",
       "provider": "carbonite",
-      "reference": "https://hexdocs.pm/carbonite/0.17.0/Carbonite.html",
-      "claim": "Carbonite 0.17.0 tables, excluded_columns, and xact check refusing a change without its transaction row are upstream behavior, read from source and exercised by finite tests; Elzoo installs an immediate AFTER trigger body without override_mode."
+      "reference": "https://hexdocs.pm/carbonite/Carbonite.html",
+      "claim": "Carbonite tables, excluded_columns, and xact check refusing a change without its transaction row are upstream behavior, read from source and exercised by finite tests; Elzoo installs an immediate AFTER trigger body without override_mode."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transaction/2, SQL.query!/4, and migrations run the Store write transaction (with transaction-local SET LOCAL attribution via :before_write) and DDL."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transaction/2, SQL.query!/4, and migrations run the Store write transaction (with transaction-local SET LOCAL attribution via :before_write) and DDL."
     },
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/19/sql-createtrigger.html",
-      "claim": "PostgreSQL 19 immediate BEFORE/AFTER trigger timing, SECURITY DEFINER with a fixed search_path, transaction-local pg_catalog.set_config(..., true) and transaction atomicity are upstream server contracts reached through Postgrex 0.23.0."
+      "reference": "https://www.postgresql.org/docs/current/sql-createtrigger.html",
+      "claim": "PostgreSQL 19 immediate BEFORE/AFTER trigger timing, SECURITY DEFINER with a fixed search_path, transaction-local pg_catalog.set_config(..., true) and transaction atomicity are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.5/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation and BEAM process exit semantics; the DBConnection ConnectionPool disconnect of a connection whose holder process exited is upstream behavior (observed in the killed-holder tests)."
     },
     {

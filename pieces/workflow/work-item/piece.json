@@ -36,25 +36,25 @@
     {
       "kind": "upstream",
       "provider": "postgrex",
-      "reference": "https://www.postgresql.org/docs/16/transaction-iso.html#XACT-READ-COMMITTED",
-      "claim": "PostgreSQL 16 READ COMMITTED UPDATE waits for a concurrent writer of the same row and then re-evaluates its WHERE on the updated row version, INSERT ... ON CONFLICT DO NOTHING waits for a concurrent insert of the same key, SELECT ... FOR UPDATE row locks shown in pg_locks, row-level security with 42501 and table privileges are upstream server contracts reached through Postgrex 0.22.4."
+      "reference": "https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED",
+      "claim": "PostgreSQL 16 READ COMMITTED UPDATE waits for a concurrent writer of the same row and then re-evaluates its WHERE on the updated row version, INSERT ... ON CONFLICT DO NOTHING waits for a concurrent insert of the same key, SELECT ... FOR UPDATE row locks shown in pg_locks, row-level security with 42501 and table privileges are upstream server contracts reached through Postgrex."
     },
     {
       "kind": "upstream",
       "provider": "ecto_sql",
-      "reference": "https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html",
-      "claim": "Ecto SQL 3.15.0 Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false and migration execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
+      "reference": "https://hexdocs.pm/ecto_sql/Ecto.Adapters.SQL.html",
+      "claim": "Ecto SQL Repo.transact/2 commit and rollback on an error tuple, in_transaction?/0, Ecto.Adapters.SQL.query/4 with log: false and migration execute/1 are upstream behavior, reached through Elzoo.TenantIsolation.transact/3."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#hash/2",
-      "claim": "OTP 29.1.2 crypto:hash(sha256, Data) computes the digest of the canonical bytes."
+      "claim": "OTP crypto:hash(sha256, Data) computes the digest of the canonical bytes."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir String.valid?/1, the utf8 binary pattern and Regex anchors for the text, run ID and prefix rules."
     },
     {

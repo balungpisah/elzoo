@@ -30,7 +30,7 @@ private and review external provider retention before use.
 
 ## Evidence and limits
 
-Upstream contracts are Req 0.7.5, Jason 1.4.5, Elixir 1.20.5, OTP 29.2 and
+Upstream contracts are Req, Jason, Elixir, OTP and
 the OpenAI Audio Transcriptions multipart and JSON interface. The tests use
 only synthetic data through Plug and Req.Test. Reserve the optional `plug`
 setting exclusively for tests because multipart parsing can create temporary

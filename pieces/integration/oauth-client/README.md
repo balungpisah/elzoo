@@ -25,8 +25,8 @@ Select `integration/oauth-client` with `mix elzoo.take`; the copy is owned by th
 application. See [consuming](../../../docs/consuming.md). Piece dependencies:
 `state/tenant-isolation`, `integration/secrets`, `integration/egress-policy`,
 `integration/encryption`, `runtime/bounded-call` and `integration/http` (its bounded body
-collector). Providers: `req` 0.7.5, `jason` 1.4.5, `ecto_sql` 3.14.0, `postgrex`
-0.23.0, `elixir` and OTP `crypto`; the tests also use `plug` (the local authorization server is
+collector). Providers: `req`, `jason`, `ecto_sql`, `postgrex`, `elixir` and OTP `crypto`; the
+tests also use `plug` (the local authorization server is
 a Req function plug) and `telemetry`. Exact versions and claim-level grounding are in
 [piece.json](piece.json).
 
@@ -292,14 +292,14 @@ private-key JWT client authentication; the device code grant.
   telemetry still receives the scope parameters (the tenant).
 - READ COMMITTED is a consumer Need. A refresh holds a database transaction and the row lock open
   for one exchange.
-- Req 0.7.5 with `connect_options: [hostname: h]` starts one Finch instance per distinct
+- Req with `connect_options: [hostname: h]` starts one Finch instance per distinct
   hostname and never stops it (`integration/egress-policy` README), so the host bounds the
   providers it declares or pools its own transport.
 - The Piece emits no event, but upstream Req and Finch do: the `[:finch, :request, ...]`, `:send`
   and `:recv` telemetry events carry the `%Finch.Request{}`, whose body holds the `code`, the
   `code_verifier`, the `refresh_token`, the revoked token and, under `client_secret_post`, the
   client secret, and whose headers hold the `Authorization: Basic` value. Because the Piece
-  collects the body with `into:`, Req 0.7.5 streams through `Finch.stream_while/5`, so the
+  collects the body with `into:`, Req streams through `Finch.stream_while/5`, so the
   `[:finch, :request, :stop]` metadata `result` also holds the Req request (with the form) and
   the collected token response body: the new `access_token` and `refresh_token`.
   Consumer-installed handlers of those events can observe all of these; their collection and

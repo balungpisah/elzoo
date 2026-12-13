@@ -210,20 +210,20 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "reference": "https://github.com/cure-lang/cure-lang/tree/23592b0e6c6b00f60e219424c80b72b70d4cb5e5",
+      "reference": "https://github.com/cure-lang/cure-lang",
       "claim": "Relies on pinned Cure kernel, totality checking, compilation and runtime semantics, including the integer meaning of builtin Int equality and order; not a local soundness proof."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Elixir validation and execution of the shell are upstream contracts."
     },
     {
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/",
-      "claim": "OTP 29.1.2 GenServer call serialization in the test-only Elzoo.Unit owner is an upstream contract; no durable or distributed admission."
+      "claim": "OTP GenServer call serialization in the test-only Elzoo.Unit owner is an upstream contract; no durable or distributed admission."
     },
     {
       "kind": "assumption",

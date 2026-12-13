@@ -12,7 +12,7 @@
   "limits": [
     "No key store, key generation policy, key destruction, KMS or HSM, wrapping of data keys, streaming, ChaCha20-Poly1305, seal counting or memory erasure of keys or plaintext. One key version should seal at most 2^32 envelopes (random 96-bit nonces, NIST SP 800-38D); the host rotates.",
     "The host keys Need must look up the exact (key_id, version) and map a destroyed key to {:error, :not_found}. Passing straight through Elzoo.Secrets.resolve/2 gives only the current version and :missing, which open/3 reports as :unavailable. Expiry is not rechecked, as in Elzoo.Secrets.reveal/1.",
-    "OpenSSL behaviour (AES-256-GCM, tag check, strong_rand_bytes) is an upstream contract of the pinned OTP 29.2; the drift tests pin selected observations only. A failure inside :crypto itself, such as an exhausted entropy source, is not translated.",
+    "OpenSSL behaviour (AES-256-GCM, tag check, strong_rand_bytes) is an upstream contract of the pinned OTP; the drift tests pin selected observations only. A failure inside :crypto itself, such as an exhausted entropy source, is not translated.",
     "Finite listed scenarios and a 10,000-seal nonce sanity check, not proofs of confidentiality, integrity or randomness."
   ],
   "files": [
@@ -29,12 +29,12 @@
       "kind": "upstream",
       "provider": "otp",
       "reference": "https://www.erlang.org/doc/apps/crypto/crypto.html#crypto_one_time_aead/7",
-      "claim": "OTP 29.1.2 crypto_one_time_aead/6,7 and strong_rand_bytes/1 with OpenSSL 3.5 perform AES-256-GCM sealing, tag verification and nonce generation; tag length and nonce size are fixed by this Piece because OTP accepts shorter tags and IVs."
+      "claim": "OTP crypto_one_time_aead/6,7 and strong_rand_bytes/1 with OpenSSL 3.5 perform AES-256-GCM sealing, tag verification and nonce generation; tag length and nonce size are fixed by this Piece because OTP accepts shorter tags and IVs."
     },
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/Kernel.SpecialForms.html#try/1",
+      "reference": "https://hexdocs.pm/elixir/Kernel.SpecialForms.html#try/1",
       "claim": "Elixir catch semantics for the Need's errors, throws and exits, binary pattern matching for the layout, and String.valid?/1 for key IDs."
     },
     {

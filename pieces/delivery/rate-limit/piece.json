@@ -27,7 +27,7 @@
     {
       "kind": "upstream",
       "provider": "elixir",
-      "reference": "https://hexdocs.pm/elixir/1.20.4/",
+      "reference": "https://hexdocs.pm/elixir/",
       "claim": "Relies on pinned Elixir integer arithmetic, map and term ordering semantics, not a local proof."
     },
     {

@@ -32,11 +32,11 @@
   "limits": [
     "Stub evidence only (R5): conformance to the pinned documented format, never current live behaviour, turnaround, the batch discount, billing of result types, retention or rate limits.",
     "Create requests are validated against a schema hand-derived from named sections of Anthropic's documentation fetched 2026-11-09; no official machine-readable specification was found; conformance beyond the documented examples is not claimed.",
-    "Upstream risk: the encoded item body is read from the request's :json option after req_llm's documented encode_body/1 callback, an undocumented location; the root mix.exs pins req_llm == 1.32.0, and the drift test over a fixed corpus guards future lock updates.",
+    "Upstream risk: the encoded item body is read from the request's :json option after req_llm's documented encode_body/1 callback, an undocumented location; the root mix.exs pins req_llm to one exact version, and the drift test over a fixed corpus guards future lock updates.",
     "Body equivalence with the synchronous call is shown over a finite corpus only; a beta value enabled by one item is sent for the whole batch (allowed values only).",
     "The results endpoint has no paging: each page re-reads the stream from the start under the scan bound.",
     "Every consumer must merge config :req_llm, load_dotenv: false by hand (README, Install configuration); the Piece test asserts only that the README carries the exact line.",
-    "receive_timeout_ms is Req's receive_timeout, the bound of one wait for socket data; the interface's total_timeout_ms ends each call, the upload included. No socket case: provider_config accepts only an https base URL (or the test plug), so the per-wait meaning of Req's receive_timeout and the closing of the connection when the call's process is killed are upstream Req 0.7.5 and Finch behaviour, not tested here over a socket."
+    "receive_timeout_ms is Req's receive_timeout, the bound of one wait for socket data; the interface's total_timeout_ms ends each call, the upload included. No socket case: provider_config accepts only an https base URL (or the test plug), so the per-wait meaning of Req's receive_timeout and the closing of the connection when the call's process is killed are upstream Req and Finch behaviour, not tested here over a socket."
   ],
   "files": [
     "lib/elzoo/ai_batch/anthropic.ex",
@@ -59,14 +59,14 @@
     {
       "kind": "upstream",
       "provider": "req",
-      "reference": "https://hexdocs.pm/req/0.7.5/Req.html",
-      "claim": "Req 0.7.5 request options (retry, redirect, decode_body, compressed, into with halt) and the :plug test transport."
+      "reference": "https://hexdocs.pm/req/Req.html",
+      "claim": "Req request options (retry, redirect, decode_body, compressed, into with halt) and the :plug test transport."
     },
     {
       "kind": "upstream",
       "provider": "req_llm",
-      "reference": "https://hexdocs.pm/req_llm/1.32.0/readme.html",
-      "claim": "req_llm 1.32.0 documented provider callbacks prepare_request/4 and encode_body/1 for Anthropic body encoding; the :json location of the encoded body is an observation of the pinned version guarded by the drift test."
+      "reference": "https://hexdocs.pm/req_llm/readme.html",
+      "claim": "req_llm documented provider callbacks prepare_request/4 and encode_body/1 for Anthropic body encoding; the :json location of the encoded body is an observation of the pinned version guarded by the drift test."
     },
     {
       "kind": "assumption",

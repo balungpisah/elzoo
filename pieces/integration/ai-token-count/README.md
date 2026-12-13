@@ -8,7 +8,7 @@ The usage that the provider reports after the call stays the only usage fact.
 
 The function is pure: no Effect, credential, network, clock, process or storage
 write. Its one read outside its argument is the model catalogue of pinned
-`llm_db` 2026.11.6, which loads from the snapshot file inside the package on the
+`llm_db`, which loads from the snapshot file inside the package on the
 first query and contacts no source.
 
 ## Interface
@@ -121,7 +121,7 @@ text pattern that was not tried can pass the factor.
   `tools_and_system_counted`, `never_exact` and `no_network` check the rule, the
   refusals, the result shape and a source audit of this Piece's `lib` file.
   Finite scenarios, not proofs.
-- Upstream: the model lookup of `llm_db` 2026.11.0; Anthropic's token-counting
+- Upstream: the model lookup of `llm_db`; Anthropic's token-counting
   page and tool-use table as documented, read on 2026-11-13.
 - Assumption, not proved: no request gives more than three reported tokens for
   each canonical byte; OpenRouter passes the request body and Anthropic's

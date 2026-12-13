@@ -59,7 +59,7 @@ This directory is a source bundle. See [consumption instructions](../../../docs/
   over the cap, a response never collected, empty chunks and malformed options.
   `test/elzoo/http_bounded_body_test.exs`
 - **upstream**: the pinned Req `into:` function contract, `receive_timeout` per chunk and
-  `request_timeout` for the whole response through Finch. https://hexdocs.pm/req/0.7.5/Req.html
+  `request_timeout` for the whole response through Finch. https://hexdocs.pm/req/Req.html
 
 The tests are finite observations, not proofs.
 

@@ -70,7 +70,7 @@
     {
       "kind": "upstream",
       "provider": "jason",
-      "reference": "https://hexdocs.pm/jason/1.4.5/Jason.html",
+      "reference": "https://hexdocs.pm/jason/Jason.html",
       "claim": "Pinned compact JSON encoding and decoding of the key and the arguments of each scripted call; sorted-key canonical text is built here from ordered objects."
     },
     {
