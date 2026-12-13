@@ -200,6 +200,16 @@ stamp (clock regression) refuses every operation except `seize`.
 
 ## Changes
 
+- **2026-12-13:** On the Memory double, a `claim_expired/5` sweep stopped by a
+  clock or head read failure no longer lists the failed key in
+  `not_evaluated` as well as in `failed`; `not_evaluated` now holds exactly
+  the candidates after the failed one, as it already did for an append
+  failure. A failed record read of a candidate is now that key's failure too
+  (`{:partial, ...}` keeping the claims already committed), where before it
+  ended the whole sweep as `{:error, :unavailable}` and hid those claims.
+  Nothing to move unless a caller relied on the duplicate key or on
+  `{:error, :unavailable}` after committed claims.
+
 - **2026-12-10 (breaking):** Ambiguous completion refusal, hot-path schema check removal, multi-key sweep receipts, and wrapped-Store composition:
   - `complete/4` now refuses `LeaseAmbiguous` keys (such as `:pruned_prefix` or unreadable/corrupt latest lease records) with `{:lease_refused, %{reason: ..., status: :ambiguous, ...}}` instead of permitting completion, proved in Cure by `ambiguous_refuses_complete`, `free_permits_complete`, `active_permits_complete`, and `stale_permits_complete` (replacing `complete_permits`). **To move:** resolve ambiguous keys via `seize/5` before calling `complete/4`.
   - `Elzoo.Lease.Postgres` runs the OD-1a `schema_check/1` at `new/2` and on demand via `schema_check/1`, removing per-call `information_schema` polling from hot-path transactions, and uses a repo-availability guard so stopped Repos return `{:error, :unavailable}` before write attempts.

@@ -47,6 +47,31 @@ defmodule Elzoo.DurableLog.WriterTest do
     %{store: Memory.store(pid)}
   end
 
+  # Every read answers a full 1,000-row page one sequence further on, below a
+  # far head, so a replay never reaches the end of the stream; reads are counted.
+  defmodule EndlessStore do
+    @moduledoc false
+    @filler List.duplicate(:filler, 999)
+    @head %{revision: 1_000_000_000, low_water: 0}
+    def store(counter), do: {__MODULE__, %{counter: counter}}
+    def capabilities(_), do: %{append_visibility: :atomic}
+    def head(_, _), do: {:ok, @head}
+
+    def read({_, %{counter: counter}}, _stream, from, 1_000) do
+      :counters.add(counter, 1, 1)
+      {:ok, [%{sequence: from} | @filler], @head}
+    end
+  end
+
+  test "a replay that fills 10,000 full pages stops init with {:storage, :replay_too_long}" do
+    counter = :counters.new(1, [])
+
+    assert {:error, {:storage, :replay_too_long}} =
+             start_writer(EndlessStore.store(counter), stream: "endless")
+
+    assert :counters.get(counter, 1) == 10_000
+  end
+
   defmodule CommitGate do
     for {op, args} <- [
           head: [:stream],
