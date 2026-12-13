@@ -851,6 +851,35 @@ defmodule Elzoo.DeadLetterStoreTest do
       assert [%{message_id: "m1"}] = all_open(s, "T1", "src", 10)
     end
 
+    test "M5b the isolation gate reads pg_catalog.current_setting: a schema ahead of pg_catalog whose current_setting answers read committed does not open it",
+         %{prefix: p, role: role} do
+      shadow = "elzoo_dls_iso_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+      q!(OwnerRepo, ~s(CREATE SCHEMA "#{shadow}"))
+      on_exit(fn -> q!(OwnerRepo, ~s(DROP SCHEMA IF EXISTS "#{shadow}" CASCADE)) end)
+      q!(OwnerRepo, ~s(GRANT USAGE ON SCHEMA "#{shadow}" TO "#{role}"))
+
+      q!(
+        OwnerRepo,
+        ~s|CREATE FUNCTION "#{shadow}".current_setting(text) RETURNS text LANGUAGE sql STABLE AS $$SELECT 'read committed'::pg_catalog.text$$|
+      )
+
+      repo = Harness.start_shadow_iso!(shadow)
+
+      # Controls: the transaction is REPEATABLE READ, and an unqualified read answers read
+      # committed on this path.
+      assert {:ok, {[["read committed"]], [["repeatable read"]]}} =
+               repo.transaction(fn ->
+                 {q!(repo, "SELECT current_setting('transaction_isolation')"),
+                  q!(repo, "SELECT pg_catalog.current_setting('transaction_isolation')")}
+               end)
+
+      s = DLS.new(repo: repo, prefix: p)
+      assert {:error, :isolation} = put(s, "T1", "src", record("m5b"))
+      assert {:error, :isolation} = resolve(s, "T1", "src", "m5b", :replayed)
+      assert {:error, :isolation} = DLS.count(s, "T1")
+      assert Harness.truth(p) == []
+    end
+
     test "a level other than read committed is :isolation; a down Repo is :unavailable", ctx do
       iso = DLS.new(repo: IsoRepo, prefix: ctx.prefix)
       assert {:error, :isolation} = put(iso, "T1", "src", record("m"))
@@ -1174,6 +1203,92 @@ defmodule Elzoo.DeadLetterStoreTest do
         :persistent_term.put({TestMigration, :set_local}, set_local?)
         :ok = Ecto.Migrator.up(repo, 7 + n, TestResolvedIndexInTransaction, prefix: p, log: false)
         assert_receive {:after_step, "on"}
+      end
+    end
+
+    test "the identity check names only pg_catalog objects and pins search_path: shadows of set_config, current_setting, split_part, pg_get_indexdef, pg_index and the text type change nothing",
+         %{prefix: p} do
+      alias Elzoo.DeadLetterStore.QuotedRepo
+      shadow = "elzoo_dls_shadow_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+      sh = ~s("#{shadow}")
+      q!(OwnerRepo, "CREATE SCHEMA #{sh}")
+      on_exit(fn -> q!(OwnerRepo, "DROP SCHEMA IF EXISTS #{sh} CASCADE") end)
+
+      shadowed = fn fun ->
+        QuotedRepo.transaction(fn ->
+          q!(QuotedRepo, "SET LOCAL search_path TO #{sh}, pg_catalog")
+          fun.()
+        end)
+      end
+
+      # Each hostile object, the statement that drops it, and a control: on this path an
+      # unqualified name (or, for the text type, the rendering of an unpinned path) reaches it.
+      # Under the unqualified statement the first would leave quoting on (:mismatch), the second
+      # raise, the third leave the caller's quoting off, the next three give :mismatch,
+      # :mismatch and :missing, and the text type :mismatch ('resolved'::pg_catalog.text).
+      cases = [
+        {"CREATE FUNCTION #{sh}.set_config(text, text, boolean) RETURNS text LANGUAGE sql AS $$SELECT $2$$",
+         "DROP FUNCTION #{sh}.set_config(text, text, boolean)",
+         fn ->
+           q!(QuotedRepo, "SELECT set_config('quote_all_identifiers', 'off', true)")
+           assert [["on"]] = q!(QuotedRepo, "SHOW quote_all_identifiers")
+         end},
+        {"CREATE FUNCTION #{sh}.set_config(text, text, boolean) RETURNS text LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadowed set_config'; END$$",
+         "DROP FUNCTION #{sh}.set_config(text, text, boolean)",
+         fn ->
+           assert {:error, %Postgrex.Error{}} =
+                    Harness.q(QuotedRepo, "SELECT set_config('search_path', 'x', true)")
+         end},
+        {"CREATE FUNCTION #{sh}.current_setting(text) RETURNS text LANGUAGE sql STABLE AS $$SELECT 'off'::pg_catalog.text$$",
+         "DROP FUNCTION #{sh}.current_setting(text)",
+         fn ->
+           assert [["off"]] = q!(QuotedRepo, "SELECT current_setting('quote_all_identifiers')")
+         end},
+        {"CREATE FUNCTION #{sh}.split_part(text, text, integer) RETURNS text LANGUAGE sql IMMUTABLE AS $$SELECT 'x'::pg_catalog.text$$",
+         "DROP FUNCTION #{sh}.split_part(text, text, integer)",
+         fn -> assert [["x"]] = q!(QuotedRepo, "SELECT split_part('a b', ' ', 1)") end},
+        {"CREATE FUNCTION #{sh}.pg_get_indexdef(oid) RETURNS text LANGUAGE sql STABLE AS $$SELECT 'x'::pg_catalog.text$$",
+         "DROP FUNCTION #{sh}.pg_get_indexdef(oid)",
+         fn -> assert [["x"]] = q!(QuotedRepo, "SELECT pg_get_indexdef(0::pg_catalog.oid)") end},
+        {"CREATE VIEW #{sh}.pg_index AS SELECT * FROM pg_catalog.pg_index WHERE false",
+         "DROP VIEW #{sh}.pg_index",
+         fn -> assert [[0]] = q!(QuotedRepo, "SELECT pg_catalog.count(*) FROM pg_index") end},
+        {"CREATE DOMAIN #{sh}.text AS pg_catalog.text", "DROP DOMAIN #{sh}.text",
+         fn ->
+           # Rendered qualified (quoted, as quoting is on): pg_catalog.text is not visible.
+           assert [[rendered]] =
+                    q!(
+                      QuotedRepo,
+                      "SELECT pg_catalog.format_type('pg_catalog.text'::pg_catalog.regtype, NULL)"
+                    )
+
+           assert rendered =~ "pg_catalog"
+         end}
+      ]
+
+      for {create, drop, control} <- cases do
+        q!(OwnerRepo, create)
+
+        # The control's assertions run inside; a raising control leaves its transaction aborted.
+        _ = shadowed.(control)
+
+        assert {:ok, {:valid, [["on"]], same_path}} =
+                 shadowed.(fn ->
+                   path = q!(QuotedRepo, "SHOW search_path")
+
+                   state =
+                     Elzoo.DeadLetterStore.Migration.resolved_index_state(
+                       &q!(QuotedRepo, &1, &2),
+                       p
+                     )
+
+                   {state, q!(QuotedRepo, "SHOW quote_all_identifiers"),
+                    q!(QuotedRepo, "SHOW search_path") == path}
+                 end),
+               create
+
+        assert same_path, create
+        q!(OwnerRepo, drop)
       end
     end
 

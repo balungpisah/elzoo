@@ -2773,6 +2773,118 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert v3(c, repo) == {:error, :not_secured}
   end
 
+  test "M5 attribute_append!/4 and the stream index read call pg_catalog.set_config under a search_path whose schema shadows set_config",
+       c do
+    shadow = "audsc_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    ddl!("CREATE SCHEMA #{shadow}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE") end)
+    ddl!(~s(GRANT USAGE ON SCHEMA #{shadow} TO "#{app()}"))
+
+    ddl!(
+      "CREATE FUNCTION #{shadow}.set_config(text, text, boolean) RETURNS text LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'shadowed set_config'; END$$"
+    )
+
+    :ok = Harness.start_app!(Elzoo.AuditLog.ShadowRepo, 1, "#{shadow}, pg_catalog")
+    repo = Elzoo.AuditLog.ShadowRepo
+
+    # Control: on this path an unqualified set_config reaches the shadow.
+    assert_raise Postgrex.Error, ~r/shadowed set_config/, fn ->
+      query!(repo, "SELECT set_config($1, 'x', true)", [@setting])
+    end
+
+    r1 = row("s", 1)
+
+    {:ok, value} =
+      repo.transaction(fn ->
+        :ok = Elzoo.AuditLog.Store.attribute_append!(c.bound, repo, "s", [r1])
+        [[value]] = query!(repo, "SELECT pg_catalog.current_setting($1)", [@setting]).rows
+        value
+      end)
+
+    assert Jason.decode!(value) ==
+             Map.merge(Map.new(@a, fn {k, v} -> {Atom.to_string(k), v} end), %{
+               "op" => "append",
+               "stream" => "s",
+               "digests" => [hex(r1)]
+             })
+
+    assert Elzoo.AuditLog.Migration.stream_index_state(
+             &query!(repo, &1, &2).rows,
+             c.carbonite
+           ) == :valid
+  end
+
+  test "M5b the stream index read names only pg_catalog objects and pins search_path: shadows of set_config, current_setting, split_part, pg_get_indexdef, pg_index and the text type change nothing",
+       c do
+    shadow = "audsq_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    ddl!("CREATE SCHEMA #{shadow}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE") end)
+
+    # quote_all_identifiers on and the shadow schema ahead of pg_catalog, transaction-local.
+    shadowed = fn fun ->
+      TestRepo.transaction(fn ->
+        query!(TestRepo, "SET LOCAL quote_all_identifiers = on")
+        query!(TestRepo, "SET LOCAL search_path TO #{shadow}, pg_catalog")
+        fun.()
+      end)
+    end
+
+    rows = fn sql -> query!(TestRepo, sql).rows end
+
+    # Each hostile object, the statement that drops it, and a control: on this path an
+    # unqualified name (or, for the text type, the rendering of an unpinned path) reaches it.
+    cases = [
+      {"CREATE FUNCTION #{shadow}.set_config(text, text, boolean) RETURNS text LANGUAGE sql AS $$SELECT $2$$",
+       "DROP FUNCTION #{shadow}.set_config(text, text, boolean)",
+       fn ->
+         rows.("SELECT set_config('quote_all_identifiers', 'off', true)")
+         assert [["on"]] = rows.("SHOW quote_all_identifiers")
+       end},
+      {"CREATE FUNCTION #{shadow}.current_setting(text) RETURNS text LANGUAGE sql STABLE AS $$SELECT 'off'::pg_catalog.text$$",
+       "DROP FUNCTION #{shadow}.current_setting(text)",
+       fn -> assert [["off"]] = rows.("SELECT current_setting('quote_all_identifiers')") end},
+      {"CREATE FUNCTION #{shadow}.split_part(text, text, integer) RETURNS text LANGUAGE sql IMMUTABLE AS $$SELECT 'x'::pg_catalog.text$$",
+       "DROP FUNCTION #{shadow}.split_part(text, text, integer)",
+       fn -> assert [["x"]] = rows.("SELECT split_part('a b', ' ', 1)") end},
+      {"CREATE FUNCTION #{shadow}.pg_get_indexdef(oid) RETURNS text LANGUAGE sql STABLE AS $$SELECT 'x'::pg_catalog.text$$",
+       "DROP FUNCTION #{shadow}.pg_get_indexdef(oid)",
+       fn -> assert [["x"]] = rows.("SELECT pg_get_indexdef(0::pg_catalog.oid)") end},
+      {"CREATE VIEW #{shadow}.pg_index AS SELECT * FROM pg_catalog.pg_index WHERE false",
+       "DROP VIEW #{shadow}.pg_index",
+       fn -> assert [[0]] = rows.("SELECT pg_catalog.count(*) FROM pg_index") end},
+      {"CREATE DOMAIN #{shadow}.text AS pg_catalog.text", "DROP DOMAIN #{shadow}.text",
+       fn ->
+         assert [[rendered]] =
+                  rows.(
+                    "SELECT pg_catalog.format_type('pg_catalog.text'::pg_catalog.regtype, NULL)"
+                  )
+
+         assert rendered =~ "pg_catalog"
+       end}
+    ]
+
+    for {create, drop, control} <- cases do
+      ddl!(create)
+      assert {:ok, _} = shadowed.(control)
+
+      assert {:ok, {:valid, [["on"]], true}} =
+               shadowed.(fn ->
+                 path = rows.("SHOW search_path")
+
+                 state =
+                   Elzoo.AuditLog.Migration.stream_index_state(
+                     &query!(TestRepo, &1, &2).rows,
+                     c.carbonite
+                   )
+
+                 {state, rows.("SHOW quote_all_identifiers"), rows.("SHOW search_path") == path}
+               end),
+             create
+
+      ddl!(drop)
+    end
+  end
+
   defp session(repo),
     do:
       query!(
