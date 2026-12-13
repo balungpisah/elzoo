@@ -13,7 +13,9 @@ time; they are observations, not lockfile choices.
 ## Pinning and boundary policy
 
 1. `mix.lock` is the source of truth for Hex dependencies. `mix setup` must
-   resolve from a clean checkout without a local Zoo or Cure checkout.
+   resolve from a clean checkout without a local Zoo or Cure checkout. Hosted CI
+   runs `mix deps.get --check-locked` for the root project and the Ash spike
+   before `mix setup` and fails when a lock does not match its `mix.exs`.
 2. Cure is pinned by commit, not a moving branch or an ambiguous tag (upstream
    has previously carried both a branch and a tag with the same version name,
    such as `v0.35.0`); pinning the exact `v0.40.0` SHA avoids selecting the
