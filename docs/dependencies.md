@@ -79,7 +79,7 @@ names it. "Use" is a short phrase taken from the `mix.exs` comment or the
 | `ecto_sql` | `== 3.15.0` | Apache-2.0 | `assembly/durable-job`, `integration/jobs`, `integration/search-data`, `integration/sql`, `state/artifact`, `state/audit-log`, `state/lease`, `state/recipe-store`, `state/scheduler` | PostgreSQL Store translation (`integration/sql`) |
 | `postgrex` | `== 0.23.0` | Apache-2.0 | `assembly/durable-job`, `integration/jobs`, `integration/search-data`, `integration/sql`, `state/artifact`, `state/audit-log`, `state/lease`, `state/recipe-store`, `state/scheduler` | PostgreSQL Store translation (`integration/sql`) |
 | `oban` | `== 2.24.2` | Apache-2.0 | `assembly/durable-job`, `assembly/http-job`, `integration/jobs`, `state/scheduler` | Jobs (`integration/jobs`); also used by the `test/elz010_*` probes |
-| `decimal` | `== 3.2.0` | Apache-2.0 | `domain/money` | Exact currency amounts (`domain/money`) |
+| `decimal` | `== 3.2.1` | Apache-2.0 | `domain/money` | Exact currency amounts (`domain/money`) |
 | `erlexec` | `== 2.6.8` | BSD-2-Clause | `runtime/os-isolation` | OS-process spawn, group, deadline and reaping through its port program; `runtime: false` |
 | `swoosh` | `== 1.31.0` | MIT | `integration/notification` | Email through its SMTP adapter; `runtime: false` |
 | `gen_smtp` | `== 1.3.0` | BSD-2-Clause | `integration/notification` | SMTP transport that Swoosh's SMTP adapter requires |

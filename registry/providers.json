@@ -80,8 +80,8 @@
     "decimal": {
       "source": "hex",
       "package": "decimal",
-      "version": "3.2.0",
-      "reference": "https://hexdocs.pm/decimal/3.2.0/Decimal.html",
+      "version": "3.2.1",
+      "reference": "https://hexdocs.pm/decimal/3.2.1/Decimal.html",
       "license": "Apache-2.0"
     },
     "erlexec": {
