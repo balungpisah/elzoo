@@ -252,7 +252,7 @@ defmodule Elzoo.AiBatch.Anthropic do
   # bound, so every id that submit, status, results and cancel admission accept is sent.
   defp job_id?(id),
     do:
-      is_binary(id) and byte_size(id) in 1..Elzoo.AiBatch.max_provider_job_id_bytes() and
+      is_binary(id) and byte_size(id) in 1..Elzoo.AiModel.Job.max_provider_job_id_bytes() and
         id =~ ~r/\A[A-Za-z0-9_-]+\z/
 
   @impl true

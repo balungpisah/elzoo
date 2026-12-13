@@ -13,10 +13,16 @@ defmodule Elzoo.AiModel.Job do
   import Elzoo.AiModel, only: [text?: 2, exact_keys?: 2]
 
   @count_keys [:succeeded, :errored, :cancelled, :expired]
+  # The one bound on a provider job id; every Piece that checks one reads it here.
+  @max_provider_job_id_bytes 256
+
+  @doc "The byte bound of a `provider_job_id` (1..256 bytes)."
+  def max_provider_job_id_bytes, do: @max_provider_job_id_bytes
 
   def validate_ref(ref) do
     if exact_keys?(ref, [:provider, :provider_job_id, :submitted_at]) and text?(ref.provider, 64) and
-         text?(ref.provider_job_id, 256) and is_integer(ref.submitted_at) and ref.submitted_at >= 0,
+         text?(ref.provider_job_id, @max_provider_job_id_bytes) and is_integer(ref.submitted_at) and
+         ref.submitted_at >= 0,
        do: {:ok, ref},
        else: {:error, :job_ref}
   end

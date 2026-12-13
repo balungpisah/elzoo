@@ -163,8 +163,8 @@ when creation was refused or unknown; it is present on every outcome.
 
 The declaration (operation `cancel`, schema `elzoo/ai-batch-cancel` v1,
 `idempotency_key` = the caller's cancel identity, at most 120 bytes) carries
-`{"version": 1, "job_ref": {...}}` (provider job id 1..256 bytes, the one bound that submit,
-`status`, `results` and cancel share). The intent identity joins the provider job id
+`{"version": 1, "job_ref": {...}}` (provider job id 1..256 bytes, the family core's bound
+`Elzoo.AiModel.Job.max_provider_job_id_bytes/0`, which submit, `status`, `results` and cancel share). The intent identity joins the provider job id
 and the cancel identity, so one cancel identity names one job. Its last part has one of
 two forms:
 
@@ -351,7 +351,8 @@ the socket closed by the client). The kit keeps no stub server and no process.
 - A direct kill of the named supervisor does not wait for the call, and
   `:owner` that falls back to the plain form gives no P9 (ELZ-507 P9 and
   Limits).
-- Provider job id: 1..256 bytes, one bound at submit, `status`, `results` and
+- Provider job id: 1..256 bytes, the family core's one bound
+  (`Elzoo.AiModel.Job.max_provider_job_id_bytes/0`) at submit, `status`, `results` and
   cancel. The cancel intent identity names a job id by its joined form while that
   part fits 256 bytes and by its SHA-256 otherwise (see Cancel); two job ids in the
   digest form with one cancel identity are told apart only under SHA-256 collision

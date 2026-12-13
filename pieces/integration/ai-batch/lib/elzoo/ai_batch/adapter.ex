@@ -72,7 +72,7 @@ defmodule Elzoo.AiBatch.Adapter do
       ) do
     # The reference is the provider job id (submit and cancel results).
     if map_size(v) == 3 and
-         Elzoo.AiModel.text?(r, Elzoo.AiBatch.max_provider_job_id_bytes()) and hex64?(d) and
+         Elzoo.AiModel.text?(r, Elzoo.AiModel.Job.max_provider_job_id_bytes()) and hex64?(d) and
          hex64?(s),
        do: :ok,
        else: :error
@@ -249,7 +249,7 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
     case result do
       {:ok, %{provider_job_id: id, orphans: orphans}} ->
         if orphans?(orphans) and
-             Elzoo.AiModel.text?(id, Elzoo.AiBatch.max_provider_job_id_bytes()),
+             Elzoo.AiModel.text?(id, Elzoo.AiModel.Job.max_provider_job_id_bytes()),
            do: {:ok, id, orphans},
            else: {:failure, :malformed_response, %{orphans: valid_orphans(orphans)}}
 
@@ -336,7 +336,7 @@ defmodule Elzoo.AiBatch.CancelAdapter do
 
   def validate(bytes, @schema) when is_binary(bytes) do
     with {:ok, %{"version" => 1, "job_ref" => %{"provider_job_id" => id}}} <- Jason.decode(bytes),
-         true <- Elzoo.AiModel.text?(id, Elzoo.AiBatch.max_provider_job_id_bytes()) do
+         true <- Elzoo.AiModel.text?(id, Elzoo.AiModel.Job.max_provider_job_id_bytes()) do
       :ok
     else
       _ -> {:error, :schema}

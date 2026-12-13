@@ -145,7 +145,7 @@ invariant holds regardless: only the injected key is sent.
   (named, not proved); `req_llm` callbacks; Req options and `into:` streaming.
 - **Batch ids.** A batch id is sent as a path segment: only URL-safe id
   characters (`A-Z`, `a-z`, `0-9`, `_`, `-`), 1 byte up to the interface's one
-  provider job id bound (`Elzoo.AiBatch.max_provider_job_id_bytes/0`, 256 bytes), the
+  provider job id bound (`Elzoo.AiModel.Job.max_provider_job_id_bytes/0`, 256 bytes), the
   same bound that create answers are read with. Any other id is refused before a
   request (`provider_invalid_request`); a create answer naming one is
   `malformed_response`. Anthropic documents no length for batch ids; the bound is the

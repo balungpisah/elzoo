@@ -16,8 +16,6 @@ defmodule Elzoo.AiBatch do
   @submit_schema "elzoo/ai-batch-submission"
   @cancel_schema "elzoo/ai-batch-cancel"
   @max_bigint 9_223_372_036_854_775_807
-  # The one bound on a provider job id, at submit, at a job reference and at cancel.
-  @max_provider_job_id_bytes 256
   @mib 1_048_576
   @options [
     :submit_binding,
@@ -62,9 +60,6 @@ defmodule Elzoo.AiBatch do
 
   def results_reasons,
     do: @read_reasons ++ [:malformed_page, :result_line_limit, :result_scan_limit]
-
-  @doc "The byte bound of a provider job id: submit, `status/2`, `results/4` and cancel share it."
-  def max_provider_job_id_bytes, do: @max_provider_job_id_bytes
 
   @doc """
   Builds the trusted Config. Options: `submit_binding` and `cancel_binding`
@@ -425,8 +420,7 @@ defmodule Elzoo.AiBatch do
 
   defp job_ref(c, %{} = ref) do
     with {:ok, ref} <- Job.validate_ref(ref),
-         true <- ref.provider == c.provider.capabilities().provider,
-         true <- byte_size(ref.provider_job_id) <= @max_provider_job_id_bytes do
+         true <- ref.provider == c.provider.capabilities().provider do
       {:ok, ref}
     else
       _ -> {:error, :invalid_request}

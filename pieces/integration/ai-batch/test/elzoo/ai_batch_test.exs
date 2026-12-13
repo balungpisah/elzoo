@@ -517,7 +517,7 @@ defmodule Elzoo.AiBatchTest do
 
   test "H7 one provider job id bound of 256 bytes: a job id submit accepts is pollable, readable and cancellable; 257 bytes is refused at each (submit, status, results, cancel)",
        ctx do
-    assert AiBatch.max_provider_job_id_bytes() == 256
+    assert Elzoo.AiModel.Job.max_provider_job_id_bytes() == 256
 
     for n <- [128, 129, 256, 257] do
       id = String.duplicate("j", n)

@@ -473,7 +473,7 @@ defmodule Elzoo.AiBatch.AnthropicTest do
 
   test "H7 a batch id up to the interface's 256-byte bound is created, read and cancelled with one request each; 257 bytes is refused at cancel admission with no request",
        ctx do
-    assert AiBatch.max_provider_job_id_bytes() == 256
+    assert Elzoo.AiModel.Job.max_provider_job_id_bytes() == 256
 
     for n <- [128, 129, 256] do
       id = "msgbatch_" <> String.duplicate("a", n - 9)
