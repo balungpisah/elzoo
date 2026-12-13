@@ -491,7 +491,23 @@ defmodule Elzoo.ScheduleOccurrenceTest do
     {:ok, _, :suppress} = S.consumer_dedup(histories, id(1_000, 1, "sweep"), 9)
     assert S.consumer_dedup(histories, {:OccurrenceId, "", 1, 1}, 7) == {:error, :invalid_id}
     assert S.consumer_dedup(histories, id(1), 1.0) == {:error, :invalid_delivery}
+    assert S.consumer_dedup(%URI{}, id(1), 7) == {:error, :invalid_delivery}
+
+    assert S.consumer_dedup(%{"digest" => :not_a_list}, id(1_000, 1, "digest"), 7) ==
+             {:error, :invalid_delivery}
+
+    assert S.consumer_dedup(
+             %{"digest" => [{:Message, 0, 1, 1_000, 7} | :bad]},
+             id(1_000, 1, "digest"),
+             7
+           ) ==
+             {:error, :invalid_delivery}
+
+    assert S.consumer_dedup(%{"digest" => [:corrupt]}, id(1_000, 1, "digest"), 7) ==
+             {:error, :invalid_delivery}
+
     assert S.forget_schedule(histories, 1) == {:error, :invalid_schedule_id}
+    assert S.forget_schedule(%URI{}, "digest") == {:error, :invalid_schedule_id}
   end
 
   test "S13c composition: the delivery/time recipe as the clock port of the owner" do
