@@ -724,3 +724,11 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   - `new/1`, `put/5`, and `input_access/2` now refuse non-keyword `opts`/`object_opts`, struct/non-keyword
     `store` options, and improper `principals`/`scopes` lists with typed `{:error, ...}` replies
     instead of raising.
+- 2026-12-15: Local `Elzoo.ObjectStore.put/4` refusals (`origin: :local`, attested no-send) now
+  abort the staging record without dispatching an HTTP `DELETE` and report `object: :absent` on
+  the `[:elzoo, :artifact, :deleted]` telemetry event. Previously, the internal abort still called
+  `Elzoo.ObjectStore.delete/3` with the caller's `object_opts`, which could dispatch an HTTP
+  `DELETE` when a caller supplied a valid `"delete"` Effect declaration to `put/5` or `stage/4`.
+  Post-dispatch refusals (`origin: :provider` or `:adapter`) still strip `:declaration` and
+  put-only options and issue the cleanup `DELETE`. Not breaking for valid callers; telemetry
+  consumers that matched `object: :refused` on local put refusals now see `object: :absent`.
