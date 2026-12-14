@@ -191,6 +191,8 @@ defmodule Elzoo.DurableLog.Postgres do
       end
     rescue
       _ -> {:error, :unavailable}
+    catch
+      _, _ -> {:error, :unavailable}
     end
   end
 
@@ -676,6 +678,9 @@ defmodule Elzoo.DurableLog.Postgres do
     opts = options(store)
 
     cond do
+      List.improper?(pairs) ->
+        {:error, :malformed}
+
       pairs == [] ->
         %{}
 
@@ -1384,6 +1389,6 @@ defmodule Elzoo.DurableLog.Postgres do
       Enum.all?(items, fn i ->
         valid_item?(opts, i) and i.stream == stream and i.nonce == nonce and i.state == :pending and
           i.sequence > expected and i.sequence <= expected + length(records)
-      end)
+      end) and length(Enum.uniq_by(items, & &1.idempotency_key)) == length(items)
   end
 end

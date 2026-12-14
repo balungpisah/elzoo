@@ -1541,4 +1541,27 @@ defmodule Elzoo.DurableLog.PostgresPrefixIdentityTest do
       sql("DROP SCHEMA IF EXISTS #{uninstalled_schema} CASCADE")
     end
   end
+
+  test "R11-12: verify_prefix_identity/2 catches exits and throws as {:error, :unavailable}" do
+    defmodule ExitSql do
+      def query(_conn, _sql, _params, _opts), do: exit(:boom)
+    end
+
+    defmodule ThrowSql do
+      def query(_conn, _sql, _params, _opts), do: throw(:boom)
+    end
+
+    meta = fn sql_mod ->
+      %{
+        pid: self(),
+        telemetry: {nil, nil, [:test]},
+        sql: sql_mod,
+        opts: [],
+        log_stacktrace_mfa: {__MODULE__, :__info__, [1]}
+      }
+    end
+
+    assert {:error, :unavailable} = Postgres.verify_prefix_identity(meta.(ExitSql), "elzoo")
+    assert {:error, :unavailable} = Postgres.verify_prefix_identity(meta.(ThrowSql), "elzoo")
+  end
 end

@@ -2219,6 +2219,20 @@ defmodule Elzoo.DurableLog.PostgresTest do
     end
   end
 
+  test "R11-12/R11-13: ack_batch/2 refuses improper lists and append/5 refuses duplicate outbox keys",
+       %{store: store} do
+    stream = "dup-outbox-" <> Integer.to_string(System.unique_integer([:positive]))
+    nonce = :crypto.strong_rand_bytes(16)
+    rec = row(1, nonce, stream)
+    item = Elzoo.Outbox.new(stream, 1, 1, "sink", "payload-1", nonce)
+
+    assert {:error, :malformed} =
+             Postgres.ack_batch(store, [{item.idempotency_key, nonce} | :bad_tail])
+
+    assert {:rejected, :invalid_outbox_item} =
+             Postgres.append(store, stream, 0, [rec], [item, item])
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])
