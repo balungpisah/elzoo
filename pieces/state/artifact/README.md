@@ -724,14 +724,21 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   - `new/1`, `put/5`, and `input_access/2` now refuse non-keyword `opts`/`object_opts`, struct/non-keyword
     `store` options, and improper `principals`/`scopes` lists with typed `{:error, ...}` replies
     instead of raising.
-- 2026-12-15: Local `Elzoo.ObjectStore.put/4` refusals (`origin: :local`, attested no-send) now
-  abort the staging record without dispatching an HTTP `DELETE` and without appending a durable
-  `artifact_absent` confirmation, reporting `object: :absent` and `confirmed: false` on the
-  `[:elzoo, :artifact, :deleted]` telemetry event (leaving durable confirmation to a subsequent
-  delete pass such as `delete_all/3`). Previously, the internal abort still called
-  `Elzoo.ObjectStore.delete/3` with the caller's `object_opts`, which could dispatch an HTTP
-  `DELETE` when a caller supplied a valid `"delete"` Effect declaration to `put/5` or `stage/4`.
-  Post-dispatch refusals (`origin: :provider` and `:adapter`, the latter defensively) strip
-  `:declaration` and put-only options before issuing the cleanup `DELETE`. Not breaking for valid
-  callers; telemetry consumers that matched `object: :refused` on local put refusals now see
-  `object: :absent` with `confirmed: false`.
+- **2026-12-15 (breaking):** Local `Elzoo.ObjectStore.put/4` refusals (`origin: :local`,
+  attested no-send) now abort the staging record without dispatching an HTTP `DELETE` and without
+  appending a durable `artifact_absent` confirmation, reporting `object: :absent` and
+  `confirmed: false` on the `[:elzoo, :artifact, :deleted]` telemetry event. What breaks: even for
+  a valid caller with no `:declaration` option, a local put refusal now (1) sends no cleanup
+  `DELETE` request, (2) emits `object: :absent` and `confirmed: false` on
+  `[:elzoo, :artifact, :deleted]` where previously `object` carried the `delete_object/2` outcome
+  (`:deleted`, `:refused`, `:unknown`, or `:absent`) and `confirmed` could be `true` once the
+  staging TTL had elapsed, and (3) leaves durable absence confirmation for a subsequent delete
+  pass such as `delete_all/3`. Previously, the internal abort called `Elzoo.ObjectStore.delete/3`
+  with the caller's `object_opts`, which could dispatch an HTTP `DELETE` when a caller supplied a
+  valid `"delete"` Effect declaration to `put/5` or `stage/4`. Post-dispatch refusals
+  (`origin: :provider` and `:adapter`, the latter defensively) strip `:declaration` and put-only
+  options before issuing the cleanup `DELETE`. **To move:** update telemetry consumers and tests
+  that assert a cleanup `DELETE` request, a non-`:absent` `object` value, or immediate
+  `confirmed: true` after a local `ObjectStore.put/4` refusal to expect `object: :absent` and
+  `confirmed: false`, and rely on `delete_all/3` (or `reap/3`) when durable confirmation is
+  required.
