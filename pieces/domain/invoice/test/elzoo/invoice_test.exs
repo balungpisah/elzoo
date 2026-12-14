@@ -797,14 +797,43 @@ defmodule Elzoo.InvoiceTest do
     refused(p, :invalid, fn -> Invoice.get(inv, "T1", %{invoice_id: "c", extra: 1}) end)
   end
 
-  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise" do
     defmodule UnstartedInvoiceRepo do
       use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    defmodule MidStopInvoiceRepo do
+      def in_transaction?, do: false
+
+      def transact(_fun),
+        do:
+          raise(
+            RuntimeError,
+            "could not lookup Ecto repo MidStopInvoiceRepo because it was not started or it does not exist"
+          )
+    end
+
+    defmodule FaultInvoiceRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(ArgumentError, "bad configuration")
     end
 
     {:ok, stopped} = Elzoo.Invoice.new(repo: UnstartedInvoiceRepo, prefix: "public")
 
     assert {:error, :unavailable} =
              Elzoo.Invoice.get(stopped, "T1", %{invoice_id: "inv-1"})
+
+    assert {:error, :unavailable} = Elzoo.Invoice.verify(stopped)
+
+    assert {:error, :unavailable} =
+             Elzoo.Invoice.get(%{stopped | repo: MidStopInvoiceRepo}, "T1", %{invoice_id: "inv-1"})
+
+    assert_raise ArgumentError, "bad configuration", fn ->
+      Elzoo.Invoice.get(%{stopped | repo: FaultInvoiceRepo}, "T1", %{invoice_id: "inv-1"})
+    end
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.Invoice.get(%{stopped | repo: String}, "T1", %{invoice_id: "inv-1"})
+    end
   end
 end

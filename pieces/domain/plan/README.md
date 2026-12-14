@@ -265,8 +265,8 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
 - The `state/tenant-isolation` limits apply: the table owner can turn forcing off or drop the
   policies, and a superuser or `BYPASSRLS` role ignores them. The consumer Repo's query
   telemetry still receives the scope parameters (the tenant).
-- A Repo that is not running is not a database failure: Ecto's Repo lookup raises, and the Piece
-  does not rescue it. Call the Piece only while the Repo runs.
+- An unstarted or stopped Ecto Repo returns `{:error, :unavailable}` (including from
+  `verify/1`); a non-Repo module or an unrelated exception still raises.
 - The Piece emits no telemetry event and has no process; the consumer owns the Repo, the
   migrations and the roles.
 
@@ -288,6 +288,11 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
 
 ## Changes
 
+- **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()`, `TenantIsolation.transact/3`, and
+  `verify/1` instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated
+  exceptions still raise. **To move:** handle `{:error, :unavailable}` rather than rescuing
+  Ecto's Repo lookup error.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

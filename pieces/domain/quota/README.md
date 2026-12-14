@@ -222,13 +222,10 @@ decide, stay equal.
 - The host chooses the window and supplies a current resolution: a resolution resolved before
   a revocation still admits until the host resolves again.
 - Allowance is permission to spend, not the total charge: an actual can exceed its estimate.
-- A Repo that is not running (never started, or stopped as during a restart) is not a
-  database failure: Ecto's Repo lookup raises `RuntimeError`, from `repo.in_transaction?()`
-  before any query, or from a later query when the Repo stops during an operation, as in
-  `domain/journal` and `domain/metering`. The Piece does not rescue it, and, like
-  `:unavailable`, it says nothing about whether the write committed. Call the Piece only while
-  the Repo runs; a failed query or a lost connection on a running Repo is
-  `{:error, :unavailable}`.
+- A Repo that is not running (never started, or stopped as during a restart) now returns
+  `{:error, :unavailable}`, matching a database or connection failure; it says nothing about
+  whether a write committed. A non-Repo module or an unrelated exception inside a transaction
+  still raises.
 - Held and expired amounts stay counted until settled or reconciled; there is no timer.
 - No rolling window, local month, carry-over, per-principal allowance, pricing or posting.
 - No audit capture of the quota tables (`state/audit-log` does not capture them).
@@ -237,6 +234,11 @@ decide, stay equal.
 
 ## Changes
 
+- **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
+  instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
+  still raise. **To move:** handle `{:error, :unavailable}` rather than rescuing Ecto's Repo
+  lookup error.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

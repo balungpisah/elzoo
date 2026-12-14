@@ -1047,15 +1047,42 @@ defmodule Elzoo.MeteringTest do
       assert model_totals!(m, "T1", "2026-11") == []
     end
 
-    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise" do
       defmodule UnstartedMeteringRepo do
         use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
       end
 
+      defmodule MidStopMeteringRepo do
+        def in_transaction?, do: false
+
+        def transact(_fun),
+          do:
+            raise(
+              RuntimeError,
+              "could not lookup Ecto repo MidStopMeteringRepo because it was not started or it does not exist"
+            )
+      end
+
+      defmodule FaultMeteringRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(ArgumentError, "bad configuration")
+      end
+
       stopped = Elzoo.Metering.new(repo: UnstartedMeteringRepo, prefix: "public")
+      req = %{period: "2026-12", max_rows: 10}
+
+      assert {:error, :unavailable} = Elzoo.Metering.totals(stopped, "T1", req)
 
       assert {:error, :unavailable} =
-               Elzoo.Metering.totals(stopped, "T1", %{period: "2026-12", max_rows: 10})
+               Elzoo.Metering.totals(%{stopped | repo: MidStopMeteringRepo}, "T1", req)
+
+      assert_raise ArgumentError, "bad configuration", fn ->
+        Elzoo.Metering.totals(%{stopped | repo: FaultMeteringRepo}, "T1", req)
+      end
+
+      assert_raise UndefinedFunctionError, fn ->
+        Elzoo.Metering.totals(%{stopped | repo: String}, "T1", req)
+      end
     end
   end
 end

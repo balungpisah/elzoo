@@ -1155,13 +1155,40 @@ defmodule Elzoo.JournalTest do
     assert apply(cure, :balance, [-1, true, @bound]) == :JournalBalanceOk
   end
 
-  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise" do
     defmodule UnstartedJournalRepo do
       use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    defmodule MidStopJournalRepo do
+      def in_transaction?, do: false
+
+      def transact(_fun),
+        do:
+          raise(
+            RuntimeError,
+            "could not lookup Ecto repo MidStopJournalRepo because it was not started or it does not exist"
+          )
+    end
+
+    defmodule FaultJournalRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(ArgumentError, "bad configuration")
     end
 
     stopped = Elzoo.Journal.new(repo: UnstartedJournalRepo, prefix: "public")
 
     assert {:error, :unavailable} = Elzoo.Journal.balance(stopped, "T1", "acct-1")
+
+    assert {:error, :unavailable} =
+             Elzoo.Journal.balance(%{stopped | repo: MidStopJournalRepo}, "T1", "acct-1")
+
+    assert_raise ArgumentError, "bad configuration", fn ->
+      Elzoo.Journal.balance(%{stopped | repo: FaultJournalRepo}, "T1", "acct-1")
+    end
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.Journal.balance(%{stopped | repo: String}, "T1", "acct-1")
+    end
   end
 end

@@ -1286,13 +1286,42 @@ defmodule Elzoo.PaymentLifecycleTest do
       assert Harness.truth(ctx.p) == before
     end
 
-    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}", ctx do
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise",
+         ctx do
       defmodule UnstartedPaymentLifecycleRepo do
         use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
       end
 
+      defmodule MidStopPaymentLifecycleRepo do
+        def in_transaction?, do: false
+
+        def transact(_fun),
+          do:
+            raise(
+              RuntimeError,
+              "could not lookup Ecto repo MidStopPaymentLifecycleRepo because it was not started or it does not exist"
+            )
+      end
+
+      defmodule FaultPaymentLifecycleRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(ArgumentError, "bad configuration")
+      end
+
       stopped = %{ctx.lc | repo: UnstartedPaymentLifecycleRepo}
       assert {:error, :unavailable} = PL.get(stopped, "T1", %{payment_id: "p1"})
+      assert {:error, :unavailable} = PL.verify(stopped)
+
+      assert {:error, :unavailable} =
+               PL.get(%{ctx.lc | repo: MidStopPaymentLifecycleRepo}, "T1", %{payment_id: "p1"})
+
+      assert_raise ArgumentError, "bad configuration", fn ->
+        PL.get(%{ctx.lc | repo: FaultPaymentLifecycleRepo}, "T1", %{payment_id: "p1"})
+      end
+
+      assert_raise UndefinedFunctionError, fn ->
+        PL.get(%{ctx.lc | repo: String}, "T1", %{payment_id: "p1"})
+      end
     end
   end
 end

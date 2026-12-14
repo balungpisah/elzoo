@@ -334,3 +334,9 @@ none of its own; the host owns the intent owners and their commands.
   `"elzoo-payment-approval/1"` digests do not match v2 digests. How to move:
   drain or settle open v1 payments before cutover (or cut over fresh per
   breaking proposal #1608); stored amounts remain compatible.
+- **2026-12-14 (breaking)**: An unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()`,
+  `TenantIsolation.transact/3`, and `verify/1` instead of raising Ecto's lookup
+  `RuntimeError`. Non-Repo modules and unrelated exceptions still raise. How to
+  move: handle `{:error, :unavailable}` rather than rescuing Ecto's Repo lookup
+  error.
