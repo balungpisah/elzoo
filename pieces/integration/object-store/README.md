@@ -258,3 +258,9 @@ The `:gcs` dialect:
   - `presign/3`: `method`, `expires_s`, `now`, `declaration`
   **To move:** pass only keyword lists with accepted option keys for each operation, and remove
   or correct any unrecognized option keys.
+- **2026-12-14 (breaking):** `put/4` now rejects improper lists in `{:stream, enumerable, length}`
+  locally as `refused{invalid_request}` (origin `:local`, `not_dispatched`, before any connection).
+  Previously, `Enumerable.impl_for/1` matched improper lists as `Enumerable.List`, allowing `put/4`
+  to open a connection and fail mid-stream as `unknown`. **To move:** pass a proper list or other
+  valid `Enumerable` in `{:stream, enumerable, length}`, and match `refused{invalid_request}`
+  instead of `unknown` for malformed stream lists.
