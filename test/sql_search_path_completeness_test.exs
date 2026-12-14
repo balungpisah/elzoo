@@ -74,6 +74,10 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~S|defmodule M do def q(tbl), do: "UPDATE #{tbl} AS o SET state = 'acked' FROM ROWS FROM (unnest($1::text[])) AS v(s)" end|},
         {:unqualified_hijackable_function,
          ~S|defmodule M do def q(tbl) do frag = ", to_tsvector($1, convert_from(u.content, 'UTF8'))"; "INSERT INTO #{tbl} SELECT 1 #{frag}" end end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do @sql "SELECT 1 " <> if(true, do: "AND lower(x) = 1", else: "") end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do @sql "SELECT #{if(true, do: "lower(x)", else: "1")} FROM t" end|},
         {:unqualified_extract_multiply,
          ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000" end|}
       ]

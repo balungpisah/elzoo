@@ -195,18 +195,37 @@ defmodule Elzoo.SqlSearchPathGuard do
     end
   end
 
-  defp walk_top({:<>, meta, [left, right]}, line, _exempt, acc) do
+  defp walk_top({:<>, meta, [left, right]} = node, line, exempt, acc) do
     here = Keyword.get(meta, :line, line)
-    flat = flatten_concat({:<>, meta, [left, right]})
-    if sql_literal?(flat), do: [{here, flat} | acc], else: acc
+    flat = flatten_concat(node)
+
+    if sql_literal?(flat) do
+      collect_concat_exprs(node, here, [{here, flat} | acc])
+    else
+      acc = walk_top(left, here, exempt, acc)
+      walk_top(right, here, exempt, acc)
+    end
   end
 
-  defp walk_top({:<<>>, meta, parts}, line, _exempt, acc) when is_list(parts) do
+  defp walk_top({:<<>>, meta, parts}, line, exempt, acc) when is_list(parts) do
     here = Keyword.get(meta, :line, line)
 
     case flatten_interpolated(parts) do
-      {:ok, text} -> if sql_literal?(text), do: [{here, text} | acc], else: acc
-      :skip -> acc
+      {:ok, text} ->
+        if sql_literal?(text) do
+          Enum.reduce(parts, [{here, text} | acc], fn
+            s, inner when is_binary(s) -> inner
+            part, inner -> collect_strings(part, here, inner)
+          end)
+        else
+          Enum.reduce(parts, acc, fn
+            s, inner when is_binary(s) -> inner
+            part, inner -> walk_top(part, here, exempt, inner)
+          end)
+        end
+
+      :skip ->
+        Enum.reduce(parts, acc, fn part, inner -> walk_top(part, here, exempt, inner) end)
     end
   end
 
