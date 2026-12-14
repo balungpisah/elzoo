@@ -66,7 +66,7 @@ defmodule Elzoo.TenantIsolation.Migration do
 
     p = identifier!(opts[:prefix])
     tenant = identifier!(opts[:tenant_column])
-    tenant_floor = "#{tenant} = (SELECT #{p}.elzoo_tenant_id())"
+    tenant_floor = "#{tenant} OPERATOR(pg_catalog.=) (SELECT #{p}.elzoo_tenant_id())"
 
     {floor, columns} =
       case opts[:space_column] do
@@ -76,7 +76,7 @@ defmodule Elzoo.TenantIsolation.Migration do
         space ->
           s = identifier!(space)
 
-          {"#{tenant_floor} AND #{s} = ANY ((SELECT #{p}.elzoo_space_ids())::text[])",
+          {"#{tenant_floor} AND #{s} OPERATOR(pg_catalog.=) ANY ((SELECT #{p}.elzoo_space_ids())::pg_catalog.text[])",
            Enum.uniq([opts[:tenant_column], space])}
       end
 

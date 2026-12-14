@@ -94,6 +94,15 @@ defmodule Elzoo.AuditLog.Migration do
     execute("ALTER FUNCTION #{carbonite}.capture_changes() #{@definer}")
     execute("ALTER FUNCTION #{carbonite}.elzoo_attribute() #{@definer}")
     execute("ALTER FUNCTION #{carbonite}.elzoo_capture_on(text) #{@definer}")
+
+    execute(
+      "ALTER FUNCTION #{carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) SET search_path = pg_catalog, pg_temp"
+    )
+
+    execute(
+      "ALTER FUNCTION #{carbonite}.set_transaction_id() SET search_path = pg_catalog, pg_temp"
+    )
+
     execute("REVOKE ALL ON SCHEMA #{carbonite} FROM PUBLIC")
     execute("REVOKE ALL ON ALL TABLES IN SCHEMA #{carbonite} FROM PUBLIC")
     execute("REVOKE ALL ON ALL SEQUENCES IN SCHEMA #{carbonite} FROM PUBLIC")
