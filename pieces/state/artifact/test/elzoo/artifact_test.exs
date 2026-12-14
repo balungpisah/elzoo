@@ -3485,7 +3485,12 @@ defmodule Elzoo.ArtifactTest do
       :telemetry.attach(
         handler_id,
         [:elzoo, :artifact, :deleted],
-        fn _, m, d, _ -> send(test_pid, {:local_refusal_deleted, d.artifact_id, m.version, d.cause, d.object}) end,
+        fn _, m, d, _ ->
+          send(
+            test_pid,
+            {:local_refusal_deleted, d.artifact_id, m.version, d.cause, d.object, d.confirmed}
+          )
+        end,
         nil
       )
 
@@ -3498,7 +3503,7 @@ defmodule Elzoo.ArtifactTest do
 
     refute_received {:decl_put_req, _}
     refute_received {:decl_delete_req, _}
-    assert_received {:local_refusal_deleted, ^aid_del_put, 1, :abort, :absent}
+    assert_received {:local_refusal_deleted, ^aid_del_put, 1, :abort, :absent, false}
 
     assert {:ok, %{record: %{version: 1, state: :deleted}}} =
              Artifact.status(art, c, %{artifact_id: aid_del_put, version: 1})
@@ -3511,10 +3516,40 @@ defmodule Elzoo.ArtifactTest do
 
     refute_received {:decl_put_req, _}
     refute_received {:decl_delete_req, _}
-    assert_received {:local_refusal_deleted, ^aid_del_stage, 1, :abort, :absent}
+    assert_received {:local_refusal_deleted, ^aid_del_stage, 1, :abort, :absent, false}
 
     assert {:ok, %{record: %{version: 1, state: :deleted}}} =
              Artifact.status(art, c, %{artifact_id: aid_del_stage, version: 1})
+
+    # Even if the clock reaches created_at_unix_ms + staging_ttl_ms before the local-refusal
+    # abort runs, skipping DELETE must NOT append a synthetic durable confirmation; a later
+    # delete_all/3 pass observes the pending key, issues the real DELETE, and confirms it.
+    tick = :atomics.new(1, [])
+    :atomics.put(tick, 1, 1_000)
+    stepping_clock = fn -> :atomics.add_get(tick, 1, 10) end
+    m_ttl = memory(object_store: S3.stub_config(port))
+
+    {:ok, art_ttl} =
+      Artifact.new(
+        store: m_ttl.store,
+        object_store: m_ttl.object_store,
+        clock: stepping_clock,
+        staging_ttl_ms: 1
+      )
+
+    aid_ttl = id("art-del-decl-ttl")
+
+    assert {:error, {:object_store_refused, :invalid_request}} =
+             Artifact.put(art_ttl, c, aid_ttl, H.input(bytes), declaration: delete_decl)
+
+    refute_received {:decl_put_req, _}
+    refute_received {:decl_delete_req, _}
+    assert_received {:local_refusal_deleted, ^aid_ttl, 1, :abort, :absent, false}
+
+    assert {:ok, %{deleted: [], cleanup: %{1 => :deleted}, confirmed: [1], complete: true}} =
+             Artifact.delete_all(art_ttl, c, aid_ttl)
+
+    assert_received {:decl_delete_req, _}
   end
 
   @tag :artifact_memory_history

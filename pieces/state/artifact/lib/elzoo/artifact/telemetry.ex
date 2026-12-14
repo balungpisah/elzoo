@@ -12,7 +12,7 @@ defmodule Elzoo.Artifact.Telemetry do
   | --- | --- | --- | --- |
   | `[:elzoo, :artifact, :staged]` | after the staging record committed, the object put returned committed or unknown (`upload` says which); not on a refused put | `size_bytes`, `version` | `tenant`, `artifact_id`, `upload` |
   | `[:elzoo, :artifact, :committed]` | a version record committed | `size_bytes`, `version` | `tenant`, `artifact_id` |
-  | `[:elzoo, :artifact, :deleted]` | abort, delete or reap moved a version to `:deleted` and attempted its object delete | `version` | `tenant`, `artifact_id`, `cause` (`abort`/`delete`/`reap`), `object` (`:deleted`, `:refused`, `:unknown`, `:absent`), `confirmed` (boolean, acknowledged in the delete pass) |
+  | `[:elzoo, :artifact, :deleted]` | abort, delete or reap moved a version to `:deleted` and attempted its object delete (or skipped delete on an attested local `ObjectStore.put/4` refusal, reporting `object: :absent`, `confirmed: false`) | `version` | `tenant`, `artifact_id`, `cause` (`abort`/`delete`/`reap`), `object` (`:deleted`, `:refused`, `:unknown`, `:absent`), `confirmed` (boolean, acknowledged in the delete pass) |
   | `[:elzoo, :artifact, :integrity_failure]` | `get`/`status`/`commit` found hash evidence disagreeing with the record | `version` | `tenant`, `artifact_id`, `via` (`:get`, `:commit`, `:status`) |
 
   | `[:elzoo, :artifact, :checkpoint]` | after an automatic or explicit checkpoint attempt | `sequence`, `rows_since`, `chunks_written`, `nodes_written`, `depth` | `tenant`, `artifact_id` (nil for index), `stream`, `trigger`, `outcome` |

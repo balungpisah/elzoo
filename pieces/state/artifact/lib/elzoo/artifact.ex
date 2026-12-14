@@ -1313,15 +1313,19 @@ defmodule Elzoo.Artifact do
         {:GoTo, :VDeleted} ->
           case transition(art, view, rec, cause, now) do
             {:ok, deleted, next} ->
-              outcome =
-                if Keyword.get(opts, :delete_object?, true),
-                  do: delete_object(art, rec.object_key),
-                  else: :absent
+              {outcome, confirmed} =
+                if Keyword.get(opts, :delete_object?, true) do
+                  outcome = delete_object(art, rec.object_key)
 
-              {_view, confirmed, _interruption} =
-                confirm_absences(art, next, %{deleted.version => outcome}, now)
+                  {_view, confirmed_versions, _interruption} =
+                    confirm_absences(art, next, %{deleted.version => outcome}, now)
 
-              Telemetry.deleted(rec, cause, outcome, deleted.version in confirmed)
+                  {outcome, deleted.version in confirmed_versions}
+                else
+                  {:absent, false}
+                end
+
+              Telemetry.deleted(rec, cause, outcome, confirmed)
               {:ok, %{record: deleted, object: outcome}}
 
             {:error, _} = failure ->
