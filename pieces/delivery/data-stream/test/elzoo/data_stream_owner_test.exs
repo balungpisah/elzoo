@@ -791,52 +791,48 @@ defmodule Elzoo.DataStream.OwnerTest do
     {offered(tag), t}
   end
 
-  test "R10-7: session exit during custody does not crash shared owner or leak capacity, and seal check uses hash_equals" do
+  test "R10-7: stopped session before custody does not crash shared owner or leak capacity, and seal check uses hash_equals" do
     peer = Peer.start(self(), fn mod, s -> Peer.response(mod, s, Fixture.complete()) end)
+    fired = :atomics.new(1, [])
 
-    dead_caller =
-      spawn(fn ->
+    before_custody = fn pid ->
+      if :atomics.add_get(fired, 1, 1) == 1 do
+        ref = Process.monitor(pid)
+        Process.exit(pid, :kill)
+
         receive do
-          :stop -> :ok
+          {:DOWN, ^ref, :process, ^pid, :killed} -> :ok
+        after
+          1_000 -> raise "session did not exit before custody"
         end
-      end)
-
-    settings = Fixture.settings(authorized_callers: [self(), dead_caller], capacity: 1)
-    assert {:ok, owner} = Stream.__start_loopback__(settings, peer.origin)
-    owner_ref = Process.monitor(owner)
-
-    ref = Process.monitor(dead_caller)
-    send(dead_caller, :stop)
-    assert_receive {:DOWN, ^ref, :process, ^dead_caller, :normal}, 1_000
-
-    sink = fn frame -> Fixture.ack(frame) end
-
-    for i <- 1..5 do
-      wall = System.system_time(:millisecond)
-      mono = System.monotonic_time(:millisecond)
-
-      send(
-        owner,
-        {:"$gen_call", {dead_caller, make_ref()},
-         {:start,
-          Fixture.effect(%{
-            "message_id" => "dead-custody-#{i}",
-            "idempotency_key" => "logical-dead-#{i}"
-          }), sink, wall, mono}}
-      )
+      end
     end
 
-    _ = :sys.get_state(owner)
+    settings = Fixture.settings(capacity: 1)
+    assert {:ok, owner} = Stream.__start_loopback__(settings, peer.origin, nil, before_custody)
+    owner_ref = Process.monitor(owner)
+    sink = fn frame -> Fixture.ack(frame) end
+
+    assert {:refused, :unavailable} =
+             Stream.start(
+               owner,
+               Fixture.effect(%{
+                 "message_id" => "stopped-before-custody",
+                 "idempotency_key" => "logical-stopped-custody"
+               }),
+               sink
+             )
+
     assert Process.alive?(owner)
     refute_receive {:DOWN, ^owner_ref, :process, ^owner, _}, 50
 
-    # Capacity (max_concurrent: 1) was not leaked; a healthy caller succeeds.
+    # Capacity (1) was not leaked; a healthy caller succeeds immediately.
     assert {:ok, h} =
              Stream.start(
                owner,
                Fixture.effect(%{
-                 "message_id" => "healthy-after-dead",
-                 "idempotency_key" => "logical-healthy"
+                 "message_id" => "healthy-after-stopped",
+                 "idempotency_key" => "logical-healthy-stopped"
                }),
                sink
              )
@@ -861,6 +857,98 @@ defmodule Elzoo.DataStream.OwnerTest do
 
     short = put_in(valid, ["value", "seal"], "abcd")
     assert :error = Elzoo.DataStream.Adapter.validate_result(short, req)
+  end
+
+  test "R10-7: cleaning session replies :closing immediately without blocking shared owner or leaking capacity" do
+    peer = Peer.start(self(), fn mod, s -> Peer.response(mod, s, Fixture.complete()) end)
+    parent = self()
+    fired = :atomics.new(1, [])
+
+    suspender =
+      spawn(fn ->
+        receive do
+          {:suspend, sup, ack} ->
+            :erlang.suspend_process(sup)
+            send(ack, :suspended)
+
+            receive do
+              :resume ->
+                try do
+                  :erlang.resume_process(sup)
+                rescue
+                  ArgumentError -> :ok
+                end
+            end
+        end
+      end)
+
+    on_exit(fn -> if Process.alive?(suspender), do: send(suspender, :resume) end)
+
+    before_custody = fn pid ->
+      if :atomics.add_get(fired, 1, 1) == 1 do
+        %{sup: sup} = :sys.get_state(pid)
+        send(suspender, {:suspend, sup, self()})
+
+        receive do
+          :suspended -> :ok
+        after
+          1_000 -> raise "suspender did not acknowledge"
+        end
+
+        send(parent, {:suspended_session, pid, sup})
+        GenServer.cast(pid, :cancel)
+        %{cleaning: true} = :sys.get_state(pid)
+      end
+    end
+
+    settings = Fixture.settings(capacity: 1)
+    assert {:ok, owner} = Stream.__start_loopback__(settings, peer.origin, nil, before_custody)
+    owner_ref = Process.monitor(owner)
+    sink = fn frame -> Fixture.ack(frame) end
+
+    t0 = System.monotonic_time(:millisecond)
+
+    result =
+      Stream.start(
+        owner,
+        Fixture.effect(%{
+          "message_id" => "cleaning-before-custody",
+          "idempotency_key" => "logical-cleaning-custody"
+        }),
+        sink
+      )
+
+    elapsed = System.monotonic_time(:millisecond) - t0
+    assert_receive {:suspended_session, session_pid, sup}, 1_000
+
+    try do
+      assert result == {:refused, :unavailable}
+      assert elapsed < 500
+      assert Process.alive?(owner)
+      refute_receive {:DOWN, ^owner_ref, :process, ^owner, _}, 50
+    after
+      send(suspender, :resume)
+    end
+
+    sref = Process.monitor(session_pid)
+    sup_ref = Process.monitor(sup)
+    assert_receive {:DOWN, ^sref, :process, ^session_pid, _}, 1_000
+    assert_receive {:DOWN, ^sup_ref, :process, ^sup, _}, 1_000
+
+    # Capacity (1) was not leaked; a healthy caller succeeds immediately.
+    assert {:ok, h} =
+             Stream.start(
+               owner,
+               Fixture.effect(%{
+                 "message_id" => "healthy-after-cleaning",
+                 "idempotency_key" => "logical-healthy-cleaning"
+               }),
+               sink
+             )
+
+    t = Fixture.terminal(h)
+    assert t.status == :complete and t.delivery_complete
+    GenServer.stop(owner)
   end
 
   # The frames that one sink offered, without the references of the run.

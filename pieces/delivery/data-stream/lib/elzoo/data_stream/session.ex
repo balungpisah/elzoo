@@ -72,7 +72,7 @@ defmodule Elzoo.DataStream.Session do
 
   @impl true
   def handle_call(:custody, _, %{cleaning: false} = s), do: {:reply, s.sup, s}
-  def handle_call(:custody, _, %{cleaning: true} = s), do: {:noreply, s}
+  def handle_call(:custody, _, %{cleaning: true} = s), do: {:reply, :closing, s}
 
   def handle_call(
         {:intent, g, pid, bootstrap},

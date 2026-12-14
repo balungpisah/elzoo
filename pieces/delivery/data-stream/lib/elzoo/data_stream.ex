@@ -14,22 +14,23 @@ defmodule Elzoo.DataStream do
     :capacity,
     allow_volatile: false,
     seam: :production,
+    before_custody: nil,
     entries: %{}
   ]
 
   @wait 1_000
-  def start_link(settings), do: construct(settings, :production)
+  def start_link(settings), do: construct(settings, :production, nil)
   @doc false
-  def __start_loopback__(settings, origin, ca \\ nil),
-    do: construct(settings, {:loopback, origin, ca})
+  def __start_loopback__(settings, origin, ca \\ nil, before_custody \\ nil),
+    do: construct(settings, {:loopback, origin, ca}, before_custody)
 
-  defp construct(settings, seam) do
+  defp construct(settings, seam, before_custody) do
     caller = self()
 
     with {:ok, c, volatile} <- Config.load(settings, caller) do
       Elzoo.DataStream.Transport.endpoint(seam)
 
-      case GenServer.start_link(__MODULE__, {c, volatile, seam}) do
+      case GenServer.start_link(__MODULE__, {c, volatile, seam, before_custody}) do
         {:ok, _} = ok -> ok
         _ -> {:error, :unavailable}
       end
@@ -68,7 +69,7 @@ defmodule Elzoo.DataStream do
 
   defp call(_, _, _), do: {:error, :invalid_argument}
   @impl true
-  def init({c, volatile, seam}) do
+  def init({c, volatile, seam, before_custody}) do
     Process.flag(:trap_exit, true)
     {:ok, capacity} = Elzoo.Backpressure.new(c.capacity)
 
@@ -77,6 +78,7 @@ defmodule Elzoo.DataStream do
        config: c,
        allow_volatile: volatile,
        seam: seam,
+       before_custody: before_custody,
        generation: make_ref(),
        capacity: capacity
      }}
@@ -218,6 +220,8 @@ defmodule Elzoo.DataStream do
 
             case Session.start_link(opts) do
               {:ok, pid} ->
+                if is_function(s.before_custody, 1), do: s.before_custody.(pid)
+
                 case custody_safe(pid) do
                   {:ok, sup} ->
                     e = %{
@@ -260,7 +264,10 @@ defmodule Elzoo.DataStream do
   end
 
   defp custody_safe(pid) do
-    {:ok, Session.custody(pid)}
+    case Session.custody(pid) do
+      sup when is_pid(sup) -> {:ok, sup}
+      _ -> :error
+    end
   catch
     :exit, _ -> :error
   end
