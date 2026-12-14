@@ -68,6 +68,12 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~s|defmodule M do def q, do: "SELECT * FROM " <> "unnest($1::text[])" end|},
         {:unqualified_extension_operator,
          ~s|defmodule M do def q, do: "SELECT embedding OPERATOR(public.<=>) $1, embedding <=> $2 FROM t" end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def q(tbl), do: "UPDATE #{tbl} AS t SET a = lower(x.u) FROM unnest($1::text[], $2::text[]) AS x(a, u)" end|},
+        {:unqualified_single_arg_unnest,
+         ~S|defmodule M do def q(tbl), do: "UPDATE #{tbl} AS o SET state = 'acked' FROM ROWS FROM (unnest($1::text[])) AS v(s)" end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def q(tbl) do frag = ", to_tsvector($1, convert_from(u.content, 'UTF8'))"; "INSERT INTO #{tbl} SELECT 1 #{frag}" end end|},
         {:unqualified_extract_multiply,
          ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000" end|}
       ]
@@ -78,6 +84,21 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         assert Enum.any?(violations, &(&1.rule == expected_rule)),
                "expected #{expected_rule} for #{src}, got: #{inspect(violations)}"
       end
+
+      # Function-level exemption: exempting pinned/1 still checks unpinned/1 in the same module.
+      mixed_src = """
+      defmodule M do
+        def pinned(x), do: "SELECT cardinality($1)"
+        def unpinned(x), do: "SELECT cardinality($1)"
+      end
+      """
+
+      violations =
+        SqlSearchPathGuard.scan_source(mixed_src, "mixed.ex",
+          exempt_functions: MapSet.new([{:pinned, 1}])
+        )
+
+      assert [%{rule: :unqualified_hijackable_function, line: 3}] = violations
 
       good_samples = [
         ~s|defmodule M do def q, do: "SELECT * FROM unnest($1::text[], $2::int4[]) AS u(a, b)" end|,

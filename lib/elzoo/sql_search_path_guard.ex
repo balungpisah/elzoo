@@ -1,33 +1,44 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.SqlSearchPathGuard do
   @moduledoc """
-  Static completeness guard for CVE-2018-1058 (`search_path = pg_catalog, <untrusted>`)
-  SQL function and operator qualification across all Piece library files (`pieces/*/*/lib/`).
+  Static guard for CVE-2018-1058 (`search_path = pg_catalog, <untrusted>`) SQL function and
+  operator qualification across all Piece library files (`pieces/*/*/lib/`).
 
   PostgreSQL resolves an exact argument-type match in a later `search_path` schema ahead of
   an implicit-cast or polymorphic candidate in `pg_catalog`. This guard parses every Piece
-  Elixir file via `Code.string_to_quoted!/2`, extracts SQL string literals (excluding docs),
-  and flags unqualified calls to polymorphic/implicit-cast functions, bare single-argument
-  `unnest(...)`, bare `pgvector` `<=>` operators, and bare `EXTRACT(EPOCH FROM ...) * <int>`.
+  Elixir file via `Code.string_to_quoted!/2`, extracts SQL string literals and locally bound
+  string fragments inside SQL-emitting functions (excluding docs), and flags:
 
-  Files whose SQL executes inside an enforced `SET [LOCAL] search_path = pg_catalog, pg_temp`
-  boundary (`audit_log.ex`, `tenant_isolation.ex`, and `audit_log/definitions.ex` whose
-  installed function bodies are pinned by `AuditLog.Migration.secure/1`) are declared in
-  `@pinned_search_path_files`. The guard verifies that the two runtime catalog-inspection files
-  contain `SET LOCAL search_path = pg_catalog, pg_temp`; finite runtime and catalog scenarios
-  in `Elzoo.SqlSearchPathCompletenessTest` exercise them under `search_path = pg_catalog, <shadow>`.
+  - unqualified single-argument `unnest(...)` (multi-arg `UNNEST(a, b, ...)` SQL grammar is allowed),
+  - unqualified calls to listed polymorphic/implicit-cast functions,
+  - bare `<=>` extension operators outside `OPERATOR(... <=>)`, and
+  - bare `EXTRACT(EPOCH FROM ...) * <int>` expressions.
+
+  Limits: this is a static AST check over the listed function names and operator patterns; it
+  does not perform SQL type inference (for example, arbitrary runtime `numeric <op> integer`
+  comparisons are not statically typed here).
+
+  Only the specific functions that execute strictly inside an enforced
+  `SET LOCAL search_path = pg_catalog, pg_temp` boundary (`audit_log.ex`: `catalog/3`,
+  `trigger_sql/1`, `probe/3`; `tenant_isolation.ex`: `reader_facts/2`, `tree_facts/4`) and
+  `audit_log/definitions.ex` (whose installed function bodies are pinned in `pg_proc.proconfig`
+  by `AuditLog.Migration.secure/1`) are exempted; unpinned functions in those same files
+  (such as `AuditLog.read/3`, `read_sql/2`, `read_transaction/4`, and `TenantIsolation.transact/3`)
+  remain checked.
   """
 
-  @runtime_pinned_files MapSet.new([
-                          "pieces/state/audit-log/lib/elzoo/audit_log.ex",
-                          "pieces/state/tenant-isolation/lib/elzoo/tenant_isolation.ex"
-                        ])
+  # Function-level (not whole-file) exemptions for catalog-inspection helpers that execute
+  # strictly after `SET LOCAL search_path = pg_catalog, pg_temp`.
+  @runtime_pinned_functions %{
+    "pieces/state/audit-log/lib/elzoo/audit_log.ex" =>
+      MapSet.new([{:catalog, 3}, {:trigger_sql, 1}, {:probe, 3}]),
+    "pieces/state/tenant-isolation/lib/elzoo/tenant_isolation.ex" =>
+      MapSet.new([{:reader_facts, 2}, {:tree_facts, 4}])
+  }
 
   @ddl_pinned_files MapSet.new([
                       "pieces/state/audit-log/lib/elzoo/audit_log/definitions.ex"
                     ])
-
-  @pinned_search_path_files MapSet.union(@runtime_pinned_files, @ddl_pinned_files)
 
   @hijackable_functions MapSet.new(~w(
     convert_from
@@ -64,7 +75,7 @@ defmodule Elzoo.SqlSearchPathGuard do
     pg_operator_is_visible
   ))
 
-  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/i
+  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/i
 
   @func_call_re ~r/(?<![.\w])([a-z_][a-z0-9_]*)\s*\(/i
   @bare_vector_op_re ~r/(?<!\.)<=>/
@@ -77,8 +88,8 @@ defmodule Elzoo.SqlSearchPathGuard do
           detail: String.t()
         }
 
-  @doc "Files explicitly verified to run SQL inside a pinned `search_path = pg_catalog, pg_temp`."
-  def pinned_search_path_files, do: @pinned_search_path_files
+  @doc "Per-file function-level exemptions for helpers running inside `SET LOCAL search_path = pg_catalog, pg_temp`."
+  def runtime_pinned_functions, do: @runtime_pinned_functions
 
   @doc "Functions checked for explicit `pg_catalog.` qualification."
   def hijackable_functions, do: @hijackable_functions
@@ -111,23 +122,27 @@ defmodule Elzoo.SqlSearchPathGuard do
       source = File.read!(abs_path)
 
       cond do
-        MapSet.member?(@runtime_pinned_files, rel) ->
-          if String.contains?(source, "SET LOCAL search_path = pg_catalog, pg_temp") do
-            []
-          else
-            [
-              %{
-                file: rel,
-                line: 1,
-                rule: :missing_search_path_pin,
-                detail:
-                  "declared runtime-pinned file no longer pins SET LOCAL search_path = pg_catalog, pg_temp"
-              }
-            ]
-          end
-
         MapSet.member?(@ddl_pinned_files, rel) ->
           []
+
+        Map.has_key?(@runtime_pinned_functions, rel) ->
+          pin_violations =
+            if String.contains?(source, "SET LOCAL search_path = pg_catalog, pg_temp") do
+              []
+            else
+              [
+                %{
+                  file: rel,
+                  line: 1,
+                  rule: :missing_search_path_pin,
+                  detail:
+                    "declared runtime-pinned file no longer pins SET LOCAL search_path = pg_catalog, pg_temp"
+                }
+              ]
+            end
+
+          exempt_funs = Map.fetch!(@runtime_pinned_functions, rel)
+          pin_violations ++ scan_source(source, rel, exempt_functions: exempt_funs)
 
         true ->
           scan_source(source, rel)
@@ -136,75 +151,148 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   @doc "Scans Elixir source text and returns any CVE-2018-1058 SQL qualification violations."
-  @spec scan_source(String.t(), String.t()) :: [violation()]
-  def scan_source(source, label \\ "<source>") when is_binary(source) do
+  @spec scan_source(String.t(), String.t(), keyword()) :: [violation()]
+  def scan_source(source, label \\ "<source>", opts \\ []) when is_binary(source) do
+    exempt_funs = Keyword.get(opts, :exempt_functions, MapSet.new())
     ast = Code.string_to_quoted!(source, file: label, columns: true)
 
     ast
-    |> extract_sql_literals()
+    |> extract_sql_literals(exempt_funs)
     |> Enum.flat_map(fn {line, sql} -> check_sql(label, line, sql) end)
   end
 
-  # Walk the Elixir AST, skipping @doc / @moduledoc / @typedoc attributes, and collect
-  # every string literal and interpolated string template regardless of nesting (keyword lists,
-  # tuples, maps, lists, or call arguments).
-  defp extract_sql_literals(ast) do
+  # Walk the Elixir AST, skipping @doc / @moduledoc / @typedoc attributes and declared
+  # runtime-pinned helper functions. Inside any def/defp that contains at least one SQL
+  # statement literal, collect ALL non-doc string literals (including locally bound SQL
+  # expression fragments interpolated into a statement, such as `select_expr` in
+  # `SearchData.insert_batch!/4`). Outside def/defp (e.g. module attributes), collect
+  # strings matching @sql_statement_re.
+  defp extract_sql_literals(ast, exempt_funs) do
     ast
-    |> walk_ast(1, [])
+    |> walk_top(1, exempt_funs, [])
     |> Enum.reverse()
   end
 
-  defp walk_ast({:@, _meta, [{attr, _, _}]}, _line, acc)
+  defp walk_top({:@, _meta, [{attr, _, _}]}, _line, _exempt, acc)
        when attr in [:doc, :moduledoc, :typedoc],
        do: acc
 
-  defp walk_ast({:<>, meta, [left, right]}, line, acc) do
+  defp walk_top({def_kind, meta, [head, body]}, line, exempt, acc)
+       when def_kind in [:def, :defp] do
     here = Keyword.get(meta, :line, line)
-    flat = flatten_concat({:<>, meta, [left, right]})
+    fun_id = def_head_id(head)
 
-    if sql_literal?(flat) do
-      [{here, flat} | acc]
+    if MapSet.member?(exempt, fun_id) do
+      acc
     else
-      acc = walk_ast(left, here, acc)
-      walk_ast(right, here, acc)
+      all_strings = body |> collect_strings(here, []) |> Enum.reverse()
+
+      if Enum.any?(all_strings, fn {_l, s} -> sql_literal?(s) end) do
+        Enum.reduce(all_strings, acc, fn item, inner -> [item | inner] end)
+      else
+        acc
+      end
     end
   end
 
-  defp walk_ast({:<<>>, meta, parts}, line, acc) when is_list(parts) do
+  defp walk_top({:<>, meta, [left, right]}, line, _exempt, acc) do
+    here = Keyword.get(meta, :line, line)
+    flat = flatten_concat({:<>, meta, [left, right]})
+    if sql_literal?(flat), do: [{here, flat} | acc], else: acc
+  end
+
+  defp walk_top({:<<>>, meta, parts}, line, _exempt, acc) when is_list(parts) do
+    here = Keyword.get(meta, :line, line)
+
+    case flatten_interpolated(parts) do
+      {:ok, text} -> if sql_literal?(text), do: [{here, text} | acc], else: acc
+      :skip -> acc
+    end
+  end
+
+  defp walk_top(str, line, _exempt, acc) when is_binary(str) do
+    if sql_literal?(str), do: [{line, str} | acc], else: acc
+  end
+
+  defp walk_top({form, meta, args}, line, exempt, acc) when is_list(meta) do
+    here = Keyword.get(meta, :line, line)
+    acc = walk_top(form, here, exempt, acc)
+    walk_top(args, here, exempt, acc)
+  end
+
+  defp walk_top({left, right}, line, exempt, acc) do
+    acc = walk_top(left, line, exempt, acc)
+    walk_top(right, line, exempt, acc)
+  end
+
+  defp walk_top(list, line, exempt, acc) when is_list(list) do
+    Enum.reduce(list, acc, fn item, inner -> walk_top(item, line, exempt, inner) end)
+  end
+
+  defp walk_top(_other, _line, _exempt, acc), do: acc
+
+  defp def_head_id({:when, _, [inner | _]}), do: def_head_id(inner)
+  defp def_head_id({name, _, args}) when is_atom(name) and is_list(args), do: {name, length(args)}
+  defp def_head_id({name, _, nil}) when is_atom(name), do: {name, 0}
+  defp def_head_id(_), do: nil
+
+  defp collect_strings({:@, _meta, [{attr, _, _}]}, _line, acc)
+       when attr in [:doc, :moduledoc, :typedoc],
+       do: acc
+
+  defp collect_strings({:<>, meta, [_left, _right]} = node, line, acc) do
+    here = Keyword.get(meta, :line, line)
+    acc = [{here, flatten_concat(node)} | acc]
+    collect_concat_exprs(node, here, acc)
+  end
+
+  defp collect_strings({:<<>>, meta, parts}, line, acc) when is_list(parts) do
     here = Keyword.get(meta, :line, line)
 
     acc =
       case flatten_interpolated(parts) do
-        {:ok, text} -> if sql_literal?(text), do: [{here, text} | acc], else: acc
+        {:ok, text} -> [{here, text} | acc]
         :skip -> acc
       end
 
     Enum.reduce(parts, acc, fn
       s, inner when is_binary(s) -> inner
-      part, inner -> walk_ast(part, here, inner)
+      part, inner -> collect_strings(part, here, inner)
     end)
   end
 
-  defp walk_ast(str, line, acc) when is_binary(str) do
-    if sql_literal?(str), do: [{line, str} | acc], else: acc
-  end
+  defp collect_strings(str, line, acc) when is_binary(str), do: [{line, str} | acc]
 
-  defp walk_ast({form, meta, args}, line, acc) when is_list(meta) do
+  defp collect_strings({form, meta, args}, line, acc) when is_list(meta) do
     here = Keyword.get(meta, :line, line)
-    acc = walk_ast(form, here, acc)
-    walk_ast(args, here, acc)
+    acc = collect_strings(form, here, acc)
+    collect_strings(args, here, acc)
   end
 
-  defp walk_ast({left, right}, line, acc) do
-    acc = walk_ast(left, line, acc)
-    walk_ast(right, line, acc)
+  defp collect_strings({left, right}, line, acc) do
+    acc = collect_strings(left, line, acc)
+    collect_strings(right, line, acc)
   end
 
-  defp walk_ast(list, line, acc) when is_list(list) do
-    Enum.reduce(list, acc, fn item, inner -> walk_ast(item, line, inner) end)
+  defp collect_strings(list, line, acc) when is_list(list) do
+    Enum.reduce(list, acc, fn item, inner -> collect_strings(item, line, inner) end)
   end
 
-  defp walk_ast(_other, _line, acc), do: acc
+  defp collect_strings(_other, _line, acc), do: acc
+
+  defp collect_concat_exprs({:<>, _meta, [left, right]}, line, acc),
+    do: collect_concat_exprs(right, line, collect_concat_exprs(left, line, acc))
+
+  defp collect_concat_exprs(s, _line, acc) when is_binary(s), do: acc
+
+  defp collect_concat_exprs({:<<>>, _meta, parts}, line, acc) when is_list(parts) do
+    Enum.reduce(parts, acc, fn
+      s, inner when is_binary(s) -> inner
+      part, inner -> collect_strings(part, line, inner)
+    end)
+  end
+
+  defp collect_concat_exprs(expr, line, acc), do: collect_strings(expr, line, acc)
 
   defp flatten_concat({:<>, _meta, [left, right]}),
     do: flatten_concat(left) <> flatten_concat(right)
