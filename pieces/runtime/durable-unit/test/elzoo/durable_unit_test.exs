@@ -1713,4 +1713,22 @@ defmodule Elzoo.DurableUnitTest do
     assert {:ok, :duplicate} = DurableUnit.step(recovered, "c1", {1, 1, false})
     assert [{"input", 1, _}, {"result", 1, {"c1", 3}}] = contents(ctx.raw)
   end
+
+  test "R12-13: start_link/1 rejects non-keyword, improper, and bad-name opts while accepting name: nil",
+       ctx do
+    for bad <- [
+          %{},
+          :not_a_list,
+          [:bad],
+          [{:name, :ok_name} | :tail],
+          [name: 123],
+          [name: "bad"],
+          [name: {:via, nil, :x}]
+        ] do
+      assert {:error, :invalid_options} = DurableUnit.start_link(bad)
+    end
+
+    assert {:ok, pid} = DurableUnit.start_link(Keyword.put(ctx.opts, :name, nil))
+    GenServer.stop(pid)
+  end
 end

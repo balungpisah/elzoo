@@ -108,4 +108,22 @@ defmodule Elzoo.OsProcessMappingTest do
                test_hooks: %URI{}
              )
   end
+
+  test "R12-15.3: Result.to_delivery_result/2 returns structured errors for non-map request or malformed result" do
+    alias Elzoo.OsProcess.Result
+
+    valid_res = %{status: :expired}
+    valid_req = %{"message_id" => "m1"}
+
+    assert {:error, :missing_message_id} = Result.to_delivery_result(valid_res, nil)
+    assert {:error, :missing_message_id} = Result.to_delivery_result(valid_res, :bad)
+    assert {:error, :missing_message_id} = Result.to_delivery_result(valid_res, %URI{})
+
+    assert {:error, :invalid_result} = Result.to_delivery_result(nil, valid_req)
+    assert {:error, :invalid_result} = Result.to_delivery_result(%URI{}, valid_req)
+    assert {:error, :invalid_result} = Result.to_delivery_result(%{}, valid_req)
+    assert {:error, :invalid_result} = Result.to_delivery_result(%{status: :bogus}, valid_req)
+    assert {:error, :invalid_result} = Result.to_delivery_result(%{status: :completed}, valid_req)
+    assert {:error, :invalid_result} = Result.to_delivery_result(%{status: :rejected}, valid_req)
+  end
 end
