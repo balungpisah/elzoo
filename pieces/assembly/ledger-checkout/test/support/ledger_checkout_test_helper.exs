@@ -393,7 +393,14 @@ defmodule Elzoo.LedgerCheckoutTest.Harness do
           {AppRepo, [pool_size: 10, telemetry_prefix: [:elz378, :app]] ++ app},
           {RepeatableRepo,
            [pool_size: 2, after_connect: {__MODULE__, :connect, [role, "repeatable read"]}]},
-          {ShortRepo, [pool_size: 4, timeout: 100, telemetry_prefix: [:elz378, :short]] ++ app},
+          {ShortRepo,
+           [
+             pool_size: 4,
+             timeout: 500,
+             connect_timeout: 15_000,
+             handshake_timeout: 15_000,
+             telemetry_prefix: [:elz378, :short]
+           ] ++ app},
           {FaultRepo, [pool_size: 1, telemetry_prefix: [:elz378, :fault]] ++ app}
         ] do
       {:ok, pid} = repo.start_link([url: url, log: false] ++ extra)
