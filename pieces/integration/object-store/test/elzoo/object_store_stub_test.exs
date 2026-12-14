@@ -1155,9 +1155,12 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
                checked(OS.presign(c, "k", opts))
     end
 
-    # Misspelled conditional-write option must be refused instead of silently overwriting.
+    # Misspelled conditional-write option (including mixed with valid options) must be refused instead of silently overwriting.
     assert %{status: :refused, reason: :invalid_request, origin: :local} =
              checked(OS.put(c, "k", "body", if_not_exists: true))
+
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.put(c, "k", "body", deadline_ms: 5_000, if_not_exists: true))
 
     # Operation-specific options are rejected on operations that do not accept them.
     assert %{status: :refused, reason: :invalid_request, origin: :local} =
@@ -1172,9 +1175,21 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
     assert %{status: :refused, reason: :invalid_request, origin: :local} =
              checked(OS.reconcile_put(c, "k", sha, if_absent: true))
 
-    assert %{status: :refused, reason: :invalid_request, origin: :local} =
-             checked(OS.presign(c, "k", deadline_ms: 5_000))
+    # presign performs no I/O; verify credentials callback is not invoked on invalid opts.
+    parent = self()
 
+    c_cred = %{
+      c
+      | credentials: fn ->
+          send(parent, :cred_called)
+          {:ok, %{access_key_id: "a", secret_access_key: "b"}}
+        end
+    }
+
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.presign(c_cred, "k", deadline_ms: 5_000))
+
+    refute_received :cred_called
     refute_received {:stub_connection, ^ref}
   end
 end

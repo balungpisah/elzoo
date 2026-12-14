@@ -463,17 +463,26 @@ defmodule Elzoo.Artifact do
   # staged and then abandons on a definite commit failure is aborted first, so
   # it does not stay `:staging` (ELZ-487).
   defp do_put(art, caller, artifact_id, input, object_opts, retries) do
-    art2 = %{art | object_opts: merge_opts(art.object_opts, object_opts)}
+    art_put = %{art | object_opts: merge_opts(art.object_opts, object_opts)}
 
-    case do_stage(art2, caller, artifact_id, input) do
+    art_verify = %{
+      art
+      | object_opts:
+          merge_opts(
+            art.object_opts,
+            Keyword.drop(object_opts, [:content_sha256, :content_type, :if_absent])
+          )
+    }
+
+    case do_stage(art_put, caller, artifact_id, input) do
       {:ok, rec, upload} ->
-        case commit(art2, caller, artifact_id, rec.version) do
+        case commit(art_verify, caller, artifact_id, rec.version) do
           {:ok, _} = ok ->
             ok
 
           {:error, reason} = failure ->
             if abandon?(reason, upload),
-              do: _ = abandon(art2, caller, artifact_id, rec.version, @put_retries)
+              do: _ = abandon(art_verify, caller, artifact_id, rec.version, @put_retries)
 
             case reason do
               {:commit_failed, %{observed: _}} when retries > 0 ->
