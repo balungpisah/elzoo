@@ -172,12 +172,22 @@ defmodule Elzoo.AuditLogTest do
 
     bad_dt = %{now | utc_offset: :bad}
     bad_before_rule_dt = %{now | year: 2025, utc_offset: :bad}
+    bad_utc_offset_dt = %{~U[2026-01-01 00:30:00Z] | utc_offset: 3600}
+    bad_std_offset_dt = %{~U[2026-01-01 00:30:00Z] | std_offset: 3600}
     bad_hour_dt = %{now | hour: 45}
     bad_date_dt = %{now | month: 2, day: 30}
     non_iso_dt = %{now | calendar: :non_iso}
     bad_rule = %{keep_days: 7, effective_from: %Date{year: 2026, month: 2, day: 30}}
 
-    for dt <- [bad_dt, bad_before_rule_dt, bad_hour_dt, bad_date_dt, non_iso_dt] do
+    for dt <- [
+          bad_dt,
+          bad_before_rule_dt,
+          bad_utc_offset_dt,
+          bad_std_offset_dt,
+          bad_hour_dt,
+          bad_date_dt,
+          non_iso_dt
+        ] do
       assert {:error, :invalid_rule} = Retention.cutoff(rule, dt)
       assert {:error, :invalid_rule} = Retention.expired?(rule, ~N[2026-01-01 00:00:00], dt)
     end
@@ -186,6 +196,18 @@ defmodule Elzoo.AuditLogTest do
 
     assert_raise UndefinedFunctionError, fn ->
       Elzoo.AuditLog.verify(String, "store", "audit")
+    end
+
+    assert_raise RuntimeError, fn ->
+      Elzoo.AuditLog.read(String, "audit", [])
+    end
+
+    assert_raise RuntimeError, fn ->
+      Elzoo.AuditLog.read_transaction(String, "audit", 1, [])
+    end
+
+    assert_raise RuntimeError, fn ->
+      Retention.expired(String, "audit", rule, now, 10)
     end
   end
 end

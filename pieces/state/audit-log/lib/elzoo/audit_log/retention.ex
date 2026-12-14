@@ -62,7 +62,8 @@ defmodule Elzoo.AuditLog.Retention do
               is_integer(utc_off) and utc_off in -43_200..50_400 and
               is_integer(std_off) and std_off in -43_200..43_200 and
               is_binary(tz) and byte_size(tz) > 0 and
-              is_binary(abbr) and byte_size(abbr) > 0 do
+              is_binary(abbr) and byte_size(abbr) > 0 and
+              (tz != "Etc/UTC" or (utc_off == 0 and std_off == 0)) do
     match?({:ok, _}, Date.new(y, m, d)) and
       match?({:ok, _}, Time.new(h, min, s, {us, prec}))
   end
@@ -124,7 +125,7 @@ defmodule Elzoo.AuditLog.Retention do
       {:error, :unavailable}
 
     e in [RuntimeError, ArgumentError] ->
-      if Elzoo.AuditLog.repo_unavailable_error?(e, __STACKTRACE__),
+      if Elzoo.AuditLog.repo_unavailable_error?(repo, e, __STACKTRACE__),
         do: {:error, :unavailable},
         else: reraise(e, __STACKTRACE__)
   catch

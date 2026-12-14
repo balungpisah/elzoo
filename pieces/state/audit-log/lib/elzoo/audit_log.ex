@@ -231,7 +231,7 @@ defmodule Elzoo.AuditLog do
       {:error, :unavailable}
 
     e in [RuntimeError, ArgumentError] ->
-      if repo_unavailable_error?(e, __STACKTRACE__),
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
         do: {:error, :unavailable},
         else: reraise(e, __STACKTRACE__)
   catch
@@ -314,7 +314,7 @@ defmodule Elzoo.AuditLog do
       {:error, :unavailable}
 
     e in [RuntimeError, ArgumentError] ->
-      if repo_unavailable_error?(e, __STACKTRACE__),
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
         do: {:error, :unavailable},
         else: reraise(e, __STACKTRACE__)
   catch
@@ -495,7 +495,7 @@ defmodule Elzoo.AuditLog do
       {:error, :unavailable}
 
     e in [RuntimeError, ArgumentError] ->
-      if repo_unavailable_error?(e, __STACKTRACE__),
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
         do: {:error, :unavailable},
         else: reraise(e, __STACKTRACE__)
   catch
@@ -508,7 +508,7 @@ defmodule Elzoo.AuditLog do
     {:ok, repo.in_transaction?()}
   rescue
     e in [RuntimeError, ArgumentError] ->
-      if repo_unavailable_error?(e, __STACKTRACE__),
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
         do: {:error, :unavailable},
         else: reraise(e, __STACKTRACE__)
   catch
@@ -516,22 +516,32 @@ defmodule Elzoo.AuditLog do
   end
 
   @doc false
-  def repo_unavailable_error?(
-        %RuntimeError{message: "could not lookup Ecto repo " <> _},
-        [{Ecto.Repo.Registry, :lookup, 1, _} | _]
-      ),
-      do: true
+  def repo_unavailable_error?(repo, error, stacktrace) do
+    ecto_repo?(repo) and registry_lookup_error?(error, stacktrace)
+  end
 
-  def repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+  defp ecto_repo?(repo) when is_atom(repo) and repo not in [nil, true, false] do
+    Code.ensure_loaded?(repo) and function_exported?(repo, :__adapter__, 0)
+  end
+
+  defp ecto_repo?(_), do: false
+
+  defp registry_lookup_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp registry_lookup_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
     do: true
 
-  def repo_unavailable_error?(
-        %ArgumentError{},
-        [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
-      ),
-      do: true
+  defp registry_lookup_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
 
-  def repo_unavailable_error?(_, _), do: false
+  defp registry_lookup_error?(_, _), do: false
 
   # Every statement runs in one transaction (a savepoint inside a caller's transaction) whose
   # first statement pins name resolution, and which is always rolled back.
