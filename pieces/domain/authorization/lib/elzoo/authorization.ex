@@ -625,7 +625,18 @@ defmodule Elzoo.Authorization do
   end
 
   defp value({:list, items}, depth, local_left, budget) when is_list(items) do
-    with :ok <- proper_list(items, :list, :invalid_input),
+    max_local = local_left - 1
+    max_budget = max(budget.nodes_left - 1, 0)
+
+    with :ok <-
+           bounded_proper_list(
+             items,
+             max_local,
+             max_budget,
+             budget.nodes_tag,
+             :list,
+             :invalid_input
+           ),
          {:ok, budget} <- charge_nodes(budget, 1),
          {:ok, vs, rem_local, budget} <-
            children(items, local_left - 1, budget, fn item, ll, b ->
@@ -636,7 +647,18 @@ defmodule Elzoo.Authorization do
   end
 
   defp value({:record, pairs}, depth, local_left, budget) when is_list(pairs) do
-    with :ok <- proper_list(pairs, :record, :invalid_input),
+    max_local = div(local_left - 1, 2)
+    max_budget = div(max(budget.nodes_left - 1, 0), 2)
+
+    with :ok <-
+           bounded_proper_list(
+             pairs,
+             max_local,
+             max_budget,
+             budget.nodes_tag,
+             :record,
+             :invalid_input
+           ),
          :ok <- pair_shapes(pairs),
          :ok <- unique_names(pairs),
          {:ok, budget} <- charge_nodes(budget, 1),
@@ -728,6 +750,23 @@ defmodule Elzoo.Authorization do
       true -> :ok
     end
   end
+
+  defp bounded_proper_list(list, max_local, max_budget, budget_tag, name, class) do
+    do_bounded_proper_list(list, 0, max_local, max_budget, budget_tag, name, class)
+  end
+
+  defp do_bounded_proper_list([], _n, _max_local, _max_budget, _tag, _name, _class), do: :ok
+
+  defp do_bounded_proper_list([_ | rest], n, max_local, max_budget, tag, name, class) do
+    cond do
+      n >= max_local -> {:error, {class, {:bound_exceeded, :nodes}}}
+      n >= max_budget -> {:error, {class, {:bound_exceeded, tag}}}
+      true -> do_bounded_proper_list(rest, n + 1, max_local, max_budget, tag, name, class)
+    end
+  end
+
+  defp do_bounded_proper_list(_, _n, _max_local, _max_budget, _tag, name, class),
+    do: {:error, {class, {:not_a_list, name}}}
 
   @doc false
   def proper_list(list, name, class) do
