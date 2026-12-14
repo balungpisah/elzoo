@@ -258,6 +258,17 @@ Store namespace. A compaction interrupted between its checkpoint and its
 retain resumes: the next `compact/2` at the same revision verifies its own
 checkpoint and retains.
 
+### 2026-12-14 — `list/2` option validation
+
+- `list/2` now validates that `opts` is a proper keyword list and that `:limit`
+  (when given) is a non-negative integer, returning `{:error, :invalid_opts}`
+  otherwise (matching `tick/2` and `reap/2`). Previously, non-keyword or
+  improper `opts` and float `:limit` raised, while non-integer values such as
+  `limit: :bad` silently clamped to `max_schedules`.
+
+How to move: pass a proper keyword list with a non-negative integer `:limit`
+(or omit `:limit`).
+
 ### 2026-12-13 — redefine reports its audit tail
 
 - The reply of a redefinition gains `audit_complete` (additive). Before, an

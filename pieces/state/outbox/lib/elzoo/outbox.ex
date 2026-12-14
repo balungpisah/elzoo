@@ -96,6 +96,16 @@ defmodule Elzoo.Outbox do
   def ack_batch(_store, []), do: %{}
 
   def ack_batch({module, _} = store, pairs) when is_list(pairs) do
+    if List.improper?(pairs) do
+      {:rejected, :invalid_outbox_item}
+    else
+      do_ack_batch(store, module, pairs)
+    end
+  end
+
+  def ack_batch(_store, _pairs), do: {:rejected, :invalid_outbox_item}
+
+  defp do_ack_batch(store, module, pairs) do
     {valid_pairs, rejected} = partition_ack_pairs(pairs)
 
     if valid_pairs == [] do

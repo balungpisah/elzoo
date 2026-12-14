@@ -69,4 +69,6 @@ defmodule Elzoo.AiAudio do
       _ -> {:error, :declaration}
     end
   end
+
+  def admission(_, _), do: {:error, :declaration}
 end

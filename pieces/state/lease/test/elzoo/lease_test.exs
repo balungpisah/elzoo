@@ -1956,4 +1956,24 @@ defmodule Elzoo.LeaseTest do
       assert {:error, {:invalid, :held}} = Lease.complete(lease, bad_held, [{"done", 1, "r"}])
     end
   end
+
+  test "R12-6: Lease.new/1 returns {:error, {:invalid, :store}} when Store tuple omits :pid or :repo" do
+    {:ok, clock} = Clock.manual(1_000)
+    on_exit(fn -> if Process.alive?(clock), do: Agent.stop(clock) end)
+
+    assert {:error, {:invalid, :store}} =
+             Lease.new(
+               store:
+                 {Elzoo.DurableLog.Memory, %{fold: TestHelper.fold(), limits: TestHelper.limits()}},
+               clock: {:manual, clock}
+             )
+
+    assert {:error, {:invalid, :store}} =
+             Lease.new(
+               store:
+                 {Elzoo.DurableLog.Postgres,
+                  %{fold: TestHelper.fold(), limits: TestHelper.limits()}},
+               clock: :store
+             )
+  end
 end

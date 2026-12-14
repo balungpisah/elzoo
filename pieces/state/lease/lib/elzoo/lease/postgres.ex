@@ -97,19 +97,25 @@ defmodule Elzoo.Lease.Postgres do
   defp build(opts, audit_store, lease_opts) do
     opts = Map.new(opts)
 
-    backend = %__MODULE__{
-      repo: opts.repo,
-      prefix: Map.get(opts, :prefix, "public"),
-      fold: opts.fold,
-      limits: opts.limits,
-      timeout: Keyword.get(lease_opts, :timeout_ms, 30_000),
-      hook: Keyword.get(lease_opts, :test_hook),
-      audit_store: audit_store
-    }
+    case Map.fetch(opts, :repo) do
+      {:ok, repo} when is_atom(repo) and repo not in [nil, true, false] ->
+        backend = %__MODULE__{
+          repo: repo,
+          prefix: Map.get(opts, :prefix, "public"),
+          fold: opts.fold,
+          limits: opts.limits,
+          timeout: Keyword.get(lease_opts, :timeout_ms, 30_000),
+          hook: Keyword.get(lease_opts, :test_hook),
+          audit_store: audit_store
+        }
 
-    cond do
-      caller_transaction?(backend) -> {:error, :caller_transaction}
-      true -> with :ok <- schema_check(backend), do: {:ok, backend}
+        cond do
+          caller_transaction?(backend) -> {:error, :caller_transaction}
+          true -> with :ok <- schema_check(backend), do: {:ok, backend}
+        end
+
+      _ ->
+        {:error, {:invalid, :store}}
     end
   end
 

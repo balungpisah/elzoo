@@ -49,11 +49,10 @@ defmodule Elzoo.Money.Codec do
   one in effect at the stated version is `forged_currency`.
   """
   def decode(bytes, opts \\ []) do
-    requested = Keyword.get(opts, :version)
-
     # An explicit registry, then an explicit version, are validated before the
     # bytes are parsed.
     with {:ok, registry} <- Money.registry(opts),
+         requested = Keyword.get(opts, :version),
          :ok <- requested_version(opts, registry, requested),
          {:ok, version, alpha, numeric, exponent, minor} <- fields(bytes) do
       entry = Registry.entry(registry, version, alpha)

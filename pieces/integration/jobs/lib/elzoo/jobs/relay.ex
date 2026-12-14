@@ -64,15 +64,18 @@ defmodule Elzoo.Jobs.Relay do
     end
   end
 
+  @max_timer_ms 4_294_967_295
+
   defp valid_options?(state) do
     is_function(state.handle, 1) and
       is_integer(state.limit) and state.limit > 0 and
       (is_nil(state.dead_letter) or is_function(state.dead_letter, 2)) and
-      is_list(state.dead_letter_reasons) and Enum.all?(state.dead_letter_reasons, &is_atom/1) and
+      is_list(state.dead_letter_reasons) and not List.improper?(state.dead_letter_reasons) and
+      Enum.all?(state.dead_letter_reasons, &is_atom/1) and
       (state.dead_letter_reasons == [] or is_function(state.dead_letter, 2)) and
       (state.interval == :manual or
-         (is_integer(state.interval) and state.interval > 0 and
-            is_integer(state.max_backoff) and state.max_backoff >= state.interval))
+         (is_integer(state.interval) and state.interval in 1..@max_timer_ms and
+            is_integer(state.max_backoff) and state.max_backoff in state.interval..@max_timer_ms))
   end
 
   @impl true

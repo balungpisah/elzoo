@@ -97,7 +97,12 @@ defmodule Elzoo.RetryTimeout do
   `:deadline_ms`; a delay ending at or after the deadline stops as `:deadline`.
   """
   def next(policy, attempt, result, opts \\ []) do
-    with {:ok, class} <- classify(result),
+    with :ok <-
+           if(proper_list?(opts) and Keyword.keyword?(opts),
+             do: :ok,
+             else: {:error, :invalid_options}
+           ),
+         {:ok, class} <- classify(result),
          {:ok, decision} <- decide(policy, attempt, class) do
       case decision do
         :retry ->

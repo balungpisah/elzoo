@@ -447,7 +447,11 @@ defmodule Elzoo.Money do
   # The one check of a registry: option (Registry.resolve/1), before anything
   # else of the call. The detail never echoes the registry.
   @doc false
-  def registry(opts), do: Registry.resolve(Keyword.get(opts, :registry, Registry.default()))
+  def registry(opts) do
+    if Keyword.keyword?(opts),
+      do: Registry.resolve(Keyword.get(opts, :registry, Registry.default())),
+      else: {:error, {:invalid_options, nil}}
+  end
 
   @doc false
   def currency(entry, version),

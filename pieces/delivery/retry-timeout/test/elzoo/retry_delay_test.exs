@@ -430,4 +430,21 @@ defmodule Elzoo.RetryDelayTest do
     assert t0 <= target and target <= t1 + b
     assert target < t0 + b
   end
+
+  test "R12-14.4: RetryTimeout.next/4 returns {:error, :invalid_options} for non-keyword or improper opts" do
+    {:ok, policy} = Elzoo.RetryTimeout.policy([])
+
+    no_send = %{
+      "version" => 1,
+      "message_id" => "m1",
+      "correlation_id" => "c1",
+      "outcome" => "timed_out",
+      "dispatch" => "not_dispatched",
+      "error_class" => "unavailable"
+    }
+
+    for bad_opts <- [%{now_ms: 0, deadline_ms: 100}, :bad, [:not_a_pair], [{:now_ms, 0} | :tail]] do
+      assert {:error, :invalid_options} = Elzoo.RetryTimeout.next(policy, 1, no_send, bad_opts)
+    end
+  end
 end

@@ -306,4 +306,10 @@ defmodule Elzoo.AiAudioTest do
                ~r/\b(Req|Finch|Plug|HTTPoison|OpenAI|Anthropic|Tesla|Mint)\b|:httpc/
     end
   end
+
+  test "R12-15.1: admission/2 returns {:error, :declaration} for non-%Config{} values" do
+    for bad <- [nil, :bad, %{}, %URI{}] do
+      assert {:error, :declaration} = Elzoo.AiAudio.admission(bad, %{})
+    end
+  end
 end

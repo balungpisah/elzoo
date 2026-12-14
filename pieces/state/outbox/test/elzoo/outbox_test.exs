@@ -638,4 +638,13 @@ defmodule Elzoo.OutboxTest do
     audit_reader(reader)
     offer_expect(:reader_state, before, Memory.inspect_state(s))
   end
+
+  test "R12-14.2: ack_batch/2 rejects improper lists and non-lists without crashing" do
+    store = {Elzoo.DurableLog.Memory, %{}}
+    key = "stream/1/0"
+    nonce = :crypto.strong_rand_bytes(16)
+
+    assert {:rejected, :invalid_outbox_item} = Outbox.ack_batch(store, [{key, nonce} | :tail])
+    assert {:rejected, :invalid_outbox_item} = Outbox.ack_batch(store, :not_a_list)
+  end
 end
