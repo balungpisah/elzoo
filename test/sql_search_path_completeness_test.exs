@@ -125,9 +125,37 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     def up do
       {shadow, fun} = :persistent_term.get({__MODULE__, :job})
-      execute(~s|SET search_path = pg_catalog, "#{shadow}"|)
-      fun.()
-      execute("RESET search_path")
+
+      # GuardRepo.checkout inside up/0 pins one DBConnection in the Ecto.Migration.Runner
+      # process across immediate repo().query! calls, queued flush() DDL, and RESET in after.
+      repo().checkout(fn ->
+        repo().query!(~s|SET search_path = pg_catalog, "#{shadow}"|, [], log: false)
+
+        try do
+          %{rows: [[path_before]]} = repo().query!("SHOW search_path", [], log: false)
+
+          unless String.contains?(path_before, shadow),
+            do: raise("shadow search_path not active before upgrade helper: #{path_before}")
+
+          fun.()
+
+          execute(fn ->
+            %{rows: [[path_in_flush]]} = repo().query!("SHOW search_path", [], log: false)
+
+            unless String.contains?(path_in_flush, shadow),
+              do: raise("shadow search_path not active inside flushed DDL: #{path_in_flush}")
+          end)
+
+          flush()
+
+          %{rows: [[path_after]]} = repo().query!("SHOW search_path", [], log: false)
+
+          unless String.contains?(path_after, shadow),
+            do: raise("shadow search_path not active after flush(): #{path_after}")
+        after
+          repo().query!("RESET search_path", [], log: false)
+        end
+      end)
     end
   end
 
