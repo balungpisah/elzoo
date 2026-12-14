@@ -158,6 +158,17 @@ identity. Ordinary `read/4` works with either provider.
 
 ## Changes
 
+- **2026-12-14:** Fixed `Elzoo.DurableLog.confirm/5` when given a store term without a `:fold`
+  map (for example `{Elzoo.DurableLog.Memory, %{}}`) and tightened `confirm_retention/2` /
+  `confirm_repair/2` receipt matching:
+  - Rival committed rows on another nonce now validate structural invariants and digest via a
+    per-row fold without requiring their `kind` / `schema_version` to appear in the target
+    `records` list, so `confirm/5` returns `:superseded` instead of `{:unknown, :malformed}` when
+    a store-less-fold stream was superseded by a different record kind or version (wanted records
+    still validate against the inferred fold).
+  - `confirm_retention/2` and `confirm_repair/2` now use strict identity (`===`) when comparing
+    `receipt === request` and `head.low_water === request.target`.
+
 - **2026-12-13 (breaking):** A Writer whose replay from sequence 1 fills
   10,000 full 1,000-row pages stops init with `{:storage, :replay_too_long}`
   instead of `{:storage, :unavailable}` (and after a conflict reload with
