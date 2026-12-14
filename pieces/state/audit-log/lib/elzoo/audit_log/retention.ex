@@ -20,17 +20,27 @@ defmodule Elzoo.AuditLog.Retention do
   def validate(_), do: {:error, :invalid_rule}
 
   @doc "Cutoff instant (naive UTC) or `:not_in_force` before the rule's date."
-  def cutoff(rule, %DateTime{} = now) do
+  def cutoff(rule, %DateTime{calendar: Calendar.ISO} = now) do
     with {:ok, rule} <- validate(rule) do
-      now = DateTime.shift_zone!(now, "Etc/UTC")
-
-      if Date.compare(DateTime.to_date(now), rule.effective_from) == :lt,
-        do: {:ok, :not_in_force},
-        else: {:ok, now |> DateTime.add(-rule.keep_days * 86_400, :second) |> DateTime.to_naive()}
+      compute_cutoff(rule, now)
     end
   end
 
   def cutoff(_, _), do: {:error, :invalid_rule}
+
+  defp compute_cutoff(rule, %DateTime{calendar: Calendar.ISO} = now) do
+    case DateTime.shift_zone(now, "Etc/UTC") do
+      {:ok, utc} ->
+        if Date.compare(DateTime.to_date(utc), rule.effective_from) == :lt,
+          do: {:ok, :not_in_force},
+          else: {:ok, utc |> DateTime.add(-rule.keep_days * 86_400, :second) |> DateTime.to_naive()}
+
+      _ ->
+        {:error, :invalid_rule}
+    end
+  rescue
+    _ -> {:error, :invalid_rule}
+  end
 
   @doc "Pure: is an audit transaction inserted at `inserted_at` (naive UTC) past the rule at `now`?"
   def expired?(rule, %NaiveDateTime{} = inserted_at, now) do
@@ -67,7 +77,9 @@ defmodule Elzoo.AuditLog.Retention do
     end
   rescue
     error in Postgrex.Error -> Elzoo.AuditLog.privilege_or_unavailable(error)
-    _ in DBConnection.ConnectionError -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, RuntimeError, ArgumentError] -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   def expired(_, _, _, _, _), do: {:error, :invalid_option}

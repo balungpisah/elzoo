@@ -2710,4 +2710,23 @@ defmodule Elzoo.MemoryRecordTest do
     assert catalog(p) == before
     assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+    defmodule UnstartedMemoryRecordRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    stopped = Elzoo.MemoryRecord.new(repo: UnstartedMemoryRecordRepo, prefix: "public")
+
+    assert {:error, :unavailable} =
+             Elzoo.MemoryRecord.recall(stopped, "T1", req([{:subject, "s1"}]))
+
+    assert {:error, :unavailable} =
+             Elzoo.MemoryRecord.forget(stopped, "T1", %{
+               memory_id: "m1",
+               forgotten_at_ms: 1_000,
+               actor_ref: "op",
+               reason: "cleanup"
+             })
+  end
 end

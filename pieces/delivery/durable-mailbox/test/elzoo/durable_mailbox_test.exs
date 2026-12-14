@@ -1509,5 +1509,14 @@ defmodule Elzoo.DurableMailboxTest do
       assert settle(mb, "T1", "c1", "m1", 1, :not_applied, 0) == {:error, :not_delivering}
       assert settle(mb, "T1", "c1", "m1", 1, :applied, 1) == {:ok, :applied}
     end
+
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}", %{mb: mb} do
+      defmodule UnstartedDurableMailboxRepo do
+        use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+      end
+
+      stopped = %{mb | repo: UnstartedDurableMailboxRepo}
+      assert {:error, :unavailable} = MB.claim(stopped, "T1", %{chain_id: "c1"})
+    end
   end
 end

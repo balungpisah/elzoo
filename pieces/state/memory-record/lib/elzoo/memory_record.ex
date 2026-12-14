@@ -238,8 +238,13 @@ defmodule Elzoo.MemoryRecord do
   defp valid(true), do: :ok
   defp valid(_), do: {:error, :invalid}
 
-  defp outside(memory),
-    do: if(memory.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(memory) do
+    if memory.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # One tenant-scoped transaction whose first query refuses anything but READ COMMITTED.
   defp writing(memory, tenant, fun) do
@@ -267,7 +272,8 @@ defmodule Elzoo.MemoryRecord do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+      {:error, :unavailable}
   catch
     :exit, _ -> {:error, :unavailable}
   end

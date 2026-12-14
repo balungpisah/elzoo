@@ -1553,5 +1553,16 @@ defmodule Elzoo.OauthClientTest do
               Elzoo.OauthClient.Migration.install(bad)
             end)
     end
+
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}", ctx do
+      defmodule UnstartedOauthClientRepo do
+        use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+      end
+
+      stopped = %{ctx.b | repo: UnstartedOauthClientRepo}
+
+      assert {:error, :unavailable} = OC.get(stopped, "T1", %{connection_id: "c1"})
+      assert {:error, :unavailable} = OC.revoke(stopped, "T1", %{connection_id: "c1"})
+    end
   end
 end

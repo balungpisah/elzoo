@@ -22,6 +22,111 @@ defmodule Elzoo.AuditLog do
   alias Elzoo.AuditLog.{Attribution, Definitions, Store}
 
   @identifier ~r/\A[a-z_][a-z0-9_]{0,62}\z/
+  # PostgreSQL reserved (R) and type_func_name (T) keywords cannot be used as
+  # unquoted schema identifiers in `SELECT ... FROM <prefix>.table` or DDL.
+  @reserved_identifiers MapSet.new([
+                          "all",
+                          "analyse",
+                          "analyze",
+                          "and",
+                          "any",
+                          "array",
+                          "as",
+                          "asc",
+                          "asymmetric",
+                          "authorization",
+                          "binary",
+                          "both",
+                          "case",
+                          "cast",
+                          "check",
+                          "collate",
+                          "collation",
+                          "column",
+                          "concurrently",
+                          "constraint",
+                          "create",
+                          "cross",
+                          "current_catalog",
+                          "current_date",
+                          "current_role",
+                          "current_schema",
+                          "current_time",
+                          "current_timestamp",
+                          "current_user",
+                          "default",
+                          "deferrable",
+                          "desc",
+                          "distinct",
+                          "do",
+                          "else",
+                          "end",
+                          "except",
+                          "false",
+                          "fetch",
+                          "for",
+                          "foreign",
+                          "freeze",
+                          "from",
+                          "full",
+                          "grant",
+                          "group",
+                          "having",
+                          "ilike",
+                          "in",
+                          "initially",
+                          "inner",
+                          "intersect",
+                          "into",
+                          "is",
+                          "isnull",
+                          "join",
+                          "lateral",
+                          "leading",
+                          "left",
+                          "like",
+                          "limit",
+                          "localtime",
+                          "localtimestamp",
+                          "natural",
+                          "not",
+                          "notnull",
+                          "null",
+                          "offset",
+                          "on",
+                          "only",
+                          "or",
+                          "order",
+                          "outer",
+                          "overlaps",
+                          "placing",
+                          "primary",
+                          "references",
+                          "returning",
+                          "right",
+                          "select",
+                          "session_user",
+                          "similar",
+                          "some",
+                          "symmetric",
+                          "system_user",
+                          "table",
+                          "tablesample",
+                          "then",
+                          "to",
+                          "trailing",
+                          "true",
+                          "union",
+                          "unique",
+                          "user",
+                          "using",
+                          "variadic",
+                          "verbose",
+                          "when",
+                          "where",
+                          "window",
+                          "with"
+                        ])
 
   @spec bind(Elzoo.DurableLog.Store.store(), map()) ::
           {:ok, Elzoo.DurableLog.Store.store()}
@@ -120,7 +225,9 @@ defmodule Elzoo.AuditLog do
     end
   rescue
     error in Postgrex.Error -> privilege_or_unavailable(error)
-    _ in DBConnection.ConnectionError -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, RuntimeError, ArgumentError] -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   def read(_repo, _carbonite_prefix, _opts), do: {:error, :invalid_option}
@@ -193,7 +300,9 @@ defmodule Elzoo.AuditLog do
     end
   rescue
     error in Postgrex.Error -> privilege_or_unavailable(error)
-    _ in DBConnection.ConnectionError -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, RuntimeError, ArgumentError] -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   def read_transaction(_repo, _carbonite_prefix, _transaction_id, _opts),
@@ -353,8 +462,9 @@ defmodule Elzoo.AuditLog do
            if(catalog == true or (catalog == false and probe == true),
              do: :ok,
              else: {:error, :invalid_option}
-           ) do
-      if probe and repo.in_transaction?(),
+           ),
+         {:ok, in_tx} <- repo_in_transaction?(repo) do
+      if probe and in_tx,
         do: raise(ArgumentError, "verify/4 with probe: true must not run in a caller's transaction")
 
       result =
@@ -365,10 +475,20 @@ defmodule Elzoo.AuditLog do
       if result == :ok and probe, do: probe(repo, store_prefix, carbonite_prefix), else: result
     end
   rescue
-    _ in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :unavailable}
+    _ in [Postgrex.Error, DBConnection.ConnectionError, RuntimeError] -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   def verify(_repo, _store_prefix, _carbonite_prefix, _opts), do: {:error, :invalid_option}
+
+  defp repo_in_transaction?(repo) do
+    {:ok, repo.in_transaction?()}
+  rescue
+    _ in [RuntimeError, ArgumentError] -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # Every statement runs in one transaction (a savepoint inside a caller's transaction) whose
   # first statement pins name resolution, and which is always rolled back.
@@ -881,9 +1001,10 @@ defmodule Elzoo.AuditLog do
 
   @doc false
   def identifier(name) do
-    if is_binary(name) and Regex.match?(@identifier, name),
-      do: :ok,
-      else: {:error, :invalid_prefix}
+    if is_binary(name) and Regex.match?(@identifier, name) and
+         not MapSet.member?(@reserved_identifiers, name),
+       do: :ok,
+       else: {:error, :invalid_prefix}
   end
 
   defp bounded(n, min, max) when is_integer(n) and n >= min and n <= max, do: {:ok, n}

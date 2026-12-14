@@ -1393,7 +1393,13 @@ defmodule Elzoo.LedgerCheckout do
 
   defp bound(_), do: {:error, :invalid}
 
-  defp outside(b), do: if(b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(b) do
+    if b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   defp isolation(b) do
     case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
@@ -1412,7 +1418,8 @@ defmodule Elzoo.LedgerCheckout do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+      {:error, :unavailable}
   catch
     :exit, _ -> {:error, :unavailable}
   end

@@ -142,4 +142,39 @@ defmodule Elzoo.AuditLogTest do
       assert {:error, :invalid_option} = Elzoo.AuditLog.verify(Repo, "store", "audit", bad_opts)
     end
   end
+
+  test "R12-8 & R12-11: stopped Repo returns :unavailable, reserved words fail identifier/1, and malformed DateTime fails cutoff/2" do
+    defmodule UnstartedAuditLogRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    rule = %{keep_days: 7, effective_from: ~D[2026-01-01]}
+    now = ~U[2026-12-14 00:00:00Z]
+
+    assert {:error, :unavailable} = Elzoo.AuditLog.read(UnstartedAuditLogRepo, "audit")
+
+    assert {:error, :unavailable} =
+             Elzoo.AuditLog.read_transaction(UnstartedAuditLogRepo, "audit", 1)
+
+    assert {:error, :unavailable} =
+             Elzoo.AuditLog.verify(UnstartedAuditLogRepo, "store", "audit")
+
+    assert {:error, :unavailable} =
+             Elzoo.AuditLog.verify(UnstartedAuditLogRepo, "store", "audit", probe: true)
+
+    assert {:error, :unavailable} =
+             Retention.expired(UnstartedAuditLogRepo, "audit", rule, now, 10)
+
+    for kw <- ["order", "user", "default", "select", "table", "join", "like"] do
+      assert {:error, :invalid_prefix} = Elzoo.AuditLog.identifier(kw)
+      assert {:error, :invalid_prefix} = Elzoo.AuditLog.read(UnstartedAuditLogRepo, kw)
+    end
+
+    bad_dt = %{now | utc_offset: :bad}
+    non_iso_dt = %{now | calendar: :non_iso}
+
+    assert {:error, :invalid_rule} = Retention.cutoff(rule, bad_dt)
+    assert {:error, :invalid_rule} = Retention.cutoff(rule, non_iso_dt)
+    assert {:error, :invalid_rule} = Retention.expired?(rule, ~N[2026-01-01 00:00:00], bad_dt)
+  end
 end

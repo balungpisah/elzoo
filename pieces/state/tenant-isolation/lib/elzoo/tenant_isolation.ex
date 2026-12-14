@@ -248,7 +248,8 @@ defmodule Elzoo.TenantIsolation do
       :unavailable -> :unavailable
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> :unavailable
+    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+      :unavailable
   catch
     :exit, _ -> :unavailable
   end

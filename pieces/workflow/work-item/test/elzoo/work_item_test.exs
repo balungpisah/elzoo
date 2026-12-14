@@ -1068,4 +1068,14 @@ defmodule Elzoo.WorkItemTest do
     for prefix <- ["Bad", "a-b", "", nil, String.duplicate("a", 64)],
         do: assert_raise(ArgumentError, @message, fn -> Migration.install(prefix) end)
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+    defmodule UnstartedWorkItemRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    stopped = Elzoo.WorkItem.new(repo: UnstartedWorkItemRepo, prefix: "public")
+
+    assert {:error, :unavailable} = Elzoo.WorkItem.get(stopped, "T1", "i1")
+  end
 end

@@ -332,6 +332,16 @@ listed scenarios do not establish universal behavior.
 
 ## Changes
 
+- **2026-12-14 (non-breaking guard fixes):**
+  - `read/3`, `read_transaction/4`, `verify/4`, and `Retention.expired/5` now return
+    `{:error, :unavailable}` when the Repo is stopped or not started instead of raising
+    `RuntimeError` (while `verify/4` with `probe: true` inside a caller's transaction still
+    raises `ArgumentError`).
+  - `identifier/1` now rejects PostgreSQL reserved and type-function keywords (such as
+    `"order"`, `"user"`, `"default"`) with `{:error, :invalid_prefix}` instead of producing
+    unquoted SQL syntax errors.
+  - `Retention.cutoff/2` (and `expired?/3`, `expired/5`) now return `{:error, :invalid_rule}`
+    on malformed or non-ISO `%DateTime{}` structs instead of raising in `DateTime.shift_zone!/2`.
 - **2026-12-14 (non-breaking guard fix):** `read/3`, `read_transaction/4`, and `verify/4`
   now validate that `opts` is a proper keyword list before calling `Keyword.get/3`, returning
   `{:error, :invalid_option}` on non-list or improper-list `opts` instead of raising

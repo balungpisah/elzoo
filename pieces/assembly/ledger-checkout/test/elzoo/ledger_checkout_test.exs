@@ -2049,5 +2049,16 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert LC.resume(:nope, "T1", %{checkout_id: "c15"}) == {:error, :invalid}
       assert Harness.advisory_locks() == 0
     end
+
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}", ctx do
+      defmodule UnstartedLedgerCheckoutRepo do
+        use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+      end
+
+      stopped = %{ctx.b | repo: UnstartedLedgerCheckoutRepo}
+
+      assert {:error, :unavailable} = LC.get(stopped, "T1", %{checkout_id: "c1"})
+      assert {:error, :unavailable} = LC.resume(stopped, "T1", %{checkout_id: "c1"})
+    end
   end
 end

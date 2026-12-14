@@ -207,8 +207,13 @@ defmodule Elzoo.DurableMailbox do
     if mailbox?(mailbox) and text?(tenant) and valid?, do: :ok, else: {:error, :invalid}
   end
 
-  defp free(mailbox),
-    do: if(mailbox.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp free(mailbox) do
+    if mailbox.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # One tenant-scoped transaction whose first query refuses anything but READ COMMITTED.
   defp write(mailbox, tenant, fun) do
@@ -236,7 +241,13 @@ defmodule Elzoo.DurableMailbox do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, DBConnection.EncodeError, Postgrex.Error] ->
+    _ in [
+      DBConnection.ConnectionError,
+      DBConnection.EncodeError,
+      Postgrex.Error,
+      RuntimeError,
+      ArgumentError
+    ] ->
       {:error, :unavailable}
   catch
     :exit, _ -> {:error, :unavailable}
