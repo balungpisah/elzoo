@@ -16,9 +16,9 @@ defmodule Elzoo.RunEngine do
   defp valid_server_name?(opts) do
     case Keyword.fetch(opts, :name) do
       :error -> true
-      {:ok, name} when is_atom(name) and name not in [nil, true, false] -> true
+      {:ok, name} when is_atom(name) -> true
       {:ok, {:global, _}} -> true
-      {:ok, {:via, mod, _}} when is_atom(mod) -> true
+      {:ok, {:via, mod, _}} when is_atom(mod) and mod not in [nil, true, false] -> true
       _ -> false
     end
   end

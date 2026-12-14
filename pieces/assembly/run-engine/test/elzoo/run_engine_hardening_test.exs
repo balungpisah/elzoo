@@ -533,13 +533,21 @@ defmodule Elzoo.RunEngineHardeningTest do
                ])
     end
 
-    test "R12-13: RunEngine.start_link/1 rejects bad opts and control/4 rejects malformed command/context before current/1" do
-      for bad <- [%{}, :not_a_list, [:bad], [{:name, :ok_name} | :tail], [name: 123], [name: nil]] do
+    test "R12-13: RunEngine.start_link/1 rejects bad opts while accepting name: nil and control/4 rejects malformed command/context before current/1" do
+      for bad <- [
+            %{},
+            :not_a_list,
+            [:bad],
+            [{:name, :ok_name} | :tail],
+            [name: 123],
+            [name: "bad"],
+            [name: {:via, nil, :x}]
+          ] do
         assert {:error, :invalid_options_or_recovery} = RunEngine.start_link(bad)
       end
 
       c = fixture()
-      engine = start(c)
+      engine = start(c, name: nil)
 
       # Stop the Run owner so that if current/1 ran, control/4 would return {:error, :unavailable}.
       GenServer.stop(:sys.get_state(engine).opts.run_owner)
