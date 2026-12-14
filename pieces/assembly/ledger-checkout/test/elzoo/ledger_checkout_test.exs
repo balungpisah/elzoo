@@ -2049,5 +2049,47 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert LC.resume(:nope, "T1", %{checkout_id: "c15"}) == {:error, :invalid}
       assert Harness.advisory_locks() == 0
     end
+
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise",
+         ctx do
+      defmodule UnstartedLedgerCheckoutRepo do
+        use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+      end
+
+      defmodule MidStopLedgerCheckoutRepo do
+        def in_transaction?, do: false
+        def transact(fun), do: UnstartedLedgerCheckoutRepo.transact(fun)
+      end
+
+      defmodule FaultLedgerCheckoutRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(ArgumentError, "bad configuration")
+      end
+
+      defmodule PrefixSpoofLedgerCheckoutRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
+      end
+
+      stopped = %{ctx.b | repo: UnstartedLedgerCheckoutRepo}
+
+      assert {:error, :unavailable} = LC.get(stopped, "T1", %{checkout_id: "c1"})
+      assert {:error, :unavailable} = LC.resume(stopped, "T1", %{checkout_id: "c1"})
+
+      assert {:error, :unavailable} =
+               LC.get(%{ctx.b | repo: MidStopLedgerCheckoutRepo}, "T1", %{checkout_id: "c1"})
+
+      assert_raise ArgumentError, "bad configuration", fn ->
+        LC.get(%{ctx.b | repo: FaultLedgerCheckoutRepo}, "T1", %{checkout_id: "c1"})
+      end
+
+      assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+        LC.get(%{ctx.b | repo: PrefixSpoofLedgerCheckoutRepo}, "T1", %{checkout_id: "c1"})
+      end
+
+      assert_raise UndefinedFunctionError, fn ->
+        LC.get(%{ctx.b | repo: String}, "T1", %{checkout_id: "c1"})
+      end
+    end
   end
 end

@@ -967,7 +967,16 @@ defmodule Elzoo.OauthClient do
   end
 
   # The Piece opens its own transaction and never joins a caller's.
-  defp outside(b), do: if(b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(b) do
+    if b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # One transaction under the tenant scope, after the READ COMMITTED check. `fun` returns
   # `{:ok, result}` to commit and return `result`, or `{:error, reason}` to roll back. A database
@@ -987,10 +996,33 @@ defmodule Elzoo.OauthClient do
       {:error, _other} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _reason -> {:error, :unavailable}
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   defp isolation(b) do
     case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do

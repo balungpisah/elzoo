@@ -426,8 +426,8 @@ duplicates they decide and the approvals that name them stay equal.
   reads at most `max_batch + 1` rows past the cursor; a planner may choose another plan (for
   example under other statistics, or a generic plan, where the forced row security leaves the
   cursor comparison a filter), so this is an observed bound, not a guarantee.
-- The Repo must be a started Ecto Repo: an unstarted Repo or another module raises from
-  `in_transaction?/0` instead of returning an error atom.
+- An unstarted or stopped Ecto Repo returns `{:error, :unavailable}`; a non-Repo module or an
+  unrelated exception still raises.
 - The Piece emits no telemetry and no log, and its queries pass `log: false`; the consumer
   Repo's query telemetry still receives their parameters (tenant, IDs and content).
 
@@ -466,6 +466,12 @@ sessions, which recall refuses, and with a write made while it was disabled, whi
   of expired rows; and no write reaches the records while the trigger does not fire for it, or
   `upgrade_current/1` is run again after such writes. `recall/3` answers `{:error,
   :unavailable}` while the trigger is missing or disabled.
+
+- 2026-12-14 (breaking): an unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
+  instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
+  still raise. How to move: handle `{:error, :unavailable}` instead of rescuing Ecto's Repo
+  lookup error.
 
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.

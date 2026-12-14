@@ -1723,4 +1723,25 @@ defmodule Elzoo.TenantIsolationTest do
       0 -> 0
     end
   end
+
+  test "R12-5.2: verify/3 returns {:error, :unavailable} when Repo is not started while non-Repo raises" do
+    defmodule UnstartedTenantIsolationRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    assert {:error, :unavailable} =
+             Elzoo.TenantIsolation.verify(UnstartedTenantIsolationRepo, "items",
+               prefix: "public",
+               tenant_column: "tenant",
+               space_column: nil
+             )
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.TenantIsolation.verify(String, "items",
+        prefix: "public",
+        tenant_column: "tenant",
+        space_column: nil
+      )
+    end
+  end
 end

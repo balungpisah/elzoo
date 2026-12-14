@@ -224,8 +224,8 @@ present. Match on the members and keys you use.
 - No dependencies between items, lease, person assignee or acceptance by a person.
 - The `UPDATE` grant lets code that runs its own SQL as the application role overwrite an
   item's columns; only calls through this Piece keep the lifecycle and revision rules.
-- The Repo must be a started Ecto Repo: an unstarted Repo or another module raises from
-  `in_transaction?/0` instead of returning an error atom. A stored state or rule that the
+- An unstarted or stopped Ecto Repo returns `{:error, :unavailable}`; a non-Repo module or an
+  unrelated exception still raises. A stored state or rule that the
   running copy does not know (a row written outside the Piece) raises at read.
 - A database failure, including a lost connection during `COMMIT`, is `{:error, :unavailable}`
   and says nothing about whether a write committed; a retry with the same request is safe.
@@ -243,6 +243,12 @@ The scenarios and negative controls are listed in [piece.json](piece.json). Fini
 not proofs.
 
 ## Changes
+
+- 2026-12-14 (breaking): an unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
+  instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
+  still raise. How to move: handle `{:error, :unavailable}` instead of rescuing Ecto's Repo
+  lookup error.
 
 - 2026-12-13 (breaking): `verify/1` checks the items value's repo and prefix like every other
   call. A value that `new/1` did not build is now `{:error, :invalid}` before any query;

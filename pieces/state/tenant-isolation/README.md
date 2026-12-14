@@ -184,6 +184,11 @@ role that must not bypass row security. Finite scenarios, not proofs; row-level 
     `elzoo_tenant_floor` policy. **To move:** re-run `Migration.install/1` to update the reader
     bodies to `pg_catalog.current_setting(...)` and ensure every child partition is protected
     with `Migration.protect/2`.
+- **2026-12-14 (breaking):** `verify/3` now returns `{:error, :unavailable}` when passed an
+  unstarted or stopped Ecto Repo instead of raising Ecto's lookup `RuntimeError`. Non-Repo
+  modules and unrelated exceptions still raise, and `transact/3,4` keeps its documented default
+  behavior. **To move:** handle `{:error, :unavailable}` from `verify/3` rather than rescuing
+  Ecto's Repo lookup error.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

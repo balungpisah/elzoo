@@ -40,7 +40,7 @@
     "A revoke/3 that commits during the code exchange of complete_authorization/3 makes it return :revoked, and the tokens just issued are dropped without a revocation call; they stay valid at the provider until they expire.",
     "Tokens are sealed with one AES-256-GCM layer under the host's key (integration/encryption): a person who holds the key and the database reads them. The authorization URL carries the state.",
     "A token without expires_in lives default_lifetime_s, or, with that nil, is exchanged again at the next call.",
-    "A database failure, including a lost connection, is {:error, :unavailable} and says nothing about whether a write committed; a Repo that is not running raises from Ecto's Repo lookup, as in domain/quota.",
+    "A database failure, including a lost connection or an unstarted/stopped Ecto Repo, is {:error, :unavailable} and says nothing about whether a write committed; non-Repo modules and unrelated exceptions still raise.",
     "No live authorization server is exercised: the evidence is a local test server (a Req function plug given through the transport Need) behind a resolver double, with no socket and no successful public connect. Concurrency and row-security evidence are finite scenarios on one local PostgreSQL with repeated runs, not proofs.",
     "No discovery, dynamic registration, JWT client authentication, device code, per-person connection, telemetry or log."
   ],

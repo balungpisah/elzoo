@@ -332,6 +332,24 @@ listed scenarios do not establish universal behavior.
 
 ## Changes
 
+- **2026-12-14 (breaking):**
+  - `identifier/1` now refuses PostgreSQL reserved and type-function keywords (such as
+    `"order"`, `"user"`, `"default"`) with `{:error, :invalid_prefix}`. Because `identifier/1`
+    validates `carbonite_prefix`, `store_prefix`, and the migration helpers (`up/1`, `down/1`,
+    `secure/1`, `add_stream_index/1`), any install or call naming a reserved keyword is now
+    rejected before SQL generation. **To move:** choose a non-reserved schema identifier (for
+    example `"audit_log"` or `"store_log"`) for both `store_prefix` and `carbonite_prefix`.
+  - `read/3`, `read_transaction/4`, `verify/4`, and `Retention.expired/5` now return
+    `{:error, :unavailable}` when the Repo is stopped or not started instead of raising Ecto's
+    lookup `RuntimeError` (while non-Repo modules, unrelated exceptions, and `verify/4` with
+    `probe: true` inside a caller's transaction still raise). **To move:** handle
+    `{:error, :unavailable}` instead of rescuing Ecto's Repo lookup error.
+  - `Retention.cutoff/2` (and `expired?/3`, `expired/5`) now validate `%DateTime{}` and
+    `effective_from` `%Date{}` calendar/time fields before comparison and arithmetic, returning
+    `{:error, :invalid_rule}` on invalid fields (for example out-of-range `hour`, non-integer
+    `utc_offset`, or non-ISO calendars) instead of raising or returning shifted cutoffs.
+    **To move:** pass valid ISO `%DateTime{}` and `%Date{}` values and handle
+    `{:error, :invalid_rule}`.
 - **2026-12-14 (non-breaking guard fix):** `read/3`, `read_transaction/4`, and `verify/4`
   now validate that `opts` is a proper keyword list before calling `Keyword.get/3`, returning
   `{:error, :invalid_option}` on non-list or improper-list `opts` instead of raising

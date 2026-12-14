@@ -22,6 +22,111 @@ defmodule Elzoo.AuditLog do
   alias Elzoo.AuditLog.{Attribution, Definitions, Store}
 
   @identifier ~r/\A[a-z_][a-z0-9_]{0,62}\z/
+  # PostgreSQL reserved (R) and type_func_name (T) keywords cannot be used as
+  # unquoted schema identifiers in `SELECT ... FROM <prefix>.table` or DDL.
+  @reserved_identifiers MapSet.new([
+                          "all",
+                          "analyse",
+                          "analyze",
+                          "and",
+                          "any",
+                          "array",
+                          "as",
+                          "asc",
+                          "asymmetric",
+                          "authorization",
+                          "binary",
+                          "both",
+                          "case",
+                          "cast",
+                          "check",
+                          "collate",
+                          "collation",
+                          "column",
+                          "concurrently",
+                          "constraint",
+                          "create",
+                          "cross",
+                          "current_catalog",
+                          "current_date",
+                          "current_role",
+                          "current_schema",
+                          "current_time",
+                          "current_timestamp",
+                          "current_user",
+                          "default",
+                          "deferrable",
+                          "desc",
+                          "distinct",
+                          "do",
+                          "else",
+                          "end",
+                          "except",
+                          "false",
+                          "fetch",
+                          "for",
+                          "foreign",
+                          "freeze",
+                          "from",
+                          "full",
+                          "grant",
+                          "group",
+                          "having",
+                          "ilike",
+                          "in",
+                          "initially",
+                          "inner",
+                          "intersect",
+                          "into",
+                          "is",
+                          "isnull",
+                          "join",
+                          "lateral",
+                          "leading",
+                          "left",
+                          "like",
+                          "limit",
+                          "localtime",
+                          "localtimestamp",
+                          "natural",
+                          "not",
+                          "notnull",
+                          "null",
+                          "offset",
+                          "on",
+                          "only",
+                          "or",
+                          "order",
+                          "outer",
+                          "overlaps",
+                          "placing",
+                          "primary",
+                          "references",
+                          "returning",
+                          "right",
+                          "select",
+                          "session_user",
+                          "similar",
+                          "some",
+                          "symmetric",
+                          "system_user",
+                          "table",
+                          "tablesample",
+                          "then",
+                          "to",
+                          "trailing",
+                          "true",
+                          "union",
+                          "unique",
+                          "user",
+                          "using",
+                          "variadic",
+                          "verbose",
+                          "when",
+                          "where",
+                          "window",
+                          "with"
+                        ])
 
   @spec bind(Elzoo.DurableLog.Store.store(), map()) ::
           {:ok, Elzoo.DurableLog.Store.store()}
@@ -119,8 +224,18 @@ defmodule Elzoo.AuditLog do
       end
     end
   rescue
-    error in Postgrex.Error -> privilege_or_unavailable(error)
-    _ in DBConnection.ConnectionError -> {:error, :unavailable}
+    error in Postgrex.Error ->
+      privilege_or_unavailable(error)
+
+    _ in DBConnection.ConnectionError ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   def read(_repo, _carbonite_prefix, _opts), do: {:error, :invalid_option}
@@ -192,8 +307,18 @@ defmodule Elzoo.AuditLog do
       end
     end
   rescue
-    error in Postgrex.Error -> privilege_or_unavailable(error)
-    _ in DBConnection.ConnectionError -> {:error, :unavailable}
+    error in Postgrex.Error ->
+      privilege_or_unavailable(error)
+
+    _ in DBConnection.ConnectionError ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   def read_transaction(_repo, _carbonite_prefix, _transaction_id, _opts),
@@ -353,8 +478,9 @@ defmodule Elzoo.AuditLog do
            if(catalog == true or (catalog == false and probe == true),
              do: :ok,
              else: {:error, :invalid_option}
-           ) do
-      if probe and repo.in_transaction?(),
+           ),
+         {:ok, in_tx} <- repo_in_transaction?(repo) do
+      if probe and in_tx,
         do: raise(ArgumentError, "verify/4 with probe: true must not run in a caller's transaction")
 
       result =
@@ -365,10 +491,59 @@ defmodule Elzoo.AuditLog do
       if result == :ok and probe, do: probe(repo, store_prefix, carbonite_prefix), else: result
     end
   rescue
-    _ in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :unavailable}
+    _ in [Postgrex.Error, DBConnection.ConnectionError] ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   def verify(_repo, _store_prefix, _carbonite_prefix, _opts), do: {:error, :invalid_option}
+
+  defp repo_in_transaction?(repo) do
+    {:ok, repo.in_transaction?()}
+  rescue
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(repo, e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  @doc false
+  def repo_unavailable_error?(repo, error, stacktrace) do
+    ecto_repo?(repo) and registry_lookup_error?(error, stacktrace)
+  end
+
+  defp ecto_repo?(repo) when is_atom(repo) and repo not in [nil, true, false] do
+    Code.ensure_loaded?(repo) and
+      function_exported?(repo, :__adapter__, 0) and
+      Ecto.Repo in List.flatten(Keyword.get_values(repo.module_info(:attributes), :behaviour))
+  end
+
+  defp ecto_repo?(_), do: false
+
+  defp registry_lookup_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp registry_lookup_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp registry_lookup_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp registry_lookup_error?(_, _), do: false
 
   # Every statement runs in one transaction (a savepoint inside a caller's transaction) whose
   # first statement pins name resolution, and which is always rolled back.
@@ -881,9 +1056,10 @@ defmodule Elzoo.AuditLog do
 
   @doc false
   def identifier(name) do
-    if is_binary(name) and Regex.match?(@identifier, name),
-      do: :ok,
-      else: {:error, :invalid_prefix}
+    if is_binary(name) and Regex.match?(@identifier, name) and
+         not MapSet.member?(@reserved_identifiers, name),
+       do: :ok,
+       else: {:error, :invalid_prefix}
   end
 
   defp bounded(n, min, max) when is_integer(n) and n >= min and n <= max, do: {:ok, n}

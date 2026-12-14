@@ -1393,7 +1393,16 @@ defmodule Elzoo.LedgerCheckout do
 
   defp bound(_), do: {:error, :invalid}
 
-  defp outside(b), do: if(b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(b) do
+    if b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   defp isolation(b) do
     case rows(b, "SELECT pg_catalog.current_setting('transaction_isolation')", []) do
@@ -1412,10 +1421,33 @@ defmodule Elzoo.LedgerCheckout do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   defp table(b, :checkouts), do: ~s("#{b.prefix}".elzoo_checkout_checkouts)
   defp table(b, :steps), do: ~s("#{b.prefix}".elzoo_checkout_steps)

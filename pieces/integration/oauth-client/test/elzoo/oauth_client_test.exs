@@ -1553,5 +1553,47 @@ defmodule Elzoo.OauthClientTest do
               Elzoo.OauthClient.Migration.install(bad)
             end)
     end
+
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise",
+         ctx do
+      defmodule UnstartedOauthClientRepo do
+        use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+      end
+
+      defmodule MidStopOauthClientRepo do
+        def in_transaction?, do: false
+        def transact(fun), do: UnstartedOauthClientRepo.transact(fun)
+      end
+
+      defmodule FaultOauthClientRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(ArgumentError, "bad configuration")
+      end
+
+      defmodule PrefixSpoofOauthClientRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
+      end
+
+      stopped = %{ctx.b | repo: UnstartedOauthClientRepo}
+
+      assert {:error, :unavailable} = OC.get(stopped, "T1", %{connection_id: "c1"})
+      assert {:error, :unavailable} = OC.revoke(stopped, "T1", %{connection_id: "c1"})
+
+      assert {:error, :unavailable} =
+               OC.get(%{ctx.b | repo: MidStopOauthClientRepo}, "T1", %{connection_id: "c1"})
+
+      assert_raise ArgumentError, "bad configuration", fn ->
+        OC.get(%{ctx.b | repo: FaultOauthClientRepo}, "T1", %{connection_id: "c1"})
+      end
+
+      assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+        OC.get(%{ctx.b | repo: PrefixSpoofOauthClientRepo}, "T1", %{connection_id: "c1"})
+      end
+
+      assert_raise UndefinedFunctionError, fn ->
+        OC.get(%{ctx.b | repo: String}, "T1", %{connection_id: "c1"})
+      end
+    end
   end
 end

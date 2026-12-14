@@ -356,8 +356,16 @@ defmodule Elzoo.WorkItem do
   defp valid(true), do: :ok
   defp valid(_), do: {:error, :invalid}
 
-  defp outside(items),
-    do: if(items.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(items) do
+    if items.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # One tenant-scoped transaction whose first query refuses anything but READ COMMITTED.
   defp writing(items, tenant, fun) do
@@ -380,10 +388,33 @@ defmodule Elzoo.WorkItem do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   defp query(repo, sql, params), do: SQL.query(repo, sql, params, log: false)
 
