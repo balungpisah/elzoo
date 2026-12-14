@@ -1098,7 +1098,13 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp lc(_), do: {:error, :invalid}
 
-  defp outside(lc), do: if(lc.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(lc) do
+    if lc.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # A clock that raises or returns no millisecond count that fits the deadline is :unavailable.
   defp now(lc) do
@@ -1130,7 +1136,8 @@ defmodule Elzoo.PaymentLifecycle do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+      {:error, :unavailable}
   catch
     :exit, _ -> {:error, :unavailable}
   end

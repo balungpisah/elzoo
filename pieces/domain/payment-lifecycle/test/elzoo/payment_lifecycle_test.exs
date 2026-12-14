@@ -1285,5 +1285,14 @@ defmodule Elzoo.PaymentLifecycleTest do
       assert PL.get(rr, "T1", %{payment_id: "p1"}) == {:error, :isolation}
       assert Harness.truth(ctx.p) == before
     end
+
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}", ctx do
+      defmodule UnstartedPaymentLifecycleRepo do
+        use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+      end
+
+      stopped = %{ctx.lc | repo: UnstartedPaymentLifecycleRepo}
+      assert {:error, :unavailable} = PL.get(stopped, "T1", %{payment_id: "p1"})
+    end
   end
 end

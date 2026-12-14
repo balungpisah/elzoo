@@ -727,7 +727,13 @@ defmodule Elzoo.Plan do
   end
 
   # The Piece opens its own transaction and never joins a caller's.
-  defp outside(p), do: if(p.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(p) do
+    if p.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # One transaction under the tenant scope. A refusal rolls back; a database failure, including
   # a lost connection, is :unavailable and says nothing about whether the write committed.
@@ -749,7 +755,8 @@ defmodule Elzoo.Plan do
         {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+      {:error, :unavailable}
   catch
     :exit, _ -> {:error, :unavailable}
   end

@@ -993,4 +993,15 @@ defmodule Elzoo.PlanTest do
             Plan.Migration.install(prefix)
           end)
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+    defmodule UnstartedPlanRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    {:ok, stopped} = Elzoo.Plan.new(repo: UnstartedPlanRepo, prefix: "public")
+
+    assert {:error, :unavailable} =
+             Elzoo.Plan.get(stopped, "T1", %{subscription_id: "sub-1"})
+  end
 end

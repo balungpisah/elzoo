@@ -1154,4 +1154,14 @@ defmodule Elzoo.JournalTest do
     assert apply(cure, :balance, [0, false, @bound]) == :JournalBalanceOk
     assert apply(cure, :balance, [-1, true, @bound]) == :JournalBalanceOk
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+    defmodule UnstartedJournalRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    stopped = Elzoo.Journal.new(repo: UnstartedJournalRepo, prefix: "public")
+
+    assert {:error, :unavailable} = Elzoo.Journal.balance(stopped, "T1", "acct-1")
+  end
 end

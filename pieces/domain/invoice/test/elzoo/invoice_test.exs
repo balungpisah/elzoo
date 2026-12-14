@@ -796,4 +796,15 @@ defmodule Elzoo.InvoiceTest do
     refused(p, :invalid, fn -> reverse(inv, "c", "r", "p", money(0)) end)
     refused(p, :invalid, fn -> Invoice.get(inv, "T1", %{invoice_id: "c", extra: 1}) end)
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+    defmodule UnstartedInvoiceRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    {:ok, stopped} = Elzoo.Invoice.new(repo: UnstartedInvoiceRepo, prefix: "public")
+
+    assert {:error, :unavailable} =
+             Elzoo.Invoice.get(stopped, "T1", %{invoice_id: "inv-1"})
+  end
 end

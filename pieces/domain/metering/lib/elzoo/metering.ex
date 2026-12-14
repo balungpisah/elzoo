@@ -136,10 +136,16 @@ defmodule Elzoo.Metering do
 
   # Shape and bounds, then the caller's transaction, both before any query.
   defp admit(meter, tenant, valid?) do
-    cond do
-      not (meter?(meter) and valid? and text?(tenant, 128)) -> {:error, :invalid}
-      meter.repo.in_transaction?() -> {:error, :in_transaction}
-      true -> :ok
+    if meter?(meter) and valid? and text?(tenant, 128) do
+      try do
+        if meter.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+      rescue
+        _ -> {:error, :unavailable}
+      catch
+        :exit, _ -> {:error, :unavailable}
+      end
+    else
+      {:error, :invalid}
     end
   end
 
@@ -169,7 +175,8 @@ defmodule Elzoo.Metering do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+      {:error, :unavailable}
   catch
     :exit, _ -> {:error, :unavailable}
   end

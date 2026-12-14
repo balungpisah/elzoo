@@ -1046,5 +1046,16 @@ defmodule Elzoo.MeteringTest do
 
       assert model_totals!(m, "T1", "2026-11") == []
     end
+
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+      defmodule UnstartedMeteringRepo do
+        use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+      end
+
+      stopped = Elzoo.Metering.new(repo: UnstartedMeteringRepo, prefix: "public")
+
+      assert {:error, :unavailable} =
+               Elzoo.Metering.totals(stopped, "T1", %{period: "2026-12", max_rows: 10})
+    end
   end
 end

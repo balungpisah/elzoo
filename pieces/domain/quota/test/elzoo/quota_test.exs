@@ -845,4 +845,15 @@ defmodule Elzoo.QuotaTest do
     assert [["u", ["tenant", "run_id", "unit"], index]] = keys
     assert indexes == [[index, true, ["tenant", "run_id", "unit"]]]
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+    defmodule UnstartedQuotaRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    stopped = Elzoo.Quota.new(repo: UnstartedQuotaRepo, prefix: "public")
+
+    assert {:error, :unavailable} =
+             Elzoo.Quota.status(stopped, "T1", %{window: {:period, "2026-12"}, resolution: nil})
+  end
 end
