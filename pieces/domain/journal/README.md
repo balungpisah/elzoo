@@ -244,6 +244,13 @@ only when present, so existing digests, and the duplicates they decide, stay equ
   instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
   still raise. **To move:** handle `{:error, :unavailable}` rather than rescuing Ecto's Repo
   lookup error.
+- **2026-12-14 (CVE-2018-1058 DDL hardening, existing-install note):** `Journal.Migration.install/1`
+  now qualifies `OPERATOR(pg_catalog.<>)` and `0::pg_catalog.numeric` in the
+  `elzoo_journal_entries.amount` `CHECK` constraint so `numeric <> integer` cannot resolve via an
+  untrusted schema in `search_path`. Existing databases installed by earlier revisions keep their
+  earlier `CHECK` constraint definition until upgraded. **To move on an existing install:** as the
+  table owner, drop the existing `elzoo_journal_entries` amount `CHECK` constraint and add
+  `CHECK (amount OPERATOR(pg_catalog.<>) 0::pg_catalog.numeric)`.
 - **2026-12-13:** adds `valid?/1`, the per-call value check without a query, so a caller
   that holds a journal value finds a stale one before any work. Not breaking.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from

@@ -2908,7 +2908,9 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     assert verify_modes(c) == @ns
 
-    # Pinned pg_catalog, pg_temp is still accepted on a helper, while empty (after secure/1) is default.
+    # secure/1 pins search_path = pg_catalog, pg_temp on both SECURITY INVOKER helpers
+    # (set_transaction_id and jsonb_redact_keys); verify/3 accepts both pinned pg_catalog, pg_temp
+    # and empty proconfig (for existing installs not yet re-secured).
     ddl!(
       "ALTER FUNCTION #{c.carbonite}.jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[]) SET search_path = pg_catalog, pg_temp"
     )

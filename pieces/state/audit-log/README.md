@@ -430,3 +430,17 @@ listed scenarios do not establish universal behavior.
   owner, in a migration with `@disable_ddl_transaction true` and `@disable_migration_lock true`;
   after a failed concurrent build, drop the invalid index concurrently and run it again. On a
   fresh database that replays the install migration the step is a no-op.
+- **2026-12-14 (CVE-2018-1058 DDL hardening, existing-install note):**
+  `Elzoo.AuditLog.Migration.secure/1` now pins `SET search_path = pg_catalog, pg_temp` on the
+  `SECURITY INVOKER` helpers `set_transaction_id()` and
+  `jsonb_redact_keys(pg_catalog.jsonb, pg_catalog.varchar[])` in addition to the `SECURITY DEFINER`
+  functions. Existing databases keep empty `proconfig` on those two helpers until upgraded;
+  `verify/3` continues to accept both pinned `pg_catalog, pg_temp` and empty `proconfig` on them.
+  **To move on an existing install:** re-run `Elzoo.AuditLog.Migration.secure/1` as the audit owner
+  (keeps audit history intact).
+- **2026-12-14 (breaking for malformed `%NaiveDateTime{}` structs):**
+  `Elzoo.AuditLog.Retention.expired?/3` now validates `%NaiveDateTime{}` calendar fields through
+  `NaiveDateTime.new/7` and returns `{:error, :invalid_option}` for malformed structs (such as
+  invalid month/day/time fields) that were previously accepted or raised. **To move:** pass valid
+  `NaiveDateTime` values constructed via `NaiveDateTime.new/7`, `NaiveDateTime.utc_now/0`, or
+  PostgreSQL timestamps rather than manually built invalid structs.

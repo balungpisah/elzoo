@@ -179,3 +179,11 @@ Application-owned module, Apache-2.0; no new dependency or pin.
   overruns with `{:refused, [%{path: [], code: :invalid_schema}]}`. Consumers must
   copy `core/payload-schema` alongside `workflow/runtime-graph` (already a transitive
   dependency via `domain/recipe-graph`).
+- **2026-12-14 (breaking for malformed `ToolRegistry` tuples):** `tools?/1`
+  now refuses a `{:ToolRegistry, sources, entries, removed}` tuple whose
+  `entries` map contains a non-binary key or whose `removed` map contains a
+  non-binary list element (returning `{:error, :invalid_context}` instead of
+  accepting the malformed tuple). Every snapshot produced by
+  `Elzoo.ToolRegistry.snapshot/1` and `refresh/3` is unaffected. **To move:**
+  construct tool snapshots via `Elzoo.ToolRegistry.snapshot/1` and `refresh/3`
+  rather than hand-assembling malformed `ToolRegistry` tuples.

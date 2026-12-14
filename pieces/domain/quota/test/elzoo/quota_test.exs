@@ -953,8 +953,11 @@ defmodule Elzoo.QuotaTest do
       )
       |> List.flatten()
 
-    assert Enum.any?(defs, &(&1 =~ "committed"))
-    assert Enum.any?(defs, &(&1 =~ "estimate"))
+    for col <- ["committed", "held", "reserved", "estimate", "actual"] do
+      assert Enum.any?(defs, &(&1 =~ col)),
+             "expected CHECK constraint for #{col} in #{inspect(defs)}"
+    end
+
     refute Enum.any?(defs, &(&1 =~ shadow))
   end
 end
