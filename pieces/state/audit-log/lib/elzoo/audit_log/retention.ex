@@ -86,14 +86,47 @@ defmodule Elzoo.AuditLog.Retention do
 
   @doc "Pure: is an audit transaction inserted at `inserted_at` (naive UTC) past the rule at `now`?"
   def expired?(rule, %NaiveDateTime{} = inserted_at, now) do
-    case cutoff(rule, now) do
-      {:ok, :not_in_force} -> {:ok, false}
-      {:ok, cutoff} -> {:ok, NaiveDateTime.compare(inserted_at, cutoff) == :lt}
-      error -> error
+    if valid_naive_datetime?(inserted_at) do
+      case cutoff(rule, now) do
+        {:ok, :not_in_force} -> {:ok, false}
+        {:ok, cutoff} -> {:ok, NaiveDateTime.compare(inserted_at, cutoff) == :lt}
+        error -> error
+      end
+    else
+      {:error, :invalid_option}
     end
   end
 
   def expired?(_, _, _), do: {:error, :invalid_option}
+
+  defp valid_naive_datetime?(%NaiveDateTime{
+         calendar: Calendar.ISO,
+         year: y,
+         month: m,
+         day: d,
+         hour: h,
+         minute: min,
+         second: s,
+         microsecond: {us, p}
+       })
+       when is_integer(y) and is_integer(m) and is_integer(d) and is_integer(h) and
+              is_integer(min) and is_integer(s) and is_integer(us) and is_integer(p) and
+              p in 0..6 do
+    NaiveDateTime.new(y, m, d, h, min, s, {us, p}) ==
+      {:ok,
+       %NaiveDateTime{
+         calendar: Calendar.ISO,
+         year: y,
+         month: m,
+         day: d,
+         hour: h,
+         minute: min,
+         second: s,
+         microsecond: {us, p}
+       }}
+  end
+
+  defp valid_naive_datetime?(_), do: false
 
   @doc """
   Selects up to `limit` (1..10_000) audit transaction IDs past the rule, oldest first. Needs the

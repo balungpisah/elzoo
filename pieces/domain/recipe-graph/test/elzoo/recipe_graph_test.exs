@@ -675,6 +675,12 @@ defmodule Elzoo.RecipeGraphTest do
       started_huge = System.monotonic_time(:millisecond)
       assert {:error, :too_large} = RecipeGraph.decode(Map.put(recipe(), "rules", huge))
       assert System.monotonic_time(:millisecond) - started_huge < 500
+
+      # Huge integer exceeds the 1 MiB JSON budget before decimal conversion.
+      huge_int = Bitwise.bsl(1, 4_000_000)
+      started_int = System.monotonic_time(:millisecond)
+      assert {:error, :too_large} = RecipeGraph.decode(Map.put(recipe(), "rules", [huge_int]))
+      assert System.monotonic_time(:millisecond) - started_int < 200
     end
   end
 end

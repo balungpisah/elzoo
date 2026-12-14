@@ -43,6 +43,7 @@ defmodule Elzoo.OsProcess.Config do
          {:ok, pgrep} <- tool(opts, :pgrep_path, "pgrep"),
          {:ok, now} <- fun0(opts, :now_unix_ms, fn -> System.os_time(:millisecond) end),
          {:ok, hooks} <- hooks(opts),
+         {:ok, name} <- server_name(opts),
          {:ok, provider_user} <- provider_user(opts),
          :ok <- Elzoo.OsProcess.Provider.ensure_started(provider_user) do
       {:ok,
@@ -55,10 +56,20 @@ defmodule Elzoo.OsProcess.Config do
          max_output_bytes: bytes,
          pgrep_path: pgrep,
          now_unix_ms: now,
-         name: Keyword.get(opts, :name),
+         name: name,
          provider_user: provider_user,
          test_hooks: hooks
        }}
+    end
+  end
+
+  defp server_name(opts) do
+    case Keyword.get(opts, :name) do
+      nil -> {:ok, nil}
+      name when is_atom(name) -> {:ok, name}
+      {:global, _} = name -> {:ok, name}
+      {:via, mod, _} = name when is_atom(mod) and mod not in [nil, true, false] -> {:ok, name}
+      _ -> {:error, {:invalid_config, :name}}
     end
   end
 
