@@ -11,7 +11,9 @@ defmodule Elzoo.Lease.Clock do
   """
 
   @doc "SQL that samples the PostgreSQL server clock in microseconds."
-  def postgres_sql, do: "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint"
+  def postgres_sql,
+    do:
+      "SELECT (EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8"
 
   @doc "Start a manual clock at `start_us`; returns `{:ok, pid}`."
   def manual(start_us) when is_integer(start_us) and start_us >= 0,

@@ -2697,4 +2697,48 @@ defmodule Elzoo.LeasePostgresTest do
     assert def_sql =~ "lease_claimed"
     assert def_sql =~ "lease_seized"
   end
+
+  test "R13-1: Lease.Clock.now_us!/1 resists CVE-2018-1058 numeric * integer operator shadowing" do
+    shadow = "elzoo_r13_lease_#{System.unique_integer([:positive])}"
+    SQL.query!(TestRepo, ~s(CREATE SCHEMA "#{shadow}"), [], log: false)
+
+    on_exit(fn ->
+      SQL.query!(TestRepo, ~s(DROP SCHEMA IF EXISTS "#{shadow}" CASCADE), [], log: false)
+    end)
+
+    SQL.query!(
+      TestRepo,
+      ~s|CREATE FUNCTION "#{shadow}".hijack_mul(numeric, integer) RETURNS numeric LANGUAGE sql IMMUTABLE AS $$SELECT 7::numeric$$|,
+      [],
+      log: false
+    )
+
+    SQL.query!(
+      TestRepo,
+      ~s|CREATE OPERATOR "#{shadow}".* (LEFTARG = numeric, RIGHTARG = integer, FUNCTION = "#{shadow}".hijack_mul)|,
+      [],
+      log: false
+    )
+
+    {:ok, {hijacked, actual}} =
+      TestRepo.transaction(fn ->
+        SQL.query!(TestRepo, ~s(SET LOCAL search_path = pg_catalog, "#{shadow}"), [], log: false)
+
+        [[control]] =
+          SQL.query!(
+            TestRepo,
+            "SELECT (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint",
+            [],
+            log: false
+          ).rows
+
+        [[actual]] =
+          SQL.query!(TestRepo, Elzoo.Lease.Clock.postgres_sql(), [], log: false).rows
+
+        {control, actual}
+      end)
+
+    assert hijacked == 7
+    assert actual > 1_000_000_000_000_000
+  end
 end

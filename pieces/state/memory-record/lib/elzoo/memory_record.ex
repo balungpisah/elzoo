@@ -537,8 +537,8 @@ defmodule Elzoo.MemoryRecord do
       FROM #{t.rec} r
       JOIN (
         SELECT c.memory_id, c.written_at_ms
-        FROM unnest($2::text[], $3::text[]) AS s(scope_kind, scope_id)
-        CROSS JOIN unnest($4::text[]) AS w(kind)
+        FROM unnest($2::pg_catalog.text[], $3::pg_catalog.text[]) AS s(scope_kind, scope_id)
+        CROSS JOIN pg_catalog.unnest($4::pg_catalog.text[]) AS w(kind)
         CROSS JOIN LATERAL (
           SELECT c.memory_id, c.written_at_ms FROM #{t.cur} c
           WHERE c.tenant = $1 AND c.scope_kind = s.scope_kind
