@@ -2771,4 +2771,39 @@ defmodule Elzoo.MemoryRecordTest do
       Elzoo.MemoryRecord.recall(%{stopped | repo: String}, "T1", req([{:subject, "s1"}]))
     end
   end
+
+  test "R13-1: recall/3 resists CVE-2018-1058 single-arg unnest shadowing under pg_catalog, shadow",
+       %{
+         m: m,
+         p: p,
+         role: role
+       } do
+    w!(m, "T1", prop("m1"))
+    shadow = "elzoo_r13_mr_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    Harness.query!(AdminRepo, ~s(CREATE SCHEMA "#{shadow}"))
+    on_exit(fn -> Harness.query!(AdminRepo, ~s(DROP SCHEMA IF EXISTS "#{shadow}" CASCADE)) end)
+
+    Harness.query!(
+      AdminRepo,
+      ~s|CREATE FUNCTION "#{shadow}".unnest(text[]) RETURNS SETOF text LANGUAGE sql IMMUTABLE AS $$SELECT 'hijacked'::text$$|
+    )
+
+    Harness.query!(AdminRepo, ~s(GRANT USAGE ON SCHEMA "#{shadow}" TO "#{role}"))
+
+    Harness.start!(ShadowRepo,
+      pool_size: 1,
+      parameters: [search_path: ~s(pg_catalog, "#{shadow}")],
+      after_connect: {Harness, :connect, [role, []]}
+    )
+
+    assert {:ok, [["hijacked"]]} =
+             ShadowRepo.transaction(fn ->
+               Harness.query!(ShadowRepo, "SELECT w.kind FROM unnest($1::text[]) AS w(kind)", [
+                 ["fact"]
+               ]).rows
+             end)
+
+    sr = MR.new(repo: ShadowRepo, prefix: p)
+    assert ids(recall!(sr, "T1", [{:subject, "s1"}])) == ["m1"]
+  end
 end

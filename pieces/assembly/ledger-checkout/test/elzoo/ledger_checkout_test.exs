@@ -2091,5 +2091,79 @@ defmodule Elzoo.LedgerCheckoutTest do
         LC.get(%{ctx.b | repo: String}, "T1", %{checkout_id: "c1"})
       end
     end
+
+    test "R13-1: row-lease acquire and renew resist CVE-2018-1058 numeric * integer shadowing",
+         ctx do
+      shadow = "elzoo_r13_lc_#{System.unique_integer([:positive])}"
+      Harness.q!(OwnerRepo, ~s(CREATE SCHEMA "#{shadow}"))
+      on_exit(fn -> Harness.q!(OwnerRepo, ~s(DROP SCHEMA IF EXISTS "#{shadow}" CASCADE)) end)
+
+      Harness.q!(
+        OwnerRepo,
+        ~s|CREATE FUNCTION "#{shadow}".hijack_mul(numeric, integer) RETURNS numeric LANGUAGE sql IMMUTABLE AS $$SELECT 7::numeric$$|
+      )
+
+      Harness.q!(
+        OwnerRepo,
+        ~s|CREATE OPERATOR "#{shadow}".* (LEFTARG = numeric, RIGHTARG = integer, FUNCTION = "#{shadow}".hijack_mul)|
+      )
+
+      Harness.q!(OwnerRepo, ~s(GRANT USAGE ON SCHEMA "#{shadow}" TO "#{ctx.role}"))
+
+      open!(ctx.b, top_up("c-r13"))
+
+      # Seed an already-expired lease above 7 ms: a hijacked clock (7) would treat it as live
+      # (:busy), whereas the real epoch clock sees it as expired and acquires it.
+      Harness.scoped(
+        "T1",
+        ~s(UPDATE "#{ctx.p}".elzoo_checkout_checkouts SET lease_token = 'stale', lease_until_ms = 1000000000000 WHERE tenant = $1 AND checkout_id = $2),
+        ["T1", "c-r13"]
+      )
+
+      {:ok, fb} = binding(FaultRepo, ctx.p, ctx.lc, ctx.inv, ctx.journal)
+      Harness.q!(FaultRepo, ~s(SET search_path = pg_catalog, "#{shadow}"))
+
+      try do
+        assert [[7]] =
+                 Harness.q!(
+                   FaultRepo,
+                   "SELECT (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint"
+                 )
+
+        task = held(fb, "c-r13", [@steps_insert])
+
+        try do
+          # Inside start/5's uncommitted transaction, OwnerRepo observes acquire_lease/4's committed timestamp.
+          [[acquired_until]] =
+            Harness.scoped(
+              "T1",
+              ~s(SELECT lease_until_ms FROM "#{ctx.p}".elzoo_checkout_checkouts WHERE tenant = $1 AND checkout_id = $2),
+              ["T1", "c-r13"]
+            )
+
+          assert acquired_until > 1_000_000_000_000
+
+          # Pause right after start/5 commits locked/4's lease renewal and verify the renewed timestamp.
+          Log.gate!(["commit"], task.pid)
+          send(task.pid, :open)
+          assert_receive {:gated, pid}, 5_000
+          assert pid == task.pid
+
+          [[renewed_until]] =
+            Harness.scoped(
+              "T1",
+              ~s(SELECT lease_until_ms FROM "#{ctx.p}".elzoo_checkout_checkouts WHERE tenant = $1 AND checkout_id = $2),
+              ["T1", "c-r13"]
+            )
+
+          assert renewed_until >= acquired_until
+          assert renewed_until > 1_000_000_000_000
+        after
+          assert {:ok, %{state: :running}} = release(task)
+        end
+      after
+        Harness.q!(FaultRepo, "SET search_path = DEFAULT")
+      end
+    end
   end
 end
