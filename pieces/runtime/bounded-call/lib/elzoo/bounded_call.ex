@@ -347,6 +347,11 @@ defmodule Elzoo.BoundedCall do
           :caller_down ->
             exit(:shutdown)
 
+          :timeout ->
+            end_uncommitted(owner, glast)
+            send(caller, {ctag, :result, {:error, :timeout}})
+            exit(:shutdown)
+
           :not_identified ->
             # Not this call's work: never signalled. A child of this call that
             # has linked to the guard is ended, and its slot freed.
@@ -420,13 +425,16 @@ defmodule Elzoo.BoundedCall do
         :not_identified
 
       {^ctag, :stop} ->
-        unwatch(ref)
+        Process.demonitor(ref, [:flush])
+        :timeout
 
       {:DOWN, ^caller_ref, :process, _, _} ->
         Process.demonitor(ref, [:flush])
         :caller_down
     after
-      remaining(deadline) -> unwatch(ref)
+      remaining(deadline) ->
+        Process.demonitor(ref, [:flush])
+        :timeout
     end
   end
 
