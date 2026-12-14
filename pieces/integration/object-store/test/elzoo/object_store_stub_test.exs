@@ -1118,4 +1118,63 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
                del_req
              )
   end
+
+  test "R12-14.1: all operations refuse non-keyword, improper, and unknown opts locally before any connection" do
+    {port, ref} = H.stub(:silent)
+    c = H.stub_config(port)
+    sha = H.sha("body")
+
+    bad_opts = [
+      %{deadline_ms: 5_000},
+      :not_a_list,
+      [:not_a_pair],
+      [{:deadline_ms, 5_000} | :tail],
+      [unknown_opt: true]
+    ]
+
+    for opts <- bad_opts do
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               checked(OS.put(c, "k", "body", opts))
+
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               checked(OS.get(c, "k", opts))
+
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               checked(OS.head(c, "k", opts))
+
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               checked(OS.list(c, "p/", opts))
+
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               checked(OS.delete(c, "k", opts))
+
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               checked(OS.reconcile_put(c, "k", sha, opts))
+
+      assert %{status: :refused, reason: :invalid_request, origin: :local} =
+               checked(OS.presign(c, "k", opts))
+    end
+
+    # Misspelled conditional-write option must be refused instead of silently overwriting.
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.put(c, "k", "body", if_not_exists: true))
+
+    # Operation-specific options are rejected on operations that do not accept them.
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.get(c, "k", if_absent: true))
+
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.head(c, "k", page_size: 10))
+
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.delete(c, "k", content_type: "text/plain"))
+
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.reconcile_put(c, "k", sha, if_absent: true))
+
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             checked(OS.presign(c, "k", deadline_ms: 5_000))
+
+    refute_received {:stub_connection, ^ref}
+  end
 end
