@@ -313,11 +313,15 @@ authority and prevents no injection.
 ## Changes
 
 - **2026-12-14 (breaking):** `submit/3`, `status/3`, `attempts/3`, `cancel/3`, and `resubmit/3`
-  now return `{:error, :unavailable}` when the configured `Ecto.Repo` is stopped or not started
-  instead of misclassifying the `Ecto.Repo.Registry` lookup failure as `{:error, :invalid}`.
-  Invalid/forged configs continue to return `{:error, :invalid}`. **To move:** handle
-  `{:error, :unavailable}` as a transient failure when the Repo is down rather than treating it as
-  `:invalid`.
+  now run `repo.in_transaction?()` outside the validation `try` block. When the configured
+  `Ecto.Repo` is stopped or not started (an `Ecto.Repo.Registry` lookup failure) or
+  `repo.in_transaction?()` exits, these calls now return `{:error, :unavailable}` instead of
+  `{:error, :invalid}`; any other exception raised by `repo.in_transaction?()` (including an
+  unrelated `RuntimeError` or `ArgumentError`) now propagates to the caller instead of being
+  classified as `{:error, :invalid}`. Invalid/forged configs continue to return `{:error, :invalid}`.
+  **To move:** handle `{:error, :unavailable}` as a transient failure when the Repo is down rather
+  than treating it as `:invalid`, and do not rely on exceptions from a custom `in_transaction?/0`
+  implementation being converted to `{:error, :invalid}`.
 
 - 2026-12-13 (breaking): `submit/3`, `status/3`, `attempts/3`, `cancel/3`, `resubmit/3` and
   `verify/1` check the config's repo and prefix again against the rules of `new/1`. A config that
