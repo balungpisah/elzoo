@@ -112,6 +112,10 @@ the capability. The read relies on PostgreSQL's snapshot and lock semantics.
 
 ## Changes
 
+- **2026-12-14 (breaking on malformed inputs):** Tightened `DurableLog.Postgres` input guards:
+  - `verify_prefix_identity/2` now catches `:exit` and throws in addition to rescuing exceptions, returning `{:error, :unavailable}` instead of crashing on exit/throw faults.
+  - `ack_batch/2` now rejects improper `pairs` lists with `{:error, :malformed}` before indexing/reducing.
+  - `append/5` (`valid_batch?/5`) now requires `items` within one batch to have distinct `idempotency_key` values, rejecting duplicate outbox keys upfront with `{:rejected, :invalid_outbox_item}` instead of hitting a PostgreSQL unique constraint failure.
 - **2026-12-14 (breaking):** Hardened `DurableLog.Postgres.verify_prefix_identity/2`, batched `UNNEST` queries, and `put_checkpoint/2`:
   - `verify_prefix_identity/2` now qualifies every catalog comparison with `OPERATOR(pg_catalog.=)` and `pg_catalog.*` casts (without `SET LOCAL`, safe inside caller transactions) and joins `pg_catalog.pg_trigger` to `pg_catalog.pg_proc` to require exact `(tgname, tgfoid, tgtype, tgoldtable, tgnewtable)` bindings, `NOT tgisinternal`, `tgqual IS NULL`, empty `tgattr` (no column-filtered update triggers), `prosecdef`, a pinned safe `search_path` in `proconfig`, and no `PUBLIC` `EXECUTE` privilege on any trigger function. Tampered or weakened installations that previously passed verification now return `{:error, :malformed}`.
   - `read_acks/2` and `ack_batch/2` now qualify `pg_catalog.unnest` via `ROWS FROM (...)` with `pg_catalog.*[]` array casts.
