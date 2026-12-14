@@ -343,7 +343,7 @@ defmodule Elzoo.Artifact do
         Telemetry.staged(rec)
         {:ok, rec, :uncertain}
 
-      {:refused, :remote, reason} ->
+      {:refused, :provider, reason} ->
         _ =
           abort(
             %{art | object_opts: delete_after_put_opts(art.object_opts)},

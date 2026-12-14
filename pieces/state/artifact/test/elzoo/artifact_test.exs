@@ -3362,6 +3362,11 @@ defmodule Elzoo.ArtifactTest do
 
               reply =
                 cond do
+                  String.starts_with?(req, "PUT ") and String.contains?(req, "art-decl-403") ->
+                    send(parent, {:decl403_put_req, req})
+
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
                   String.starts_with?(req, "PUT ") ->
                     send(parent, {:decl_put_req, req})
 
@@ -3371,6 +3376,11 @@ defmodule Elzoo.ArtifactTest do
                     send(parent, {:decl_head_req, req})
 
                     "HTTP/1.1 200 OK\r\nContent-Length: #{byte_size(bytes)}\r\nETag: \"e1\"\r\nx-amz-checksum-sha256: #{wrong_sha_b64}\r\nConnection: close\r\n\r\n"
+
+                  String.starts_with?(req, "DELETE ") and String.contains?(req, "art-decl-403") ->
+                    send(parent, {:decl403_delete_req, req})
+
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
                   String.starts_with?(req, "DELETE ") ->
                     send(parent, {:decl_delete_req, req})
@@ -3437,6 +3447,18 @@ defmodule Elzoo.ArtifactTest do
 
     refute_received {:decl_put_req, _}
     refute_received {:decl_delete_req, _}
+
+    # A provider-refused PUT (403) with a valid "put" declaration must still send DELETE on abort.
+    aid403 = id("art-decl-403")
+
+    assert {:error, {:object_store_refused, :denied}} =
+             Artifact.put(art, c, aid403, H.input(bytes), declaration: put_decl)
+
+    assert_received {:decl403_put_req, _}
+    assert_received {:decl403_delete_req, _}
+
+    assert {:ok, %{record: %{version: 1, state: :deleted}}} =
+             Artifact.status(art, c, %{artifact_id: aid403, version: 1})
   end
 
   @tag :artifact_memory_history
