@@ -192,6 +192,15 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
   validation so Store/Oban runtime exceptions are never misclassified as
   `:malformed`.
 
+- **2026-12-14 (non-breaking guard fixes):**
+  - `status/2` and `cancel/3` now guard `is_binary(job_key)` before building the Run stream name,
+    returning `{:error, :not_found}` for non-binary `job_key` values instead of raising
+    `ArgumentError` (`status/2`) or reporting a false `{:indeterminate, %{cause: :exit}}`
+    (`cancel/3`, before any write was attempted). `""` keeps its existing behaviour.
+  - `submit/5`, `cancel/3`, and `status/2` now return `{:error, :unavailable}` when the queue's
+    configured Repo is stopped or not started instead of raising `RuntimeError` from
+    `repo.in_transaction?()`.
+
 - ELZ-455 (#1125): job-key uniqueness moves from a map of every key in the
   Submitter's Writer to the Store's lookup key index. Before, each `submit`,
   `known?` and `status` of an unstarted Run copied the Writer's whole replay
