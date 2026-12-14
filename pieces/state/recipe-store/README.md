@@ -258,6 +258,13 @@ selected law is not a proof of the fold or of the storage.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `RecipeStore.sweep_deleted/3` now counts failed
+  (`:refused` or `:unknown`) deletions of `stray` object keys returned by
+  `Artifact.sweep_unrecorded/4` alongside `deleted` keys. **What breaks:** when a
+  reappeared deleted-version object (`stray`) fails deletion, `sweep_deleted/3`
+  now reports `{:delete_incomplete, {:unrecorded_pending, count}}` instead of
+  `:deleted`. **How to move:** re-run `sweep_deleted/3` later on `:delete_incomplete`
+  until `:deleted` is returned.
 - **2026-12-14 (breaking):** `RecipeStore` now refuses struct callers
   (`caller` must be a plain map), struct `limits` maps, struct or improper
   `opts`, and improper `scopes` lists instead of accepting structs via field

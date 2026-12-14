@@ -369,9 +369,12 @@ defmodule Elzoo.RecipeStore do
            page_size: page_size,
            continuation: continuation
          ) do
-      {:ok, %{deleted: deleted, continuation: next}} ->
-        pending =
-          pending + Enum.count(deleted, fn {_, outcome} -> outcome not in [:deleted, :absent] end)
+      {:ok, %{deleted: deleted, stray: stray, continuation: next}} ->
+        failed = fn entries ->
+          Enum.count(entries, fn {_, outcome} -> outcome not in [:deleted, :absent] end)
+        end
+
+        pending = pending + failed.(deleted) + failed.(stray)
 
         cond do
           not is_nil(next) -> sweep_unrecorded(art, caller, id, next, pending)

@@ -1183,6 +1183,46 @@ defmodule Elzoo.RecipeStoreTest do
       assert H.rows(store, stream) == before
     end
 
+    dual "R11-7: failed stray object delete returns {:delete_incomplete, {:unrecorded_pending, 1}}, not :deleted",
+         %{store: store, c: c} = ctx do
+      %{rs: rs, art: art} = sweep_handles(store, ctx)
+      pkg = H.package()
+      id = mark!(rs, c, pkg, ctx)
+      {:ok, [%{version: 1, object_key: v1_key, state: :deleted}]} = artifact_versions(art, c, id)
+      assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, v1_key)
+
+      # Recreate the confirmed-deleted object key in the object store so Artifact.sweep_unrecorded
+      # returns it under :stray rather than :deleted, and fail DELETE with 500 (:unknown).
+      assert %{status: :committed} = Elzoo.ObjectStore.put(art.object_store, v1_key, "stray-bytes")
+      advance(ctx)
+
+      stray_unknown =
+        H.object_store_reply!(fn head ->
+          case String.split(head, " ", parts: 2) do
+            ["GET", _] ->
+              xml = """
+              <ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>#{v1_key}</Key><Size>11</Size></Contents></ListBucketResult>
+              """
+
+              sweep_response("200 OK", xml)
+
+            ["DELETE", _] ->
+              sweep_response(
+                "500 Internal Server Error",
+                "<Error><Code>InternalError</Code></Error>"
+              )
+          end
+        end)
+
+      %{rs: rs_unknown} = sweep_handles(store, ctx, object_store: stray_unknown)
+
+      assert {:ok, %{results: %{^id => {:delete_incomplete, {:unrecorded_pending, 1}}}, next: nil}} =
+               RecipeStore.sweep_deleted(rs_unknown, c, [])
+
+      assert {:ok, %{results: %{^id => :deleted}, next: nil}} = RecipeStore.sweep_deleted(rs, c, [])
+      assert %{status: :absent} = Elzoo.ObjectStore.head(art.object_store, v1_key)
+    end
+
     dual "a stopped staging put stays unsettled until its TTL then is swept",
          %{store: store, c: c} = ctx do
       %{rs: rs, art: art} = sweep_handles(store, ctx)
