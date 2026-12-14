@@ -1223,4 +1223,47 @@ defmodule Elzoo.ApprovalTest do
     assert Enum.map(run_reqs, & &1.request_key) == keys
     assert Approval.requests_for_run(replayed, "other-run") == []
   end
+
+  test "issue #1724: single-pass bounded list checks stop at bound for over-bound improper lists" do
+    improper = fn n ->
+      Enum.reduce(1..n, :tail, fn i, acc -> [i | acc] end)
+    end
+
+    max_events = Approval.bounds().events
+
+    # replay/1: events cap is 65_536
+    assert Approval.replay(improper.(max_events + 1)) ==
+             {:error, {:invalid_input, {:bound_exceeded, :events}}}
+
+    assert Approval.replay([:ev | :tail]) ==
+             {:error, {:invalid_input, {:not_a_list, :events}}}
+
+    # retire/2: lines cap is 65_536
+    assert Approval.retire(Approval.new(), improper.(max_events + 1)) ==
+             {:error, {:invalid_input, {:bound_exceeded, :lines}}}
+
+    assert Approval.retire(Approval.new(), [{"r", "a"} | :tail]) ==
+             {:error, {:invalid_input, {:not_a_list, :lines}}}
+
+    # request/3: decision.rules cap is Auth.bounds().rules (64)
+    d = %{decision() | rules: improper.(Auth.bounds().rules + 1)}
+
+    assert Approval.request(Approval.new(), "run-1", d) ==
+             {:error, {:invalid_input, {:bound_exceeded, :rules}}}
+
+    # context ancestry cap is 64 (via release/4 with over-bound improper ancestry)
+    {s, key} = setup_request()
+
+    ctx_over =
+      context(:once,
+        run: %{id: "run-1", root: "root-1", ancestry: improper.(Approval.bounds().ancestry + 1)}
+      )
+
+    assert {:error, {:unavailable_context, {:bound_exceeded, :ancestry}}, ^s} =
+             Approval.release(s, key, evidence(key), ctx_over)
+
+    # Authorization dropped its duplicate @doc false helpers once approval switched to bounded_list/5.
+    refute function_exported?(Elzoo.Authorization, :proper_list, 3)
+    refute function_exported?(Elzoo.Authorization, :count_in, 5)
+  end
 end

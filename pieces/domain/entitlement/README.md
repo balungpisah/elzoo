@@ -165,3 +165,16 @@ unit set. Apache-2.0; no dependency beyond pinned Cure, Elixir and OTP.
   `:crypto` to `extra_applications` in its `mix.exs`, or takes again.
   The ready dependant `domain/plan`, which also calls `:crypto.hash/2`,
   gets `:crypto` in its install text through this declaration.
+- **2026-12-15 (breaking):** Replaced unbounded `proper?/1` pre-scans with
+  single-pass bounded checks in `resolve/3` (`facts.plans` and `facts.grants`,
+  bounded at 1024) and `feature/2` (`resolution.grants` bounded at 1024,
+  `resolution.features` at 256, `resolution.allowances` at 64). What breaks:
+  an over-bound improper list (> 1024 entries) in `facts.plans` or
+  `facts.grants` now returns `{:error, :plans}` or `{:error, :grants}` instead
+  of scanning past 1024 to return `{:error, :facts}`, and hand-constructed
+  resolutions passed to `feature/2` with more than 1024 grants, 256 features,
+  or 64 allowances now return `{:error, :invalid}`. Every valid `resolve/3`
+  input and every resolution produced by `resolve/3` behaves identically.
+  **To move:** keep `resolve/3` inputs and `feature/2` resolutions within the
+  documented bounds (1024 plans/grants, 256 features, 64 allowances) and do not
+  rely on `:facts` vs `:plans`/`:grants` ordering for over-bound improper lists.

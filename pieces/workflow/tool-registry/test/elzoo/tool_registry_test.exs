@@ -528,4 +528,27 @@ defmodule Elzoo.ToolRegistryTest do
     assert ToolRegistry.snapshot([source("mcp", "host_listing", [bad_both])]) ==
              {:error, :invalid_descriptor}
   end
+
+  test "issue #1724: snapshot/1 and refresh/3 bound source count (64) and improper over-bound tool lists" do
+    empty_sources = fn n ->
+      for i <- 1..n, do: source("s#{i}", "host_listing", [])
+    end
+
+    assert {:ok, _} = ToolRegistry.snapshot(empty_sources.(64))
+    assert ToolRegistry.snapshot(empty_sources.(65)) == {:error, :invalid_source}
+
+    # Over-bound improper tools list stops at 64 and reports :too_many_tools.
+    improper_65 = Enum.reduce(1..65, :tail, fn i, acc -> [tool("t#{i}") | acc] end)
+
+    assert ToolRegistry.snapshot([source("mcp", "host_listing", improper_65)]) ==
+             {:error, :too_many_tools}
+
+    # Within-bound improper tools list still reports :invalid_source.
+    assert ToolRegistry.snapshot([source("mcp", "host_listing", [tool("t1") | :tail])]) ==
+             {:error, :invalid_source}
+
+    # refresh/3 also stops at 64 for an over-bound improper descriptor list.
+    {:ok, snap} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("t0")])])
+    assert ToolRegistry.refresh(snap, "mcp", improper_65) == {:error, :too_many_tools}
+  end
 end

@@ -890,3 +890,14 @@ own schema id. Providers: pinned Cure, Elixir, OTP.
   reverse-chronological (newest-first) order. How to move: use the public API
   (`inspect_state/1`, `request_by_key/2`, `released?/2`, `requests_for_run/2`)
   or reverse the internal Cure lists when aligning with `inspect_state/1`.
+- **2026-12-15 (breaking):** `ask_shape/1`, `replay/1`, `retire/2`, and context
+  identity lists now use single-pass `Elzoo.Authorization.bounded_list/5`
+  instead of two-pass `proper_list/3` + `count_in/5`. What breaks: an
+  over-bound improper list in `rules`, `events`, `lines`, or context lists
+  (`ancestry`, `roles`, `scopes`, `actors`) now stops at the bound and returns
+  `{:bound_exceeded, name}` instead of walking the entire list to return
+  `{:not_a_list, name}`. Every valid input and within-bound improper list
+  produces the same result. **To move:** match on the error class
+  (`{:error, {:invalid_input, _}}` / `{:error, {:unavailable_context, _}}`)
+  rather than relying on reason ordering when an input violates both list
+  properness and its count bound.

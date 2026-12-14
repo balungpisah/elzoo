@@ -200,3 +200,13 @@ tag. Apache-2.0; no new dependency or pin.
   update the `$ref`s that point at it (moving the target alone leaves the
   refusal in place); take this revision with
   `core/payload-schema` at the revision of ELZ-539 or later.
+- **2026-12-15 (breaking):** Added a bounded source-count cap (`64` sources)
+  and single-pass bounded list checks in `snapshot/1` and `refresh/3`. What
+  breaks: a listing with more than 64 sources (including empty sources) now
+  returns `{:error, :invalid_source}`, and an over-bound improper `"tools"`
+  list (more than 64 elements with a non-list tail) now stops at 64 and returns
+  `{:error, :too_many_tools}` instead of scanning the full list to return
+  `{:error, :invalid_source}`. Every valid listing with at most 64 sources and
+  at most 64 total tools behaves identically. **To move:** keep tool snapshots
+  to at most 64 declared sources and do not rely on `:invalid_source` vs
+  `:too_many_tools` ordering for over-bound improper tool lists.

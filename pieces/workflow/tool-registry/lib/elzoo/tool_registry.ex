@@ -13,6 +13,7 @@ defmodule Elzoo.ToolRegistry do
   @callables %{"adapter" => :adapter, "nested" => :nested}
   @source_keys ~w(callable id kind tools)
   @descriptor_keys ~w(annotations description input_schema name trust)
+  @max_sources 64
   @max_tools 64
   @max_description 4096
   @max_json_depth 64
@@ -165,16 +166,24 @@ defmodule Elzoo.ToolRegistry do
     end
   end
 
-  defp sources?(sources) do
-    proper?(sources) and
-      Enum.all?(sources, fn source ->
-        plain_map?(source) and Enum.sort(Map.keys(source)) == @source_keys and
-          is_binary(source["id"]) and Regex.match?(~r/\A[a-zA-Z0-9_-]{1,32}\z/, source["id"]) and
-          source["kind"] in @kinds and Map.has_key?(@callables, source["callable"]) and
-          proper?(source["tools"])
-      end) and
-      length(Enum.uniq_by(sources, & &1["id"])) == length(sources)
+  defp sources?(sources), do: sources_ok?(sources, 0, MapSet.new())
+
+  defp sources_ok?([], _count, _seen), do: true
+  defp sources_ok?([_ | _], count, _seen) when count >= @max_sources, do: false
+
+  defp sources_ok?([source | rest], count, seen) do
+    if plain_map?(source) and Enum.sort(Map.keys(source)) == @source_keys and
+         is_binary(source["id"]) and Regex.match?(~r/\A[a-zA-Z0-9_-]{1,32}\z/, source["id"]) and
+         source["kind"] in @kinds and Map.has_key?(@callables, source["callable"]) and
+         not MapSet.member?(seen, source["id"]) and
+         bounded_proper?(source["tools"], @max_tools) != :invalid do
+      sources_ok?(rest, count + 1, MapSet.put(seen, source["id"]))
+    else
+      false
+    end
   end
+
+  defp sources_ok?(_, _count, _seen), do: false
 
   defp exceeds_max_tools?([], _count), do: false
 
@@ -292,9 +301,10 @@ defmodule Elzoo.ToolRegistry do
 
   defp plain_map?(value), do: is_map(value) and not is_struct(value)
 
-  defp proper?([]), do: true
-  defp proper?([_ | rest]), do: proper?(rest)
-  defp proper?(_), do: false
+  defp bounded_proper?([], _n), do: :ok
+  defp bounded_proper?([_ | _], 0), do: :over_bound
+  defp bounded_proper?([_ | rest], n) when n > 0, do: bounded_proper?(rest, n - 1)
+  defp bounded_proper?(_, _), do: :invalid
 
   # Single-pass JSON structural validation enforcing both depth (<= 64) and
   # approximate encoded-byte budget (<= 1 MiB) before compiling any untrusted schema.

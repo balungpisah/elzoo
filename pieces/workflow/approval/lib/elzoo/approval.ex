@@ -101,8 +101,7 @@ defmodule Elzoo.Approval do
   defp ask_shape(d) do
     with true <- d.reason == {:ask, d.requirement} || {:error, {:invalid_input, :ask_reason}},
          true <- d.permitted == [] || {:error, {:invalid_input, :ask_permits_writes}},
-         :ok <- Auth.proper_list(d.rules, :rules, :invalid_input),
-         :ok <- Auth.count_in(d.rules, 0, Auth.bounds().rules, :rules, :invalid_input),
+         :ok <- Auth.bounded_list(d.rules, 0, Auth.bounds().rules, :rules, :invalid_input),
          {:ok, _} <- Auth.map_ok(d.rules, &Auth.identity_field(&1, :rule_id, :invalid_input)) do
       :ok
     end
@@ -228,8 +227,7 @@ defmodule Elzoo.Approval do
 
   @doc "Rebuild state from recorded events. Returns state only, never writes."
   def replay(events) when is_list(events) do
-    with :ok <- Auth.proper_list(events, :events, :invalid_input),
-         :ok <- Auth.count_in(events, 0, @max_events, :events, :invalid_input) do
+    with :ok <- Auth.bounded_list(events, 0, @max_events, :events, :invalid_input) do
       # Starting from an empty state, each event appends at most one entry to any
       # list, so every list length stays strictly below @max_state (== @max_events)
       # before each step. Track encoded request status/binding in a map so
@@ -299,8 +297,7 @@ defmodule Elzoo.Approval do
   """
   def retire(state, lines) do
     with {:ok, [rs, cs, rels, consumed, revoked]} <- state_lists(state),
-         :ok <- Auth.proper_list(lines, :lines, :invalid_input),
-         :ok <- Auth.count_in(lines, 0, @max_lines, :lines, :invalid_input),
+         :ok <- Auth.bounded_list(lines, 0, @max_lines, :lines, :invalid_input),
          :ok <- valid_lines(lines) do
       retired = retired_lines(lines, named_lines(rs, cs, rels))
 
@@ -558,8 +555,7 @@ defmodule Elzoo.Approval do
   defp run_context(_), do: {:error, {:unavailable_context, :run}}
 
   defp identities(list, min, max, name) do
-    with :ok <- Auth.proper_list(list, name, :unavailable_context),
-         :ok <- Auth.count_in(list, min, max, name, :unavailable_context) do
+    with :ok <- Auth.bounded_list(list, min, max, name, :unavailable_context) do
       Auth.map_ok(list, &Auth.identity_field(&1, name, :unavailable_context))
     end
   end

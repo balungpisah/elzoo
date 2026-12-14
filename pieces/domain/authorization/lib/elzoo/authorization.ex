@@ -798,26 +798,6 @@ defmodule Elzoo.Authorization do
     do: {:error, {class, {:not_a_list, name}}}
 
   @doc false
-  def proper_list(list, name, class) do
-    if is_list(list) and proper?(list), do: :ok, else: {:error, {class, {:not_a_list, name}}}
-  end
-
-  defp proper?([]), do: true
-  defp proper?([_ | t]), do: proper?(t)
-  defp proper?(_), do: false
-
-  @doc false
-  def count_in(list, min, max, name, class) do
-    n = length(list)
-
-    cond do
-      n > max -> {:error, {class, {:bound_exceeded, name}}}
-      n < min -> {:error, {class, {:bound_exceeded, name}}}
-      true -> :ok
-    end
-  end
-
-  @doc false
   def map_ok(list, fun) do
     Enum.reduce_while(list, {:ok, []}, fn x, {:ok, acc} ->
       case fun.(x) do
