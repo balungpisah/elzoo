@@ -183,11 +183,17 @@ defmodule Elzoo.DurableJob do
   def cancel(queue, job_key, requested_by) do
     if requested_by?(requested_by) do
       guarded(queue, fn cfg ->
-        owned(cfg, job_key, fn ->
-          with_writer(cfg, job_key, &cancel_loop(cfg, job_key, requested_by, &1, @rounds))
-          |> writer_init(fn reason -> {:error, reason} end)
-          |> writer_exit(fn reason -> {:indeterminate, unknown(:cancel, cfg, job_key, reason)} end)
-        end)
+        if is_binary(job_key) do
+          owned(cfg, job_key, fn ->
+            with_writer(cfg, job_key, &cancel_loop(cfg, job_key, requested_by, &1, @rounds))
+            |> writer_init(fn reason -> {:error, reason} end)
+            |> writer_exit(fn reason ->
+              {:indeterminate, unknown(:cancel, cfg, job_key, reason)}
+            end)
+          end)
+        else
+          {:error, :not_found}
+        end
       end)
     else
       {:error, {:invalid, :requested_by}}
@@ -206,13 +212,32 @@ defmodule Elzoo.DurableJob do
   defp writer_init(result, _fun), do: result
 
   @doc "Read-only status of a Work Item's Run."
-  def status(queue, job_key), do: guarded(queue, fn cfg -> status_of(cfg, job_key) end)
+  def status(queue, job_key) do
+    guarded(queue, fn cfg ->
+      if is_binary(job_key), do: status_of(cfg, job_key), else: {:error, :not_found}
+    end)
+  end
 
   defp guarded(queue, fun) do
     case config(queue) do
-      nil -> {:error, :not_started}
-      cfg -> if cfg.repo.in_transaction?(), do: {:error, :caller_transaction}, else: fun.(cfg)
+      nil ->
+        {:error, :not_started}
+
+      cfg ->
+        case repo_in_transaction?(cfg.repo) do
+          {:ok, true} -> {:error, :caller_transaction}
+          {:ok, false} -> fun.(cfg)
+          {:error, :unavailable} -> {:error, :unavailable}
+        end
     end
+  end
+
+  defp repo_in_transaction?(repo) do
+    {:ok, repo.in_transaction?()}
+  rescue
+    _ in [RuntimeError, ArgumentError] -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   # Bound on the Task.Supervisor start call (Task.Supervisor itself waits

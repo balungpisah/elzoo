@@ -1498,4 +1498,31 @@ defmodule Elzoo.DurableJobTest do
     assert {:ok, %{revision: 0}} =
              Elzoo.DurableLog.Store.read(f.store, :head, [Run.run_stream(f.queue, "bad-body-job")])
   end
+
+  test "R12-12 & R12-8: non-binary job_key returns :not_found without crash or :indeterminate, and stopped Repo returns :unavailable",
+       %{prefix: prefix} do
+    f = flow(prefix, :memory)
+
+    for bad_key <- [nil, 123, :bad, %{}, ["k"]] do
+      assert {:error, :not_found} = DurableJob.status(f.queue, bad_key)
+      assert {:error, :not_found} = DurableJob.cancel(f.queue, bad_key, "operator")
+    end
+
+    defmodule UnstartedDurableJobRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    bad_queue = "unstarted-repo-#{System.unique_integer([:positive])}"
+    cfg = :persistent_term.get({Elzoo.DurableJob, f.queue})
+
+    :persistent_term.put(
+      {Elzoo.DurableJob, bad_queue},
+      %{cfg | queue: bad_queue, repo: UnstartedDurableJobRepo}
+    )
+
+    on_exit(fn -> :persistent_term.erase({Elzoo.DurableJob, bad_queue}) end)
+
+    assert {:error, :unavailable} = DurableJob.status(bad_queue, "job-1")
+    assert {:error, :unavailable} = DurableJob.cancel(bad_queue, "job-1", "operator")
+  end
 end
