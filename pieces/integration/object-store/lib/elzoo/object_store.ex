@@ -389,7 +389,7 @@ defmodule Elzoo.ObjectStore do
         Result.refused(base, :too_large, :local)
 
       {:stream, enum, length} when is_integer(length) and length >= 0 and is_binary(sha) ->
-        if Enumerable.impl_for(enum),
+        if not (is_list(enum) and List.improper?(enum)) and Enumerable.impl_for(enum),
           do: {:ok, {:stream, enum, length}, sha},
           else: Result.refused(base, :invalid_request, :local)
 

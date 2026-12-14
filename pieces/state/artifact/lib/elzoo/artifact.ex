@@ -343,9 +343,19 @@ defmodule Elzoo.Artifact do
         Telemetry.staged(rec)
         {:ok, rec, :uncertain}
 
-      {:error, _} = failure ->
+      {:refused, :remote, reason} ->
+        _ =
+          abort(
+            %{art | object_opts: delete_after_put_opts(art.object_opts)},
+            caller,
+            %{artifact_id: rec.artifact_id, version: rec.version}
+          )
+
+        {:error, {:object_store_refused, reason}}
+
+      {:refused, _origin, reason} ->
         _ = abort(art, caller, %{artifact_id: rec.artifact_id, version: rec.version})
-        failure
+        {:error, {:object_store_refused, reason}}
     end
   end
 
@@ -466,6 +476,7 @@ defmodule Elzoo.Artifact do
     merged_opts = merge_opts(art.object_opts, object_opts)
     art_put = %{art | object_opts: merged_opts}
     art_verify = %{art | object_opts: non_put_object_opts(merged_opts)}
+    art_abandon = %{art | object_opts: delete_after_put_opts(merged_opts)}
 
     case do_stage(art_put, caller, artifact_id, input) do
       {:ok, rec, upload} ->
@@ -475,7 +486,7 @@ defmodule Elzoo.Artifact do
 
           {:error, reason} = failure ->
             if abandon?(reason, upload),
-              do: _ = abandon(art_verify, caller, artifact_id, rec.version, @put_retries)
+              do: _ = abandon(art_abandon, caller, artifact_id, rec.version, @put_retries)
 
             case reason do
               {:commit_failed, %{observed: _}} when retries > 0 ->
@@ -1411,7 +1422,7 @@ defmodule Elzoo.Artifact do
            [content_type: media_type] ++ art.object_opts
          ) do
       %{status: :committed} -> :ok
-      %{status: :refused, reason: reason} -> {:error, {:object_store_refused, reason}}
+      %{status: :refused, origin: origin, reason: reason} -> {:refused, origin, reason}
       %{status: :unknown, reason: reason} -> {:uncertain, reason}
     end
   end
@@ -1464,6 +1475,14 @@ defmodule Elzoo.Artifact do
     do: Keyword.drop(opts, [:content_sha256, :content_type, :if_absent])
 
   defp non_put_object_opts(other), do: other
+
+  # A put/5 or stage/4 caller may supply an ObjectStore "put" Effect declaration
+  # (accepted by put and reconcile_put, refused by delete). Drop :declaration
+  # only on internal cleanup aborts after put/4 already accepted it.
+  defp delete_after_put_opts(opts) when is_list(opts),
+    do: opts |> non_put_object_opts() |> Keyword.delete(:declaration)
+
+  defp delete_after_put_opts(other), do: other
 
   defp pending_cleanup?(record, folded),
     do: record.state == :deleted and not Map.has_key?(folded.absent_at, record.version)
