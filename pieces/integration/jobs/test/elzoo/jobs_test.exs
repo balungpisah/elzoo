@@ -1443,6 +1443,17 @@ defmodule Elzoo.JobsTest do
     :ok =
       Ecto.Migrator.up(TestRepo, 99, ReinstallCompletionsMigration, prefix: ctx.prefix, log: false)
 
+    # R10-11: trigger function pins SECURITY INVOKER and search_path = pg_catalog, pg_temp.
+    %{rows: [[prosecdef, proconfig]]} =
+      TestRepo.query!(
+        "SELECT p.prosecdef, p.proconfig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = 'elzoo_record_job_completion'",
+        [ctx.prefix],
+        log: false
+      )
+
+    assert prosecdef == false
+    assert proconfig == ["search_path=pg_catalog, pg_temp"]
+
     # Verify the backfilled instant stayed in UTC (not shifted +9h earlier by Asia/Tokyo)
     # and therefore survives a 1-hour retention prune pass.
     %{rows: [[age_seconds]]} =

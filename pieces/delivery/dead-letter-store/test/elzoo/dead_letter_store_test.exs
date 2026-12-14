@@ -1302,6 +1302,50 @@ defmodule Elzoo.DeadLetterStoreTest do
       assert [[^def, true]] = index_row(p)
     end
 
+    test "R10-10: install/1 resolved index matches resolved_index_state/2 even under hostile search_path",
+         %{role: role} do
+      shadow = "dls_shadow_#{System.unique_integer([:positive])}"
+      p_hostile = "dls_hostile_#{System.unique_integer([:positive])}"
+      q!(OwnerRepo, ~s(CREATE SCHEMA "#{shadow}"))
+      q!(OwnerRepo, ~s(CREATE SCHEMA "#{p_hostile}"))
+
+      on_exit(fn ->
+        q!(OwnerRepo, ~s(DROP SCHEMA IF EXISTS "#{shadow}" CASCADE))
+        q!(OwnerRepo, ~s(DROP SCHEMA IF EXISTS "#{p_hostile}" CASCADE))
+      end)
+
+      q!(
+        OwnerRepo,
+        ~s|CREATE FUNCTION "#{shadow}".eq_text(pg_catalog.text, pg_catalog.text) RETURNS pg_catalog.bool LANGUAGE sql IMMUTABLE AS $$ SELECT $1 OPERATOR(pg_catalog.=) $2 $$|
+      )
+
+      q!(
+        OwnerRepo,
+        ~s|CREATE OPERATOR "#{shadow}".= (LEFTARG = pg_catalog.text, RIGHTARG = pg_catalog.text, PROCEDURE = "#{shadow}".eq_text)|
+      )
+
+      :persistent_term.put({__MODULE__, :hostile_install}, {shadow, p_hostile})
+
+      defmodule HostileInstallMigration do
+        use Ecto.Migration
+
+        def up do
+          {shadow, p} = :persistent_term.get({Elzoo.DeadLetterStoreTest, :hostile_install})
+          execute(~s(SET LOCAL search_path = "#{shadow}", pg_catalog))
+          Elzoo.DeadLetterStore.Migration.install(p)
+        end
+      end
+
+      :ok = Ecto.Migrator.up(OwnerRepo, 1, HostileInstallMigration, prefix: p_hostile, log: false)
+      q!(OwnerRepo, ~s(GRANT USAGE ON SCHEMA "#{p_hostile}" TO "#{role}"))
+
+      assert :valid ==
+               Elzoo.DeadLetterStore.Migration.resolved_index_state(
+                 &q!(OwnerRepo, &1, &2),
+                 p_hostile
+               )
+    end
+
     test "an index left invalid by a failed build is refused, then rebuilt after the drop",
          %{store: s, prefix: p} do
       [[def, true]] = index_row(p)
