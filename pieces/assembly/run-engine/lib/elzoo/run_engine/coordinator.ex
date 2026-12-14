@@ -4281,11 +4281,10 @@ defmodule Elzoo.RunEngine.Coordinator do
   # `invalid_control` as one above that bound is; a begin_attempt and an approval_evidence
   # record none, and no sample is read for them (their `at` is nil, which is never a sample).
   defp control_time(s, command, context) do
-    if is_struct(command) or is_struct(context) do
+    if not is_map(command) or is_struct(command) or not is_map(context) or is_struct(context) or
+         command[:kind] not in [:begin_attempt, :approval_evidence, :pause, :continue, :cancel] do
       {:error, :invalid_control, s}
     else
-      command = if is_map(command), do: command, else: %{}
-      context = if is_map(context), do: context, else: %{}
       deadlines = [command[:pause_deadline], command[:run_deadline]]
 
       with true <- Enum.all?(deadlines, &(not is_integer(&1) or &1 <= @max_time)),

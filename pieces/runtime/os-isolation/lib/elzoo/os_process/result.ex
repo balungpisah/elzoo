@@ -158,47 +158,60 @@ defmodule Elzoo.OsProcess.Result do
   string-keyed map with `message_id` and optional `correlation_id`, `attempt_id`,
   `deadline_unix_ms` (the request Envelope's deadline, echoed).
   """
-  def to_delivery_result(%{status: status} = result, request) when is_map(request) do
-    with {:ok, base} <- base(request) do
-      map =
-        case status do
-          :completed ->
-            Map.merge(base, %{
-              "outcome" => "completed",
-              "dispatch" => "dispatched",
-              "value" => %{
-                "exit_code" => result.exit_code,
-                "output" => result.output,
-                "truncated" => result.truncated
-              },
-              "value_schema_id" => "elzoo/os-process-completed",
-              "value_schema_version" => 1
-            })
-
-          :rejected ->
-            class =
-              if result.reason in [:queue_full, :queue_timeout],
-                do: "unavailable",
-                else: "permanent"
-
-            failure(base, "rejected", "not_dispatched", class)
-
-          :expired ->
-            failure(base, "timed_out", "not_dispatched", "unclassified")
-
-          :terminated ->
-            failure(base, "timed_out", "dispatched", "unclassified")
-
-          :unknown ->
-            failure(base, "unknown", "dispatched", "unclassified")
-        end
-
+  def to_delivery_result(%{status: status} = result, request)
+      when is_map(result) and not is_struct(result) and is_map(request) and not is_struct(request) do
+    with {:ok, base} <- base(request),
+         {:ok, map} <- build_delivery_map(status, result, base) do
       case Elzoo.Envelope.validate_result(map) do
         {:ok, checked} -> {:ok, checked, result}
         {:error, reason} -> {:error, reason}
       end
     end
   end
+
+  def to_delivery_result(_result, request) when not is_map(request) or is_struct(request),
+    do: {:error, :missing_message_id}
+
+  def to_delivery_result(_result, _request), do: {:error, :invalid_result}
+
+  defp build_delivery_map(
+         :completed,
+         %{exit_code: exit_code, output: output, truncated: truncated},
+         base
+       ) do
+    {:ok,
+     Map.merge(base, %{
+       "outcome" => "completed",
+       "dispatch" => "dispatched",
+       "value" => %{
+         "exit_code" => exit_code,
+         "output" => output,
+         "truncated" => truncated
+       },
+       "value_schema_id" => "elzoo/os-process-completed",
+       "value_schema_version" => 1
+     })}
+  end
+
+  defp build_delivery_map(:rejected, %{reason: reason}, base) do
+    class =
+      if reason in [:queue_full, :queue_timeout],
+        do: "unavailable",
+        else: "permanent"
+
+    {:ok, failure(base, "rejected", "not_dispatched", class)}
+  end
+
+  defp build_delivery_map(:expired, _result, base),
+    do: {:ok, failure(base, "timed_out", "not_dispatched", "unclassified")}
+
+  defp build_delivery_map(:terminated, _result, base),
+    do: {:ok, failure(base, "timed_out", "dispatched", "unclassified")}
+
+  defp build_delivery_map(:unknown, _result, base),
+    do: {:ok, failure(base, "unknown", "dispatched", "unclassified")}
+
+  defp build_delivery_map(_, _, _), do: {:error, :invalid_result}
 
   defp base(%{} = request) when not is_struct(request) do
     case request["message_id"] do
@@ -223,8 +236,6 @@ defmodule Elzoo.OsProcess.Result do
         {:error, :missing_message_id}
     end
   end
-
-  defp base(_), do: {:error, :missing_message_id}
 
   defp failure(base, outcome, dispatch, class),
     do: Map.merge(base, %{"outcome" => outcome, "dispatch" => dispatch, "error_class" => class})
