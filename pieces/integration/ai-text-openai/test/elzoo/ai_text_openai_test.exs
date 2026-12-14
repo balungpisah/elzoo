@@ -1407,4 +1407,36 @@ defmodule Elzoo.AiText.OpenAITest do
         send(parent, {:closed, reason, System.monotonic_time()})
     end
   end
+
+  test "R11-13: Usage.from_raw/1 rejects structs at top level and nested detail fields without raising" do
+    alias Elzoo.AiText.OpenAI.Usage
+
+    # Top-level struct (with map_size > 0) returns unknown instead of raising UndefinedFunctionError.
+    assert %{source: :unknown} = Usage.from_raw(%URI{host: "api.openai.com"})
+
+    # Nested structs inside input_tokens_details, output_tokens_details, and cache_write_tokens_details
+    nested =
+      Usage.from_raw(%{
+        "input_tokens" => 10,
+        "output_tokens" => 5,
+        "input_tokens_details" => %URI{host: "bad"},
+        "output_tokens_details" => %URI{host: "bad"}
+      })
+
+    assert %{source: :provider_reported, counters: counters} = nested
+    assert %{amount: :unknown} = Enum.find(counters, &(&1.unit == :cache_read_tokens))
+    assert %{amount: 5} = Enum.find(counters, &(&1.unit == :output_tokens))
+
+    assert %{
+             source: :provider_reported,
+             cache_writes: [%{ttl: "provider_default", amount: :unknown}]
+           } =
+             Usage.from_raw(%{
+               "input_tokens" => 10,
+               "output_tokens" => 5,
+               "input_tokens_details" => %{
+                 "cache_write_tokens_details" => %URI{host: "bad"}
+               }
+             })
+  end
 end
