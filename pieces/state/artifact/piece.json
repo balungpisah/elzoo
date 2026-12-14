@@ -47,7 +47,7 @@
   "operations": {
     "telemetry": {
       "status": "supported",
-      "contract": "Declared family [:elzoo, :artifact, staged | committed | deleted | integrity_failure | checkpoint] through :telemetry.execute/3. Checkpoint attempts measure sequence, rows_since, chunks_written, nodes_written and depth with tenant, artifact_id, stream, trigger and outcome; deleted events report moved versions with observed object delete outcomes and include confirmed, a boolean for acknowledgement of confirmation in the delete pass; no bytes, object keys, credentials or checksums in events. The ready runtime/telemetry schema is closed to the two assembly adapters, so this Piece declares its own family rather than editing a ready Piece (recorded on issue #179).",
+      "contract": "Declared family [:elzoo, :artifact, staged | committed | deleted | integrity_failure | checkpoint] through :telemetry.execute/3. Checkpoint attempts measure sequence, rows_since, chunks_written, nodes_written and depth with tenant, artifact_id, stream, trigger and outcome; deleted events report moved versions with observed object delete outcomes (or object: :absent, confirmed: false when delete is skipped after an attested local ObjectStore.put/4 refusal) and include confirmed, a boolean for acknowledgement of confirmation in the delete pass; no bytes, object keys, credentials or checksums in events. The ready runtime/telemetry schema is closed to the two assembly adapters, so this Piece declares its own family rather than editing a ready Piece (recorded on issue #179).",
       "evidence": [
         "test/elzoo/artifact_test.exs"
       ]

@@ -343,7 +343,14 @@ defmodule Elzoo.Artifact do
         Telemetry.staged(rec)
         {:ok, rec, :uncertain}
 
-      {:refused, :provider, reason} ->
+      {:refused, :local, reason} ->
+        # origin: :local is attested no-send (no HTTP PUT was dispatched); abort the
+        # staging record without issuing an HTTP DELETE (which would otherwise target a
+        # key never uploaded or honor a mismatched caller "delete" declaration).
+        _ = abort_without_delete(art, caller, rec.artifact_id, rec.version)
+        {:error, {:object_store_refused, reason}}
+
+      {:refused, _origin, reason} ->
         _ =
           abort(
             %{art | object_opts: delete_after_put_opts(art.object_opts)},
@@ -351,10 +358,6 @@ defmodule Elzoo.Artifact do
             %{artifact_id: rec.artifact_id, version: rec.version}
           )
 
-        {:error, {:object_store_refused, reason}}
-
-      {:refused, _origin, reason} ->
-        _ = abort(art, caller, %{artifact_id: rec.artifact_id, version: rec.version})
         {:error, {:object_store_refused, reason}}
     end
   end
@@ -1291,14 +1294,18 @@ defmodule Elzoo.Artifact do
 
   # ── shared internals ─────────────────────────────────────────────────
 
-  defp terminate(art, caller, artifact_id, version, cause) do
+  defp abort_without_delete(art, caller, artifact_id, version) do
+    terminate(art, caller, artifact_id, version, :abort, delete_object?: false)
+  end
+
+  defp terminate(art, caller, artifact_id, version, cause, opts \\ []) do
     with {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version) do
-      terminate(art, caller, artifact_id, version, cause, view, rec)
+      terminate(art, caller, artifact_id, version, cause, view, rec, opts)
     end
   end
 
-  defp terminate(art, _caller, _id, _version, cause, view, rec) do
+  defp terminate(art, _caller, _id, _version, cause, view, rec, opts \\ []) do
     with {:ok, now} <- read_clock(art) do
       event = if cause == :abort, do: :EvAbort, else: :EvDelete
 
@@ -1306,12 +1313,19 @@ defmodule Elzoo.Artifact do
         {:GoTo, :VDeleted} ->
           case transition(art, view, rec, cause, now) do
             {:ok, deleted, next} ->
-              outcome = delete_object(art, rec.object_key)
+              {outcome, confirmed} =
+                if Keyword.get(opts, :delete_object?, true) do
+                  outcome = delete_object(art, rec.object_key)
 
-              {_view, confirmed, _interruption} =
-                confirm_absences(art, next, %{deleted.version => outcome}, now)
+                  {_view, confirmed_versions, _interruption} =
+                    confirm_absences(art, next, %{deleted.version => outcome}, now)
 
-              Telemetry.deleted(rec, cause, outcome, deleted.version in confirmed)
+                  {outcome, deleted.version in confirmed_versions}
+                else
+                  {:absent, false}
+                end
+
+              Telemetry.deleted(rec, cause, outcome, confirmed)
               {:ok, %{record: deleted, object: outcome}}
 
             {:error, _} = failure ->
