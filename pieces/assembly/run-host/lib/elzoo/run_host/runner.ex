@@ -1110,7 +1110,7 @@ defmodule Elzoo.RunHost.Runner do
     s = put_in(s.inputs[id], entry)
 
     case admit_lease(s) do
-      status when status in [:ok, {:error, :terminal}] ->
+      :ok ->
         case forwarding_ready(s, false) do
           {:ok, s} ->
             case submission_entry(s, entry) do

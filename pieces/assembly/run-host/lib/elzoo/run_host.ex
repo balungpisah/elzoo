@@ -390,7 +390,7 @@ defmodule Elzoo.RunHost do
   def handle_call({:admission, run_ref}, _, s) do
     reply =
       case s.runs[run_ref] do
-        %{phase: :live, admission: :open} = run ->
+        %{phase: :live, admission: admission} = run when admission in [:open, :terminal] ->
           {:ok, run.worker,
            %{
              lease: s.c.lease,
@@ -401,9 +401,6 @@ defmodule Elzoo.RunHost do
              token: run.token,
              generation: run.lease.generation
            }}
-
-        %{phase: :live, admission: :terminal} ->
-          {:error, :terminal}
 
         %{admission: :lease_lost} ->
           {:error, :lease_lost}

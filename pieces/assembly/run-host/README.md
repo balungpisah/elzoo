@@ -1331,9 +1331,18 @@ Cure outcome table and the engine's results.
   host before calling `RunEngine.input/4`, and are refused if the lease is lost.
   **How to move:** expect lease-admission readings on host-forwarded inputs and rely
   on recovery (`wake/2`) after lease loss.
-- **2026-12-14:** `wake/2` now refuses improper `run_refs` lists with
-  `{:error, :invalid_run_refs}` instead of crashing the shared Host process, and
+- **2026-12-14 (breaking):** `wake/2` now refuses improper `run_refs` lists with
+  `{:error, :invalid_run_refs}` instead of crashing the shared Host process,
   `start_run/3`, `read_result/4`, and `read_transcript/4` refuse struct `spec` or
   struct nested fields (`gate`, `effect_intent`, `ai`, `bindings`, `provider_refs`,
-  `budget`, `schemas`) with `{:error, :invalid_spec}`. **How to move:** pass proper
-  lists to `wake/2` and plain maps for Run specs.
+  `budget`, `schemas`) with `{:error, :invalid_spec}`, and `{:admission, run_ref}`
+  now returns the lease snapshot for terminal Runs (`admission: :terminal`) so both
+  `Runner.submit/3` and `RunHost.input/5`/`control/5` verify lease ownership instead
+  of bypassing `LeaseCheck` (`Runner.submit/3` previously forwarded late inputs even
+  after lease seizure); if the worker has already exited while the host still holds
+  the Run as `:terminal`, caller `input/5` and `control/5` now return
+  `{:error, :not_running}` rather than `{:error, :terminal}`. **How to move:** pass
+  proper lists to `wake/2` and plain maps for Run specs; expect `{:error, :lease_lost}`
+  (and Run loss) or `{:error, :not_running}` (when the worker has exited) rather than
+  `:terminal` / unguarded submission when a terminal Run's lease was seized before
+  `reap/2`.

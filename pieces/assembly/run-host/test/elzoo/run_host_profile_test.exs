@@ -102,9 +102,31 @@ end
 
 defmodule Elzoo.RunHostProfileTest.ProfilePattern do
   @moduledoc false
+  def step(%{phase: :new, terminal_on: trigger_id, actions: actions} = state, %{"kind" => "start"}) do
+    {:Transition,
+     Map.merge(state, %{phase: :waiting, seen: [], completed: [], terminal_on: trigger_id}),
+     {:some, %{"type" => "request", "version" => 1, "actions" => actions}}}
+  end
+
   def step(%{phase: :new, actions: actions} = state, %{"kind" => "start"}) do
     {:Transition, Map.merge(state, %{phase: :waiting, seen: [], completed: []}),
      {:some, %{"type" => "request", "version" => 1, "actions" => actions}}}
+  end
+
+  def step(
+        %{phase: :waiting, terminal_on: id} = state,
+        %{"kind" => "action_outcome", "action_id" => id} = input
+      ) do
+    finish = %{
+      "id" => "done",
+      "kind" => "finish",
+      "schema_id" => "result",
+      "schema_version" => 1,
+      "payload" => %{"finished_on" => id, "outcome" => input["outcome"]}
+    }
+
+    {:Transition, %{state | phase: :done},
+     {:some, %{"type" => "request", "version" => 1, "actions" => [finish]}}}
   end
 
   def step(
@@ -1169,6 +1191,94 @@ defmodule Elzoo.RunHostProfileTest do
                )
 
       assert_receive {:lost, :person_lost, _}, 5_000
+    end
+
+    test "R11-1: late host input and caller input on a terminal Run still enforce lease ownership when seized before reap" do
+      env = memory()
+      {host, _} = host(env, notify() ++ [lease_ttl_ms: 60_000])
+
+      stub_pid_script = fn
+        "first call" -> answer("first")
+        "second call" -> {:block, answer("late")}
+      end
+
+      a1 = %{
+        "id" => "m-first",
+        "kind" => "model_call",
+        "schema_id" => "elzoo/ai-text-request",
+        "schema_version" => 1,
+        "payload" => %{
+          "version" => 1,
+          "model" => "claude-sonnet-4-5",
+          "max_output_tokens" => 64,
+          "messages" => [%{"role" => "user", "text" => "first call"}]
+        }
+      }
+
+      a2 = %{
+        "id" => "m-late",
+        "kind" => "model_call",
+        "schema_id" => "elzoo/ai-text-request",
+        "schema_version" => 1,
+        "payload" => %{
+          "version" => 1,
+          "model" => "claude-sonnet-4-5",
+          "max_output_tokens" => 64,
+          "messages" => [%{"role" => "user", "text" => "second call"}]
+        }
+      }
+
+      base_spec = spec("term-lost", stub(stub_pid_script))
+
+      spec = %{
+        base_spec
+        | pattern:
+            {ProfilePattern, :step, %{phase: :new, terminal_on: "m-first", actions: [a1, a2]}}
+      }
+
+      assert :ok = RunHost.start_run(host, :term_lost, spec)
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :term_lost, "start", start_input(), verified(spec))
+
+      assert_receive {:stub_entered, late_stub}, 5_000
+      assert_receive {:terminal, :term_lost, _outcome}, 5_000
+
+      # Seize the lease while the terminal Run is still live awaiting reap.
+      {:held, _} =
+        Lease.seize(env.lease, "run/" <> spec.unit, "other-node", 60_000, :operator_takeover)
+
+      # Release the in-flight second model call: its late delivery arrives after :terminal + lease
+      # seizure and must detect lease loss instead of bypassing LeaseCheck.
+      unit_heads_before = heads(env, "unit/" <> spec.unit)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(late_stub, :release)
+          assert_receive {:lost, :term_lost, {:lease_lost, %{holder: "other-node"}}}, 5_000
+          eventually(fn -> run(host, :term_lost) == nil end)
+        end)
+
+      assert log =~ "lease admission"
+      assert heads(env, "unit/" <> spec.unit) == unit_heads_before
+
+      # Same guarantee on caller input after terminal + seizure before host discovers it.
+      {host2, _} = host(env, notify() ++ [lease_ttl_ms: 60_000])
+      spec2 = spec("term-lost-caller", stub([answer("ok")]))
+      assert :ok = RunHost.start_run(host2, :term_lost_caller, spec2)
+
+      assert {:ok, :applied} =
+               RunHost.input(host2, :term_lost_caller, "start", start_input(), verified(spec2))
+
+      assert_receive {:terminal, :term_lost_caller, :completed}, 5_000
+
+      {:held, _} =
+        Lease.seize(env.lease, "run/" <> spec2.unit, "other-node", 60_000, :operator_takeover)
+
+      assert {:error, :lease_lost} =
+               RunHost.input(host2, :term_lost_caller, "late-id", start_input(), verified(spec2))
+
+      assert_receive {:lost, :term_lost_caller, {:lease_lost, %{holder: "other-node"}}}, 5_000
     end
   end
 
