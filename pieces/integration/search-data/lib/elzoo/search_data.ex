@@ -562,14 +562,16 @@ defmodule Elzoo.SearchData do
 
   @doc false
   # tenant is nil for install; with the floor every other transaction runs under its tenant.
-  def transaction(b, mode, tenant, fun) do
+  def transaction(b, mode, tenant, fun), do: transaction(b, mode, tenant, fun, true)
+
+  defp transaction(b, mode, tenant, fun, retry?) do
     if b.repo.in_transaction?() do
       reply(mode, :invalid_request)
     else
       body = fn ->
-        ext =
+        {ext, source} =
           case vector_schema(b) do
-            {:ok, schema} -> schema
+            {:ok, schema, source} -> {schema, source}
             :error -> b.repo.rollback({:refused, :extension_missing})
           end
 
@@ -581,6 +583,15 @@ defmodule Elzoo.SearchData do
 
         try do
           fun.()
+        rescue
+          e in Postgrex.Error ->
+            if retry? and source == :cached and
+                 match?(%{code: c} when c in [:undefined_object, :undefined_function], e.postgres) do
+              :persistent_term.erase({__MODULE__, :vector_schema, b.repo})
+              b.repo.rollback(:stale_vector_schema)
+            else
+              reraise(e, __STACKTRACE__)
+            end
         after
           if is_nil(prev),
             do: Process.delete({__MODULE__, :vector_schema}),
@@ -606,6 +617,7 @@ defmodule Elzoo.SearchData do
 
       case result do
         {:ok, value} -> value
+        {:error, :stale_vector_schema} when retry? -> transaction(b, mode, tenant, fun, false)
         {:error, {:refused, reason}} -> reply(mode, reason)
         {:error, _} -> unknown(mode)
       end
@@ -627,7 +639,7 @@ defmodule Elzoo.SearchData do
   @max_codec_depth 64
 
   @doc false
-  def available?(b), do: match?({:ok, _}, vector_schema(b))
+  def available?(b), do: match?({:ok, _, _}, vector_schema(b))
 
   @doc false
   def current_vector_schema! do
@@ -646,7 +658,7 @@ defmodule Elzoo.SearchData do
 
     case is_pid(pid) and :persistent_term.get({__MODULE__, :vector_schema, b.repo}, nil) do
       {^pid, ext} when is_binary(ext) ->
-        {:ok, ext}
+        {:ok, ext, :cached}
 
       _ ->
         case check_available!(b) do
@@ -654,7 +666,7 @@ defmodule Elzoo.SearchData do
             if is_pid(pid),
               do: :persistent_term.put({__MODULE__, :vector_schema, b.repo}, {pid, ext})
 
-            {:ok, ext}
+            {:ok, ext, :fresh}
 
           :error ->
             :error
