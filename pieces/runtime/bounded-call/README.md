@@ -62,10 +62,9 @@ The result is one of:
   or at `max_children`, the value did not resolve to a live `Task.Supervisor`,
   or the start did not commit before the deadline (it exited, answered anything
   but `{:ok, pid}` with a pid, or the replied pid failed identification, P8c);
-  `fun` never ran. If `start_child` already returned `{:ok, pid}` and the
-  deadline expires before that child identifies itself, the result is
-  `{:error, :timeout}` (never `:not_started`), because the spawned process may
-  already be running.
+  `fun` never ran. When the deadline passed before the replied pid identified
+  itself: `{:error, :timeout}` (P4); `fun` did not run, because the work runs
+  `fun` only after the go.
 
 No exception text, exit reason or value is logged or returned in any failure.
 When this Piece ends a supervised work it asks the supervisor to end its own
@@ -315,15 +314,14 @@ both variants from a caller that traps exits.
 
 - **2026-12-14 (breaking):** Supervised `BoundedCall.run/3` now returns
   `{:error, :timeout}` instead of `{:error, :not_started}` when `start_child`
-  already returned `{:ok, pid}` and the deadline (or `{ctag, :stop}`) expires
-  before the spawned child sends its `{tag, :work, pid}` identification.
-  Because the child has already been started in the supervisor and could begin
-  running, reporting `:not_started` would falsely invite the caller to retry
-  as if nothing started. **What breaks:** callers under tight deadlines that
-  previously matched `{:error, :not_started}` when identification timed out
-  now receive `{:error, :timeout}`. **How to move:** handle `{:error, :timeout}`
-  as an uncertain outcome after `start_child`, reserving `{:error, :not_started}`
-  for definite non-start failures.
+  returns `{:ok, pid}` and the deadline (or `{ctag, :stop}`) passes before the
+  replied pid identifies itself (P4: a start still pending at the deadline ends
+  as `{:error, :timeout}`). `fun` did not run, because the work runs `fun`
+  only after the guard sends `:go` (`bounded_call.ex:680`). **What breaks:** a
+  caller that matched `{:error, :not_started}` here now gets
+  `{:error, :timeout}`. **How to move:** handle `{:error, :timeout}` for a
+  deadline (or stop) during identification, reserving `{:error, :not_started}`
+  for non-deadline start failures.
 
 ## Grounding
 
