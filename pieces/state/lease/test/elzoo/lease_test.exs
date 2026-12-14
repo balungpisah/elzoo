@@ -1922,4 +1922,38 @@ defmodule Elzoo.LeaseTest do
     assert {:rejected, :unknown_kind} = Lease.complete(lease, h, [{:bad_kind, 1, "r"}])
     assert {:rejected, :record_too_large} = Lease.complete(lease, h, [{"done", 1, 123}])
   end
+
+  test "R11-9/R11-12: new/1 rejects non-positive or non-integer timeout_ms and fence rejects struct/bad stamps" do
+    %{lease: lease, clock: clock} = TestHelper.memory()
+
+    {:ok, mem_pid} =
+      Elzoo.DurableLog.Memory.start_link(fold: TestHelper.fold(), limits: TestHelper.limits())
+
+    fresh_store = Elzoo.DurableLog.Memory.store(mem_pid)
+
+    for bad_timeout <- [0, -1, "100", :infinity, nil, 1.5] do
+      assert {:error, {:invalid, :timeout_ms}} =
+               Lease.new(
+                 store: fresh_store,
+                 fold: TestHelper.fold(),
+                 limits: TestHelper.limits(),
+                 clock: {:manual, clock},
+                 timeout_ms: bad_timeout
+               )
+    end
+
+    {:held, h} = Lease.claim(lease, "fence-stamps", "alice", @minute)
+
+    for bad_held <- [
+          put_in(h, [:live, :at], -1),
+          put_in(h, [:live, :at], "not-int"),
+          put_in(h, [:live, :until], -5),
+          put_in(h, [:live, :until], 9_223_372_036_854_775_808),
+          Map.put(h, :live, Map.put(h.live, :__struct__, FakeStruct)),
+          Map.put(h, :__struct__, FakeStruct)
+        ] do
+      assert {:error, {:invalid, :held}} = Lease.write(lease, bad_held, [{"added", 1, "x"}])
+      assert {:error, {:invalid, :held}} = Lease.complete(lease, bad_held, [{"done", 1, "r"}])
+    end
+  end
 end
