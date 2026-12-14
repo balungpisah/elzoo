@@ -1868,4 +1868,52 @@ defmodule Elzoo.BoundedCallTest do
     # The example's own Task.Supervisor link may leave an EXIT once it stops.
     assert Enum.all?(mailbox, &match?({:EXIT, _, _}, &1))
   end
+
+  test "R11-3: supervised deadline during child identification returns {:error, :timeout}, not :not_started" do
+    test = self()
+    real = start_supervised!({Task.Supervisor, max_children: 1}, id: :identify_timeout)
+
+    # Stand-in supervisor returns {:ok, pid} from Task.Supervisor at once, but pauses
+    # the child process before it executes `body` (before linking or sending {tag, :work, pid}).
+    sup =
+      claiming(fn ->
+        receive do
+          {:"$gen_call", from,
+           {:start_task, [owner, callers, {:erlang, :apply, [body, []]}], opts, link_opts}} ->
+            held_body = fn ->
+              send(test, {:spawned_paused, self()})
+
+              receive do
+                :release_body -> apply(body, [])
+              end
+            end
+
+            {:ok, child} =
+              GenServer.call(
+                real,
+                {:start_task, [owner, callers, {:erlang, :apply, [held_body, []]}], opts, link_opts}
+              )
+
+            GenServer.reply(from, {:ok, child})
+        end
+
+        forward(real)
+      end)
+
+    {caller, caller_ref} =
+      spawn_monitor(fn ->
+        send(test, {:done, BoundedCall.run(fn -> send(test, :ran) end, 30, supervisor: sup)})
+      end)
+
+    assert_receive {:spawned_paused, child}, @bound
+    assert_receive {:done, result}, @bound
+    assert result == {:error, :timeout}
+    # Release the paused child: it enters body, sees guard is gone, and exits without running fun.
+    ref = Process.monitor(child)
+    send(child, :release_body)
+    assert_receive {:DOWN, ^ref, :process, ^child, _}, @bound
+    refute_received :ran
+    wait_until(fn -> Task.Supervisor.children(real) == [] end)
+    assert_receive {:DOWN, ^caller_ref, :process, ^caller, :normal}, @bound
+  end
 end
