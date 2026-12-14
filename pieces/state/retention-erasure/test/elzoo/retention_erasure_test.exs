@@ -822,4 +822,22 @@ defmodule Elzoo.RetentionErasureTest do
       assert RE.fetch(v, ref) == {:error, :not_found}
     end
   end
+
+  defmodule R14StoppedRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  describe "issue #1726: stopped Repo" do
+    test "legacy vault returns {:error, :unavailable} on a stopped Repo without raising", %{
+      p: p,
+      kek: kek
+    } do
+      stopped = RE.vault(repo: R14StoppedRepo, prefix: p, kek: TestKek.need(kek))
+
+      assert RE.put(stopped, "S-stopped", "payload") == {:error, :unavailable}
+      assert RE.fetch(stopped, "v1_aaaaaaaaaaaaaaaaaaaaaa") == {:error, :unavailable}
+      assert RE.erase(stopped, "S-stopped") == {:error, :unavailable}
+      assert RE.status(stopped, "S-stopped") == {:error, :unavailable}
+    end
+  end
 end

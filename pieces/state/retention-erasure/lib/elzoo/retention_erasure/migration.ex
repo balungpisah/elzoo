@@ -307,6 +307,10 @@ defmodule Elzoo.RetentionErasure.Migration do
         _ -> :unavailable
       end
     end
+  rescue
+    _ -> :unavailable
+  catch
+    :exit, _ -> :unavailable
   end
 
   defp query(repo, sql, params \\ []), do: SQL.query(repo_target(repo), sql, params, log: false)

@@ -1861,4 +1861,24 @@ defmodule Elzoo.RetentionErasureScopedTest do
       end
     end
   end
+
+  defmodule R14StoppedScopedRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  describe "9. issue #1726: stopped Repo" do
+    test "scoped vault and Migration.verify_scoped/2 return {:error, :unavailable} on a stopped Repo",
+         %{p: p, kek: kek} do
+      stopped = RE.scoped_vault(repo: R14StoppedScopedRepo, prefix: p, kek: TestKek.need(kek))
+
+      assert RE.put(stopped, "tenant-a", "S-stopped", "payload") == {:error, :unavailable}
+
+      assert RE.fetch(stopped, "tenant-a", "v1_aaaaaaaaaaaaaaaaaaaaaa") ==
+               {:error, :unavailable}
+
+      assert RE.erase(stopped, "tenant-a", "S-stopped") == {:error, :unavailable}
+      assert RE.status(stopped, "tenant-a", "S-stopped") == {:error, :unavailable}
+      assert RE.Migration.verify_scoped(R14StoppedScopedRepo, p) == {:error, :unavailable}
+    end
+  end
 end

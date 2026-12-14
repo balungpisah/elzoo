@@ -1402,4 +1402,23 @@ defmodule Elzoo.DeadLetterStoreTest do
           [p]
         )
   end
+
+  defmodule R14StoppedDlsRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  describe "issue #1726: stopped Repo" do
+    test "every store operation returns {:error, :unavailable} on a stopped Repo without raising", %{
+      prefix: p
+    } do
+      stopped = DLS.new(repo: R14StoppedDlsRepo, prefix: p)
+      rec = record("msg-stopped")
+
+      assert put(stopped, "T1", "jobs", rec, "work-1", 10) == {:error, :unavailable}
+      assert list(stopped, "T1", "jobs", nil, 10) == {:error, :unavailable}
+      assert DLS.count(stopped, "T1") == {:error, :unavailable}
+      assert resolve(stopped, "T1", "jobs", "msg-stopped", :discarded) == {:error, :unavailable}
+      assert DLS.purge(stopped, "T1", %{before_ms: 100, limit: 10}) == {:error, :unavailable}
+    end
+  end
 end
