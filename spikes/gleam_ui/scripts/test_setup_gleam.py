@@ -179,12 +179,35 @@ class SetupGleamTest(unittest.TestCase):
                 fake = FakeHttp(self.data, api=[(302, {"Location": location}, b"")])
                 self.run_install(fake)
 
-    def test_network_errors_fail_closed(self):
-        for error in (urllib.error.URLError("unreachable"), TimeoutError("slow"), OSError("reset")):
-            with self.subTest(error=type(error).__name__):
-                fake = FakeHttp(self.data, api=[error])
+    def test_network_errors_retry_then_fail_closed(self):
+        for error in (
+            urllib.error.URLError("unreachable"),
+            http.client.IncompleteRead(b"part"),
+            TimeoutError("slow"),
+            OSError("reset"),
+        ):
+            with self.subTest(error=type(error).__name__, mode="exhausted"):
+                fake = FakeHttp(self.data, api=[error, error, error])
                 with self.assertRaisesRegex(SystemExit, "download failed"):
                     self.run_install(fake)
+                self.assertEqual([2, 4], fake.sleeps)
+                self.assertEqual(3, len(fake.calls))
+
+            with self.subTest(error=type(error).__name__, mode="recovers"):
+                fake = FakeHttp(
+                    self.data,
+                    api=[error, (302, {"Location": "https://objects.githubusercontent.com/a"}, b"")],
+                )
+                self.run_install(fake)
+                self.assertEqual([2], fake.sleeps)
+                self.assertEqual(3, len(fake.calls))
+
+    def test_value_error_fails_closed_without_retry(self):
+        fake = FakeHttp(self.data, api=[ValueError("oversized")])
+        with self.assertRaisesRegex(SystemExit, "download failed: ValueError"):
+            self.run_install(fake)
+        self.assertEqual([], fake.sleeps)
+        self.assertEqual(1, len(fake.calls))
 
     def test_archive_must_hold_exactly_one_compiler(self):
         for names in ((), ("a/gleam", "b/gleam"), ("a/notgleam",)):
