@@ -2133,14 +2133,31 @@ defmodule Elzoo.LedgerCheckoutTest do
         task = held(fb, "c-r13", [@steps_insert])
 
         try do
-          [[lease_until_ms]] =
+          # Inside start/5's uncommitted transaction, OwnerRepo observes acquire_lease/4's committed timestamp.
+          [[acquired_until]] =
             Harness.scoped(
               "T1",
               ~s(SELECT lease_until_ms FROM "#{ctx.p}".elzoo_checkout_checkouts WHERE tenant = $1 AND checkout_id = $2),
               ["T1", "c-r13"]
             )
 
-          assert lease_until_ms > 1_000_000_000_000
+          assert acquired_until > 1_000_000_000_000
+
+          # Pause right after start/5 commits locked/4's lease renewal and verify the renewed timestamp.
+          Log.gate!(["commit"], task.pid)
+          send(task.pid, :open)
+          assert_receive {:gated, pid}, 5_000
+          assert pid == task.pid
+
+          [[renewed_until]] =
+            Harness.scoped(
+              "T1",
+              ~s(SELECT lease_until_ms FROM "#{ctx.p}".elzoo_checkout_checkouts WHERE tenant = $1 AND checkout_id = $2),
+              ["T1", "c-r13"]
+            )
+
+          assert renewed_until >= acquired_until
+          assert renewed_until > 1_000_000_000_000
         after
           assert {:ok, %{state: :running}} = release(task)
         end

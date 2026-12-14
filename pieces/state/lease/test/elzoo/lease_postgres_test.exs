@@ -2698,7 +2698,7 @@ defmodule Elzoo.LeasePostgresTest do
     assert def_sql =~ "lease_seized"
   end
 
-  test "R13-1: Lease.Clock.now_us!/1 resists CVE-2018-1058 numeric * integer operator shadowing" do
+  test "R13-1: Lease.Clock.postgres_sql/0 resists CVE-2018-1058 numeric * integer operator shadowing" do
     shadow = "elzoo_r13_lease_#{System.unique_integer([:positive])}"
     SQL.query!(TestRepo, ~s(CREATE SCHEMA "#{shadow}"), [], log: false)
 
