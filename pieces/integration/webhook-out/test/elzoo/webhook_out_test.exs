@@ -1437,7 +1437,10 @@ defmodule Elzoo.WebhookOutTest do
       assert register(stopped, endpoint("stopped-ep")) == {:error, :unavailable}
       assert enqueue(stopped, "evt-stopped", %{"ok" => true}) == {:error, :unavailable}
       assert WebhookOut.status(stopped, "T1", %{delivery_id: did}) == {:error, :unavailable}
-      assert WebhookOut.claim_due(stopped, "T1", %{limit: 10, lease_ms: 5_000}) == {:error, :unavailable}
+
+      assert WebhookOut.claim_due(stopped, "T1", %{limit: 10, lease_ms: 5_000}) ==
+               {:error, :unavailable}
+
       assert WebhookOut.verify(stopped) == {:error, :unavailable}
     end
   end

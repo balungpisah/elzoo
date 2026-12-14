@@ -1408,9 +1408,10 @@ defmodule Elzoo.DeadLetterStoreTest do
   end
 
   describe "issue #1726: stopped Repo" do
-    test "every store operation returns {:error, :unavailable} on a stopped Repo without raising", %{
-      prefix: p
-    } do
+    test "every store operation returns {:error, :unavailable} on a stopped Repo without raising",
+         %{
+           prefix: p
+         } do
       stopped = DLS.new(repo: R14StoppedDlsRepo, prefix: p)
       rec = record("msg-stopped")
 
