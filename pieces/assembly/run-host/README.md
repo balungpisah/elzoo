@@ -1339,7 +1339,10 @@ Cure outcome table and the engine's results.
   now returns the lease snapshot for terminal Runs (`admission: :terminal`) so both
   `Runner.submit/3` and `RunHost.input/5`/`control/5` verify lease ownership instead
   of bypassing `LeaseCheck` (`Runner.submit/3` previously forwarded late inputs even
-  after lease seizure). **How to move:** pass proper lists to `wake/2` and plain
-  maps for Run specs; expect `{:error, :lease_lost}` (and Run loss) rather than
+  after lease seizure); if the worker has already exited while the host still holds
+  the Run as `:terminal`, caller `input/5` and `control/5` now return
+  `{:error, :not_running}` rather than `{:error, :terminal}`. **How to move:** pass
+  proper lists to `wake/2` and plain maps for Run specs; expect `{:error, :lease_lost}`
+  (and Run loss) or `{:error, :not_running}` (when the worker has exited) rather than
   `:terminal` / unguarded submission when a terminal Run's lease was seized before
   `reap/2`.
