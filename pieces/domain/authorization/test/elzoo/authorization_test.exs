@@ -596,4 +596,34 @@ defmodule Elzoo.AuthorizationTest do
     assert length(d.escrowed) == 50
     assert elapsed_us < 2_000_000
   end
+
+  test "R12-9: oversized list and record values stop early at the node bound without O(N) traversal while preserving in-budget errors" do
+    # In-budget error precedence is unchanged.
+    assert {:error, {:invalid_input, {:not_a_list, :list}}} =
+             Auth.validate_value({:list, [1, 2 | :tail]})
+
+    assert {:error, {:invalid_input, {:not_a_list, :record}}} =
+             Auth.validate_value({:record, [{"a", 1} | :tail]})
+
+    assert {:error, {:invalid_input, :record_field}} =
+             Auth.validate_value({:record, [{"a", 1}, :bad]})
+
+    assert {:error, {:invalid_input, :duplicate_field}} =
+             Auth.validate_value({:record, [{"a", 1}, {"a", 2}]})
+
+    # Oversized inputs (100,000 elements / unique keys) must stop early at @max_nodes (4096)
+    # rather than traversing or allocating O(N) structures first.
+    big_list = {:list, List.duplicate(1, 100_000)}
+    big_record = {:record, for(i <- 1..100_000, do: {"k#{i}", 1})}
+
+    {:reductions, r1} = Process.info(self(), :reductions)
+    assert {:error, {:invalid_input, {:bound_exceeded, :nodes}}} = Auth.validate_value(big_list)
+    {:reductions, r2} = Process.info(self(), :reductions)
+    assert r2 - r1 < 25_000
+
+    {:reductions, r3} = Process.info(self(), :reductions)
+    assert {:error, {:invalid_input, {:bound_exceeded, :nodes}}} = Auth.validate_value(big_record)
+    {:reductions, r4} = Process.info(self(), :reductions)
+    assert r4 - r3 < 25_000
+  end
 end
