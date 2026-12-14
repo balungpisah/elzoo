@@ -515,11 +515,15 @@ defmodule Elzoo.Lease do
   defp held(key, owner, revision, at, until),
     do: %{owner: owner, live: %{key: key, revision: revision, at: at, until: until}}
 
-  defp fence(%{owner: owner, live: %{key: key, revision: revision, at: at, until: until} = live} = held)
+  defp fence(
+         %{owner: owner, live: %{key: key, revision: revision, at: at, until: until} = live} = held
+       )
        when not is_struct(held) and not is_struct(live) and is_binary(key) and is_binary(owner) and
               is_integer(revision) and revision >= 0,
        do:
-         if(Codec.stream?(key) and Record.owner?(owner) and Record.stamp?(at) and Record.stamp?(until),
+         if(
+           Codec.stream?(key) and Record.owner?(owner) and Record.stamp?(at) and
+             Record.stamp?(until),
            do: {:ok, key, owner, revision},
            else: {:error, {:invalid, :held}}
          )
