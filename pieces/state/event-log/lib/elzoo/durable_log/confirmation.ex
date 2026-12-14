@@ -80,7 +80,7 @@ defmodule Elzoo.DurableLog.Confirmation do
 
       Enum.zip(committed, records)
       |> Enum.all?(fn {actual, wanted} ->
-        actual.nonce == nonce and Codec.validate_row(wanted, fold) == :ok and
+        actual.nonce == nonce and Codec.validate_row(wanted, wanted_fold(fold)) == :ok and
           actual.digest == wanted.digest and
             Codec.canonical_bytes(actual) == Codec.canonical_bytes(wanted)
       end) ->
@@ -108,9 +108,26 @@ defmodule Elzoo.DurableLog.Confirmation do
     |> Enum.with_index(expected + 1)
     |> Enum.all?(fn {r, seq} ->
       is_map(r) and Map.get(r, :stream) == stream and Map.get(r, :sequence) == seq and
-        seq <= head.revision and seq > head.low_water and Codec.validate_row(r, fold) == :ok
+        seq <= head.revision and seq > head.low_water and
+        validate_committed_row(r, fold) == :ok
     end)
   end
+
+  defp validate_committed_row(r, {:store_fold, fold}), do: Codec.validate_row(r, fold)
+
+  defp validate_committed_row(r, {:no_store_fold, _wanted_fold}) do
+    kind = Map.get(r, :kind)
+    version = Map.get(r, :schema_version)
+
+    if Codec.text?(kind) and Codec.small_uint?(version) do
+      Codec.validate_row(r, %{kinds: %{kind => :state_bearing}, versions: [version]})
+    else
+      {:error, :malformed_row}
+    end
+  end
+
+  defp wanted_fold({:store_fold, fold}), do: fold
+  defp wanted_fold({:no_store_fold, fold}), do: fold
 
   def confirm_checkpoint(store, request) do
     case Store.read(store, :read_checkpoint, [
@@ -146,7 +163,7 @@ defmodule Elzoo.DurableLog.Confirmation do
   def confirm_retention(store, request) do
     with {:ok, receipt} <- Store.read(store, :read_maintenance, [request.stream, :retain]),
          {:ok, head} <- Store.read(store, :head, [request.stream]) do
-      if Codec.receipt_valid?(receipt) and receipt == request and head.low_water == request.target,
+      if Codec.receipt_valid?(receipt) and receipt === request and head.low_water === request.target,
         do: {:committed, request.target},
         else: {:unknown, :unfenced}
     else
@@ -157,7 +174,7 @@ defmodule Elzoo.DurableLog.Confirmation do
   def confirm_repair(store, request) do
     case Store.read(store, :read_maintenance, [request.stream, :repair_torn_tail]) do
       {:ok, receipt} ->
-        if Codec.receipt_valid?(receipt) and receipt == request,
+        if Codec.receipt_valid?(receipt) and receipt === request,
           do: {:committed, request.target},
           else: {:unknown, :unfenced}
 
@@ -198,14 +215,15 @@ defmodule Elzoo.DurableLog.Confirmation do
     if Enum.all?(records, &match?(%{kind: _, schema_version: _}, &1)) do
       case store do
         {_, %{fold: fold}} ->
-          {:ok, fold}
+          {:ok, {:store_fold, fold}}
 
         {_, _} ->
           {:ok,
-           %{
-             kinds: Map.new(records, &{&1.kind, :state_bearing}),
-             versions: Enum.map(records, & &1.schema_version)
-           }}
+           {:no_store_fold,
+            %{
+              kinds: Map.new(records, &{&1.kind, :state_bearing}),
+              versions: Enum.map(records, & &1.schema_version)
+            }}}
       end
     else
       :error

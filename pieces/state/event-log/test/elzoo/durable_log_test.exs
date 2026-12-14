@@ -357,4 +357,46 @@ defmodule Elzoo.DurableLogTest do
     refute Elzoo.DurableLog.Codec.fold_valid?(%{f | versions: [1 | :bad]})
     refute Elzoo.DurableLog.Codec.fold_valid?(Map.put(f, :destinations, ["dest" | :bad]))
   end
+
+  test "R11-10/R11-11: confirm/5 without store fold returns :superseded on rival kind/version and confirm_retention/repair use ===" do
+    nonce = :crypto.strong_rand_bytes(16)
+    rival_nonce = :crypto.strong_rand_bytes(16)
+
+    defmodule RivalKindStore do
+      def head(_store, _stream), do: {:ok, %{revision: 1, low_water: 0}}
+
+      def read_at({_, %{row: r}}, _stream, 1), do: {:ok, r, %{revision: 1, low_water: 0}}
+
+      def read_maintenance({_, %{receipt: rec}}, _stream, _op), do: {:ok, rec}
+    end
+
+    rival_row = row(1, %{stream: "s", kind: "other_kind", schema_version: 2, nonce: rival_nonce})
+    wanted_row = row(1, %{stream: "s", kind: "event", schema_version: 1, nonce: nonce})
+    store_no_fold = {RivalKindStore, %{row: rival_row}}
+
+    assert :superseded = Log.confirm(store_no_fold, "s", 0, nonce, [wanted_row])
+
+    # Rival row with a bad digest must still fail as :malformed.
+    tampered_rival = %{rival_row | digest: <<0::256>>}
+
+    assert {:unknown, :malformed} =
+             Log.confirm({RivalKindStore, %{row: tampered_rival}}, "s", 0, nonce, [wanted_row])
+
+    # confirm_retention/2 and confirm_repair/2 must reject float targets via strict ===.
+    retention_receipt = Elzoo.DurableLog.Codec.receipt(:retain, "s", 0, 1, nonce)
+
+    assert {:unknown, :unfenced} =
+             Elzoo.DurableLog.confirm_retention(
+               {RivalKindStore, %{receipt: retention_receipt}},
+               %{retention_receipt | target: 1.0}
+             )
+
+    repair_receipt = Elzoo.DurableLog.Codec.receipt(:repair_torn_tail, "s", 1, 1, nonce)
+
+    assert {:unknown, :unfenced} =
+             Elzoo.DurableLog.confirm_repair(
+               {RivalKindStore, %{receipt: repair_receipt}},
+               %{repair_receipt | target: 1.0}
+             )
+  end
 end
