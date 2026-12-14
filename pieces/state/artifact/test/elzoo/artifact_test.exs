@@ -3198,6 +3198,127 @@ defmodule Elzoo.ArtifactTest do
              Artifact.new(store: m.store, object_store: m.art.object_store, object_opts: [1])
   end
 
+  test "R12-14.1: Artifact.put/5 with if_absent: true strips put-only opts before reconcile_put and commits" do
+    bytes = "conditional-upload-payload"
+    sha_b64 = :crypto.hash(:sha256, bytes) |> Base.encode64()
+    parent = self()
+
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+
+    server =
+      spawn(fn ->
+        loop = fn loop ->
+          case :gen_tcp.accept(listen, 5_000) do
+            {:ok, sock} ->
+              req =
+                Stream.repeatedly(fn -> :gen_tcp.recv(sock, 0, 2_000) end)
+                |> Enum.reduce_while("", fn
+                  {:ok, chunk}, acc ->
+                    next = acc <> chunk
+
+                    case :binary.split(next, "\r\n\r\n") do
+                      [head, body] ->
+                        len =
+                          case Regex.run(~r/\r\ncontent-length:\s*(\d+)/i, head) do
+                            [_, n] -> String.to_integer(n)
+                            _ -> 0
+                          end
+
+                        if byte_size(body) >= len, do: {:halt, next}, else: {:cont, next}
+
+                      _ ->
+                        {:cont, next}
+                    end
+
+                  _, acc ->
+                    {:halt, acc}
+                end)
+
+              reply =
+                cond do
+                  String.starts_with?(req, "PUT ") ->
+                    send(parent, {:put_req, req})
+
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nETag: \"e1\"\r\nx-amz-checksum-sha256: #{sha_b64}\r\nConnection: close\r\n\r\n"
+
+                  String.starts_with?(req, "HEAD ") ->
+                    send(parent, {:head_req, req})
+
+                    "HTTP/1.1 200 OK\r\nContent-Length: #{byte_size(bytes)}\r\nETag: \"e1\"\r\nx-amz-checksum-sha256: #{sha_b64}\r\nConnection: close\r\n\r\n"
+
+                  String.starts_with?(req, "DELETE ") ->
+                    send(parent, {:delete_req, req})
+
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+                  true ->
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                end
+
+              :gen_tcp.send(sock, reply)
+              :gen_tcp.close(sock)
+              loop.(loop)
+
+            _ ->
+              :gen_tcp.close(listen)
+          end
+        end
+
+        loop.(loop)
+      end)
+
+    on_exit(fn ->
+      Process.exit(server, :kill)
+      :gen_tcp.close(listen)
+    end)
+
+    %{art: art} = memory(object_store: S3.stub_config(port))
+    c = caller("t-#{id("t")}")
+    aid = id("art")
+
+    assert {:ok, rec} =
+             Artifact.put(art, c, aid, H.input(bytes), if_absent: true, deadline_ms: 5_000)
+
+    assert rec.state == :committed
+    assert_received {:put_req, put_req}
+    assert String.downcase(put_req) =~ "if-none-match: *"
+    assert_received {:head_req, _}
+
+    # Constructor-supplied put-only object_opts also work through put, new_version, and delete.
+    m_ctor = memory(object_store: S3.stub_config(port))
+
+    {:ok, art_ctor} =
+      Artifact.new(
+        store: m_ctor.store,
+        object_store: m_ctor.object_store,
+        clock: {:manual, m_ctor.clock},
+        object_opts: [if_absent: true]
+      )
+
+    assert art_ctor.object_opts == [if_absent: true]
+
+    aid2 = id("art-ctor")
+    assert {:ok, rec1} = Artifact.put(art_ctor, c, aid2, H.input(bytes))
+    assert rec1.state == :committed
+    assert {:ok, rec2} = Artifact.new_version(art_ctor, c, aid2, H.input(bytes))
+    assert rec2.state == :committed
+    assert rec2.version == 2
+    assert {:ok, %{object: :deleted}} = Artifact.delete(art_ctor, c, aid2, 2)
+    assert_received {:delete_req, _}
+
+    # Direct reconcile_put still rejects put-only options.
+    assert %{status: :refused, reason: :invalid_request, origin: :local} =
+             Elzoo.ObjectStore.reconcile_put(
+               art.object_store,
+               rec.object_key,
+               :crypto.hash(:sha256, bytes),
+               if_absent: true
+             )
+  end
+
   @tag :artifact_memory_history
   @tag timeout: 240_000
   test "bounded version histories agree with Memory and object bytes" do

@@ -243,3 +243,18 @@ The `:gcs` dialect:
   Put, get and delete use the same collector with unchanged results. **To move:** nothing for a
   provider that answers ListObjectsV2 pages of at most `page_size` keys of at most 1,024 bytes;
   a caller that saw `unknown{unexpected}` from list asks for a smaller `page_size`.
+- **2026-12-14 (breaking):** All seven operations (`put/4`, `get/3`, `head/3`, `list/3`,
+  `delete/3`, `reconcile_put/4`, `presign/3`) now validate `opts` as a keyword list containing
+  only that operation's accepted option keys and return `refused{invalid_request}` (origin
+  `:local`, before any connection) on non-keyword/improper `opts` or unknown option keys.
+  Previously, non-keyword or improper `opts` raised `FunctionClauseError`/`ArgumentError` and
+  unknown keys (such as a misspelled `if_absent`) were silently ignored. Accepted option keys:
+  - `put/4`: `content_sha256`, `content_type`, `if_absent`, `deadline_ms`, `deadline_unix_ms`,
+    `now_unix_ms`, `declaration`
+  - `get/3`, `head/3`, `delete/3`, `reconcile_put/4`: `deadline_ms`, `deadline_unix_ms`,
+    `now_unix_ms`, `declaration`
+  - `list/3`: `page_size`, `continuation`, `deadline_ms`, `deadline_unix_ms`, `now_unix_ms`,
+    `declaration`
+  - `presign/3`: `method`, `expires_s`, `now`, `declaration`
+  **To move:** pass only keyword lists with accepted option keys for each operation, and remove
+  or correct any unrecognized option keys.

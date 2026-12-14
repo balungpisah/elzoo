@@ -31,6 +31,14 @@ defmodule Elzoo.ObjectStore do
   alias Elzoo.ObjectStore.{Config, Presigned, Request, Result}
 
   @max_key 1024
+  @deadline_opts [:deadline_ms, :deadline_unix_ms, :now_unix_ms]
+  @put_opts [:content_sha256, :content_type, :if_absent, :declaration | @deadline_opts]
+  @get_opts [:declaration | @deadline_opts]
+  @head_opts [:declaration | @deadline_opts]
+  @list_opts [:page_size, :continuation, :declaration | @deadline_opts]
+  @delete_opts [:declaration | @deadline_opts]
+  @reconcile_put_opts [:declaration | @deadline_opts]
+  @presign_opts [:method, :expires_s, :now, :declaration]
 
   defdelegate new(opts), to: Config
   defdelegate to_delivery_result(result, request), to: Result
@@ -50,6 +58,7 @@ defmodule Elzoo.ObjectStore do
     base = Result.base(c, :put, %{key: key})
 
     with :ok <- check_key(key, base),
+         :ok <- check_opts(opts, @put_opts, base),
          :ok <- check_declaration(opts, :put, base),
          {:ok, deadline} <- deadline(c, opts, base),
          {:ok, content_type} <- content_type(opts, base),
@@ -70,6 +79,7 @@ defmodule Elzoo.ObjectStore do
     base = Result.base(c, :get, %{key: key})
 
     with :ok <- check_key(key, base),
+         :ok <- check_opts(opts, @get_opts, base),
          :ok <- check_declaration(opts, :get, base),
          {:ok, deadline} <- deadline(c, opts, base) do
       execute(c, {:get, key, c.max_object_bytes}, base, deadline)
@@ -81,6 +91,7 @@ defmodule Elzoo.ObjectStore do
     base = Result.base(c, :head, %{key: key})
 
     with :ok <- check_key(key, base),
+         :ok <- check_opts(opts, @head_opts, base),
          :ok <- check_declaration(opts, :head, base),
          {:ok, deadline} <- deadline(c, opts, base) do
       execute(c, {:head, key}, base, deadline)
@@ -93,26 +104,25 @@ defmodule Elzoo.ObjectStore do
   """
   def list(%Config{} = c, prefix, opts \\ []) do
     base = Result.base(c, :list, %{prefix: prefix})
+
+    with :ok <- if(prefix?(prefix), do: :ok, else: Result.refused(base, :invalid_request, :local)),
+         :ok <- check_opts(opts, @list_opts, base),
+         :ok <- check_declaration(opts, :list, base),
+         {:ok, page_size, continuation} <- list_page_opts(c, opts, base),
+         {:ok, deadline} <- deadline(c, opts, base) do
+      execute(c, {:list, prefix, page_size, continuation}, base, deadline)
+    end
+  end
+
+  defp list_page_opts(c, opts, base) do
     page_size = Keyword.get(opts, :page_size, c.default_page_size)
     continuation = Keyword.get(opts, :continuation)
 
-    cond do
-      not prefix?(prefix) ->
-        Result.refused(base, :invalid_request, :local)
-
-      check_declaration(opts, :list, base) != :ok ->
-        check_declaration(opts, :list, base)
-
-      not (is_integer(page_size) and page_size >= 1 and page_size <= c.max_page_size) ->
-        Result.refused(base, :invalid_request, :local)
-
-      not (is_nil(continuation) or token?(continuation)) ->
-        Result.refused(base, :invalid_request, :local)
-
-      true ->
-        with {:ok, deadline} <- deadline(c, opts, base) do
-          execute(c, {:list, prefix, page_size, continuation}, base, deadline)
-        end
+    if is_integer(page_size) and page_size >= 1 and page_size <= c.max_page_size and
+         (is_nil(continuation) or token?(continuation)) do
+      {:ok, page_size, continuation}
+    else
+      Result.refused(base, :invalid_request, :local)
     end
   end
 
@@ -126,6 +136,7 @@ defmodule Elzoo.ObjectStore do
     base = Result.base(c, :delete, %{key: key})
 
     with :ok <- check_key(key, base),
+         :ok <- check_opts(opts, @delete_opts, base),
          :ok <- check_declaration(opts, :delete, base),
          {:ok, deadline} <- deadline(c, opts, base) do
       execute(c, {:delete, key}, base, deadline)
@@ -145,15 +156,14 @@ defmodule Elzoo.ObjectStore do
   def reconcile_put(%Config{} = c, key, intended_sha256, opts \\ []) do
     base = Result.base(c, :reconcile, %{key: key})
 
-    cond do
-      not (is_binary(intended_sha256) and byte_size(intended_sha256) == 32) ->
-        Result.refused(base, :invalid_request, :local)
-
-      check_declaration(opts, [:reconcile_put, :put], base) != :ok ->
-        check_declaration(opts, [:reconcile_put, :put], base)
-
-      true ->
-        reconcile_head(c, key, intended_sha256, Keyword.delete(opts, :declaration), base)
+    with :ok <-
+           if(is_binary(intended_sha256) and byte_size(intended_sha256) == 32,
+             do: :ok,
+             else: Result.refused(base, :invalid_request, :local)
+           ),
+         :ok <- check_opts(opts, @reconcile_put_opts, base),
+         :ok <- check_declaration(opts, [:reconcile_put, :put], base) do
+      reconcile_head(c, key, intended_sha256, Keyword.delete(opts, :declaration), base)
     end
   end
 
@@ -183,32 +193,32 @@ defmodule Elzoo.ObjectStore do
   """
   def presign(%Config{} = c, key, opts \\ []) do
     base = Result.base(c, :presign, %{key: key})
+
+    with :ok <- check_key(key, base),
+         :ok <- check_opts(opts, @presign_opts, base),
+         :ok <- check_declaration(opts, :presign, base),
+         {:ok, method, expires, now} <- presign_opts(c, opts, base) do
+      case Config.resolve_credentials(c) do
+        {:ok, ak, sk} ->
+          presigned(c, key, method, expires, now, ak, sk, base)
+
+        :error ->
+          Result.refused(base, :credentials_unavailable, :local)
+      end
+    end
+  end
+
+  defp presign_opts(c, opts, base) do
     method = Keyword.get(opts, :method, :get)
     expires = Keyword.get(opts, :expires_s, c.presign_default_s)
     now = presign_now(Keyword.get(opts, :now, DateTime.utc_now()))
 
-    cond do
-      check_key(key, base) != :ok ->
-        check_key(key, base)
-
-      check_declaration(opts, :presign, base) != :ok ->
-        check_declaration(opts, :presign, base)
-
-      method not in presign_methods(c) or
-        not (is_integer(expires) and expires in 1..c.presign_max_s) or
-          now == :error ->
-        Result.refused(base, :invalid_request, :local)
-
-      true ->
-        {:ok, now} = now
-
-        case Config.resolve_credentials(c) do
-          {:ok, ak, sk} ->
-            presigned(c, key, method, expires, now, ak, sk, base)
-
-          :error ->
-            Result.refused(base, :credentials_unavailable, :local)
-        end
+    if method in presign_methods(c) and is_integer(expires) and expires in 1..c.presign_max_s and
+         match?({:ok, _}, now) do
+      {:ok, utc} = now
+      {:ok, method, expires, utc}
+    else
+      Result.refused(base, :invalid_request, :local)
     end
   end
 
@@ -282,6 +292,12 @@ defmodule Elzoo.ObjectStore do
 
   defp check_key(key, base) do
     if key?(key), do: :ok, else: Result.refused(base, :invalid_key, :local)
+  end
+
+  defp check_opts(opts, allowed, base) do
+    if Keyword.keyword?(opts) and Enum.all?(opts, fn {k, _} -> k in allowed end),
+      do: :ok,
+      else: Result.refused(base, :invalid_request, :local)
   end
 
   defp prefix?(p),
