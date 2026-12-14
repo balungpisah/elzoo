@@ -248,11 +248,33 @@ defmodule Elzoo.TenantIsolation do
       :unavailable -> :unavailable
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
       :unavailable
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: :unavailable,
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> :unavailable
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   defp run_read_only(repo, fun) do
     if repo.in_transaction?() do

@@ -340,8 +340,8 @@ violation of `rollover/3` to a result: it is `:unavailable`.
 - Links are never pruned, so a chain grows by one row per rollover.
 - The `UPDATE` grant lets code that runs its own SQL as the application role rewrite a row of
   its tenant without these rules; only calls through this Piece keep them.
-- The Repo must be a started Ecto Repo: an unstarted Repo or another module raises from
-  `in_transaction?/0` instead of returning an error atom. A stored state, kind or reason that
+- An unstarted or stopped Ecto Repo returns `{:error, :unavailable}`; a non-Repo module or an
+  unrelated exception still raises. A stored state, kind or reason that
   the running copy does not know (a row written outside the Piece) raises at read.
 - The Piece emits no telemetry and no log, and its queries pass `log: false`; the consumer
   Repo's query telemetry still receives their parameters (tenant, IDs, payloads and carries),
@@ -385,6 +385,12 @@ waiting in `pg_locks`. Finite scenarios, not proofs.
   new consumer migration on every schema that an earlier `install/1` made (see Migration),
   then pass `claim_seq` from each `claim/3` result to its `settle/3`. A delivery in flight
   across the upgrade is claimed again with `claim_seq` 0.
+
+- 2026-12-14 (breaking): an unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
+  instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
+  still raise. How to move: handle `{:error, :unavailable}` instead of rescuing Ecto's Repo
+  lookup error.
 
 - 2026-12-13 (breaking): `verify/1` checks the mailbox's repo and prefix like every other call.
   A first argument that `new/2` did not build is now `{:error, :invalid}` before any query;

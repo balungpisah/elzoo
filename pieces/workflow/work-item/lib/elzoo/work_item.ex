@@ -359,7 +359,10 @@ defmodule Elzoo.WorkItem do
   defp outside(items) do
     if items.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
   rescue
-    _ -> {:error, :unavailable}
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -385,11 +388,33 @@ defmodule Elzoo.WorkItem do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
       {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   defp query(repo, sql, params), do: SQL.query(repo, sql, params, log: false)
 

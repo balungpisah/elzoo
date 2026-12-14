@@ -224,8 +224,16 @@ defmodule Elzoo.AuditLog do
       end
     end
   rescue
-    error in Postgrex.Error -> privilege_or_unavailable(error)
-    _ in [DBConnection.ConnectionError, RuntimeError, ArgumentError] -> {:error, :unavailable}
+    error in Postgrex.Error ->
+      privilege_or_unavailable(error)
+
+    _ in DBConnection.ConnectionError ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -299,8 +307,16 @@ defmodule Elzoo.AuditLog do
       end
     end
   rescue
-    error in Postgrex.Error -> privilege_or_unavailable(error)
-    _ in [DBConnection.ConnectionError, RuntimeError, ArgumentError] -> {:error, :unavailable}
+    error in Postgrex.Error ->
+      privilege_or_unavailable(error)
+
+    _ in DBConnection.ConnectionError ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -475,7 +491,13 @@ defmodule Elzoo.AuditLog do
       if result == :ok and probe, do: probe(repo, store_prefix, carbonite_prefix), else: result
     end
   rescue
-    _ in [Postgrex.Error, DBConnection.ConnectionError, RuntimeError] -> {:error, :unavailable}
+    _ in [Postgrex.Error, DBConnection.ConnectionError] ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -485,10 +507,31 @@ defmodule Elzoo.AuditLog do
   defp repo_in_transaction?(repo) do
     {:ok, repo.in_transaction?()}
   rescue
-    _ in [RuntimeError, ArgumentError] -> {:error, :unavailable}
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  @doc false
+  def repo_unavailable_error?(
+        %RuntimeError{message: "could not lookup Ecto repo " <> _},
+        [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+      ),
+      do: true
+
+  def repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  def repo_unavailable_error?(
+        %ArgumentError{},
+        [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+      ),
+      do: true
+
+  def repo_unavailable_error?(_, _), do: false
 
   # Every statement runs in one transaction (a savepoint inside a caller's transaction) whose
   # first statement pins name resolution, and which is always rolled back.

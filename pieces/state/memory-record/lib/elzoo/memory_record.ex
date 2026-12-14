@@ -241,7 +241,10 @@ defmodule Elzoo.MemoryRecord do
   defp outside(memory) do
     if memory.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
   rescue
-    _ -> {:error, :unavailable}
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
@@ -272,11 +275,33 @@ defmodule Elzoo.MemoryRecord do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error, RuntimeError, ArgumentError] ->
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
       {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   # The per-ID lock: each distinct key once, in ascending key order, so two callers never
   # wait on each other in a cycle (README "The per-ID lock").

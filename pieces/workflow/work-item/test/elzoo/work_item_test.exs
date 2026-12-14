@@ -1069,13 +1069,43 @@ defmodule Elzoo.WorkItemTest do
         do: assert_raise(ArgumentError, @message, fn -> Migration.install(prefix) end)
   end
 
-  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise" do
     defmodule UnstartedWorkItemRepo do
       use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    defmodule MidStopWorkItemRepo do
+      def in_transaction?, do: false
+      def transact(fun), do: UnstartedWorkItemRepo.transact(fun)
+    end
+
+    defmodule FaultWorkItemRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(ArgumentError, "bad configuration")
+    end
+
+    defmodule PrefixSpoofWorkItemRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
     end
 
     stopped = Elzoo.WorkItem.new(repo: UnstartedWorkItemRepo, prefix: "public")
 
     assert {:error, :unavailable} = Elzoo.WorkItem.get(stopped, "T1", "i1")
+
+    assert {:error, :unavailable} =
+             Elzoo.WorkItem.get(%{stopped | repo: MidStopWorkItemRepo}, "T1", "i1")
+
+    assert_raise ArgumentError, "bad configuration", fn ->
+      Elzoo.WorkItem.get(%{stopped | repo: FaultWorkItemRepo}, "T1", "i1")
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+      Elzoo.WorkItem.get(%{stopped | repo: PrefixSpoofWorkItemRepo}, "T1", "i1")
+    end
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.WorkItem.get(%{stopped | repo: String}, "T1", "i1")
+    end
   end
 end

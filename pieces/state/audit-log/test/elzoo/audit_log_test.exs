@@ -171,10 +171,21 @@ defmodule Elzoo.AuditLogTest do
     end
 
     bad_dt = %{now | utc_offset: :bad}
+    bad_before_rule_dt = %{now | year: 2025, utc_offset: :bad}
+    bad_hour_dt = %{now | hour: 45}
+    bad_date_dt = %{now | month: 2, day: 30}
     non_iso_dt = %{now | calendar: :non_iso}
+    bad_rule = %{keep_days: 7, effective_from: %Date{year: 2026, month: 2, day: 30}}
 
-    assert {:error, :invalid_rule} = Retention.cutoff(rule, bad_dt)
-    assert {:error, :invalid_rule} = Retention.cutoff(rule, non_iso_dt)
-    assert {:error, :invalid_rule} = Retention.expired?(rule, ~N[2026-01-01 00:00:00], bad_dt)
+    for dt <- [bad_dt, bad_before_rule_dt, bad_hour_dt, bad_date_dt, non_iso_dt] do
+      assert {:error, :invalid_rule} = Retention.cutoff(rule, dt)
+      assert {:error, :invalid_rule} = Retention.expired?(rule, ~N[2026-01-01 00:00:00], dt)
+    end
+
+    assert {:error, :invalid_rule} = Retention.cutoff(bad_rule, now)
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.AuditLog.verify(String, "store", "audit")
+    end
   end
 end

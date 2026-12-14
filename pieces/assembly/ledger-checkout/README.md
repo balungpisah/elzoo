@@ -332,3 +332,8 @@ own; the host owns the intents, the Needs and when to resume.
   to move: re-run `Elzoo.LedgerCheckout.Migration.install/1` on fresh databases
   or add the two columns, `CHECK` constraint, and partial index in a migration,
   and size `lease_ms:` above the allowance Need's timeout bound.
+- **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside
+  `TenantIsolation.transact/3` instead of raising Ecto's lookup `RuntimeError`.
+  Non-Repo modules and unrelated exceptions still raise. How to move: handle
+  `{:error, :unavailable}` instead of rescuing Ecto's Repo lookup error.

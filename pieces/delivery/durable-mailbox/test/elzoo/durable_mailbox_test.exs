@@ -1510,13 +1510,44 @@ defmodule Elzoo.DurableMailboxTest do
       assert settle(mb, "T1", "c1", "m1", 1, :applied, 1) == {:ok, :applied}
     end
 
-    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}", %{mb: mb} do
+    test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise",
+         %{mb: mb} do
       defmodule UnstartedDurableMailboxRepo do
         use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
       end
 
+      defmodule MidStopDurableMailboxRepo do
+        def in_transaction?, do: false
+        def transact(fun), do: UnstartedDurableMailboxRepo.transact(fun)
+      end
+
+      defmodule FaultDurableMailboxRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(ArgumentError, "bad configuration")
+      end
+
+      defmodule PrefixSpoofDurableMailboxRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
+      end
+
       stopped = %{mb | repo: UnstartedDurableMailboxRepo}
       assert {:error, :unavailable} = MB.claim(stopped, "T1", %{chain_id: "c1"})
+
+      assert {:error, :unavailable} =
+               MB.claim(%{mb | repo: MidStopDurableMailboxRepo}, "T1", %{chain_id: "c1"})
+
+      assert_raise ArgumentError, "bad configuration", fn ->
+        MB.claim(%{mb | repo: FaultDurableMailboxRepo}, "T1", %{chain_id: "c1"})
+      end
+
+      assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+        MB.claim(%{mb | repo: PrefixSpoofDurableMailboxRepo}, "T1", %{chain_id: "c1"})
+      end
+
+      assert_raise UndefinedFunctionError, fn ->
+        MB.claim(%{mb | repo: String}, "T1", %{chain_id: "c1"})
+      end
     end
   end
 end

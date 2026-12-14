@@ -2711,9 +2711,24 @@ defmodule Elzoo.MemoryRecordTest do
     assert ids(recall!(m, "T1", [{:subject, "s1"}])) == ["a"]
   end
 
-  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable}" do
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise" do
     defmodule UnstartedMemoryRecordRepo do
       use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    defmodule MidStopMemoryRecordRepo do
+      def in_transaction?, do: false
+      def transact(fun), do: UnstartedMemoryRecordRepo.transact(fun)
+    end
+
+    defmodule FaultMemoryRecordRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(ArgumentError, "bad configuration")
+    end
+
+    defmodule PrefixSpoofMemoryRecordRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
     end
 
     stopped = Elzoo.MemoryRecord.new(repo: UnstartedMemoryRecordRepo, prefix: "public")
@@ -2728,5 +2743,32 @@ defmodule Elzoo.MemoryRecordTest do
                actor_ref: "op",
                reason: "cleanup"
              })
+
+    assert {:error, :unavailable} =
+             Elzoo.MemoryRecord.recall(
+               %{stopped | repo: MidStopMemoryRecordRepo},
+               "T1",
+               req([{:subject, "s1"}])
+             )
+
+    assert_raise ArgumentError, "bad configuration", fn ->
+      Elzoo.MemoryRecord.recall(
+        %{stopped | repo: FaultMemoryRecordRepo},
+        "T1",
+        req([{:subject, "s1"}])
+      )
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+      Elzoo.MemoryRecord.recall(
+        %{stopped | repo: PrefixSpoofMemoryRecordRepo},
+        "T1",
+        req([{:subject, "s1"}])
+      )
+    end
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.MemoryRecord.recall(%{stopped | repo: String}, "T1", req([{:subject, "s1"}]))
+    end
   end
 end

@@ -314,8 +314,8 @@ private-key JWT client authentication; the device code grant.
   and the database reads them. The authorization URL carries the `state`.
 - A token without `expires_in` lives `default_lifetime_s`, or, with that `nil`, is exchanged
   again at the next call.
-- A Repo that is not running is not a database failure: Ecto's Repo lookup raises, as in
-  `domain/quota`.
+- An unstarted or stopped Ecto Repo returns `{:error, :unavailable}`; a non-Repo module or an
+  unrelated exception still raises.
 - No live authorization server is exercised: the evidence is a local test server, a Req function
   plug through the transport Need behind a resolver double, with no socket and no successful
   public connect.
@@ -323,6 +323,12 @@ private-key JWT client authentication; the device code grant.
   connection, telemetry or log.
 
 ## Changes
+
+- 2026-12-14 (breaking): an unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
+  instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
+  still raise. How to move: handle `{:error, :unavailable}` instead of rescuing Ecto's Repo
+  lookup error.
 
 - 2026-12-13 (breaking): every call checks the binding's repo and prefix again, as
   `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
