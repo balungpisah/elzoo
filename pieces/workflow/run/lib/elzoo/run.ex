@@ -74,13 +74,18 @@ defmodule Elzoo.Run do
         model: snapshot.model,
         bindings: opts[:effect_intent],
         intents: %{},
+        intent_pids: %{},
         monitors: %{},
         deaths: []
       }
 
       case settle_pending(s) do
-        {:ok, s} -> {:ok, s}
-        {reply, _} -> {:stop, {:recovery, reply}}
+        {:ok, s} ->
+          Process.flag(:trap_exit, true)
+          {:ok, s}
+
+        {reply, _} ->
+          {:stop, {:recovery, reply}}
       end
     else
       _ -> {:stop, :unreconciled_or_invalid_startup}
@@ -530,13 +535,17 @@ defmodule Elzoo.Run do
     else
       case intent_owner(s, effect.key, opts) do
         {:ok, pid, s} ->
-          status = EffectIntent.status(pid)
-
           {classification, reason} =
-            cond do
-              not status.active -> {:reconciliation_required, :read_only}
-              status.attempts > 0 -> {:unknown, :reserved}
-              true -> first_dispatch(pid, intent, opts)
+            case intent_status(pid) do
+              {:ok, status} ->
+                cond do
+                  not status.active -> {:reconciliation_required, :read_only}
+                  status.attempts > 0 -> {:unknown, :reserved}
+                  true -> first_dispatch(pid, intent, opts)
+                end
+
+              :exit ->
+                {:reconciliation_required, :startup}
             end
 
           result = dispatch_view(effect, classification, reason, effect.evidence_ref)
@@ -573,11 +582,28 @@ defmodule Elzoo.Run do
   defp start_intent(s, key, opts) do
     case EffectIntent.start_link(opts) do
       {:ok, pid} ->
-        {:ok, pid, %{s | intents: Map.put(s.intents, key, pid)}}
+        {:ok, pid,
+         %{
+           s
+           | intents: Map.put(s.intents, key, pid),
+             intent_pids: Map.put(s.intent_pids, pid, key)
+         }}
 
       _ ->
         {:error, s}
     end
+  end
+
+  defp intent_status(pid) do
+    {:ok, EffectIntent.status(pid)}
+  catch
+    :exit, _ -> :exit
+  end
+
+  defp intent_advance(pid, action) do
+    EffectIntent.advance(pid, action)
+  catch
+    :exit, _ -> :exit
   end
 
   defp first_dispatch(pid, intent, opts) do
@@ -586,29 +612,36 @@ defmodule Elzoo.Run do
     if Binding.uint?(now) and now >= intent.deadline do
       {:not_sent, :expired}
     else
-      case EffectIntent.advance(pid, :dispatch) do
+      case intent_advance(pid, :dispatch) do
         {:ok, :dispatched} ->
           {:dispatched, nil}
 
+        :exit ->
+          {:unknown, :intent_write}
+
         {:error, reason} ->
-          status = EffectIntent.status(pid)
+          case intent_status(pid) do
+            {:ok, status} ->
+              cond do
+                not status.active ->
+                  {:unknown, :intent_write}
 
-          cond do
-            not status.active ->
+                status.attempts > 0 ->
+                  {:unknown, :reserved}
+
+                reason == :schema ->
+                  {:not_sent, :schema}
+
+                true ->
+                  time = opts[:clock].()
+
+                  if Binding.uint?(time) and time >= intent.deadline,
+                    do: {:not_sent, :expired},
+                    else: {:unknown, :not_dispatchable}
+              end
+
+            :exit ->
               {:unknown, :intent_write}
-
-            status.attempts > 0 ->
-              {:unknown, :reserved}
-
-            reason == :schema ->
-              {:not_sent, :schema}
-
-            true ->
-              time = opts[:clock].()
-
-              if Binding.uint?(time) and time >= intent.deadline,
-                do: {:not_sent, :expired},
-                else: {:unknown, :not_dispatchable}
           end
       end
     end
@@ -826,7 +859,20 @@ defmodule Elzoo.Run do
   end
 
   @impl true
-  def handle_info({:DOWN, ref, :process, _, _}, s) do
+  def handle_info({:EXIT, pid, reason}, s) do
+    case Map.pop(s.intent_pids, pid) do
+      {nil, _} ->
+        if reason == :normal, do: {:noreply, s}, else: {:stop, reason, s}
+
+      {key, intent_pids} ->
+        intents =
+          if Map.get(s.intents, key) == pid, do: Map.delete(s.intents, key), else: s.intents
+
+        {:noreply, %{s | intents: intents, intent_pids: intent_pids}}
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _}, s) do
     case Map.pop(s.monitors, ref) do
       {nil, _} ->
         {:noreply, s}
@@ -846,7 +892,14 @@ defmodule Elzoo.Run do
 
   @impl true
   def terminate(_, s) do
-    for {_, pid} <- s.intents, Process.alive?(pid), do: GenServer.stop(pid, :normal)
+    for {_, pid} <- s.intents do
+      try do
+        if Process.alive?(pid), do: GenServer.stop(pid, :normal)
+      catch
+        :exit, _ -> :ok
+      end
+    end
+
     :ok
   end
 

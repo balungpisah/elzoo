@@ -921,6 +921,75 @@ defmodule Elzoo.RunTest do
     assert Process.alive?(p)
   end
 
+  test "R10-9: abnormal EffectIntent exit does not crash shared Run owner and evicts dead intent",
+       c do
+    p = owner(c)
+    create(p, c, "run")
+    create(p, c, "run-2")
+    {key, ctx} = request(p)
+    approve(p, key)
+    assert {:ok, _, %{classification: :dispatched, intent_key: intent_key}} = dispatch(p, key, ctx)
+    assert_receive {:send_started, task, req}
+    send(task, :send)
+    assert_receive {:physical_send, ^req}
+
+    %{intents: %{^intent_key => intent_pid}} = :sys.get_state(p)
+    ref = Process.monitor(intent_pid)
+    Process.exit(intent_pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^intent_pid, :killed}
+
+    _ = :sys.get_state(p)
+    assert Process.alive?(p)
+    assert :sys.get_state(p).intents == %{}
+    assert :sys.get_state(p).intent_pids == %{}
+    assert {:ok, %{id: "run-2"}} = Run.status(p, "run-2")
+  end
+
+  test "R10-9: supervisor shutdown terminates linked EffectIntent processes", c do
+    {:held, held} = Lease.hold(c.lease, "runs", "owner")
+    opts = Keyword.put(c.opts, :held, held)
+
+    spec = %{
+      id: :run_owner,
+      start: {Run, :start_link, [opts]},
+      restart: :temporary
+    }
+
+    {:ok, sup} = Supervisor.start_link([spec], strategy: :one_for_one)
+    on_exit(fn -> if Process.alive?(sup), do: Supervisor.stop(sup) end)
+    [{:run_owner, p, :worker, _}] = Supervisor.which_children(sup)
+
+    create(p, c, "run")
+    {key, ctx} = request(p)
+    approve(p, key)
+    assert {:ok, _, %{classification: :dispatched, intent_key: intent_key}} = dispatch(p, key, ctx)
+    assert_receive {:send_started, task, req}
+    send(task, :send)
+    assert_receive {:physical_send, ^req}
+
+    %{intents: %{^intent_key => intent_pid}} = :sys.get_state(p)
+    ref = Process.monitor(intent_pid)
+
+    assert :ok = Supervisor.terminate_child(sup, :run_owner)
+    assert_receive {:DOWN, ^ref, :process, ^intent_pid, _reason}
+  end
+
+  test "R10-9: forced owner death terminates linked EffectIntent processes", c do
+    p = owner(c)
+    create(p, c, "run")
+    {key, ctx} = request(p)
+    approve(p, key)
+    assert {:ok, _, %{classification: :dispatched, intent_key: intent_key}} = dispatch(p, key, ctx)
+    assert_receive {:send_started, task, req}
+    send(task, :send)
+    assert_receive {:physical_send, ^req}
+
+    %{intents: %{^intent_key => intent_pid}} = :sys.get_state(p)
+    ref = Process.monitor(intent_pid)
+    Process.exit(p, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^intent_pid, :killed}
+  end
+
   # A write that fails with `{:error, _}`: the Store seam only yields
   # `:indeterminate`, so the shape check of the log tables fails instead.
   defp stop_repo(c) do
