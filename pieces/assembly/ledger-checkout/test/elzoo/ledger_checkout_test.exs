@@ -2128,7 +2128,7 @@ defmodule Elzoo.LedgerCheckoutTest do
                  Harness.q!(
                    FaultRepo,
                    "SELECT (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint"
-                 ).rows
+                 )
 
         task = held(fb, "c-r13", [@steps_insert])
 

@@ -323,7 +323,7 @@ defmodule Elzoo.LedgerCheckout do
       with :ok <- isolation(b) do
         case rows(
                b,
-               "UPDATE #{table(b, :checkouts)} SET lease_token = $3, lease_until_ms = (pg_catalog.floor(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000::pg_catalog.numeric))::pg_catalog.int8 + $4 WHERE tenant = $1 AND checkout_id = $2 AND (lease_token IS NULL OR lease_until_ms <= (pg_catalog.floor(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000::pg_catalog.numeric))::pg_catalog.int8) RETURNING state",
+               "UPDATE #{table(b, :checkouts)} SET lease_token = $3, lease_until_ms = (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint + $4 WHERE tenant = $1 AND checkout_id = $2 AND (lease_token IS NULL OR lease_until_ms <= (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint) RETURNING state",
                [tenant, id, token, b.lease_ms]
              ) do
           [[_state]] ->
@@ -1059,7 +1059,7 @@ defmodule Elzoo.LedgerCheckout do
   defp locked(b, tenant, id, token) do
     case rows(
            b,
-           "UPDATE #{table(b, :checkouts)} SET lease_until_ms = (pg_catalog.floor(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000::pg_catalog.numeric))::pg_catalog.int8 + $4 WHERE tenant = $1 AND checkout_id = $2 AND lease_token = $3 RETURNING state",
+           "UPDATE #{table(b, :checkouts)} SET lease_until_ms = (FLOOR(EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000))::bigint + $4 WHERE tenant = $1 AND checkout_id = $2 AND lease_token = $3 RETURNING state",
            [tenant, id, token, b.lease_ms]
          ) do
       [[state]] ->
