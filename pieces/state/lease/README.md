@@ -200,6 +200,14 @@ stamp (clock regression) refuses every operation except `seize`.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `Lease.new/1` now rejects invalid `:timeout_ms`
+  values (must be a positive integer `>= 1`) with `{:error, {:invalid, :timeout_ms}}`
+  instead of deferring to a `GenServer.call/3` or `Ecto` failure, and `write/4`
+  / `complete/4` now require plain (non-struct) `held` and `live` maps whose
+  `:at` and `:until` fields satisfy `Record.stamp?/1` (`0..@max_stamp`), returning
+  `{:error, {:invalid, :held}}` otherwise. **To move:** pass a positive integer
+  `:timeout_ms` to `Lease.new/1` and pass the unmodified plain held-lease handle
+  returned by `claim/4`, `renew/4`, `seize/5`, or `write/4`.
 - **2026-12-14 (breaking):** `Lease.new/1` now refuses struct `limits` maps and
   struct `opts` with `{:error, {:invalid, :limits}}` / `{:error, {:invalid, :opts}}`,
   and returns `{:error, {:invalid, :opts}}` for non-keyword or improper `opts`

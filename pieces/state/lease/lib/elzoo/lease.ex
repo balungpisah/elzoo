@@ -76,10 +76,14 @@ defmodule Elzoo.Lease do
 
     fold = Map.get(store_opts, :fold)
     limits = Map.get(store_opts, :limits)
+    timeout_ms = Keyword.get(opts, :timeout_ms, 30_000)
 
     cond do
       not match?({module, _} when is_atom(module), store) ->
         {:error, {:invalid, :store}}
+
+      not (is_integer(timeout_ms) and timeout_ms >= 1) ->
+        {:error, {:invalid, :timeout_ms}}
 
       Keyword.has_key?(opts, :fold) and Keyword.get(opts, :fold) != fold ->
         {:error, {:invalid, :fold}}
@@ -511,10 +515,11 @@ defmodule Elzoo.Lease do
   defp held(key, owner, revision, at, until),
     do: %{owner: owner, live: %{key: key, revision: revision, at: at, until: until}}
 
-  defp fence(%{owner: owner, live: %{key: key, revision: revision}})
-       when is_binary(key) and is_binary(owner) and is_integer(revision) and revision >= 0,
+  defp fence(%{owner: owner, live: %{key: key, revision: revision, at: at, until: until} = live} = held)
+       when not is_struct(held) and not is_struct(live) and is_binary(key) and is_binary(owner) and
+              is_integer(revision) and revision >= 0,
        do:
-         if(Codec.stream?(key) and Record.owner?(owner),
+         if(Codec.stream?(key) and Record.owner?(owner) and Record.stamp?(at) and Record.stamp?(until),
            do: {:ok, key, owner, revision},
            else: {:error, {:invalid, :held}}
          )
