@@ -1067,5 +1067,20 @@ defmodule Elzoo.RecipeCheckTest do
       {result, _} = Code.eval_file(Path.expand("../../examples/recipe_check.exs", __DIR__))
       assert result == :ok
     end
+
+    test "R13-7: malformed ToolRegistry tuples fail with {:error, :invalid_facts} instead of crashing" do
+      bad_registries = [
+        {:ToolRegistry, [], %{"t" => :bad}, %{}},
+        {:ToolRegistry, [], %{"t" => {%{alias: "t"}, "desc"}}, %{}},
+        {:ToolRegistry, [], %{}, %{"src" => :not_a_list}},
+        {:ToolRegistry, [], %{}, %{"src" => ["ok" | :bad_tail]}},
+        {:ToolRegistry, [:a | :bad_tail], %{}, %{}}
+      ]
+
+      for bad <- bad_registries do
+        assert {:error, :invalid_facts} =
+                 run(one_tool(), facts(one_tool_costs(), %{"tools" => bad}))
+      end
+    end
   end
 end

@@ -107,6 +107,18 @@ defmodule Elzoo.OsProcessMappingTest do
                observe_timeout_ms: 1_000,
                test_hooks: %URI{}
              )
+
+    for bad_name <- ["bad", 123, {:via, nil, :k}, {:via, true, :k}, {:local, :k}] do
+      assert {:error, {:invalid_config, :name}} =
+               Elzoo.OsProcess.Config.validate(
+                 max_concurrent: 1,
+                 queue_limit: 1,
+                 queue_timeout_ms: 1_000,
+                 grace_s: 1,
+                 observe_timeout_ms: 1_000,
+                 name: bad_name
+               )
+    end
   end
 
   test "R12-15.3: Result.to_delivery_result/2 returns structured errors for non-map request or malformed result" do

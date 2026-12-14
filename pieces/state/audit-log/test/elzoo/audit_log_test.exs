@@ -216,4 +216,58 @@ defmodule Elzoo.AuditLogTest do
       end
     end
   end
+
+  test "R13-6: Retention.expired?/3 returns {:error, :invalid_option} on hand-constructed malformed NaiveDateTime structs" do
+    rule = %{keep_days: 30, effective_from: ~D[2026-01-01]}
+    now = ~U[2026-06-01 00:00:00Z]
+
+    bad_naives = [
+      %NaiveDateTime{
+        year: 2026,
+        month: 13,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        microsecond: {0, 0},
+        calendar: Calendar.ISO
+      },
+      %NaiveDateTime{
+        year: 2026,
+        month: 2,
+        day: 30,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        microsecond: {0, 0},
+        calendar: Calendar.ISO
+      },
+      %NaiveDateTime{
+        year: 2026,
+        month: 1,
+        day: 1,
+        hour: :bad,
+        minute: 0,
+        second: 0,
+        microsecond: {0, 0},
+        calendar: Calendar.ISO
+      },
+      %NaiveDateTime{
+        year: 2026,
+        month: 1,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        microsecond: {0, 0},
+        calendar: :bad_calendar
+      }
+    ]
+
+    for bad <- bad_naives do
+      assert {:error, :invalid_option} = Retention.expired?(rule, bad, now)
+    end
+
+    assert {:ok, true} = Retention.expired?(rule, ~N[2026-01-01 00:00:00], now)
+  end
 end

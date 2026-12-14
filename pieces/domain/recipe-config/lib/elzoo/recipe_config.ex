@@ -184,7 +184,9 @@ defmodule Elzoo.RecipeConfig do
   defp plain(false, _depth, bytes), do: add_bytes(bytes, 5)
 
   defp plain(value, _depth, bytes) when is_integer(value) do
-    add_bytes(bytes, byte_size(Integer.to_string(value)))
+    if bytes + min_int_bytes(value) > @max_json_bytes,
+      do: {:error, :too_large},
+      else: add_bytes(bytes, byte_size(Integer.to_string(value)))
   end
 
   defp plain(value, _depth, bytes) when is_float(value) do
@@ -195,6 +197,13 @@ defmodule Elzoo.RecipeConfig do
   end
 
   defp plain(_, _, _), do: {:error, :invalid}
+
+  defp min_int_bytes(0), do: 1
+
+  defp min_int_bytes(n) do
+    k = byte_size(:binary.encode_unsigned(abs(n)))
+    div((k - 1) * 2408, 1000) + 1 + if(n < 0, do: 1, else: 0)
+  end
 
   defp plain_key(k, bytes) when is_binary(k), do: plain(k, 0, bytes)
   defp plain_key(_, _), do: {:error, :invalid}

@@ -171,6 +171,12 @@ MIT, gen_smtp BSD-2-Clause, ranch ISC, idna MIT.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `configure/1` now validates `transport_supervisor` as a valid OTP
+  server reference (`pid`, non-nil/non-boolean atom, `{:global, term}`, `{:via, module, term}`, or
+  `{atom, node}`), returning `{:error, :configuration}` at construction time instead of accepting
+  arbitrary non-nil values (such as strings, integers, or booleans) and failing later at send time.
+  **To move:** pass a valid `Task.Supervisor` server reference to `configure/1` and handle
+  `{:error, :configuration}` on misconfiguration.
 - ELZ-510: the SMTP session runs through `runtime/bounded-call` under
   `transport_supervisor`, so it leaves no reply, `:DOWN` or `:EXIT` message in
   the caller, and a killed session is the `MailCrashed` row instead of killing a

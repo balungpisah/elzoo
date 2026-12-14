@@ -594,4 +594,14 @@ defmodule Elzoo.RecipeConfigTest do
       0 -> []
     end
   end
+
+  test "R13-11: huge integers are rejected as :too_large before decimal conversion" do
+    desc = descriptor(object(%{"n" => %{"type" => "integer"}}, ["n"]))
+    {:ok, compiled} = RecipeConfig.build(desc)
+    huge_int = Bitwise.bsl(1, 4_000_000)
+
+    started = System.monotonic_time(:millisecond)
+    assert {:error, :too_large} = RecipeConfig.check(compiled, %{"n" => huge_int})
+    assert System.monotonic_time(:millisecond) - started < 200
+  end
 end
