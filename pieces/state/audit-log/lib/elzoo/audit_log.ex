@@ -521,7 +521,9 @@ defmodule Elzoo.AuditLog do
   end
 
   defp ecto_repo?(repo) when is_atom(repo) and repo not in [nil, true, false] do
-    Code.ensure_loaded?(repo) and function_exported?(repo, :__adapter__, 0)
+    Code.ensure_loaded?(repo) and
+      function_exported?(repo, :__adapter__, 0) and
+      Ecto.Repo in List.flatten(Keyword.get_values(repo.module_info(:attributes), :behaviour))
   end
 
   defp ecto_repo?(_), do: false

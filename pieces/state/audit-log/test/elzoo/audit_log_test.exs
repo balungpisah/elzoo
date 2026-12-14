@@ -198,16 +198,22 @@ defmodule Elzoo.AuditLogTest do
       Elzoo.AuditLog.verify(String, "store", "audit")
     end
 
-    assert_raise RuntimeError, fn ->
-      Elzoo.AuditLog.read(String, "audit", [])
+    defmodule NonRepoWithAdapter do
+      def __adapter__, do: :other
     end
 
-    assert_raise RuntimeError, fn ->
-      Elzoo.AuditLog.read_transaction(String, "audit", 1, [])
-    end
+    for non_repo <- [String, NonRepoWithAdapter] do
+      assert_raise RuntimeError, fn ->
+        Elzoo.AuditLog.read(non_repo, "audit", [])
+      end
 
-    assert_raise RuntimeError, fn ->
-      Retention.expired(String, "audit", rule, now, 10)
+      assert_raise RuntimeError, fn ->
+        Elzoo.AuditLog.read_transaction(non_repo, "audit", 1, [])
+      end
+
+      assert_raise RuntimeError, fn ->
+        Retention.expired(non_repo, "audit", rule, now, 10)
+      end
     end
   end
 end
