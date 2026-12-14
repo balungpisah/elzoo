@@ -48,15 +48,26 @@ defmodule Elzoo.McpClient.Transport do
     ] ++ network_options(network, endpoint) ++ pinned(settings)
   end
 
-  # Runtime mode (settings carry the host-checked addresses): ex_mcp's target
-  # policy still checks every address for the network, then connects to one.
-  defp pinned(%{addresses: addresses, endpoint: %{url: url}}) do
+  # Runtime mode (settings carry the host-checked addresses): enforce Elzoo's
+  # loopback/unspecified address rule here before ex_mcp's target policy also
+  # checks every address for the network, then connects to one.
+  defp pinned(%{addresses: addresses, endpoint: %{url: url}, network: network}) do
     host = String.downcase(URI.new!(url).host, :ascii)
 
     resolver = fn name, _timeout ->
-      if is_binary(name) and String.downcase(name, :ascii) == host,
-        do: {:ok, addresses},
-        else: {:error, :nxdomain}
+      cond do
+        not (is_binary(name) and String.downcase(name, :ascii) == host) ->
+          {:error, :nxdomain}
+
+        network == :loopback and not Enum.all?(addresses, &Wire.loopback_addr?/1) ->
+          {:error, :non_loopback_address}
+
+        network != :loopback and Enum.any?(addresses, &Wire.local_addr?/1) ->
+          {:error, :non_public_address}
+
+        true ->
+          {:ok, addresses}
+      end
     end
 
     [dns_resolver: resolver]
