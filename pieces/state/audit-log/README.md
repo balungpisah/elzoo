@@ -332,6 +332,10 @@ listed scenarios do not establish universal behavior.
 
 ## Changes
 
+- **2026-12-14 (non-breaking guard fix):** `read/3`, `read_transaction/4`, and `verify/4`
+  now validate that `opts` is a proper keyword list before calling `Keyword.get/3`, returning
+  `{:error, :invalid_option}` on non-list or improper-list `opts` instead of raising
+  `FunctionClauseError` or `ArgumentError`.
 - **2026-12-14 (breaking for altered helper functions or non-`pg_catalog` overloads):**
   - `verify/3` (and `verify/4`) now checks `prosecdef`, `proconfig`, `prolang`, `prokind`,
     `proretset`, return-type namespace/name, and argument-type namespaces for all five audit

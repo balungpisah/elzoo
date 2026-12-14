@@ -26,20 +26,27 @@ defmodule Elzoo.AiText.OpenAI.Usage do
 
   def convention, do: @convention
 
-  def from_raw(%{} = u) when map_size(u) > 0 do
-    details = if is_map(u["input_tokens_details"]), do: u["input_tokens_details"], else: %{}
+  def from_raw(%{} = u) when not is_struct(u) and map_size(u) > 0 do
+    details =
+      case Map.get(u, "input_tokens_details") do
+        %{} = d when not is_struct(d) -> d
+        _ -> %{}
+      end
 
     raw =
       %{
-        input: amount(u["input_tokens"]),
-        cache_read: amount(details["cached_tokens"]),
+        input: amount(Map.get(u, "input_tokens")),
+        cache_read: amount(Map.get(details, "cached_tokens")),
         cache_writes: writes(details),
-        output: amount(u["output_tokens"])
+        output: amount(Map.get(u, "output_tokens"))
       }
       |> then(fn r ->
-        case u["output_tokens_details"] do
-          %{"reasoning_tokens" => n} -> Map.put(r, :reasoning, amount(n))
-          _ -> r
+        case Map.get(u, "output_tokens_details") do
+          %{"reasoning_tokens" => n} = d when not is_struct(d) ->
+            Map.put(r, :reasoning, amount(n))
+
+          _ ->
+            r
         end
       end)
 
@@ -55,14 +62,14 @@ defmodule Elzoo.AiText.OpenAI.Usage do
   defp amount(_), do: :unknown
 
   defp writes(details) do
-    total = details["cache_write_tokens"]
+    total = Map.get(details, "cache_write_tokens")
 
     breakdown =
-      case details["cache_write_tokens_details"] do
-        %{} = d ->
+      case Map.get(details, "cache_write_tokens_details") do
+        %{} = d when not is_struct(d) ->
           for {ttl, key} <- [{"30m", "ttl_30m_tokens"}, {"12h", "ttl_12h_tokens"}],
               Map.has_key?(d, key),
-              do: %{ttl: ttl, amount: amount(d[key])}
+              do: %{ttl: ttl, amount: amount(Map.get(d, key))}
 
         _ ->
           nil

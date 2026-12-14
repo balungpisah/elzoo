@@ -298,6 +298,11 @@ failed/dispatched/retryable and not redispatched by default.
 
 ## Changes
 
+- **2026-12-14 (non-breaking bugfix):** `Elzoo.AiText.OpenAI.Usage.from_raw/1` now rejects
+  structs at the top level and in nested `input_tokens_details`, `output_tokens_details`,
+  and `cache_write_tokens_details` using plain-map guards and `Map.get/2` instead of
+  `Access` (`[...]`), avoiding `UndefinedFunctionError` if a caller supplies a struct.
+
 - ELZ-477 (#1114, non-breaking): the provider is now tested against the
   interface's total deadline (the kit's deadline scenario through the owner
   path, and a direct call on a dripping loopback socket that the test kills).

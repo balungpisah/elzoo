@@ -73,8 +73,11 @@ defmodule Elzoo.AuditLog do
   leading transaction exceeds `max_changes`, in which case callers paginate that transaction
   via `read_transaction/4` and resume `read/3` with `after: transaction_id`).
   """
-  def read(repo, carbonite_prefix, opts \\ []) do
-    with :ok <- identifier(carbonite_prefix),
+  def read(repo, carbonite_prefix, opts \\ [])
+
+  def read(repo, carbonite_prefix, opts) when is_list(opts) do
+    with :ok <- if(Keyword.keyword?(opts), do: :ok, else: {:error, :invalid_option}),
+         :ok <- identifier(carbonite_prefix),
          {:ok, limit} <- bounded(Keyword.get(opts, :limit, 100), 1, 1000),
          {:ok, max_changes} <-
            bounded(Keyword.get(opts, :max_changes, @default_max_changes), 1, @default_max_changes),
@@ -120,6 +123,8 @@ defmodule Elzoo.AuditLog do
     _ in DBConnection.ConnectionError -> {:error, :unavailable}
   end
 
+  def read(_repo, _carbonite_prefix, _opts), do: {:error, :invalid_option}
+
   @doc """
   Bounded change-ID pagination for a single audit transaction (for example a historical
   retention transaction reported by `read/3` as `{:error, {:page_too_large, transaction_id}}`).
@@ -130,8 +135,11 @@ defmodule Elzoo.AuditLog do
   changes, next_change_id}}` where `next_change_id` is `nil` once the last change page for that
   transaction has been read (callers then resume `read/3` with `after: transaction_id`).
   """
-  def read_transaction(repo, carbonite_prefix, transaction_id, opts \\ []) do
-    with :ok <- identifier(carbonite_prefix),
+  def read_transaction(repo, carbonite_prefix, transaction_id, opts \\ [])
+
+  def read_transaction(repo, carbonite_prefix, transaction_id, opts) when is_list(opts) do
+    with :ok <- if(Keyword.keyword?(opts), do: :ok, else: {:error, :invalid_option}),
+         :ok <- identifier(carbonite_prefix),
          {:ok, tx_id} <- bounded(transaction_id, 1, 9_223_372_036_854_775_807),
          {:ok, limit} <-
            bounded(Keyword.get(opts, :limit, @default_max_changes), 1, @default_max_changes),
@@ -187,6 +195,9 @@ defmodule Elzoo.AuditLog do
     error in Postgrex.Error -> privilege_or_unavailable(error)
     _ in DBConnection.ConnectionError -> {:error, :unavailable}
   end
+
+  def read_transaction(_repo, _carbonite_prefix, _transaction_id, _opts),
+    do: {:error, :invalid_option}
 
   defp bound_change_rows(rows, max_changes) when length(rows) <= max_changes, do: {:ok, rows}
 
@@ -330,12 +341,12 @@ defmodule Elzoo.AuditLog do
   `ArgumentError` inside a caller's transaction. Costs and limits are in the README.
   """
   def verify(repo, store_prefix, carbonite_prefix, opts) when is_list(opts) do
-    probe = Keyword.get(opts, :probe, false)
-    # Test-only (`@doc false` option): `catalog: false` skips the catalog rules so that the probe
-    # alone is seen. It is accepted only together with `probe: true`, never as a verdict alone.
-    catalog = Keyword.get(opts, :catalog, true)
-
-    with :ok <- identifier(store_prefix),
+    with :ok <- if(Keyword.keyword?(opts), do: :ok, else: {:error, :invalid_option}),
+         probe = Keyword.get(opts, :probe, false),
+         # Test-only (`@doc false` option): `catalog: false` skips the catalog rules so that the probe
+         # alone is seen. It is accepted only together with `probe: true`, never as a verdict alone.
+         catalog = Keyword.get(opts, :catalog, true),
+         :ok <- identifier(store_prefix),
          :ok <- identifier(carbonite_prefix),
          :ok <- if(probe in [true, false], do: :ok, else: {:error, :invalid_option}),
          :ok <-
@@ -356,6 +367,8 @@ defmodule Elzoo.AuditLog do
   rescue
     _ in [Postgrex.Error, DBConnection.ConnectionError] -> {:error, :unavailable}
   end
+
+  def verify(_repo, _store_prefix, _carbonite_prefix, _opts), do: {:error, :invalid_option}
 
   # Every statement runs in one transaction (a savepoint inside a caller's transaction) whose
   # first statement pins name resolution, and which is always rolled back.

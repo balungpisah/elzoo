@@ -131,4 +131,15 @@ defmodule Elzoo.AuditLogTest do
     assert Retention.expired(Repo, "audit", rule, now, 0) == {:error, :invalid_option}
     assert Retention.expired(Repo, "Audit", rule, now, 10) == {:error, :invalid_prefix}
   end
+
+  test "R11-13: read/3, read_transaction/4, and verify/4 reject non-keyword and improper opts" do
+    for bad_opts <- [:not_a_list, [1, 2], ["string_key"], [{:limit, 10} | :tail], %URI{}] do
+      assert {:error, :invalid_option} = Elzoo.AuditLog.read(Repo, "audit", bad_opts)
+
+      assert {:error, :invalid_option} =
+               Elzoo.AuditLog.read_transaction(Repo, "audit", 1, bad_opts)
+
+      assert {:error, :invalid_option} = Elzoo.AuditLog.verify(Repo, "store", "audit", bad_opts)
+    end
+  end
 end
