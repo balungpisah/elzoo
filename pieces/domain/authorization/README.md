@@ -495,3 +495,17 @@ input, output or acceptance item.
   keep combined proposal and authority payloads within the aggregate bounds and
   settle/re-initialize any legacy Run streams with oversized approval bindings
   prior to upgrade (fresh cutover per breaking proposal #1608).
+- **2026-12-14 (breaking):** Single-pass bounded list checks now stop at the
+  relevant cap before inspecting trailing elements (`{:list, _}`,
+  `{:record, _}`, `writes`, `rules`, `effect_classes`, and authority write
+  sets), and `{:record, pairs}` now validates each field name (type, UTF-8,
+  and 4,096-byte cap) and aggregate byte budget before checking duplicate
+  names. What breaks: over-bound invalid inputs (such as an oversized improper
+  list, or a `{:record, _}` with over-bound duplicate/malformed entries or
+  duplicate oversized/invalid field names) may report `{:bound_exceeded, ...}`,
+  `:record_field`, or `:invalid_utf8` instead of `{:not_a_list, ...}` or
+  `:duplicate_field`. Every valid input produces the same output. **To move:**
+  match on the error class (`{:error, {:invalid_input, _}}` /
+  `{:error, {:unavailable_context, _}}`) rather than relying on a specific
+  reason ordering when an input violates multiple bounds or shape rules at
+  once.
