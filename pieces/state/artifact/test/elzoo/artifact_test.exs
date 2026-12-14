@@ -3282,6 +3282,16 @@ defmodule Elzoo.ArtifactTest do
     assert String.downcase(put_req) =~ "if-none-match: *"
     assert_received {:head_req, _}
 
+    # Constructor-supplied put-only object_opts also work through put and new_version.
+    %{art: art_ctor} = memory(object_store: S3.stub_config(port), object_opts: [if_absent: true])
+    aid2 = id("art-ctor")
+    assert {:ok, rec1} = Artifact.put(art_ctor, c, aid2, H.input(bytes))
+    assert rec1.state == :committed
+    assert {:ok, rec2} = Artifact.new_version(art_ctor, c, aid2, H.input(bytes))
+    assert rec2.state == :committed
+    assert rec2.version == 2
+    assert {:ok, _} = Artifact.head(art_ctor, c, aid2)
+
     # Direct reconcile_put still rejects put-only options.
     assert %{status: :refused, reason: :invalid_request, origin: :local} =
              Elzoo.ObjectStore.reconcile_put(

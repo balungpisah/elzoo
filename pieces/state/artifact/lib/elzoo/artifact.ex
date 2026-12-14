@@ -463,16 +463,9 @@ defmodule Elzoo.Artifact do
   # staged and then abandons on a definite commit failure is aborted first, so
   # it does not stay `:staging` (ELZ-487).
   defp do_put(art, caller, artifact_id, input, object_opts, retries) do
-    art_put = %{art | object_opts: merge_opts(art.object_opts, object_opts)}
-
-    art_verify = %{
-      art
-      | object_opts:
-          merge_opts(
-            art.object_opts,
-            Keyword.drop(object_opts, [:content_sha256, :content_type, :if_absent])
-          )
-    }
+    merged_opts = merge_opts(art.object_opts, object_opts)
+    art_put = %{art | object_opts: merged_opts}
+    art_verify = %{art | object_opts: non_put_object_opts(merged_opts)}
 
     case do_stage(art_put, caller, artifact_id, input) do
       {:ok, rec, upload} ->
@@ -621,7 +614,11 @@ defmodule Elzoo.Artifact do
   end
 
   defp download(art, rec) do
-    case Elzoo.ObjectStore.get(art.object_store, rec.object_key, art.object_opts) do
+    case Elzoo.ObjectStore.get(
+           art.object_store,
+           rec.object_key,
+           non_put_object_opts(art.object_opts)
+         ) do
       %{status: :found, metadata: meta, body: body} ->
         observed = Record.content_hash(rec.hash_format, body)
 
@@ -1206,7 +1203,8 @@ defmodule Elzoo.Artifact do
   end
 
   defp list_objects(art, prefix, opts) do
-    list_opts = Keyword.take(opts, [:page_size, :continuation]) ++ art.object_opts
+    list_opts =
+      Keyword.take(opts, [:page_size, :continuation]) ++ non_put_object_opts(art.object_opts)
 
     case Elzoo.ObjectStore.list(art.object_store, prefix, list_opts) do
       %{status: :listed, keys: keys, truncated: truncated} = page ->
@@ -1259,7 +1257,11 @@ defmodule Elzoo.Artifact do
   def status(_, _, _), do: {:error, :invalid}
 
   defp object_status(art, rec) do
-    case Elzoo.ObjectStore.head(art.object_store, rec.object_key, art.object_opts) do
+    case Elzoo.ObjectStore.head(
+           art.object_store,
+           rec.object_key,
+           non_put_object_opts(art.object_opts)
+         ) do
       %{status: :found, metadata: meta} ->
         if meta.sha256 == rec.object_sha256 and meta.size == rec.size_bytes,
           do: :verified,
@@ -1419,7 +1421,12 @@ defmodule Elzoo.Artifact do
   defp verify(art, rec) do
     {:ok, raw} = Base.decode16(rec.object_sha256, case: :lower)
 
-    case Elzoo.ObjectStore.reconcile_put(art.object_store, rec.object_key, raw, art.object_opts) do
+    case Elzoo.ObjectStore.reconcile_put(
+           art.object_store,
+           rec.object_key,
+           raw,
+           non_put_object_opts(art.object_opts)
+         ) do
       %{status: :reconciled, observation: :match, head: %{metadata: meta}} ->
         if meta.size == rec.size_bytes,
           do: :ok,
@@ -1445,13 +1452,18 @@ defmodule Elzoo.Artifact do
   end
 
   defp delete_object(art, key) do
-    case Elzoo.ObjectStore.delete(art.object_store, key, art.object_opts) do
+    case Elzoo.ObjectStore.delete(art.object_store, key, non_put_object_opts(art.object_opts)) do
       %{status: :committed} -> :deleted
       %{status: :refused} -> :refused
       %{status: :unknown} -> :unknown
       %{status: :absent} -> :absent
     end
   end
+
+  defp non_put_object_opts(opts) when is_list(opts),
+    do: Keyword.drop(opts, [:content_sha256, :content_type, :if_absent])
+
+  defp non_put_object_opts(other), do: other
 
   defp pending_cleanup?(record, folded),
     do: record.state == :deleted and not Map.has_key?(folded.absent_at, record.version)
