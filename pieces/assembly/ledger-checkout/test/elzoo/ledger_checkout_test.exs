@@ -1003,13 +1003,13 @@ defmodule Elzoo.LedgerCheckoutTest do
     test "a Need longer than the Repo's :timeout keeps the lease without holding a DB connection: a second resume/3 is :busy",
          ctx do
       {:ok, b} = binding(ShortRepo, ctx.p, ctx.lc, ctx.inv, ctx.journal)
-      open!(b, top_up("c8", grant: "g8"))
-      charged!(%{ctx | b: b}, "c8")
-      Allowance.script(:grant, [{:sleep, 600}])
+      open!(ctx.b, top_up("c8", grant: "g8"))
+      charged!(ctx, "c8")
+      Allowance.script(:grant, [{:sleep, 1_200}])
 
       task = Task.async(fn -> resume(b, "c8") end)
       Harness.await!(fn -> Enum.any?(Log.entries(), &match?({:grant, _, _}, &1)) end)
-      Process.sleep(300)
+      Process.sleep(600)
       assert Harness.advisory_locks() == 0
 
       assert {:ok, %{state: :running, wait: %{step: :allowance, for: :busy, admission: nil}}} =
