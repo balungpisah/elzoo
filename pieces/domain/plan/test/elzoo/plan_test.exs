@@ -1002,17 +1002,17 @@ defmodule Elzoo.PlanTest do
     defmodule MidStopPlanRepo do
       def in_transaction?, do: false
 
-      def transact(_fun),
-        do:
-          raise(
-            RuntimeError,
-            "could not lookup Ecto repo MidStopPlanRepo because it was not started or it does not exist"
-          )
+      def transact(fun), do: UnstartedPlanRepo.transact(fun)
     end
 
     defmodule FaultPlanRepo do
       def in_transaction?, do: false
       def transact(_fun), do: raise(ArgumentError, "bad configuration")
+    end
+
+    defmodule PrefixSpoofPlanRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
     end
 
     {:ok, stopped} = Elzoo.Plan.new(repo: UnstartedPlanRepo, prefix: "public")
@@ -1027,6 +1027,10 @@ defmodule Elzoo.PlanTest do
 
     assert_raise ArgumentError, "bad configuration", fn ->
       Elzoo.Plan.get(%{stopped | repo: FaultPlanRepo}, "T1", %{subscription_id: "sub-1"})
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+      Elzoo.Plan.get(%{stopped | repo: PrefixSpoofPlanRepo}, "T1", %{subscription_id: "sub-1"})
     end
 
     assert_raise UndefinedFunctionError, fn ->

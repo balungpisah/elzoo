@@ -1163,17 +1163,17 @@ defmodule Elzoo.JournalTest do
     defmodule MidStopJournalRepo do
       def in_transaction?, do: false
 
-      def transact(_fun),
-        do:
-          raise(
-            RuntimeError,
-            "could not lookup Ecto repo MidStopJournalRepo because it was not started or it does not exist"
-          )
+      def transact(fun), do: UnstartedJournalRepo.transact(fun)
     end
 
     defmodule FaultJournalRepo do
       def in_transaction?, do: false
       def transact(_fun), do: raise(ArgumentError, "bad configuration")
+    end
+
+    defmodule PrefixSpoofJournalRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
     end
 
     stopped = Elzoo.Journal.new(repo: UnstartedJournalRepo, prefix: "public")
@@ -1185,6 +1185,10 @@ defmodule Elzoo.JournalTest do
 
     assert_raise ArgumentError, "bad configuration", fn ->
       Elzoo.Journal.balance(%{stopped | repo: FaultJournalRepo}, "T1", "acct-1")
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+      Elzoo.Journal.balance(%{stopped | repo: PrefixSpoofJournalRepo}, "T1", "acct-1")
     end
 
     assert_raise UndefinedFunctionError, fn ->

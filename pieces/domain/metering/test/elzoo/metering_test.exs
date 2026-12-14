@@ -1055,17 +1055,17 @@ defmodule Elzoo.MeteringTest do
       defmodule MidStopMeteringRepo do
         def in_transaction?, do: false
 
-        def transact(_fun),
-          do:
-            raise(
-              RuntimeError,
-              "could not lookup Ecto repo MidStopMeteringRepo because it was not started or it does not exist"
-            )
+        def transact(fun), do: UnstartedMeteringRepo.transact(fun)
       end
 
       defmodule FaultMeteringRepo do
         def in_transaction?, do: false
         def transact(_fun), do: raise(ArgumentError, "bad configuration")
+      end
+
+      defmodule PrefixSpoofMeteringRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
       end
 
       stopped = Elzoo.Metering.new(repo: UnstartedMeteringRepo, prefix: "public")
@@ -1078,6 +1078,10 @@ defmodule Elzoo.MeteringTest do
 
       assert_raise ArgumentError, "bad configuration", fn ->
         Elzoo.Metering.totals(%{stopped | repo: FaultMeteringRepo}, "T1", req)
+      end
+
+      assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+        Elzoo.Metering.totals(%{stopped | repo: PrefixSpoofMeteringRepo}, "T1", req)
       end
 
       assert_raise UndefinedFunctionError, fn ->

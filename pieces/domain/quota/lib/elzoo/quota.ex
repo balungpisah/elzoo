@@ -718,8 +718,11 @@ defmodule Elzoo.Quota do
     :exit, _ -> {:error, :unavailable}
   end
 
-  defp repo_unavailable_error?(%RuntimeError{message: "could not lookup Ecto repo " <> _}, _),
-    do: true
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
 
   defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
     do: true

@@ -805,17 +805,17 @@ defmodule Elzoo.InvoiceTest do
     defmodule MidStopInvoiceRepo do
       def in_transaction?, do: false
 
-      def transact(_fun),
-        do:
-          raise(
-            RuntimeError,
-            "could not lookup Ecto repo MidStopInvoiceRepo because it was not started or it does not exist"
-          )
+      def transact(fun), do: UnstartedInvoiceRepo.transact(fun)
     end
 
     defmodule FaultInvoiceRepo do
       def in_transaction?, do: false
       def transact(_fun), do: raise(ArgumentError, "bad configuration")
+    end
+
+    defmodule PrefixSpoofInvoiceRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
     end
 
     {:ok, stopped} = Elzoo.Invoice.new(repo: UnstartedInvoiceRepo, prefix: "public")
@@ -830,6 +830,10 @@ defmodule Elzoo.InvoiceTest do
 
     assert_raise ArgumentError, "bad configuration", fn ->
       Elzoo.Invoice.get(%{stopped | repo: FaultInvoiceRepo}, "T1", %{invoice_id: "inv-1"})
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+      Elzoo.Invoice.get(%{stopped | repo: PrefixSpoofInvoiceRepo}, "T1", %{invoice_id: "inv-1"})
     end
 
     assert_raise UndefinedFunctionError, fn ->

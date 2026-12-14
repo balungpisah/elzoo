@@ -1295,17 +1295,17 @@ defmodule Elzoo.PaymentLifecycleTest do
       defmodule MidStopPaymentLifecycleRepo do
         def in_transaction?, do: false
 
-        def transact(_fun),
-          do:
-            raise(
-              RuntimeError,
-              "could not lookup Ecto repo MidStopPaymentLifecycleRepo because it was not started or it does not exist"
-            )
+        def transact(fun), do: UnstartedPaymentLifecycleRepo.transact(fun)
       end
 
       defmodule FaultPaymentLifecycleRepo do
         def in_transaction?, do: false
         def transact(_fun), do: raise(ArgumentError, "bad configuration")
+      end
+
+      defmodule PrefixSpoofPaymentLifecycleRepo do
+        def in_transaction?, do: false
+        def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
       end
 
       stopped = %{ctx.lc | repo: UnstartedPaymentLifecycleRepo}
@@ -1317,6 +1317,10 @@ defmodule Elzoo.PaymentLifecycleTest do
 
       assert_raise ArgumentError, "bad configuration", fn ->
         PL.get(%{ctx.lc | repo: FaultPaymentLifecycleRepo}, "T1", %{payment_id: "p1"})
+      end
+
+      assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+        PL.get(%{ctx.lc | repo: PrefixSpoofPaymentLifecycleRepo}, "T1", %{payment_id: "p1"})
       end
 
       assert_raise UndefinedFunctionError, fn ->
