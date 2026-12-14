@@ -627,5 +627,36 @@ defmodule Elzoo.EntitlementTest do
                {:not_entitled, :revoked}
              ]
     end
+
+    test "issue #1724: resolve/3 and feature/2 enforce single-pass bounded list checks" do
+      improper = fn n -> Enum.reduce(1..n, :tail, fn i, acc -> [i | acc] end) end
+
+      # Over-bound improper lists stop at 1024 and report :plans / :grants rather than scanning to :facts.
+      assert Entitlement.resolve(%{plans: improper.(1025), grants: []}, "acme", 1_500) ==
+               {:error, :plans}
+
+      assert Entitlement.resolve(%{plans: [], grants: improper.(1025)}, "acme", 1_500) ==
+               {:error, :grants}
+
+      # Within-bound improper lists still report :facts.
+      assert Entitlement.resolve(%{plans: [plan() | :tail], grants: []}, "acme", 1_500) ==
+               {:error, :facts}
+
+      assert Entitlement.resolve(%{plans: [], grants: [grant() | :tail]}, "acme", 1_500) ==
+               {:error, :facts}
+
+      # feature/2 enforces finite caps on resolution.grants (1024), features (256), allowances (64).
+      {:entitled, r} = at([grant()], 1_500)
+      g0 = hd(r.grants)
+      a0 = hd(r.allowances)
+
+      many_grants = List.duplicate(g0, 1025)
+      many_features = for i <- 1..257, do: "f" <> String.pad_leading(Integer.to_string(i), 4, "0")
+      many_allowances = List.duplicate(a0, 65)
+
+      assert Entitlement.feature(%{r | grants: many_grants}, "sso") == {:error, :invalid}
+      assert Entitlement.feature(%{r | features: many_features}, "sso") == {:error, :invalid}
+      assert Entitlement.feature(%{r | allowances: many_allowances}, "sso") == {:error, :invalid}
+    end
   end
 end

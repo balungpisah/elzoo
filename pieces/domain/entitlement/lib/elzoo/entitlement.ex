@@ -47,7 +47,8 @@ defmodule Elzoo.Entitlement do
     with true <- time?(now_ms) || {:error, :now},
          true <- text?(tenant) || {:error, :tenant},
          true <-
-           (shape?(facts, @facts_keys) and proper?(facts.plans) and proper?(facts.grants)) ||
+           (shape?(facts, @facts_keys) and bounded_proper?(facts.plans, 1024) != :invalid and
+              bounded_proper?(facts.grants, 1024) != :invalid) ||
              {:error, :facts},
          {:ok, plans} <- plans(facts.plans),
          true <- grants?(facts.grants) || {:error, :grants},
@@ -218,9 +219,9 @@ defmodule Elzoo.Entitlement do
 
   defp resolution?(r) do
     shape?(r, @resolution_keys) and text?(r.tenant) and time?(r.at_ms) and
-      r.grants != [] and proper?(r.grants) and Enum.all?(r.grants, &source?/1) and
-      proper?(r.features) and Enum.all?(r.features, &text?/1) and ascending?(r.features) and
-      proper?(r.allowances) and Enum.all?(r.allowances, &granted?/1)
+      r.grants != [] and within?(r.grants, 1024) and Enum.all?(r.grants, &source?/1) and
+      within?(r.features, 256) and Enum.all?(r.features, &text?/1) and ascending?(r.features) and
+      within?(r.allowances, 64) and Enum.all?(r.allowances, &granted?/1)
   end
 
   defp source?(s) do
@@ -245,9 +246,13 @@ defmodule Elzoo.Entitlement do
   defp within?([_ | rest], n) when n > 0, do: within?(rest, n - 1)
   defp within?(_, _), do: false
 
-  defp proper?([]), do: true
-  defp proper?([_ | rest]), do: proper?(rest)
-  defp proper?(_), do: false
+  # Single-pass bounded proper-list check: returns :ok when proper with <= n
+  # entries, :over_bound as soon as entry n + 1 is seen (without walking further),
+  # and :invalid for a non-list or an improper tail within the first n entries.
+  defp bounded_proper?([], _n), do: :ok
+  defp bounded_proper?([_ | _], 0), do: :over_bound
+  defp bounded_proper?([_ | rest], n) when n > 0, do: bounded_proper?(rest, n - 1)
+  defp bounded_proper?(_, _), do: :invalid
 
   # Strictly increasing in Erlang term order: sorted and unique.
   defp ascending?([a, b | rest]), do: a < b and ascending?([b | rest])
