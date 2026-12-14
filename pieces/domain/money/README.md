@@ -86,6 +86,7 @@ version, else `forged_currency`. A `version:` the registry does not hold is
 | `currency_mismatch` | `add`, `subtract`, `compare` on different identities; detail names both alpha codes. |
 | `invalid_ratios` | `allocate` with ratios that are not 1 to 1000 non-negative integers with a positive sum. |
 | `unknown_placement`, `unknown_rounding_mode` | a placement or mode outside the declared atoms. |
+| `invalid_options` | any call given non-keyword or improper `opts`; detail is `nil` and never echoes `opts`. |
 
 ## Contract
 
@@ -230,3 +231,9 @@ resource owns the amount.
   membership checks or being misclassified as `:retired_currency`. **To move:**
   construct currencies via `parse/2`, `parse_numeric/2`, or `Codec.decode/2`
   (or pass integer `numeric` and `minor_unit` fields).
+- **2026-12-14 (breaking):** `Elzoo.Money` option-taking functions and
+  `Elzoo.Money.Codec.decode/2` now validate that `opts` is a proper keyword list
+  before calling `Keyword.get/2-3`, returning `{:error, {:invalid_options, nil}}`
+  instead of raising on non-lists/improper lists or silently skipping non-tuple
+  elements (such as `[:x, version: ...]`). **To move:** pass a proper keyword
+  list of `{atom, value}` pairs.

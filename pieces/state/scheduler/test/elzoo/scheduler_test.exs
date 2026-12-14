@@ -1340,6 +1340,23 @@ defmodule Elzoo.SchedulerTest do
                clock: :system
              )
   end
+
+  test "R12-14.3: list/2 rejects non-keyword, improper, and non-integer limit opts", ctx do
+    s = ctx.scheduler
+
+    for bad_opts <- [
+          %{limit: 5},
+          :bad,
+          [:not_a_pair],
+          [{:limit, 5} | :tail],
+          [limit: 1.5],
+          [limit: :bad],
+          [limit: nil],
+          [limit: -1]
+        ] do
+      assert {:error, :invalid_opts} = Scheduler.list(s, bad_opts)
+    end
+  end
 end
 
 defmodule FaultyAppendStore do

@@ -290,7 +290,7 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
 
   @doc false
   def orphans?(list) do
-    is_list(list) and length(list) <= 1024 and
+    is_list(list) and not List.improper?(list) and length(list) <= 1024 and
       Enum.all?(list, fn o ->
         Elzoo.AiModel.exact_keys?(o, [:kind, :provider_ref]) and Elzoo.AiModel.text?(o.kind, 64) and
           Elzoo.AiModel.text?(o.provider_ref, 256)

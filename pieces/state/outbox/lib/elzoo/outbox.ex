@@ -86,16 +86,27 @@ defmodule Elzoo.Outbox do
 
   @doc """
   Acknowledge a batch of `{idempotency_key, nonce}` pairs. Returns a map of
-  `idempotency_key => result` matching `ack/3`. Invalid pairs and duplicate
-  `idempotency_key` entries in the same batch are rejected with
-  `{:rejected, :invalid_outbox_item}` without mutating storage. Uses a store's
-  native `ack_batch/2` when exported (wrapped with `Store.classify_write/2` and
-  never-raise exception/exit normalization), otherwise falls back to sequential
+  `idempotency_key => result` matching `ack/3`, or `{:rejected, :invalid_outbox_item}`
+  when `pairs` is not a proper list or `store` is not a `{module, _}` Store tuple.
+  Invalid pairs and duplicate `idempotency_key` entries in the same batch are
+  rejected with `{:rejected, :invalid_outbox_item}` without mutating storage. Uses
+  a store's native `ack_batch/2` when exported (wrapped with `Store.classify_write/2`
+  and never-raise exception/exit normalization), otherwise falls back to sequential
   `ack/3`.
   """
   def ack_batch(_store, []), do: %{}
 
   def ack_batch({module, _} = store, pairs) when is_list(pairs) do
+    if List.improper?(pairs) do
+      {:rejected, :invalid_outbox_item}
+    else
+      do_ack_batch(store, module, pairs)
+    end
+  end
+
+  def ack_batch(_store, _pairs), do: {:rejected, :invalid_outbox_item}
+
+  defp do_ack_batch(store, module, pairs) do
     {valid_pairs, rejected} = partition_ack_pairs(pairs)
 
     if valid_pairs == [] do
