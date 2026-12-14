@@ -239,6 +239,14 @@ decide, stay equal.
   instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
   still raise. **To move:** handle `{:error, :unavailable}` rather than rescuing Ecto's Repo
   lookup error.
+- **2026-12-14 (CVE-2018-1058 DDL hardening, existing-install note):** `Quota.Migration.install/1`
+  now qualifies `OPERATOR(pg_catalog.>=)`, `OPERATOR(pg_catalog.>)`, and `0::pg_catalog.numeric` in
+  all five `CHECK` constraints (`committed`, `held`, `reserved` on `elzoo_quota_counters`, and
+  `estimate`, `actual` on `elzoo_quota_units`). Existing databases installed by earlier revisions
+  keep their earlier `CHECK` constraint definitions until upgraded. **To move on an existing
+  install:** as the table owner, drop and recreate those five `CHECK` constraints using the
+  qualified `pg_catalog` operators and `0::pg_catalog.numeric` (or re-apply the qualified DDL on
+  fresh tables).
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this
