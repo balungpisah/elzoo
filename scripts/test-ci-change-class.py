@@ -816,6 +816,12 @@ REVIEWED = {
         "sample citations the S5 guard pattern must match; not a read",
     ("test/piece_planning_references_test.exs", 'other = ~w[docs/workflow.md docs/architecture.md aggregates/ MY_PLAN.md PLAN.mdx delegates/x]'):
         "sample texts the S5 guard pattern must not match; not a read",
+    ("lib/elzoo/sql_search_path_guard.ex", 'Path.wildcard(Path.join(root, "pieces/*/*/lib/**/*.ex"))'):
+        "only pieces/*/*/lib/**/*.ex Elixir source files, not documentation",
+    ("test/sql_search_path_completeness_test.exs", '(Path.wildcard(Path.join(root, "pieces/*/*/lib/**/*migration*.ex")) ++'):
+        "only pieces/*/*/lib/**/*migration*.ex Elixir source files, not documentation",
+    ("test/sql_search_path_completeness_test.exs", 'Path.wildcard(Path.join(root, "pieces/*/*/lib/**/*backfill*.ex")))'):
+        "only pieces/*/*/lib/**/*backfill*.ex Elixir source files, not documentation",
 }
 # Reviewed lines that are real reads: the literal must not be in the allowlist.
 READS = {

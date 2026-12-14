@@ -10,16 +10,24 @@ defmodule Elzoo.SqlSearchPathGuard do
   and flags unqualified calls to polymorphic/implicit-cast functions, bare single-argument
   `unnest(...)`, bare `pgvector` `<=>` operators, and bare `EXTRACT(EPOCH FROM ...) * <int>`.
 
-  Files whose SQL executes strictly inside an enforced `SET [LOCAL] search_path = pg_catalog, pg_temp`
-  boundary are declared in `@pinned_search_path_files` and verified directly against live
-  PostgreSQL 19 catalogs by `Elzoo.SqlSearchPathCompletenessTest`.
+  Files whose SQL executes inside an enforced `SET [LOCAL] search_path = pg_catalog, pg_temp`
+  boundary (`audit_log.ex`, `tenant_isolation.ex`, and `audit_log/definitions.ex` whose
+  installed function bodies are pinned by `AuditLog.Migration.secure/1`) are declared in
+  `@pinned_search_path_files`. The guard verifies that the two runtime catalog-inspection files
+  contain `SET LOCAL search_path = pg_catalog, pg_temp`; finite runtime and catalog scenarios
+  in `Elzoo.SqlSearchPathCompletenessTest` exercise them under `search_path = pg_catalog, <shadow>`.
   """
 
-  @pinned_search_path_files MapSet.new([
-                              "pieces/state/audit-log/lib/elzoo/audit_log/definitions.ex",
-                              "pieces/state/audit-log/lib/elzoo/audit_log.ex",
-                              "pieces/state/tenant-isolation/lib/elzoo/tenant_isolation.ex"
-                            ])
+  @runtime_pinned_files MapSet.new([
+                          "pieces/state/audit-log/lib/elzoo/audit_log.ex",
+                          "pieces/state/tenant-isolation/lib/elzoo/tenant_isolation.ex"
+                        ])
+
+  @ddl_pinned_files MapSet.new([
+                      "pieces/state/audit-log/lib/elzoo/audit_log/definitions.ex"
+                    ])
+
+  @pinned_search_path_files MapSet.union(@runtime_pinned_files, @ddl_pinned_files)
 
   @hijackable_functions MapSet.new(~w(
     convert_from
@@ -100,11 +108,29 @@ defmodule Elzoo.SqlSearchPathGuard do
     |> Enum.sort()
     |> Enum.flat_map(fn abs_path ->
       rel = Path.relative_to(abs_path, root)
+      source = File.read!(abs_path)
 
-      if MapSet.member?(@pinned_search_path_files, rel) do
-        []
-      else
-        scan_source(File.read!(abs_path), rel)
+      cond do
+        MapSet.member?(@runtime_pinned_files, rel) ->
+          if String.contains?(source, "SET LOCAL search_path = pg_catalog, pg_temp") do
+            []
+          else
+            [
+              %{
+                file: rel,
+                line: 1,
+                rule: :missing_search_path_pin,
+                detail:
+                  "declared runtime-pinned file no longer pins SET LOCAL search_path = pg_catalog, pg_temp"
+              }
+            ]
+          end
+
+        MapSet.member?(@ddl_pinned_files, rel) ->
+          []
+
+        true ->
+          scan_source(source, rel)
       end
     end)
   end

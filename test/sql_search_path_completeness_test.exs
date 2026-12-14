@@ -118,7 +118,20 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
     end
   end
 
-  describe "live PG19 CVE-2018-1058 completeness across all 23 Piece migrations" do
+  defmodule ShadowConcurrentMig do
+    use Ecto.Migration
+    @disable_ddl_transaction true
+    @disable_migration_lock true
+
+    def up do
+      {shadow, fun} = :persistent_term.get({__MODULE__, :job})
+      execute(~s|SET search_path = pg_catalog, "#{shadow}"|)
+      fun.()
+      execute("RESET search_path")
+    end
+  end
+
+  describe "live PG19 CVE-2018-1058 checks across all 23 Piece migration modules" do
     setup do
       url = System.fetch_env!("ELZOO_TEST_DATABASE_URL")
 
@@ -133,13 +146,14 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       Process.unlink(repo)
       on_exit(fn -> if Process.alive?(repo), do: Supervisor.stop(repo) end)
 
-      id = System.unique_integer([:positive])
-      shadow = "elzoo_r14_sh_#{id}"
+      # Random 32-bit hex suffix avoids collisions even across independent BEAM VMs on one DB.
+      tag = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+      shadow = "elzoo_r14_sh_#{tag}"
       q!("CREATE SCHEMA #{qi(shadow)}")
       on_exit(fn -> q!("DROP SCHEMA IF EXISTS #{qi(shadow)} CASCADE") end)
 
       # Populate the untrusted shadow schema with exact-match hijack operators & functions
-      # covering every CVE-2018-1058 class under `search_path = pg_catalog, "<shadow>"`.
+      # covering the CVE-2018-1058 classes under `search_path = pg_catalog, "<shadow>"`.
       q!(
         "CREATE FUNCTION #{qi(shadow)}.hijack_eq_vt(varchar, text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT true$$"
       )
@@ -240,22 +254,22 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                  :verified
                end)
 
-      %{id: id, shadow: shadow}
+      %{tag: tag, shadow: shadow}
     end
 
-    test "installing all 23 Piece migrations under search_path = pg_catalog, <shadow> creates zero shadow dependencies",
-         %{id: id, shadow: shadow} do
+    test "installing all 23 Piece migrations and upgrade helpers under search_path = pg_catalog, <shadow> creates zero shadow dependencies",
+         %{tag: tag, shadow: shadow} do
       app_role = System.get_env("ELZOO_TEST_APP_ROLE") || "elzoo_app"
       schemas = []
 
-      mk_schema = fn tag ->
-        s = "elzoo_r14_#{tag}_#{id}"
+      mk_schema = fn kind ->
+        s = "elzoo_r14_#{kind}_#{tag}"
         q!("CREATE SCHEMA #{qi(s)}")
         on_exit(fn -> q!("DROP SCHEMA IF EXISTS #{qi(s)} CASCADE") end)
         s
       end
 
-      # 1. Standard prefix-installed Pieces
+      # 1. Standard prefix-installed Pieces (including MemoryRecord.upgrade_current and DurableMailbox.add_claim_seq)
       standard_installs = [
         {"inv", &Elzoo.Invoice.Migration.install/1},
         {"lc", &Elzoo.LedgerCheckout.Migration.install/1},
@@ -276,16 +290,29 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         {"rel", &Elzoo.RetentionErasure.Migration.install/1},
         {"res", &Elzoo.RetentionErasure.Migration.install_scoped/1},
         {"who", &Elzoo.WebhookOut.Migration.install/1},
-        {"mem", &Elzoo.MemoryRecord.Migration.install/1},
+        {"mem",
+         fn p ->
+           Elzoo.MemoryRecord.Migration.install(p)
+           Elzoo.MemoryRecord.Migration.upgrade_current(p)
+         end},
         {"job", &Elzoo.Jobs.Migration.up(prefix: &1)}
       ]
 
-      schemas =
-        Enum.reduce(Enum.with_index(standard_installs, 1), schemas, fn {{tag, fun}, idx}, acc ->
-          s = mk_schema.(tag)
+      {schemas, by_kind} =
+        Enum.reduce(Enum.with_index(standard_installs, 1), {schemas, %{}}, fn {{kind, fun}, idx},
+                                                                              {acc, map} ->
+          s = mk_schema.(kind)
           run_shadow_mig!(s, 914_000 + idx, shadow, fn -> fun.(s) end)
-          [s | acc]
+          {[s | acc], Map.put(map, kind, s)}
         end)
+
+      # Exercise DeadLetterStore concurrent upgrade helper under session-level shadow search_path.
+      dls_s = Map.fetch!(by_kind, "dls")
+      q!("DROP INDEX #{qi(dls_s)}.elzoo_dead_letters_resolved")
+
+      run_shadow_concurrent_mig!(dls_s, 914_090, shadow, fn ->
+        Elzoo.DeadLetterStore.Migration.add_resolved_index(dls_s)
+      end)
 
       # 2. TenantIsolation.Migration.install + protect on varchar/bpchar columns
       ti_s = mk_schema.("ti")
@@ -326,7 +353,7 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       run_shadow_mig!(sql_s, 914_204, shadow, fn -> Elzoo.DurableJob.LookupBackfill.up() end)
       schemas = [sql_s | schemas]
 
-      # 4. state/audit-log (up + secure)
+      # 4. state/audit-log (up + secure + concurrent add_stream_index)
       aud_s = mk_schema.("aud")
       aud_store_s = mk_schema.("auds")
 
@@ -339,9 +366,17 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         Elzoo.AuditLog.Migration.secure(aud_s)
       end)
 
+      q!("DROP INDEX #{qi(aud_s)}.elzoo_audit_changes_stream")
+
+      run_shadow_concurrent_mig!(aud_s, 914_303, shadow, fn ->
+        Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: aud_s)
+      end)
+
       schemas = [aud_s, aud_store_s | schemas]
 
       # 5. integration/search-data (install with text_search + protect)
+      # pgvector lives in `public`; place `<shadow>` ahead of `public` so every shadow object
+      # intercepts ahead of `public` while `pgvector`'s `vector` type stays visible.
       sd_s = mk_schema.("sd")
 
       run_shadow_mig!(sd_s, 914_401, shadow, fn -> Elzoo.TenantIsolation.Migration.install(sd_s) end)
@@ -362,11 +397,9 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       {:ok, sd_binding} =
         Elzoo.SearchData.new(GuardRepo, decl, prefix: sd_s, tenant_isolation: %{prefix: sd_s})
 
-      # SearchData.Migration.install runs its own transaction; test under search_path = pg_catalog, public, <shadow>
-      # (pgvector is installed in public).
       assert {:ok, ^sd_binding} =
                GuardRepo.checkout(fn ->
-                 q!("SET search_path = pg_catalog, public, #{qi(shadow)}")
+                 q!("SET search_path = pg_catalog, #{qi(shadow)}, public")
 
                  try do
                    Elzoo.SearchData.Migration.install(sd_binding)
@@ -381,209 +414,259 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
       schemas = [sd_s | schemas]
 
-      # --- Catalog completeness assertions across ALL installed schemas ---
-      # 1) pg_depend: ZERO dependencies from any object in any installed schema onto any object in `shadow`.
-      shadow_deps =
-        q!(
-          """
-          SELECT
-            n_obj.nspname,
-            c_obj.relname,
-            d.classid::pg_catalog.regclass::pg_catalog.text,
-            d.refclassid::pg_catalog.regclass::pg_catalog.text,
-            pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid),
-            pg_catalog.pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid)
-          FROM pg_catalog.pg_depend d
-          LEFT JOIN pg_catalog.pg_class c_obj
-            ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
-            AND c_obj.oid OPERATOR(pg_catalog.=) d.objid
-          LEFT JOIN pg_catalog.pg_constraint con
-            ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_constraint'::pg_catalog.regclass
-            AND con.oid OPERATOR(pg_catalog.=) d.objid
-          LEFT JOIN pg_catalog.pg_policy pol
-            ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_policy'::pg_catalog.regclass
-            AND pol.oid OPERATOR(pg_catalog.=) d.objid
-          LEFT JOIN pg_catalog.pg_class c_pol ON c_pol.oid OPERATOR(pg_catalog.=) pol.polrelid
-          LEFT JOIN pg_catalog.pg_attrdef ad
-            ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_attrdef'::pg_catalog.regclass
-            AND ad.oid OPERATOR(pg_catalog.=) d.objid
-          LEFT JOIN pg_catalog.pg_class c_ad ON c_ad.oid OPERATOR(pg_catalog.=) ad.adrelid
-          LEFT JOIN pg_catalog.pg_proc pr
-            ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
-            AND pr.oid OPERATOR(pg_catalog.=) d.objid
-          LEFT JOIN pg_catalog.pg_trigger tg
-            ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_trigger'::pg_catalog.regclass
-            AND tg.oid OPERATOR(pg_catalog.=) d.objid
-          LEFT JOIN pg_catalog.pg_class c_tg ON c_tg.oid OPERATOR(pg_catalog.=) tg.tgrelid
-          JOIN pg_catalog.pg_namespace n_obj
-            ON n_obj.oid OPERATOR(pg_catalog.=) COALESCE(
-              c_obj.relnamespace,
-              con.connamespace,
-              c_pol.relnamespace,
-              c_ad.relnamespace,
-              pr.pronamespace,
-              c_tg.relnamespace
-            )
-          LEFT JOIN pg_catalog.pg_proc ref_p
-            ON d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
-            AND ref_p.oid OPERATOR(pg_catalog.=) d.refobjid
-          LEFT JOIN pg_catalog.pg_operator ref_o
-            ON d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_operator'::pg_catalog.regclass
-            AND ref_o.oid OPERATOR(pg_catalog.=) d.refobjid
-          LEFT JOIN pg_catalog.pg_type ref_t
-            ON d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass
-            AND ref_t.oid OPERATOR(pg_catalog.=) d.refobjid
-          JOIN pg_catalog.pg_namespace n_ref
-            ON n_ref.oid OPERATOR(pg_catalog.=) COALESCE(
-              ref_p.pronamespace,
-              ref_o.oprnamespace,
-              ref_t.typnamespace
-            )
-          WHERE n_obj.nspname = ANY($1::pg_catalog.text[])
-            AND n_ref.nspname OPERATOR(pg_catalog.=) $2
-          """,
-          [schemas, shadow]
-        )
-
-      assert shadow_deps == [],
-             "installed Piece DDL objects depended on shadow schema #{shadow}: #{inspect(shadow_deps)}"
-
-      # 2) Deparsed expressions across pg_constraint, pg_policy, pg_index, pg_attrdef, pg_trigger
-      deparsed_hits =
-        q!(
-          """
-          SELECT kind, nspname, name, expr FROM (
-            SELECT 'constraint' AS kind, n.nspname, c.conname AS name, pg_catalog.pg_get_constraintdef(c.oid) AS expr
-            FROM pg_catalog.pg_constraint c
-            JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.connamespace
-            WHERE n.nspname = ANY($1::pg_catalog.text[])
-            UNION ALL
-            SELECT 'policy', n.nspname, p.polname,
-                   COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || ' ' ||
-                   COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '')
-            FROM pg_catalog.pg_policy p
-            JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) p.polrelid
-            JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace
-            WHERE n.nspname = ANY($1::pg_catalog.text[])
-            UNION ALL
-            SELECT 'index', n.nspname, c.relname, pg_catalog.pg_get_indexdef(c.oid)
-            FROM pg_catalog.pg_index i
-            JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.indexrelid
-            JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
-            WHERE n.nspname = ANY($1::pg_catalog.text[])
-            UNION ALL
-            SELECT 'default', n.nspname, r.relname, pg_catalog.pg_get_expr(a.adbin, a.adrelid)
-            FROM pg_catalog.pg_attrdef a
-            JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) a.adrelid
-            JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace
-            WHERE n.nspname = ANY($1::pg_catalog.text[])
-            UNION ALL
-            SELECT 'trigger', n.nspname, t.tgname, pg_catalog.pg_get_triggerdef(t.oid)
-            FROM pg_catalog.pg_trigger t
-            JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) t.tgrelid
-            JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace
-            WHERE NOT t.tgisinternal AND n.nspname = ANY($1::pg_catalog.text[])
-          ) all_exprs
-          WHERE pg_catalog.strpos(expr, $2) OPERATOR(pg_catalog.>) 0
-          """,
-          [schemas, shadow]
-        )
-
-      assert deparsed_hits == [],
-             "deparsed DDL expressions referenced shadow schema #{shadow}: #{inspect(deparsed_hits)}"
-
-      # 3) Every installed pg_proc function in our Piece schemas either pins
-      #    search_path = pg_catalog, pg_temp (in proconfig), or is an explicitly audited
-      #    pg_catalog-qualified SQL reader (elzoo_tenant_id / elzoo_space_ids) or upstream
-      #    Oban trigger helper.
-      procs =
-        q!(
-          """
-          SELECT n.nspname, p.proname, p.prosecdef, COALESCE(p.proconfig, '{}'::pg_catalog.text[]), p.prosrc
-          FROM pg_catalog.pg_proc p
-          JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
-          WHERE n.nspname = ANY($1::pg_catalog.text[])
-          """,
-          [schemas]
-        )
-
-      unpinned_procs =
-        Enum.reject(procs, fn [_ns, proname, prosecdef, proconfig, prosrc] ->
-          pinned? =
-            Enum.any?(proconfig, fn cfg ->
-              cfg in [
-                "search_path=pg_catalog, pg_temp",
-                ~s(search_path="pg_catalog", "pg_temp")
-              ]
-            end)
-
-          cond do
-            pinned? ->
-              true
-
-            not prosecdef and proname in ["elzoo_tenant_id", "elzoo_space_ids"] and
-                String.contains?(prosrc, "pg_catalog.current_setting") ->
-              true
-
-            not prosecdef and proname == "oban_jobs_notify" ->
-              # Upstream Oban notification trigger function (not authored by Elzoo).
-              true
-
-            true ->
-              false
-          end
-        end)
-
-      assert unpinned_procs == [],
-             "unpinned or unaudited installed pg_proc functions found: #{inspect(unpinned_procs)}"
-
-      # 4) Non-vacuity negative control on live PG19: verify that an unqualified numeric CHECK
-      #    created under `SET LOCAL search_path = pg_catalog, "<shadow>"` IS caught by our
-      #    pg_depend query (rolled back immediately).
+      # --- Non-vacuity negative control using the EXACT SAME catalog query helpers ---
+      # Proves shadow_dependencies/2, deparsed_shadow_hits/2, and unpinned_procs/1 all report
+      # non-empty hits when broken DDL is created under `SET LOCAL search_path = pg_catalog, <shadow>`.
       assert {:error, :nc_verified} =
                GuardRepo.transaction(fn ->
-                 nc_s = "elzoo_r14_nc_#{id}"
+                 nc_s = "elzoo_r14_nc_#{tag}"
                  q!("CREATE SCHEMA #{qi(nc_s)}")
                  q!("SET LOCAL search_path = pg_catalog, #{qi(shadow)}")
 
                  q!(
-                   "CREATE TABLE #{qi(nc_s)}.t (amount pg_catalog.numeric NOT NULL CHECK (amount <> 0))"
+                   "CREATE TABLE #{qi(nc_s)}.t (amount pg_catalog.numeric NOT NULL CHECK (amount <> 0), tenant pg_catalog.varchar(32) NOT NULL)"
                  )
 
-                 nc_deps =
-                   q!(
-                     """
-                     SELECT n_obj.nspname, pg_catalog.pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid)
-                     FROM pg_catalog.pg_depend d
-                     JOIN pg_catalog.pg_constraint con
-                       ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_constraint'::pg_catalog.regclass
-                       AND con.oid OPERATOR(pg_catalog.=) d.objid
-                     JOIN pg_catalog.pg_namespace n_obj ON n_obj.oid OPERATOR(pg_catalog.=) con.connamespace
-                     JOIN pg_catalog.pg_operator ref_o
-                       ON d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_operator'::pg_catalog.regclass
-                       AND ref_o.oid OPERATOR(pg_catalog.=) d.refobjid
-                     JOIN pg_catalog.pg_namespace n_ref ON n_ref.oid OPERATOR(pg_catalog.=) ref_o.oprnamespace
-                     WHERE n_obj.nspname OPERATOR(pg_catalog.=) $1
-                       AND n_ref.nspname OPERATOR(pg_catalog.=) $2
-                     """,
-                     [nc_s, shadow]
-                   )
+                 q!("ALTER TABLE #{qi(nc_s)}.t ENABLE ROW LEVEL SECURITY")
 
-                 assert nc_deps != [],
-                        "negative control failed: unqualified CHECK did not bind to shadow"
+                 q!("CREATE POLICY bad_pol ON #{qi(nc_s)}.t USING (tenant = 'a'::pg_catalog.text)")
+
+                 q!(
+                   "CREATE FUNCTION #{qi(nc_s)}.unpinned_helper() RETURNS pg_catalog.int4 LANGUAGE sql AS $$SELECT 1$$"
+                 )
+
+                 # Reset search_path to pg_catalog before deparsing so PostgreSQL schema-qualifies
+                 # any operator/function bound outside pg_catalog (otherwise PG omits schema names
+                 # that are currently visible in search_path).
+                 q!("SET LOCAL search_path = pg_catalog")
+
+                 assert shadow_dependencies([nc_s], shadow) != [],
+                        "negative control failed: shadow_dependencies/2 missed shadow-bound CHECK/policy"
+
+                 assert deparsed_shadow_hits([nc_s], shadow) != [],
+                        "negative control failed: deparsed_shadow_hits/2 missed shadow-bound expressions"
+
+                 assert unpinned_procs([nc_s]) != [],
+                        "negative control failed: unpinned_procs/1 missed unpinned helper function"
 
                  GuardRepo.rollback(:nc_verified)
                end)
 
-      # 5) Runtime query checks under `SET LOCAL search_path = pg_catalog, "<shadow>"`
+      # --- Positive object-count assertions (guards against silent empty catalog queries) ---
+      counts = inspected_object_counts(schemas)
+      assert counts.constraints > 0
+      assert counts.policies > 0
+      assert counts.indexes > 0
+      assert counts.triggers > 0
+      assert counts.procs > 0
+
+      # --- Catalog assertions across ALL installed schemas ---
+      shadow_deps = shadow_dependencies(schemas, shadow)
+
+      assert shadow_deps == [],
+             "installed Piece DDL objects depended on shadow schema #{shadow}: #{inspect(shadow_deps)}"
+
+      deparsed_hits = deparsed_shadow_hits(schemas, shadow)
+
+      assert deparsed_hits == [],
+             "deparsed DDL expressions referenced shadow schema #{shadow}: #{inspect(deparsed_hits)}"
+
+      bad_procs = unpinned_procs(schemas)
+
+      assert bad_procs == [],
+             "unpinned or unaudited installed pg_proc functions found: #{inspect(bad_procs)}"
+
+      # --- Finite runtime checks under `SET LOCAL search_path = pg_catalog, "<shadow>"` ---
       assert {:ok, :ok} =
                GuardRepo.transaction(fn ->
                  q!("SET LOCAL search_path = pg_catalog, #{qi(shadow)}")
+
+                 # 1) state/lease clock SQL
                  [[now_us]] = q!(Elzoo.Lease.Clock.postgres_sql())
                  assert is_integer(now_us) and now_us > 1_000_000_000_000_000
+
+                 # 2) state/tenant-isolation verify/3 (runs reader_facts/2 inside pinned search_path)
+                 assert :ok ==
+                          Elzoo.TenantIsolation.verify(GuardRepo, {ti_s, "r14_guarded"},
+                            prefix: ti_s,
+                            tenant_column: "tenant",
+                            space_column: "space"
+                          )
+
+                 # 3) state/audit-log verify/3 (runs catalog/3 inside pinned search_path; GuardRepo
+                 #    is the audit owner so verify returns :not_secured rather than crashing/hijacking)
+                 assert {:error, :not_secured} ==
+                          Elzoo.AuditLog.verify(GuardRepo, aud_store_s, aud_s)
+
                  :ok
                end)
     end
+  end
+
+  defp shadow_dependencies(schemas, shadow) do
+    q!(
+      """
+      SELECT
+        n_obj.nspname,
+        c_obj.relname,
+        d.classid::pg_catalog.regclass::pg_catalog.text,
+        d.refclassid::pg_catalog.regclass::pg_catalog.text,
+        pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid),
+        pg_catalog.pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid)
+      FROM pg_catalog.pg_depend d
+      LEFT JOIN pg_catalog.pg_class c_obj
+        ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+        AND c_obj.oid OPERATOR(pg_catalog.=) d.objid
+      LEFT JOIN pg_catalog.pg_constraint con
+        ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_constraint'::pg_catalog.regclass
+        AND con.oid OPERATOR(pg_catalog.=) d.objid
+      LEFT JOIN pg_catalog.pg_policy pol
+        ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_policy'::pg_catalog.regclass
+        AND pol.oid OPERATOR(pg_catalog.=) d.objid
+      LEFT JOIN pg_catalog.pg_class c_pol ON c_pol.oid OPERATOR(pg_catalog.=) pol.polrelid
+      LEFT JOIN pg_catalog.pg_attrdef ad
+        ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_attrdef'::pg_catalog.regclass
+        AND ad.oid OPERATOR(pg_catalog.=) d.objid
+      LEFT JOIN pg_catalog.pg_class c_ad ON c_ad.oid OPERATOR(pg_catalog.=) ad.adrelid
+      LEFT JOIN pg_catalog.pg_proc pr
+        ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+        AND pr.oid OPERATOR(pg_catalog.=) d.objid
+      LEFT JOIN pg_catalog.pg_trigger tg
+        ON d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_trigger'::pg_catalog.regclass
+        AND tg.oid OPERATOR(pg_catalog.=) d.objid
+      LEFT JOIN pg_catalog.pg_class c_tg ON c_tg.oid OPERATOR(pg_catalog.=) tg.tgrelid
+      JOIN pg_catalog.pg_namespace n_obj
+        ON n_obj.oid OPERATOR(pg_catalog.=) COALESCE(
+          c_obj.relnamespace,
+          con.connamespace,
+          c_pol.relnamespace,
+          c_ad.relnamespace,
+          pr.pronamespace,
+          c_tg.relnamespace
+        )
+      LEFT JOIN pg_catalog.pg_proc ref_p
+        ON d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+        AND ref_p.oid OPERATOR(pg_catalog.=) d.refobjid
+      LEFT JOIN pg_catalog.pg_operator ref_o
+        ON d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_operator'::pg_catalog.regclass
+        AND ref_o.oid OPERATOR(pg_catalog.=) d.refobjid
+      LEFT JOIN pg_catalog.pg_type ref_t
+        ON d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass
+        AND ref_t.oid OPERATOR(pg_catalog.=) d.refobjid
+      JOIN pg_catalog.pg_namespace n_ref
+        ON n_ref.oid OPERATOR(pg_catalog.=) COALESCE(
+          ref_p.pronamespace,
+          ref_o.oprnamespace,
+          ref_t.typnamespace
+        )
+      WHERE n_obj.nspname = ANY($1::pg_catalog.text[])
+        AND n_ref.nspname OPERATOR(pg_catalog.=) $2
+      """,
+      [schemas, shadow]
+    )
+  end
+
+  defp deparsed_shadow_hits(schemas, shadow) do
+    q!(
+      """
+      SELECT kind, nspname, name, expr FROM (
+        SELECT 'constraint' AS kind, n.nspname, c.conname AS name, pg_catalog.pg_get_constraintdef(c.oid) AS expr
+        FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.connamespace
+        WHERE n.nspname = ANY($1::pg_catalog.text[])
+        UNION ALL
+        SELECT 'policy', n.nspname, p.polname,
+               COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') || ' ' ||
+               COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '')
+        FROM pg_catalog.pg_policy p
+        JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) p.polrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace
+        WHERE n.nspname = ANY($1::pg_catalog.text[])
+        UNION ALL
+        SELECT 'index', n.nspname, c.relname, pg_catalog.pg_get_indexdef(c.oid)
+        FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.indexrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+        WHERE n.nspname = ANY($1::pg_catalog.text[])
+        UNION ALL
+        SELECT 'default', n.nspname, r.relname, pg_catalog.pg_get_expr(a.adbin, a.adrelid)
+        FROM pg_catalog.pg_attrdef a
+        JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) a.adrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace
+        WHERE n.nspname = ANY($1::pg_catalog.text[])
+        UNION ALL
+        SELECT 'trigger', n.nspname, t.tgname, pg_catalog.pg_get_triggerdef(t.oid)
+        FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace
+        WHERE NOT t.tgisinternal AND n.nspname = ANY($1::pg_catalog.text[])
+      ) all_exprs
+      WHERE pg_catalog.strpos(expr, $2) OPERATOR(pg_catalog.>) 0
+      """,
+      [schemas, shadow]
+    )
+  end
+
+  defp unpinned_procs(schemas) do
+    procs =
+      q!(
+        """
+        SELECT n.nspname, p.proname, p.prosecdef, COALESCE(p.proconfig, '{}'::pg_catalog.text[]), p.prosrc
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
+        WHERE n.nspname = ANY($1::pg_catalog.text[])
+        """,
+        [schemas]
+      )
+
+    Enum.reject(procs, fn [_ns, proname, prosecdef, proconfig, prosrc] ->
+      pinned? =
+        Enum.any?(proconfig, fn cfg ->
+          cfg in [
+            "search_path=pg_catalog, pg_temp",
+            ~s(search_path="pg_catalog", "pg_temp")
+          ]
+        end)
+
+      cond do
+        pinned? ->
+          true
+
+        not prosecdef and proname in ["elzoo_tenant_id", "elzoo_space_ids"] and
+            String.contains?(prosrc, "pg_catalog.current_setting") ->
+          true
+
+        not prosecdef and proname == "oban_jobs_notify" ->
+          # Upstream Oban notification trigger function (not authored by Elzoo).
+          true
+
+        true ->
+          false
+      end
+    end)
+  end
+
+  defp inspected_object_counts(schemas) do
+    [[constraints, policies, indexes, triggers, procs]] =
+      q!(
+        """
+        SELECT
+          (SELECT count(*) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.connamespace WHERE n.nspname = ANY($1::pg_catalog.text[])),
+          (SELECT count(*) FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) p.polrelid JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace WHERE n.nspname = ANY($1::pg_catalog.text[])),
+          (SELECT count(*) FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.indexrelid JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace WHERE n.nspname = ANY($1::pg_catalog.text[])),
+          (SELECT count(*) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class r ON r.oid OPERATOR(pg_catalog.=) t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) r.relnamespace WHERE NOT t.tgisinternal AND n.nspname = ANY($1::pg_catalog.text[])),
+          (SELECT count(*) FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace WHERE n.nspname = ANY($1::pg_catalog.text[]))
+        """,
+        [schemas]
+      )
+
+    %{
+      constraints: constraints,
+      policies: policies,
+      indexes: indexes,
+      triggers: triggers,
+      procs: procs
+    }
   end
 
   defp run_shadow_mig!(prefix, version, shadow, fun) do
@@ -593,6 +676,16 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       :ok = Ecto.Migrator.up(GuardRepo, version, ShadowMig, prefix: prefix, log: false)
     after
       :persistent_term.erase({ShadowMig, :job})
+    end
+  end
+
+  defp run_shadow_concurrent_mig!(prefix, version, shadow, fun) do
+    :persistent_term.put({ShadowConcurrentMig, :job}, {shadow, fun})
+
+    try do
+      :ok = Ecto.Migrator.up(GuardRepo, version, ShadowConcurrentMig, prefix: prefix, log: false)
+    after
+      :persistent_term.erase({ShadowConcurrentMig, :job})
     end
   end
 
