@@ -845,4 +845,46 @@ defmodule Elzoo.QuotaTest do
     assert [["u", ["tenant", "run_id", "unit"], index]] = keys
     assert indexes == [[index, true, ["tenant", "run_id", "unit"]]]
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise" do
+    defmodule UnstartedQuotaRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    defmodule MidStopQuotaRepo do
+      def in_transaction?, do: false
+
+      def transact(fun), do: UnstartedQuotaRepo.transact(fun)
+    end
+
+    defmodule FaultQuotaRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(ArgumentError, "bad configuration")
+    end
+
+    defmodule PrefixSpoofQuotaRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
+    end
+
+    stopped = Elzoo.Quota.new(repo: UnstartedQuotaRepo, prefix: "public")
+    req = %{window: {:period, "2026-12"}, resolution: nil}
+
+    assert {:error, :unavailable} = Elzoo.Quota.status(stopped, "T1", req)
+
+    assert {:error, :unavailable} =
+             Elzoo.Quota.status(%{stopped | repo: MidStopQuotaRepo}, "T1", req)
+
+    assert_raise ArgumentError, "bad configuration", fn ->
+      Elzoo.Quota.status(%{stopped | repo: FaultQuotaRepo}, "T1", req)
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+      Elzoo.Quota.status(%{stopped | repo: PrefixSpoofQuotaRepo}, "T1", req)
+    end
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.Quota.status(%{stopped | repo: String}, "T1", req)
+    end
+  end
 end

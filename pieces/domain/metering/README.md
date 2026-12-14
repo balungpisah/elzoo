@@ -173,8 +173,8 @@ and the duplicates they decide, stay equal.
 - The `UPDATE` grant on observations lets code that runs its own SQL as the application role
   overwrite an observation's columns (including `amount`, `effective` and `digest`) without a
   correction; only calls through this Piece keep the correction record.
-- The Repo must be a started Ecto Repo: an unstarted Repo or another module raises from
-  `in_transaction?/0` instead of returning an error atom.
+- An unstarted or stopped Ecto Repo returns `{:error, :unavailable}`; a non-Repo module or an
+  unrelated exception still raises.
 - A stored `unit` or `source` the running copy does not know (a row written outside the
   Piece, or a copy whose set lost a member) raises at read; the sets only gain members in place.
 - The Piece emits no telemetry and no log, and its queries pass `log: false`; the consumer
@@ -191,6 +191,11 @@ scenarios, not proofs.
 
 ## Changes
 
+- **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
+  instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
+  still raise. **To move:** handle `{:error, :unavailable}` rather than rescuing Ecto's Repo
+  lookup error.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

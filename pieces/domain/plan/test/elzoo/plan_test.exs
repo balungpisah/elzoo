@@ -993,4 +993,48 @@ defmodule Elzoo.PlanTest do
             Plan.Migration.install(prefix)
           end)
   end
+
+  test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise" do
+    defmodule UnstartedPlanRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    defmodule MidStopPlanRepo do
+      def in_transaction?, do: false
+
+      def transact(fun), do: UnstartedPlanRepo.transact(fun)
+    end
+
+    defmodule FaultPlanRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(ArgumentError, "bad configuration")
+    end
+
+    defmodule PrefixSpoofPlanRepo do
+      def in_transaction?, do: false
+      def transact(_fun), do: raise(RuntimeError, "could not lookup Ecto repo unrelated failure")
+    end
+
+    {:ok, stopped} = Elzoo.Plan.new(repo: UnstartedPlanRepo, prefix: "public")
+
+    assert {:error, :unavailable} =
+             Elzoo.Plan.get(stopped, "T1", %{subscription_id: "sub-1"})
+
+    assert {:error, :unavailable} = Elzoo.Plan.verify(stopped)
+
+    assert {:error, :unavailable} =
+             Elzoo.Plan.get(%{stopped | repo: MidStopPlanRepo}, "T1", %{subscription_id: "sub-1"})
+
+    assert_raise ArgumentError, "bad configuration", fn ->
+      Elzoo.Plan.get(%{stopped | repo: FaultPlanRepo}, "T1", %{subscription_id: "sub-1"})
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo unrelated failure", fn ->
+      Elzoo.Plan.get(%{stopped | repo: PrefixSpoofPlanRepo}, "T1", %{subscription_id: "sub-1"})
+    end
+
+    assert_raise UndefinedFunctionError, fn ->
+      Elzoo.Plan.get(%{stopped | repo: String}, "T1", %{subscription_id: "sub-1"})
+    end
+  end
 end

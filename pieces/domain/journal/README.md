@@ -239,6 +239,11 @@ only when present, so existing digests, and the duplicates they decide, stay equ
   and build it again with `new/1` after a code upgrade of `Elzoo.Money.Registry`; reverse with a
   journal whose registry holds the account's currency (a registry is append-only, so one that
   opened the account holds it).
+- **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
+  `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
+  instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
+  still raise. **To move:** handle `{:error, :unavailable}` rather than rescuing Ecto's Repo
+  lookup error.
 - **2026-12-13:** adds `valid?/1`, the per-call value check without a query, so a caller
   that holds a journal value finds a stale one before any work. Not breaking.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from

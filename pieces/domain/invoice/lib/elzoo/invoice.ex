@@ -752,16 +752,25 @@ defmodule Elzoo.Invoice do
   """
   def verify(inv) do
     with {:ok, b} <- bound(inv) do
-      Enum.reduce_while(@tables, :ok, fn table, :ok ->
-        case TenantIsolation.verify(b.repo, {b.prefix, table},
-               prefix: b.prefix,
-               tenant_column: "tenant",
-               space_column: nil
-             ) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-      end)
+      try do
+        Enum.reduce_while(@tables, :ok, fn table, :ok ->
+          case TenantIsolation.verify(b.repo, {b.prefix, table},
+                 prefix: b.prefix,
+                 tenant_column: "tenant",
+                 space_column: nil
+               ) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+        end)
+      rescue
+        e in [RuntimeError, ArgumentError] ->
+          if repo_unavailable_error?(e, __STACKTRACE__),
+            do: {:error, :unavailable},
+            else: reraise(e, __STACKTRACE__)
+      catch
+        :exit, _ -> {:error, :unavailable}
+      end
     end
   end
 
@@ -921,7 +930,16 @@ defmodule Elzoo.Invoice do
   defp valid(false), do: invalid()
 
   # The Piece opens its own transaction and never joins a caller's.
-  defp outside(b), do: if(b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok)
+  defp outside(b) do
+    if b.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+  rescue
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
 
   # One transaction under the tenant scope. A refusal rolls back; a database failure, including
   # a lost connection, is :unavailable and says nothing about whether the write committed.
@@ -934,10 +952,33 @@ defmodule Elzoo.Invoice do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   defp t(b, :invoices), do: ~s("#{b.prefix}".elzoo_invoices)
   defp t(b, name), do: ~s("#{b.prefix}".elzoo_invoice_#{name})

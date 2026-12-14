@@ -136,10 +136,19 @@ defmodule Elzoo.Metering do
 
   # Shape and bounds, then the caller's transaction, both before any query.
   defp admit(meter, tenant, valid?) do
-    cond do
-      not (meter?(meter) and valid? and text?(tenant, 128)) -> {:error, :invalid}
-      meter.repo.in_transaction?() -> {:error, :in_transaction}
-      true -> :ok
+    if meter?(meter) and valid? and text?(tenant, 128) do
+      try do
+        if meter.repo.in_transaction?(), do: {:error, :in_transaction}, else: :ok
+      rescue
+        e in [RuntimeError, ArgumentError] ->
+          if repo_unavailable_error?(e, __STACKTRACE__),
+            do: {:error, :unavailable},
+            else: reraise(e, __STACKTRACE__)
+      catch
+        :exit, _ -> {:error, :unavailable}
+      end
+    else
+      {:error, :invalid}
     end
   end
 
@@ -169,10 +178,33 @@ defmodule Elzoo.Metering do
       {:error, _} -> {:error, :unavailable}
     end
   rescue
-    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :unavailable}
+    _ in [DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, :unavailable}
+
+    e in [RuntimeError, ArgumentError] ->
+      if repo_unavailable_error?(e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  defp repo_unavailable_error?(
+         %RuntimeError{message: "could not lookup Ecto repo " <> _},
+         [{Ecto.Repo.Registry, :lookup, 1, _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: true
+
+  defp repo_unavailable_error?(
+         %ArgumentError{},
+         [{:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _]
+       ),
+       do: true
+
+  defp repo_unavailable_error?(_, _), do: false
 
   # A concurrent insert of the same key waits for the other transaction, then does nothing.
   defp insert(repo, t, tenant, o, digest) do
