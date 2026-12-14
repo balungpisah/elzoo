@@ -86,11 +86,12 @@ defmodule Elzoo.Outbox do
 
   @doc """
   Acknowledge a batch of `{idempotency_key, nonce}` pairs. Returns a map of
-  `idempotency_key => result` matching `ack/3`. Invalid pairs and duplicate
-  `idempotency_key` entries in the same batch are rejected with
-  `{:rejected, :invalid_outbox_item}` without mutating storage. Uses a store's
-  native `ack_batch/2` when exported (wrapped with `Store.classify_write/2` and
-  never-raise exception/exit normalization), otherwise falls back to sequential
+  `idempotency_key => result` matching `ack/3`, or `{:rejected, :invalid_outbox_item}`
+  when `pairs` is not a proper list or `store` is not a `{module, _}` Store tuple.
+  Invalid pairs and duplicate `idempotency_key` entries in the same batch are
+  rejected with `{:rejected, :invalid_outbox_item}` without mutating storage. Uses
+  a store's native `ack_batch/2` when exported (wrapped with `Store.classify_write/2`
+  and never-raise exception/exit normalization), otherwise falls back to sequential
   `ack/3`.
   """
   def ack_batch(_store, []), do: %{}

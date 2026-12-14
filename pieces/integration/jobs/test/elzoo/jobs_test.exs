@@ -1617,5 +1617,11 @@ defmodule Elzoo.Jobs.FailureMessageTest do
                |> Keyword.put(:interval_ms, 100)
                |> Keyword.put(:max_backoff_ms, 5_000_000_000)
              )
+
+    # A valid polling interval whose uncapped 16x default exceeds the timer bound clamps its default.
+    assert {:ok, state} =
+             Elzoo.Jobs.Relay.init(Keyword.put(base, :interval_ms, 345_600_000))
+
+    assert state.max_backoff == 4_294_967_295
   end
 end

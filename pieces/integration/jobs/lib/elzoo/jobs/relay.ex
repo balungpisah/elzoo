@@ -32,6 +32,8 @@ defmodule Elzoo.Jobs.Relay do
   @doc "Run one pass now; returns `{:ok, %{acked: keys, skipped: [{key, reason}], dead_lettered: [{key, reason}]}}` or `{:error, reason}`."
   def run_once(relay, timeout \\ 15_000), do: GenServer.call(relay, :run_once, timeout)
 
+  @max_timer_ms 4_294_967_295
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -39,7 +41,9 @@ defmodule Elzoo.Jobs.Relay do
     interval = Keyword.get(opts, :interval_ms, 1_000)
 
     default_max_backoff =
-      if is_integer(interval) and interval > 0, do: max(interval * 16, 30_000), else: nil
+      if is_integer(interval) and interval > 0,
+        do: min(max(interval * 16, 30_000), @max_timer_ms),
+        else: nil
 
     max_backoff = Keyword.get(opts, :max_backoff_ms, default_max_backoff)
     dead_letter = Keyword.get(opts, :dead_letter)
@@ -63,8 +67,6 @@ defmodule Elzoo.Jobs.Relay do
       {:stop, :invalid_options}
     end
   end
-
-  @max_timer_ms 4_294_967_295
 
   defp valid_options?(state) do
     is_function(state.handle, 1) and

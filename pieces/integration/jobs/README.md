@@ -74,3 +74,12 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
   How to move: run `Elzoo.Jobs.Migration.up/1` in the consuming application's
   database migrations and schedule `Jobs.prune_completions/2` on a retention
   window exceeding scheduler/durable-job settlement lag.
+
+- **2026-12-14 (breaking):** `Jobs.Relay.init/1` now rejects improper
+  `:dead_letter_reasons` lists and timer values (`:interval_ms` or explicit
+  `:max_backoff_ms`) above `4_294_967_295` ms at startup with
+  `{:stop, :invalid_options}` instead of crashing `Enum.all?/2` or
+  `Process.send_after/3` later (the computed default `max_backoff_ms` when
+  omitted is clamped to `4_294_967_295` ms). How to move: keep `:interval_ms`
+  and explicit `:max_backoff_ms` within `1..4_294_967_295` and pass a proper
+  list of atoms for `:dead_letter_reasons`.

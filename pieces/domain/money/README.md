@@ -231,7 +231,9 @@ resource owns the amount.
   membership checks or being misclassified as `:retired_currency`. **To move:**
   construct currencies via `parse/2`, `parse_numeric/2`, or `Codec.decode/2`
   (or pass integer `numeric` and `minor_unit` fields).
-- **2026-12-14 (non-breaking guard fix):** `Elzoo.Money` option-taking functions
-  and `Elzoo.Money.Codec.decode/2` now validate that `opts` is a proper keyword
-  list before calling `Keyword.get/2-3`, returning `{:error, {:invalid_options, nil}}`
-  instead of raising `FunctionClauseError` or `ArgumentError`.
+- **2026-12-14 (breaking):** `Elzoo.Money` option-taking functions and
+  `Elzoo.Money.Codec.decode/2` now validate that `opts` is a proper keyword list
+  before calling `Keyword.get/2-3`, returning `{:error, {:invalid_options, nil}}`
+  instead of raising on non-lists/improper lists or silently skipping non-tuple
+  elements (such as `[:x, version: ...]`). **To move:** pass a proper keyword
+  list of `{atom, value}` pairs.

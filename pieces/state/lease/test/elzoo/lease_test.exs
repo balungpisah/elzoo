@@ -1975,5 +1975,17 @@ defmodule Elzoo.LeaseTest do
                   %{fold: TestHelper.fold(), limits: TestHelper.limits()}},
                clock: :store
              )
+
+    assert {:error, {:invalid, :store}} =
+             Elzoo.Lease.Postgres.new(
+               {Elzoo.DurableLog.Postgres, %{repo: Elzoo.Repo, limits: TestHelper.limits()}},
+               []
+             )
+
+    assert {:error, {:invalid, :store}} =
+             Elzoo.Lease.Postgres.new(
+               {Elzoo.DurableLog.Postgres, %{repo: Elzoo.Repo, fold: TestHelper.fold()}},
+               []
+             )
   end
 end
