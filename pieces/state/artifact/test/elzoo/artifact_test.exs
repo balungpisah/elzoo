@@ -3249,6 +3249,11 @@ defmodule Elzoo.ArtifactTest do
 
                     "HTTP/1.1 200 OK\r\nContent-Length: #{byte_size(bytes)}\r\nETag: \"e1\"\r\nx-amz-checksum-sha256: #{sha_b64}\r\nConnection: close\r\n\r\n"
 
+                  String.starts_with?(req, "DELETE ") ->
+                    send(parent, {:delete_req, req})
+
+                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
                   true ->
                     "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 end
@@ -3282,15 +3287,27 @@ defmodule Elzoo.ArtifactTest do
     assert String.downcase(put_req) =~ "if-none-match: *"
     assert_received {:head_req, _}
 
-    # Constructor-supplied put-only object_opts also work through put and new_version.
-    %{art: art_ctor} = memory(object_store: S3.stub_config(port), object_opts: [if_absent: true])
+    # Constructor-supplied put-only object_opts also work through put, new_version, and delete.
+    m_ctor = memory(object_store: S3.stub_config(port))
+
+    {:ok, art_ctor} =
+      Artifact.new(
+        store: m_ctor.store,
+        object_store: m_ctor.object_store,
+        clock: {:manual, m_ctor.clock},
+        object_opts: [if_absent: true]
+      )
+
+    assert art_ctor.object_opts == [if_absent: true]
+
     aid2 = id("art-ctor")
     assert {:ok, rec1} = Artifact.put(art_ctor, c, aid2, H.input(bytes))
     assert rec1.state == :committed
     assert {:ok, rec2} = Artifact.new_version(art_ctor, c, aid2, H.input(bytes))
     assert rec2.state == :committed
     assert rec2.version == 2
-    assert {:ok, _} = Artifact.head(art_ctor, c, aid2)
+    assert {:ok, %{object: :deleted}} = Artifact.delete(art_ctor, c, aid2, 2)
+    assert_received {:delete_req, _}
 
     # Direct reconcile_put still rejects put-only options.
     assert %{status: :refused, reason: :invalid_request, origin: :local} =
