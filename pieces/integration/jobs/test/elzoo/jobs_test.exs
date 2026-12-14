@@ -1597,6 +1597,64 @@ defmodule Elzoo.Jobs.FailureMessageTest do
     end
   end
 
+  defmodule ExitingJobsRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    defoverridable get_dynamic_repo: 0
+
+    def get_dynamic_repo do
+      if :persistent_term.get({__MODULE__, :exit}, false),
+        do: exit(:pool_down),
+        else: super()
+    end
+  end
+
+  test "R13-9.2: state, state_by_id, states, cancel, and prune_completions catch :exit as {:error, :unavailable}" do
+    url = System.fetch_env!("ELZOO_TEST_DATABASE_URL")
+    prefix = "elzoo_r13_jobs_#{System.unique_integer([:positive])}"
+
+    start_supervised!({ExitingJobsRepo, url: url, pool_size: 2, log: false},
+      id: ExitingJobsRepo
+    )
+
+    on_exit(fn ->
+      :persistent_term.erase({ExitingJobsRepo, :exit})
+
+      if Process.whereis(ExitingJobsRepo) do
+        ExitingJobsRepo.query!(~s|DROP SCHEMA IF EXISTS "#{prefix}" CASCADE|, [], log: false)
+      end
+    end)
+
+    ExitingJobsRepo.query!(~s|CREATE SCHEMA "#{prefix}"|, [], log: false)
+
+    defmodule R13JobsObanMig do
+      use Ecto.Migration
+      def up, do: Oban.Migration.up(version: 14, prefix: prefix())
+      def down, do: Oban.Migration.down(version: 1, prefix: prefix())
+    end
+
+    :ok =
+      Ecto.Migrator.up(ExitingJobsRepo, System.unique_integer([:positive]), R13JobsObanMig,
+        prefix: prefix,
+        log: false
+      )
+
+    oban_name = :"Elzoo.Jobs.ExitingOban#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {Oban,
+       name: oban_name, repo: ExitingJobsRepo, prefix: prefix, testing: :manual, queues: false},
+      id: oban_name
+    )
+
+    :persistent_term.put({ExitingJobsRepo, :exit}, true)
+
+    assert {:error, :unavailable} = Elzoo.Jobs.state(oban_name, "q", "k")
+    assert {:error, :unavailable} = Elzoo.Jobs.state_by_id(oban_name, 1)
+    assert {:error, :unavailable} = Elzoo.Jobs.states(oban_name, "q", "k")
+    assert {:error, :unavailable} = Elzoo.Jobs.cancel(oban_name, "q", "k")
+    assert {:error, :unavailable} = Elzoo.Jobs.prune_completions(oban_name, 60)
+  end
+
   test "R12-15.2: Jobs.Relay.init/1 rejects improper dead_letter_reasons and oversized timer ms" do
     base = [
       store: {Elzoo.DurableLog.Memory, %{}},

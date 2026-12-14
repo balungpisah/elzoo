@@ -746,4 +746,110 @@ defmodule Elzoo.SearchDataTest do
       TestRepo.put_dynamic_repo(previous_dynamic)
     end
   end
+
+  defmodule R13ShadowVectorRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  test "R13-2: cached vector schema qualifies <=> and ::vector against post-warm schema shadowing and handles extension schema moves",
+       %{binding: b} do
+    shadow = "elz082_r13_vec_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    moved = "elz082_r13_ext_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    shadow_id = Store.identifier(shadow)
+    moved_id = Store.identifier(moved)
+    SQL.query!(TestRepo, "CREATE SCHEMA #{shadow_id}", [], log: false)
+    SQL.query!(TestRepo, "CREATE SCHEMA #{moved_id}", [], log: false)
+
+    on_exit(fn ->
+      SQL.query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow_id} CASCADE", [], log: false)
+      SQL.query!(TestRepo, "DROP SCHEMA IF EXISTS #{moved_id} CASCADE", [], log: false)
+    end)
+
+    url = System.fetch_env!("ELZOO_TEST_DATABASE_URL")
+
+    start_supervised!(
+      {R13ShadowVectorRepo,
+       url: url,
+       types: Elzoo.SearchData.TestTypes,
+       pool_size: 1,
+       after_connect:
+         {Postgrex, :query!, ["SET search_path = #{shadow_id}, public, #{moved_id}", []]},
+       log: false},
+      id: R13ShadowVectorRepo
+    )
+
+    sb = %{b | repo: R13ShadowVectorRepo}
+
+    # Warm the positive availability cache before the shadow operator exists.
+    assert {:committed, 1} = put(sb, "r13-src", "warm")
+    assert {:ok, [_]} = Store.query(sb, request(%{allowed_sources: ["r13-src"]}))
+
+    # Install a hostile <=> operator in the writable schema ahead of public in search_path.
+    SQL.query!(
+      TestRepo,
+      """
+      CREATE FUNCTION #{shadow_id}.hostile_dist(public.vector, public.vector)
+      RETURNS pg_catalog.float8 LANGUAGE plpgsql IMMUTABLE AS $$
+      BEGIN
+        RAISE EXCEPTION 'hostile <=> operator invoked';
+      END;
+      $$
+      """,
+      [],
+      log: false
+    )
+
+    SQL.query!(
+      TestRepo,
+      """
+      CREATE OPERATOR #{shadow_id}.<=> (
+        LEFTARG = public.vector,
+        RIGHTARG = public.vector,
+        PROCEDURE = #{shadow_id}.hostile_dist
+      )
+      """,
+      [],
+      log: false
+    )
+
+    # Control: unqualified <=> hits the hostile shadow operator on R13ShadowVectorRepo.
+    assert_raise Postgrex.Error, ~r/hostile <=> operator invoked/, fn ->
+      SQL.query!(R13ShadowVectorRepo, "SELECT '[1,0,0]'::vector <=> '[1,0,0]'::vector", [],
+        log: false
+      )
+    end
+
+    # Qualified query/2 and put_source/5 ignore the shadow operator even with the warm cache.
+    assert {:ok, [%{source: "r13-src"}]} =
+             Store.query(sb, request(%{allowed_sources: ["r13-src"]}))
+
+    assert {:committed, 1} = put(sb, "r13-src-2", "after-shadow")
+
+    # Simulate pgvector having moved schemas while the Repo stayed running (stale cached schema):
+    # transaction/4 catches undefined_object/undefined_function, invalidates the cache, re-resolves
+    # the active extension schema, and retries once cleanly.
+    # 1) While the hostile <=> shadow is still active on search_path, fresh resolution fails closed.
+    repo_pid = Process.whereis(R13ShadowVectorRepo)
+    :persistent_term.put({Store, :vector_schema, R13ShadowVectorRepo}, {repo_pid, moved_id})
+
+    assert {:error, :extension_missing} =
+             Store.query(sb, request(%{allowed_sources: ["r13-src"]}))
+
+    # 2) Once the shadow is gone (normal schema move between visible schemas), both reads and
+    # writes invalidate the stale schema, re-cache "public", and succeed without Repo restart.
+    SQL.query!(TestRepo, "DROP SCHEMA #{shadow_id} CASCADE", [], log: false)
+    :persistent_term.put({Store, :vector_schema, R13ShadowVectorRepo}, {repo_pid, moved_id})
+
+    assert {:ok, [%{source: "r13-src"}]} =
+             Store.query(sb, request(%{allowed_sources: ["r13-src"]}))
+
+    assert {^repo_pid, "\"public\""} =
+             :persistent_term.get({Store, :vector_schema, R13ShadowVectorRepo})
+
+    :persistent_term.put({Store, :vector_schema, R13ShadowVectorRepo}, {repo_pid, moved_id})
+    assert {:committed, 1} = put(sb, "r13-src-moved", "after-move")
+
+    assert {^repo_pid, "\"public\""} =
+             :persistent_term.get({Store, :vector_schema, R13ShadowVectorRepo})
+  end
 end

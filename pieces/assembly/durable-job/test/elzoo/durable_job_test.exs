@@ -1524,5 +1524,39 @@ defmodule Elzoo.DurableJobTest do
 
     assert {:error, :unavailable} = DurableJob.status(bad_queue, "job-1")
     assert {:error, :unavailable} = DurableJob.cancel(bad_queue, "job-1", "operator")
+
+    defmodule FaultDurableJobRepo do
+      def in_transaction?, do: raise(ArgumentError, "fault durable job repo")
+    end
+
+    defmodule PrefixSpoofDurableJobRepo do
+      def in_transaction?, do: raise(RuntimeError, "could not lookup Ecto repo spoof")
+    end
+
+    fault_queue = "fault-repo-#{System.unique_integer([:positive])}"
+    spoof_queue = "spoof-repo-#{System.unique_integer([:positive])}"
+
+    :persistent_term.put(
+      {Elzoo.DurableJob, fault_queue},
+      %{cfg | queue: fault_queue, repo: FaultDurableJobRepo}
+    )
+
+    :persistent_term.put(
+      {Elzoo.DurableJob, spoof_queue},
+      %{cfg | queue: spoof_queue, repo: PrefixSpoofDurableJobRepo}
+    )
+
+    on_exit(fn ->
+      :persistent_term.erase({Elzoo.DurableJob, fault_queue})
+      :persistent_term.erase({Elzoo.DurableJob, spoof_queue})
+    end)
+
+    assert_raise ArgumentError, "fault durable job repo", fn ->
+      DurableJob.status(fault_queue, "job-1")
+    end
+
+    assert_raise RuntimeError, "could not lookup Ecto repo spoof", fn ->
+      DurableJob.status(spoof_queue, "job-1")
+    end
   end
 end

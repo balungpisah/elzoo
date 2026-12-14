@@ -2233,6 +2233,47 @@ defmodule Elzoo.DurableLog.PostgresTest do
              Postgres.append(store, stream, 0, [rec], [item, item])
   end
 
+  test "R13-9.4: stopped Ecto.Repo in write/3 and run_ack_batch_tx/3 classifies as :unavailable while unrelated errors stay :exception",
+       %{store: {Postgres, opts}} do
+    defmodule UnstartedSqlRepo do
+      use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    end
+
+    defmodule MidStopSqlRepo do
+      def in_transaction?, do: false
+      def transaction(fun, tx_opts \\ []), do: UnstartedSqlRepo.transaction(fun, tx_opts)
+    end
+
+    defmodule FaultSqlRepo do
+      def in_transaction?, do: false
+      def transaction(_fun, _tx_opts \\ []), do: raise(ArgumentError, "unrelated sql fault")
+    end
+
+    nonce = :crypto.strong_rand_bytes(16)
+    rec = row(1, nonce, "r13-sql")
+    item = Elzoo.Outbox.new("r13-sql", 1, 1, "sink", "p", nonce)
+    key = item.idempotency_key
+
+    stopped_store = {Postgres, %{opts | repo: UnstartedSqlRepo}}
+    mid_stop_store = {Postgres, %{opts | repo: MidStopSqlRepo}}
+    fault_store = {Postgres, %{opts | repo: FaultSqlRepo}}
+
+    assert {:indeterminate, %{cause: :unavailable}} =
+             Postgres.append(stopped_store, "r13-sql", 0, [rec], [])
+
+    assert {:indeterminate, %{cause: :unavailable}} =
+             Postgres.append(mid_stop_store, "r13-sql", 0, [rec], [])
+
+    assert %{^key => {:indeterminate, %{cause: :unavailable}}} =
+             Postgres.ack_batch(mid_stop_store, [{key, nonce}])
+
+    assert {:indeterminate, %{cause: :exception}} =
+             Postgres.append(fault_store, "r13-sql", 0, [rec], [])
+
+    assert %{^key => {:indeterminate, %{cause: :exception}}} =
+             Postgres.ack_batch(fault_store, [{key, nonce}])
+  end
+
   defp drain_store_reads(acc) do
     receive do
       {:store_read, operation} -> drain_store_reads([operation | acc])

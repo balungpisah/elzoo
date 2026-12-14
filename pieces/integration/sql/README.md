@@ -112,6 +112,12 @@ the capability. The read relies on PostgreSQL's snapshot and lock semantics.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `DurableLog.Postgres.write/4` and `write_batch/3` now classify a
+  stopped or unstarted `Ecto.Repo` (`Ecto.Repo.Registry` lookup failure) as
+  `{:indeterminate, %{cause: :unavailable, ...}}` instead of `cause: :exception`. Unrelated
+  exceptions raised inside a write continue to report `cause: :exception`. **To move:** update
+  callers or tests that pattern-matched `cause: :exception` for a stopped `Ecto.Repo` to match
+  `cause: :unavailable`.
 - **2026-12-14 (breaking on malformed inputs):** Tightened `DurableLog.Postgres` input guards:
   - `verify_prefix_identity/2` now catches `:exit` and throws in addition to rescuing exceptions, returning `{:error, :unavailable}` instead of crashing on exit/throw faults.
   - `ack_batch/2` now rejects improper `pairs` lists with `{:error, :malformed}` before indexing/reducing.

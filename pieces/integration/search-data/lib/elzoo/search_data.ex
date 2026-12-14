@@ -215,13 +215,15 @@ defmodule Elzoo.SearchData do
       retrieve(
         binding,
         request,
-        """
-        SELECT source_ref,version,chunk_index,octet_length(content)::bigint AS bytes,
-               embedding <=> $1::vector AS score
-        FROM #{table(binding)}
-        WHERE tenant=$2 AND source_ref=ANY($3::text[])
-        ORDER BY score,source_ref COLLATE "C",version,chunk_index LIMIT $4
-        """,
+        fn ext ->
+          """
+          SELECT source_ref,version,chunk_index,octet_length(content)::bigint AS bytes,
+                 embedding OPERATOR(#{ext}.<=>) $1::#{ext}.vector AS score
+          FROM #{table(binding)}
+          WHERE tenant=$2 AND source_ref=ANY($3::text[])
+          ORDER BY score,source_ref COLLATE "C",version,chunk_index LIMIT $4
+          """
+        end,
         {"double precision", "score"},
         [Pgvector.new(request.query_embedding.vector)],
         :distance
@@ -281,13 +283,16 @@ defmodule Elzoo.SearchData do
         if request.allowed_sources == [] do
           {:ok, []}
         else
+          ranked_sql =
+            if is_function(ranked, 1), do: ranked.(current_vector_schema!()), else: ranked
+
           result =
             ranked!(
               binding,
               key,
               """
               WITH ranked AS MATERIALIZED (
-                #{ranked}
+                #{ranked_sql}
               ), sized AS MATERIALIZED (
                 SELECT COALESCE(sum(bytes),0)::bigint AS total_bytes FROM ranked
               ), admitted AS MATERIALIZED (
@@ -557,18 +562,41 @@ defmodule Elzoo.SearchData do
 
   @doc false
   # tenant is nil for install; with the floor every other transaction runs under its tenant.
-  def transaction(b, mode, tenant, fun) do
+  def transaction(b, mode, tenant, fun), do: transaction(b, mode, tenant, fun, true)
+
+  defp transaction(b, mode, tenant, fun, retry?) do
     if b.repo.in_transaction?() do
       reply(mode, :invalid_request)
     else
       body = fn ->
-        unless available?(b), do: b.repo.rollback({:refused, :extension_missing})
+        {ext, source} =
+          case vector_schema(b) do
+            {:ok, schema, source} -> {schema, source}
+            :error -> b.repo.rollback({:refused, :extension_missing})
+          end
 
         sql!(b, "SELECT pg_catalog.set_config('statement_timeout',$1,true)", [
           Integer.to_string(b.statement_timeout_ms)
         ])
 
-        fun.()
+        prev = Process.put({__MODULE__, :vector_schema}, ext)
+
+        try do
+          fun.()
+        rescue
+          e in Postgrex.Error ->
+            if retry? and source == :cached and
+                 match?(%{code: c} when c in [:undefined_object, :undefined_function], e.postgres) do
+              :persistent_term.erase({__MODULE__, :vector_schema, b.repo})
+              b.repo.rollback(:stale_vector_schema)
+            else
+              reraise(e, __STACKTRACE__)
+            end
+        after
+          if is_nil(prev),
+            do: Process.delete({__MODULE__, :vector_schema}),
+            else: Process.put({__MODULE__, :vector_schema}, prev)
+        end
       end
 
       result =
@@ -589,6 +617,7 @@ defmodule Elzoo.SearchData do
 
       case result do
         {:ok, value} -> value
+        {:error, :stale_vector_schema} when retry? -> transaction(b, mode, tenant, fun, false)
         {:error, {:refused, reason}} -> reply(mode, reason)
         {:error, _} -> unknown(mode)
       end
@@ -610,53 +639,71 @@ defmodule Elzoo.SearchData do
   @max_codec_depth 64
 
   @doc false
-  def available?(b) do
+  def available?(b), do: match?({:ok, _, _}, vector_schema(b))
+
+  @doc false
+  def current_vector_schema! do
+    case Process.get({__MODULE__, :vector_schema}) do
+      ext when is_binary(ext) -> ext
+      _ -> raise "search_data vector schema unavailable outside transaction"
+    end
+  end
+
+  defp vector_schema(b) do
     cacheable? =
       Code.ensure_loaded?(b.repo) and function_exported?(b.repo, :get_dynamic_repo, 0) and
         b.repo.get_dynamic_repo() == b.repo
 
     pid = if cacheable?, do: Process.whereis(b.repo), else: nil
 
-    if is_pid(pid) and :persistent_term.get({__MODULE__, :vector_available, b.repo}, nil) == pid do
-      true
-    else
-      found = check_available!(b)
+    case is_pid(pid) and :persistent_term.get({__MODULE__, :vector_schema, b.repo}, nil) do
+      {^pid, ext} when is_binary(ext) ->
+        {:ok, ext, :cached}
 
-      if found and is_pid(pid),
-        do: :persistent_term.put({__MODULE__, :vector_available, b.repo}, pid)
+      _ ->
+        case check_available!(b) do
+          {:ok, ext} ->
+            if is_pid(pid),
+              do: :persistent_term.put({__MODULE__, :vector_schema, b.repo}, {pid, ext})
 
-      found
+            {:ok, ext, :fresh}
+
+          :error ->
+            :error
+        end
     end
   end
 
   defp check_available!(b) do
-    %{rows: [[found]]} =
-      sql!(
-        b,
-        """
-        SELECT EXISTS (
-          SELECT 1 FROM pg_catalog.pg_extension e
-          JOIN pg_catalog.pg_depend d ON d.refobjid OPERATOR(pg_catalog.=) e.oid
-            AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
-            AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid
-            AND d.deptype OPERATOR(pg_catalog.=) 'e'
-          JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) d.objid
-          JOIN pg_catalog.pg_operator o ON o.oprleft OPERATOR(pg_catalog.=) t.oid
-            AND o.oprright OPERATOR(pg_catalog.=) t.oid
-            AND o.oprname OPERATOR(pg_catalog.=) '<=>'
-          JOIN pg_catalog.pg_depend od ON od.objid OPERATOR(pg_catalog.=) o.oid
-            AND od.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid
-            AND od.refobjid OPERATOR(pg_catalog.=) e.oid
-            AND od.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
-            AND od.deptype OPERATOR(pg_catalog.=) 'e'
-          WHERE e.extname OPERATOR(pg_catalog.=) 'vector'
-            AND t.oid OPERATOR(pg_catalog.=) pg_catalog.to_regtype('vector')::pg_catalog.oid
-            AND pg_catalog.pg_operator_is_visible(o.oid))
-        """,
-        []
-      )
-
-    found
+    case sql!(
+           b,
+           """
+           SELECT n.nspname
+           FROM pg_catalog.pg_extension e
+           JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
+           JOIN pg_catalog.pg_depend d ON d.refobjid OPERATOR(pg_catalog.=) e.oid
+             AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
+             AND d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid
+             AND d.deptype OPERATOR(pg_catalog.=) 'e'
+           JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) d.objid
+           JOIN pg_catalog.pg_operator o ON o.oprleft OPERATOR(pg_catalog.=) t.oid
+             AND o.oprright OPERATOR(pg_catalog.=) t.oid
+             AND o.oprname OPERATOR(pg_catalog.=) '<=>'
+           JOIN pg_catalog.pg_depend od ON od.objid OPERATOR(pg_catalog.=) o.oid
+             AND od.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid
+             AND od.refobjid OPERATOR(pg_catalog.=) e.oid
+             AND od.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass::pg_catalog.oid
+             AND od.deptype OPERATOR(pg_catalog.=) 'e'
+           WHERE e.extname OPERATOR(pg_catalog.=) 'vector'
+             AND t.oid OPERATOR(pg_catalog.=) pg_catalog.to_regtype('vector')::pg_catalog.oid
+             AND pg_catalog.pg_operator_is_visible(o.oid)
+           LIMIT 1
+           """,
+           []
+         ).rows do
+      [[nspname]] when is_binary(nspname) -> {:ok, identifier(nspname)}
+      _ -> :error
+    end
   end
 
   @doc false
@@ -713,7 +760,7 @@ defmodule Elzoo.SearchData do
       INSERT INTO #{table(b)}
       (tenant,source_ref,version,chunk_index,content,content_digest,source_digest,start_byte,end_byte,embedding,embedding_descriptor,embedding_provenance,batch_index#{column})
       SELECT $1,$2,$3,u.chunk_index,u.content,u.content_digest,$4,u.start_byte,u.end_byte,u.embedding,u.embedding_descriptor,u.embedding_provenance,u.batch_index#{select_expr}
-      FROM UNNEST($5::integer[],$6::bytea[],$7::bytea[],$8::bigint[],$9::bigint[],$10::vector[],$11::bytea[],$12::bytea[],$13::integer[])
+      FROM UNNEST($5::pg_catalog.int4[],$6::pg_catalog.bytea[],$7::pg_catalog.bytea[],$8::pg_catalog.int8[],$9::pg_catalog.int8[],$10::#{current_vector_schema!()}.vector[],$11::pg_catalog.bytea[],$12::pg_catalog.bytea[],$13::pg_catalog.int4[])
         AS u(chunk_index,content,content_digest,start_byte,end_byte,embedding,embedding_descriptor,embedding_provenance,batch_index)
       """,
       [

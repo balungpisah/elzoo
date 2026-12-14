@@ -847,6 +847,10 @@ defmodule Elzoo.DurableLog.Postgres do
         _ in [Postgrex.Error, DBConnection.ConnectionError] ->
           Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :unavailable)} end)
 
+        e in [RuntimeError, ArgumentError] ->
+          cause = if stopped_repo?(e, __STACKTRACE__), do: :unavailable, else: :exception
+          Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, cause)} end)
+
         _ ->
           Map.new(ordered, fn {id, _, _, _, _, req} -> {id, Store.unknown(req, :exception)} end)
       catch
@@ -1029,14 +1033,35 @@ defmodule Elzoo.DurableLog.Postgres do
 
       Store.classify_write({:reply, result}, request)
     rescue
-      _ in [Postgrex.Error, DBConnection.ConnectionError] -> Store.unknown(request, :unavailable)
-      _ -> Store.unknown(request, :exception)
+      _ in [Postgrex.Error, DBConnection.ConnectionError] ->
+        Store.unknown(request, :unavailable)
+
+      e in [RuntimeError, ArgumentError] ->
+        cause = if stopped_repo?(e, __STACKTRACE__), do: :unavailable, else: :exception
+        Store.unknown(request, cause)
+
+      _ ->
+        Store.unknown(request, :exception)
     catch
       :exit, {:timeout, _} -> Store.unknown(request, :timeout)
       :exit, _ -> Store.unknown(request, :exit)
       _, _ -> Store.unknown(request, :exception)
     end
   end
+
+  defp stopped_repo?(%RuntimeError{message: "could not lookup Ecto repo " <> _}, [
+         {Ecto.Repo.Registry, :lookup, 1, _} | _
+       ]),
+       do: true
+
+  defp stopped_repo?(%ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]), do: true
+
+  defp stopped_repo?(%ArgumentError{}, [
+         {:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _
+       ]),
+       do: true
+
+  defp stopped_repo?(_, _), do: false
 
   # These read callbacks send exactly one SELECT on every path.
   @one_statement_reads [

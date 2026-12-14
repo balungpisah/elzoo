@@ -467,7 +467,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     # the Repo stopped after bind
     :ok = TransientTestRepo.stop()
 
-    assert {:indeterminate, %{cause: :exception, operation: :append, target: 1}} =
+    assert {:indeterminate, %{cause: :unavailable, operation: :append, target: 1}} =
              write(bound, :append, ["s", 0, [r1], []])
 
     assert Harness.records(TestRepo, c.prefix) == 0

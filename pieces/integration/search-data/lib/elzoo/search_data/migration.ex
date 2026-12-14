@@ -59,7 +59,7 @@ defmodule Elzoo.SearchData.Migration do
             tenant text NOT NULL, source_ref text NOT NULL, version bigint NOT NULL,
             chunk_index integer NOT NULL, content bytea NOT NULL, content_digest bytea NOT NULL,
             source_digest bytea NOT NULL, start_byte bigint NOT NULL, end_byte bigint NOT NULL,
-            embedding vector(#{dimensions}) NOT NULL, embedding_descriptor bytea NOT NULL,
+            embedding #{Store.current_vector_schema!()}.vector(#{dimensions}) NOT NULL, embedding_descriptor bytea NOT NULL,
             embedding_provenance bytea NOT NULL, batch_index integer NOT NULL, #{text_column}
             PRIMARY KEY(tenant,source_ref,version,chunk_index),
             CHECK(version > 0 AND chunk_index >= 0 AND start_byte >= 0 AND end_byte > start_byte),

@@ -1336,4 +1336,84 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert {:error, :not_found} =
              KI.attempts(env.c, caller(t), %{source_ref: "none", version: 1, after: nil, limit: 1})
   end
+
+  defmodule TempStoppedKIRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  defmodule FaultKIRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+    defoverridable in_transaction?: 0
+
+    def in_transaction? do
+      if :persistent_term.get({__MODULE__, :raise}, false),
+        do: raise(ArgumentError, "fault repo"),
+        else: super()
+    end
+  end
+
+  test "R13-9.1: stopped Ecto.Repo returns {:error, :unavailable} while unrelated Repo errors still raise",
+       ctx do
+    env = env(ctx)
+    t = tenant()
+    url = System.fetch_env!("ELZOO_TEST_DATABASE_URL")
+    oban_stopped = :"Elzoo.KI.StoppedOban#{System.unique_integer([:positive])}"
+    oban_fault = :"Elzoo.KI.FaultOban#{System.unique_integer([:positive])}"
+
+    start_supervised!({TempStoppedKIRepo, url: url, pool_size: 1, log: false},
+      id: TempStoppedKIRepo
+    )
+
+    start_supervised!(
+      {Oban,
+       name: oban_stopped,
+       repo: TempStoppedKIRepo,
+       prefix: env.c.prefix,
+       testing: :manual,
+       queues: false},
+      id: oban_stopped
+    )
+
+    # Stop the Repo while Oban stays up.
+    :ok = stop_supervised!(TempStoppedKIRepo)
+
+    stopped_c = %{
+      env.c
+      | repo: TempStoppedKIRepo,
+        oban: oban_stopped,
+        search: %{env.c.search | repo: TempStoppedKIRepo}
+    }
+
+    req_key = %{source_ref: "doc-1", version: 1}
+    assert {:error, :unavailable} = KI.status(stopped_c, caller(t), req_key)
+
+    assert {:error, :unavailable} =
+             KI.attempts(stopped_c, caller(t), Map.merge(req_key, %{after: nil, limit: 1}))
+
+    assert {:error, :unavailable} = KI.cancel(stopped_c, caller(t), req_key)
+    assert {:error, :unavailable} = KI.resubmit(stopped_c, caller(t), req_key)
+    assert {:error, :unavailable} = KI.submit(stopped_c, caller(t), doc(env, t, "stopped"))
+
+    start_supervised!({FaultKIRepo, url: url, pool_size: 1, log: false}, id: FaultKIRepo)
+    on_exit(fn -> :persistent_term.erase({FaultKIRepo, :raise}) end)
+
+    start_supervised!(
+      {Oban,
+       name: oban_fault, repo: FaultKIRepo, prefix: env.c.prefix, testing: :manual, queues: false},
+      id: oban_fault
+    )
+
+    :persistent_term.put({FaultKIRepo, :raise}, true)
+
+    fault_c = %{
+      env.c
+      | repo: FaultKIRepo,
+        oban: oban_fault,
+        search: %{env.c.search | repo: FaultKIRepo}
+    }
+
+    assert_raise ArgumentError, "fault repo", fn ->
+      KI.status(fault_c, caller(t), req_key)
+    end
+  end
 end

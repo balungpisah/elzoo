@@ -114,9 +114,10 @@ already loaded by Oban.
 Written from `lib/elzoo/durable_job.ex`, `lib/elzoo/durable_job/run.ex` and
 `lib/elzoo/durable_job/submitter.ex` and their tests. Every entry point first
 returns `{:error, :not_started}` when no Assembly runs for the queue (or its
-owner is dead) and `{:error, :caller_transaction}` when the configured Repo is
-in a transaction in the calling process; `cancel/3` checks `requested_by`
-before both. The guard results of [Boundary and limits](#boundary-and-limits)
+owner is dead), `{:error, :caller_transaction}` when the configured Repo is
+in a transaction in the calling process, and `{:error, :unavailable}` when the
+configured Repo is stopped or not started; `cancel/3` checks `requested_by`
+before all three. The guard results of [Boundary and limits](#boundary-and-limits)
 (`{:error, :unmigrated}`, `{:error, :damaged}`, `{:error, :unavailable}`)
 apply wherever the Submitter is asked (`submit`, and `cancel` and `status` of
 a Run that was not accepted yet).
@@ -155,6 +156,18 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
 
 ## Changes
 
+- **2026-12-14 (breaking):**
+  - `status/2` and `cancel/3` now guard `is_binary(job_key)` before building the Run stream name,
+    returning `{:error, :not_found}` for non-binary `job_key` values instead of raising
+    `ArgumentError` (`status/2`) or reporting a false `{:indeterminate, %{cause: :exit}}`
+    (`cancel/3`, before any write was attempted). `""` keeps its existing behaviour.
+  - `submit/5`, `cancel/3`, and `status/2` now return `{:error, :unavailable}` when the queue's
+    configured `Ecto.Repo` is stopped or not started instead of raising `RuntimeError` from
+    `repo.in_transaction?()` (unrelated `RuntimeError`/`ArgumentError` exceptions still raise).
+  - **To move:** match `{:error, :not_found}` for non-binary `job_key` values and
+    `{:error, :unavailable}` when the Repo is down instead of rescuing `ArgumentError` or
+    `RuntimeError`.
+
 - **2026-12-13:**
   - `Run.reduce_run/4` now validates stored `"accepted"` record `"request"` maps
     against `Run.request/5` invariants (`job_key`, bounded proper integer
@@ -191,15 +204,6 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
   `relay_item/2` strictly to submission payload decoding and `job_key`
   validation so Store/Oban runtime exceptions are never misclassified as
   `:malformed`.
-
-- **2026-12-14 (non-breaking guard fixes):**
-  - `status/2` and `cancel/3` now guard `is_binary(job_key)` before building the Run stream name,
-    returning `{:error, :not_found}` for non-binary `job_key` values instead of raising
-    `ArgumentError` (`status/2`) or reporting a false `{:indeterminate, %{cause: :exit}}`
-    (`cancel/3`, before any write was attempted). `""` keeps its existing behaviour.
-  - `submit/5`, `cancel/3`, and `status/2` now return `{:error, :unavailable}` when the queue's
-    configured Repo is stopped or not started instead of raising `RuntimeError` from
-    `repo.in_transaction?()`.
 
 - ELZ-455 (#1125): job-key uniqueness moves from a map of every key in the
   Submitter's Writer to the Store's lookup key index. Before, each `submit`,
