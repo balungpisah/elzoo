@@ -185,7 +185,25 @@ defmodule Elzoo.SqlSearchPathGuard do
     if MapSet.member?(exempt, fun_id) do
       acc
     else
-      all_strings = body |> collect_strings(here, []) |> Enum.reverse()
+      all_strings = [head, body] |> collect_strings(here, []) |> Enum.reverse()
+
+      if Enum.any?(all_strings, fn {_l, s} -> sql_literal?(s) end) do
+        Enum.reduce(all_strings, acc, fn item, inner -> [item | inner] end)
+      else
+        acc
+      end
+    end
+  end
+
+  defp walk_top({def_kind, meta, [head]}, line, exempt, acc)
+       when def_kind in [:def, :defp] do
+    here = Keyword.get(meta, :line, line)
+    fun_id = def_head_id(head)
+
+    if MapSet.member?(exempt, fun_id) do
+      acc
+    else
+      all_strings = head |> collect_strings(here, []) |> Enum.reverse()
 
       if Enum.any?(all_strings, fn {_l, s} -> sql_literal?(s) end) do
         Enum.reduce(all_strings, acc, fn item, inner -> [item | inner] end)

@@ -78,6 +78,10 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~S|defmodule M do @sql "SELECT 1 " <> if(true, do: "AND lower(x) = 1", else: "") end|},
         {:unqualified_hijackable_function,
          ~S|defmodule M do @sql "SELECT #{if(true, do: "lower(x)", else: "1")} FROM t" end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def fetch(repo, sql \\ "SELECT lower(name) FROM accounts"), do: query(repo, sql) end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def fetch(repo, sql \\ "SELECT lower(name) FROM accounts"); def fetch(repo, sql), do: query(repo, sql) end|},
         {:unqualified_extract_multiply,
          ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000" end|}
       ]
