@@ -196,8 +196,10 @@ defmodule Elzoo.BoundedCallTest do
       assert_receive {:held, work, _guard}, @bound
       ref = Process.monitor(work)
       assert_receive {:result, {:error, :timeout}, {:monitors, []}, []}, @bound
-      # At return the work's process had ended: its DOWN is already here.
-      assert_receive {:DOWN, ^ref, :process, ^work, _}, 0
+      # Wait for the monitor installed by this test process rather than timeout 0
+      # (the guard's monitor/exit signal can outrace our cross-sender monitor setup).
+      refute Process.alive?(work)
+      assert_receive {:DOWN, ^ref, :process, ^work, _}, @bound
       # Releasing it later sends nothing to the trapping caller.
       send(work, :go)
       send(caller, :check)
@@ -1112,6 +1114,7 @@ defmodule Elzoo.BoundedCallTest do
     test "a guard that dies without a report: crashed, and the reported work is ended" do
       work = spawn(fn -> receive do: (:never -> :ok) end)
       ref = Process.monitor(work)
+      _ = Process.info(work, :monitored_by)
 
       assert {{:error, :crashed}, false, []} =
                at_bound_with(&send(self(), {&1, :started, work, :plain}), &silent/2)
@@ -1523,6 +1526,8 @@ defmodule Elzoo.BoundedCallTest do
       caller = spawn(fn -> BoundedCall.run(held(test), @bound, opts(v, sup)) end)
       assert_receive {:held, work, guard}, @bound
       ref = Process.monitor(work)
+      # Wait for work to commit the test process's monitor before guard sends a linked :killed exit.
+      _ = Process.info(work, :monitored_by)
       # The suspended caller cannot end the work itself.
       :erlang.suspend_process(caller)
       Process.exit(guard, :kill)

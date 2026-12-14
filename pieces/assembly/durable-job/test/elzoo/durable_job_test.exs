@@ -1115,6 +1115,7 @@ defmodule Elzoo.DurableJobTest do
     owner = :persistent_term.get({DurableJob, f.queue}).owner
     ref = Process.monitor(sup)
     owner_ref = Process.monitor(owner)
+    _ = Process.info(owner, :monitored_by)
     Process.exit(sup, :kill)
     assert_receive {:DOWN, ^ref, _, _, :killed}, 5_000
     # The Registration traps exits: the supervisor's exit signal runs terminate/2.
