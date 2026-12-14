@@ -1942,4 +1942,15 @@ defmodule Elzoo.EffectIntent.HistoryTest do
     deep = Enum.reduce(1..70, <<0>>, fn _, acc -> <<8, 1, acc::binary>> end)
     assert {:error, :encoding} = Model.decode_term(<<"EZC1", deep::binary>>, 131_072)
   end
+
+  test "R12-4: Model.valid_identity?/1 and EffectIntent.start_link/1 reject improper identity lists without crashing" do
+    Process.flag(:trap_exit, true)
+
+    for bad <- [["a" | :bad], ["a", "b", "c", "d" | "e"], ["a", "b", "c", "d", "e" | :tail]] do
+      refute Model.valid_identity?(bad)
+
+      assert {:error, :invalid_options_or_recovery} =
+               Intent.start_link(binding: Elzoo.EffectIntent.TestBinding, identity: bad)
+    end
+  end
 end
