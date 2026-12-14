@@ -1422,4 +1422,26 @@ defmodule Elzoo.WebhookOutTest do
                register(b, endpoint("improper-events", %{events: ["order.paid" | :bad]}))
     end
   end
+
+  defmodule R14StoppedWebhookRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  describe "issue #1726: stopped Repo" do
+    test "outside/1 and run/3 return {:error, :unavailable} on a stopped Repo without raising", %{
+      ctx: ctx
+    } do
+      {:ok, stopped} = hooks(ctx, repo: R14StoppedWebhookRepo)
+      did = WebhookOut.delivery_id("evt-stopped", "stopped-ep")
+
+      assert register(stopped, endpoint("stopped-ep")) == {:error, :unavailable}
+      assert enqueue(stopped, "evt-stopped", %{"ok" => true}) == {:error, :unavailable}
+      assert WebhookOut.status(stopped, "T1", %{delivery_id: did}) == {:error, :unavailable}
+
+      assert WebhookOut.claim_due(stopped, "T1", %{limit: 10, lease_ms: 5_000}) ==
+               {:error, :unavailable}
+
+      assert WebhookOut.verify(stopped) == {:error, :unavailable}
+    end
+  end
 end

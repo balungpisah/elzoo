@@ -852,4 +852,18 @@ defmodule Elzoo.SearchDataTest do
     assert {^repo_pid, "\"public\""} =
              :persistent_term.get({Store, :vector_schema, R13ShadowVectorRepo})
   end
+
+  defmodule R14StoppedSearchRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  test "issue #1726: stopped Repo returns {:error, :unavailable} on read/install and {:indeterminate, :unavailable} on writes",
+       %{prefix: prefix} do
+    {:ok, stopped} = Store.new(R14StoppedSearchRepo, declaration(), prefix: prefix)
+
+    assert Migration.install(stopped) == {:error, :unavailable}
+    assert Store.query(stopped, request(%{allowed_sources: ["s1"]})) == {:error, :unavailable}
+    assert put(stopped, "s1", "hello") == {:indeterminate, :unavailable}
+    assert Store.delete_source(stopped, "tenant-a", "s1", 1) == {:indeterminate, :unavailable}
+  end
 end
