@@ -1,0 +1,361 @@
+# SPDX-License-Identifier: Apache-2.0
+defmodule Elzoo.SqlSearchPathGuard do
+  @moduledoc """
+  Static completeness guard for CVE-2018-1058 (`search_path = pg_catalog, <untrusted>`)
+  SQL function and operator qualification across all Piece library files (`pieces/*/*/lib/`).
+
+  PostgreSQL resolves an exact argument-type match in a later `search_path` schema ahead of
+  an implicit-cast or polymorphic candidate in `pg_catalog`. This guard parses every Piece
+  Elixir file via `Code.string_to_quoted!/2`, extracts SQL string literals (excluding docs),
+  and flags unqualified calls to polymorphic/implicit-cast functions, bare single-argument
+  `unnest(...)`, bare `pgvector` `<=>` operators, and bare `EXTRACT(EPOCH FROM ...) * <int>`.
+
+  Files whose SQL executes strictly inside an enforced `SET [LOCAL] search_path = pg_catalog, pg_temp`
+  boundary are declared in `@pinned_search_path_files` and verified directly against live
+  PostgreSQL 19 catalogs by `Elzoo.SqlSearchPathCompletenessTest`.
+  """
+
+  @pinned_search_path_files MapSet.new([
+                              "pieces/state/audit-log/lib/elzoo/audit_log/definitions.ex",
+                              "pieces/state/audit-log/lib/elzoo/audit_log.ex",
+                              "pieces/state/tenant-isolation/lib/elzoo/tenant_isolation.ex"
+                            ])
+
+  @hijackable_functions MapSet.new(~w(
+    convert_from
+    cardinality
+    lower
+    upper
+    to_tsvector
+    websearch_to_tsquery
+    plainto_tsquery
+    phraseto_tsquery
+    ts_rank_cd
+    ts_rank
+    to_regclass
+    to_regtype
+    to_jsonb
+    jsonb_build_object
+    array_agg
+    string_agg
+    current_setting
+    set_config
+    pg_advisory_xact_lock
+    pg_try_advisory_xact_lock
+    pg_advisory_lock
+    pg_try_advisory_lock
+    has_function_privilege
+    has_table_privilege
+    has_schema_privilege
+    pg_has_role
+    pg_get_expr
+    pg_get_constraintdef
+    pg_get_indexdef
+    pg_get_functiondef
+    pg_get_triggerdef
+    pg_operator_is_visible
+  ))
+
+  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/i
+
+  @func_call_re ~r/(?<![.\w])([a-z_][a-z0-9_]*)\s*\(/i
+  @bare_vector_op_re ~r/(?<!\.)<=>/
+  @extract_start_re ~r/\bEXTRACT\s*\(\s*EPOCH\s+FROM\b/i
+
+  @type violation :: %{
+          file: String.t(),
+          line: pos_integer(),
+          rule: atom(),
+          detail: String.t()
+        }
+
+  @doc "Files explicitly verified to run SQL inside a pinned `search_path = pg_catalog, pg_temp`."
+  def pinned_search_path_files, do: @pinned_search_path_files
+
+  @doc "Functions checked for explicit `pg_catalog.` qualification."
+  def hijackable_functions, do: @hijackable_functions
+
+  @doc """
+  Checks all `pieces/*/*/lib/**/*.ex` under `root` and raises `ArgumentError` on any violation.
+  """
+  def check!(root \\ File.cwd!()) do
+    case scan_root(root) do
+      [] ->
+        :ok
+
+      violations ->
+        formatted =
+          Enum.map_join(violations, "\n", fn v ->
+            "  #{v.file}:#{v.line} [#{v.rule}] #{v.detail}"
+          end)
+
+        raise ArgumentError, "SQL search_path qualification violations found:\n#{formatted}"
+    end
+  end
+
+  @doc "Returns a list of violations across all `pieces/*/*/lib/**/*.ex` files under `root`."
+  @spec scan_root(String.t()) :: [violation()]
+  def scan_root(root \\ File.cwd!()) do
+    Path.wildcard(Path.join(root, "pieces/*/*/lib/**/*.ex"))
+    |> Enum.sort()
+    |> Enum.flat_map(fn abs_path ->
+      rel = Path.relative_to(abs_path, root)
+
+      if MapSet.member?(@pinned_search_path_files, rel) do
+        []
+      else
+        scan_source(File.read!(abs_path), rel)
+      end
+    end)
+  end
+
+  @doc "Scans Elixir source text and returns any CVE-2018-1058 SQL qualification violations."
+  @spec scan_source(String.t(), String.t()) :: [violation()]
+  def scan_source(source, label \\ "<source>") when is_binary(source) do
+    ast = Code.string_to_quoted!(source, file: label, columns: true)
+
+    ast
+    |> extract_sql_literals()
+    |> Enum.flat_map(fn {line, sql} -> check_sql(label, line, sql) end)
+  end
+
+  # Walk the Elixir AST, skipping @doc / @moduledoc / @typedoc attributes, and collect
+  # every string literal and interpolated string template regardless of nesting (keyword lists,
+  # tuples, maps, lists, or call arguments).
+  defp extract_sql_literals(ast) do
+    ast
+    |> walk_ast(1, [])
+    |> Enum.reverse()
+  end
+
+  defp walk_ast({:@, _meta, [{attr, _, _}]}, _line, acc)
+       when attr in [:doc, :moduledoc, :typedoc],
+       do: acc
+
+  defp walk_ast({:<>, meta, [left, right]}, line, acc) do
+    here = Keyword.get(meta, :line, line)
+    flat = flatten_concat({:<>, meta, [left, right]})
+
+    if sql_literal?(flat) do
+      [{here, flat} | acc]
+    else
+      acc = walk_ast(left, here, acc)
+      walk_ast(right, here, acc)
+    end
+  end
+
+  defp walk_ast({:<<>>, meta, parts}, line, acc) when is_list(parts) do
+    here = Keyword.get(meta, :line, line)
+
+    acc =
+      case flatten_interpolated(parts) do
+        {:ok, text} -> if sql_literal?(text), do: [{here, text} | acc], else: acc
+        :skip -> acc
+      end
+
+    Enum.reduce(parts, acc, fn
+      s, inner when is_binary(s) -> inner
+      part, inner -> walk_ast(part, here, inner)
+    end)
+  end
+
+  defp walk_ast(str, line, acc) when is_binary(str) do
+    if sql_literal?(str), do: [{line, str} | acc], else: acc
+  end
+
+  defp walk_ast({form, meta, args}, line, acc) when is_list(meta) do
+    here = Keyword.get(meta, :line, line)
+    acc = walk_ast(form, here, acc)
+    walk_ast(args, here, acc)
+  end
+
+  defp walk_ast({left, right}, line, acc) do
+    acc = walk_ast(left, line, acc)
+    walk_ast(right, line, acc)
+  end
+
+  defp walk_ast(list, line, acc) when is_list(list) do
+    Enum.reduce(list, acc, fn item, inner -> walk_ast(item, line, inner) end)
+  end
+
+  defp walk_ast(_other, _line, acc), do: acc
+
+  defp flatten_concat({:<>, _meta, [left, right]}),
+    do: flatten_concat(left) <> flatten_concat(right)
+
+  defp flatten_concat({:<<>>, _meta, parts}) when is_list(parts) do
+    case flatten_interpolated(parts) do
+      {:ok, text} -> text
+      :skip -> " __ELIXIR_INTERP__ "
+    end
+  end
+
+  defp flatten_concat(s) when is_binary(s), do: s
+  defp flatten_concat(_), do: " __ELIXIR_INTERP__ "
+
+  defp flatten_interpolated(parts) do
+    if Enum.any?(parts, &is_binary/1) do
+      text =
+        Enum.map_join(parts, "", fn
+          s when is_binary(s) -> s
+          _ -> " __ELIXIR_INTERP__ "
+        end)
+
+      {:ok, text}
+    else
+      :skip
+    end
+  end
+
+  defp sql_literal?(text) when is_binary(text) do
+    Regex.match?(@sql_statement_re, text)
+  end
+
+  defp check_sql(file, line, raw_sql) do
+    sql = strip_sql_comments_and_quotes(raw_sql)
+
+    func_violations =
+      Regex.scan(@func_call_re, sql, return: :index)
+      |> Enum.flat_map(fn [{full_start, full_len}, {name_start, name_len}] ->
+        name = binary_part(sql, name_start, name_len) |> String.downcase()
+        prefix = binary_part(sql, max(0, name_start - 25), name_start - max(0, name_start - 25))
+
+        qualified? =
+          Regex.match?(~r/(?:pg_catalog|__ELIXIR_INTERP__|[a-z_][a-z0-9_"]*)\.\s*$/i, prefix)
+
+        operator_syntax? = Regex.match?(~r/\bOPERATOR\s*\($/i, prefix)
+
+        cond do
+          qualified? or operator_syntax? ->
+            []
+
+          name == "unnest" ->
+            open_paren_idx = full_start + full_len - 1
+
+            case count_call_args(sql, open_paren_idx) do
+              1 ->
+                [
+                  %{
+                    file: file,
+                    line: line,
+                    rule: :unqualified_single_arg_unnest,
+                    detail:
+                      "unqualified single-argument unnest(...) — qualify as pg_catalog.unnest(...)"
+                  }
+                ]
+
+              _ ->
+                []
+            end
+
+          MapSet.member?(@hijackable_functions, name) ->
+            [
+              %{
+                file: file,
+                line: line,
+                rule: :unqualified_hijackable_function,
+                detail: "unqualified #{name}(...) — qualify as pg_catalog.#{name}(...)"
+              }
+            ]
+
+          true ->
+            []
+        end
+      end)
+
+    stripped_vector_ops = Regex.replace(~r/OPERATOR\s*\([^)]*<=>\s*\)/i, sql, " ")
+
+    op_violations =
+      if Regex.match?(@bare_vector_op_re, stripped_vector_ops) do
+        [
+          %{
+            file: file,
+            line: line,
+            rule: :unqualified_extension_operator,
+            detail: "bare `<=>` operator — qualify as OPERATOR(<schema>.<=>)"
+          }
+        ]
+      else
+        []
+      end
+
+    extract_violations =
+      if bare_extract_multiply?(sql) do
+        [
+          %{
+            file: file,
+            line: line,
+            rule: :unqualified_extract_multiply,
+            detail:
+              "bare `EXTRACT(EPOCH FROM ...) * <int>` — use OPERATOR(pg_catalog.*) with ::pg_catalog.numeric"
+          }
+        ]
+      else
+        []
+      end
+
+    func_violations ++ op_violations ++ extract_violations
+  end
+
+  # Replace SQL single-quoted string literals and `-- ...` / `/* ... */` comments with spaces
+  # so identifiers inside string values or SQL comments never cause false positives, while
+  # preserving string length and character positions.
+  defp strip_sql_comments_and_quotes(sql) do
+    sql
+    |> then(&Regex.replace(~r/--[^\n]*/, &1, fn m -> String.duplicate(" ", byte_size(m)) end))
+    |> then(&Regex.replace(~r/\/\*.*?\*\//s, &1, fn m -> String.duplicate(" ", byte_size(m)) end))
+    |> then(
+      &Regex.replace(~r/'(?:''|[^'])*'/, &1, fn m ->
+        "'" <> String.duplicate(" ", max(0, byte_size(m) - 2)) <> "'"
+      end)
+    )
+  end
+
+  # Count top-level comma-separated arguments starting at the `(` index.
+  defp count_call_args(sql, open_idx) do
+    rest = binary_part(sql, open_idx + 1, byte_size(sql) - open_idx - 1)
+    do_count_args(rest, 0, 1, false)
+  end
+
+  defp do_count_args(<<>>, _depth, count, true), do: count
+  defp do_count_args(<<>>, _depth, _count, false), do: 0
+  defp do_count_args(<<?), _::binary>>, 0, count, true), do: count
+  defp do_count_args(<<?), _::binary>>, 0, _count, false), do: 0
+
+  defp do_count_args(<<?(, rest::binary>>, depth, count, _seen),
+    do: do_count_args(rest, depth + 1, count, true)
+
+  defp do_count_args(<<?), rest::binary>>, depth, count, seen) when depth > 0,
+    do: do_count_args(rest, depth - 1, count, seen)
+
+  defp do_count_args(<<?,, rest::binary>>, 0, count, _seen),
+    do: do_count_args(rest, 0, count + 1, true)
+
+  defp do_count_args(<<c, rest::binary>>, depth, count, seen) when c in [?\s, ?\t, ?\n, ?\r],
+    do: do_count_args(rest, depth, count, seen)
+
+  defp do_count_args(<<_, rest::binary>>, depth, count, _seen),
+    do: do_count_args(rest, depth, count, true)
+
+  # Linear-time balanced-paren scan for `EXTRACT(EPOCH FROM ...) * <int>` (no regex backtracking).
+  defp bare_extract_multiply?(sql) do
+    Regex.scan(@extract_start_re, sql, return: :index)
+    |> Enum.any?(fn [{start, len}] ->
+      tail = binary_part(sql, start + len, byte_size(sql) - start - len)
+
+      case after_closing_paren(tail, 0) do
+        {:ok, rest} -> Regex.match?(~r/\A\s*\*\s*\d+/, rest)
+        :error -> false
+      end
+    end)
+  end
+
+  defp after_closing_paren(<<?), rest::binary>>, 0), do: {:ok, rest}
+  defp after_closing_paren(<<?(, rest::binary>>, depth), do: after_closing_paren(rest, depth + 1)
+
+  defp after_closing_paren(<<?), rest::binary>>, depth) when depth > 0,
+    do: after_closing_paren(rest, depth - 1)
+
+  defp after_closing_paren(<<_, rest::binary>>, depth), do: after_closing_paren(rest, depth)
+  defp after_closing_paren(<<>>, _depth), do: :error
+end
