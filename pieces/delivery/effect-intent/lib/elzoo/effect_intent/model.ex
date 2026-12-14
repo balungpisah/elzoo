@@ -25,8 +25,10 @@ defmodule Elzoo.EffectIntent.Model do
   def stream(key), do: "intent/" <> key
   def attempt_id(model, n), do: model.key <> "/attempt/" <> Integer.to_string(n)
 
-  def valid_identity?(identity),
-    do: is_list(identity) and length(identity) == 5 and Enum.all?(identity, &Binding.text?/1)
+  def valid_identity?([_, _, _, _, _] = identity),
+    do: Enum.all?(identity, &Binding.text?/1)
+
+  def valid_identity?(_), do: false
 
   def fold(binding) do
     %{

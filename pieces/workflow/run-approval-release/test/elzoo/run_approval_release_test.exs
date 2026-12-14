@@ -997,6 +997,19 @@ defmodule Elzoo.RunApprovalReleaseTest do
     assert_receive {:DOWN, ^ref, :process, ^intent_pid, :killed}
   end
 
+  test "R12-4: dispatch_approved with improper intent.identity returns refused and keeps owner alive",
+       c do
+    p = owner(c)
+    create(p, c, "run")
+    {key, ctx} = request(p)
+    approve(p, key)
+
+    bad_intent = %{intent() | identity: ["t", "acct", "bind", "op" | "tail"]}
+    assert {:refused, :intent_binding} = dispatch(p, key, ctx, bad_intent)
+    assert Process.alive?(p)
+    assert {:ok, %{id: "run"}} = Run.status(p, "run")
+  end
+
   for scope <- [:once, :run, :root], bindings? <- [false, true] do
     @scope scope
     @bindings bindings?

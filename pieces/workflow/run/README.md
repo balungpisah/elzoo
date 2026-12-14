@@ -204,3 +204,9 @@ untrusted payloads must not be used as commands or stored authentication evidenc
   keeps the last one. **To move:** treat `:effect_conflict` as a reconciliation
   finding (two settlement records for one effect), not as a retryable error; read
   the kept reference through `status/2`.
+- **2026-12-14 (breaking):** `dispatch_approved` with an improper-list
+  `intent.identity` now returns `{:refused, :intent_binding}` and keeps the Run
+  owner alive instead of raising `ArgumentError` inside `handle_call` and
+  terminating the owner. No event, fold or stored format changes. **To move:**
+  callers expecting a crash on a malformed `intent.identity` should handle
+  `{:refused, :intent_binding}` like any other invalid intent binding.

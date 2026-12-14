@@ -1189,6 +1189,21 @@ defmodule Elzoo.EffectIntentTest do
                Intent.start_link(Keyword.put(ctx.opts, :store, bad_store))
     end
   end
+
+  test "R12-4: Model.valid_identity?/1 and EffectIntent.start_link/1 reject improper identity lists without crashing",
+       ctx do
+    Process.flag(:trap_exit, true)
+
+    assert {:ok, valid_pid} = Intent.start_link(ctx.opts)
+    GenServer.stop(valid_pid)
+
+    for bad <- [["a" | :bad], ["a", "b", "c", "d" | "e"], ["a", "b", "c", "d", "e" | :tail]] do
+      refute Model.valid_identity?(bad)
+
+      assert {:error, :invalid_options_or_recovery} =
+               Intent.start_link(Keyword.put(ctx.opts, :identity, bad))
+    end
+  end
 end
 
 defmodule Elzoo.EffectIntent.HistoryTest do

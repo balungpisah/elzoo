@@ -995,6 +995,19 @@ defmodule Elzoo.RunTest do
     assert_receive {:DOWN, ^ref, :process, ^intent_pid, :killed}
   end
 
+  test "R12-4: dispatch_approved with improper intent.identity returns refused and keeps owner alive",
+       c do
+    p = owner(c)
+    create(p, c, "run")
+    {key, ctx} = request(p)
+    approve(p, key)
+
+    bad_intent = %{intent() | identity: ["t", "acct", "bind", "op" | "tail"]}
+    assert {:refused, :intent_binding} = dispatch(p, key, ctx, bad_intent)
+    assert Process.alive?(p)
+    assert {:ok, %{id: "run"}} = Run.status(p, "run")
+  end
+
   # A write that fails with `{:error, _}`: the Store seam only yields
   # `:indeterminate`, so the shape check of the log tables fails instead.
   defp stop_repo(c) do
