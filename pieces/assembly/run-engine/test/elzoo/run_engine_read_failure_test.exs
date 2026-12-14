@@ -2423,6 +2423,46 @@ defmodule Elzoo.RunEngineReadFailureTest do
       ReadFaultStore.fail_head(store, nil)
       assert %{reconciliation: nil} = view(engine)
     end
+
+    test "R10-5: control/4 validates id before control_time/current without crashing or halting the engine" do
+      c = fixture(protocol_version: 2)
+      engine = start(c)
+      assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+      before_ids = input_ids(c)
+
+      invalid_ids = [
+        nil,
+        :not_a_binary,
+        123,
+        [],
+        "",
+        String.duplicate("x", 161),
+        "bad\0id",
+        <<0xFF>>
+      ]
+
+      for bad_id <- invalid_ids do
+        assert {:error, :invalid_control} =
+                 RunEngine.control(
+                   engine,
+                   bad_id,
+                   %{kind: :pause, pause_deadline: 50_000},
+                   verified()
+                 )
+
+        assert {:error, :invalid_control} =
+                 RunEngine.control(
+                   engine,
+                   bad_id,
+                   %{kind: :cancel, attempt_id: "mismatched-attempt"},
+                   verified()
+                 )
+      end
+
+      assert Process.alive?(engine)
+      assert %{reconciliation: nil} = view(engine)
+      assert input_ids(c) == before_ids
+    end
   end
 
   def gated_local_work(parent) do

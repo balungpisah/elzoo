@@ -3285,3 +3285,12 @@ fail). Listed finite scenarios, not a proof.
     pass plain maps for `:begin_attempt` / `:approval_evidence` control
     `context`, and expect `local_lost` outcomes to carry refusal schema
     version `1`.
+- **2026-12-14 (breaking):** `RunEngine.control/4` now validates `id`
+  (`1..160` bytes of valid UTF-8 without NUL) right after checking `s.halted`
+  and before `control_time/3` or `current/1`, returning `{:error, :invalid_control}`
+  with no journal writes. Previously, non-binary `id` values crashed the
+  `RunEngine` GenServer (`FunctionClauseError`), invalid binary `id` values
+  reached `DurableUnit.step/4` and permanently halted the engine
+  (`:invalid_input`), and `:cancel` with a mismatched `attempt_id` silently
+  returned `{:ok, :applied}` for an invalid `id`. **To move:** always pass a
+  valid `1..160`-byte UTF-8 non-NUL binary `id` to `control/4`.
