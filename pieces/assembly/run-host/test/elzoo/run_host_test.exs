@@ -773,6 +773,9 @@ defmodule Elzoo.RunHostTest do
       assert worker in pids
       host_ref = Process.monitor(host)
       worker_ref = Process.monitor(worker)
+      # Synchronize monitor installation before killing the linked host so the
+      # host's linked :killed exit cannot beat the test's monitor signal.
+      _ = Process.info(worker, :monitored_by)
       Process.exit(host, :kill)
       assert_receive {:DOWN, ^host_ref, :process, ^host, :killed}, 5_000
       assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 5_000
@@ -894,7 +897,7 @@ defmodule Elzoo.RunHostTest do
         send(test, {:terminal, ref, outcome, incarnation})
       end
 
-      {host, _} = host(env, on_terminal: on_terminal, lease_ttl_ms: 1_000)
+      {host, _} = host(env, on_terminal: on_terminal, lease_ttl_ms: 4_000)
       spec = spec("observed", stub)
 
       assert :ok = RunHost.start_run(host, :observed, spec)
@@ -914,7 +917,13 @@ defmodule Elzoo.RunHostTest do
       assert %{phase: :live, admission: :open} = run(host, :observed)
 
       # Observation reference stays identical across confirmed lease renewals.
-      eventually(fn -> run(host, :observed).lease.generation != first_gen end)
+      eventually(fn ->
+        case run(host, :observed) do
+          nil -> flunk("observed Run was lost before lease renewal completed")
+          %{lease: %{generation: gen}} -> gen != first_gen
+        end
+      end)
+
       assert {:ok, %{phase: :active}, ^inc} = RunHost.status(host, :observed, :with_incarnation)
 
       # Business input is still admitted and completes the Run through the real engine.

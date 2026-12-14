@@ -70,7 +70,7 @@ defmodule Elzoo.RunHostRecoveryTest do
       spec = spec("remote", stub)
       remember(specs, :remote, spec)
       leader = node_leader()
-      {host_a, _} = host_on_node(leader, env, specs: specs, owner_id: "node-a", lease_ttl_ms: 1_000)
+      {host_a, _} = host_on_node(leader, env, specs: specs, owner_id: "node-a", lease_ttl_ms: 2_000)
 
       assert :ok = RunHost.start_run(host_a, :remote, spec)
 
@@ -116,7 +116,7 @@ defmodule Elzoo.RunHostRecoveryTest do
       spec = spec("expired", stub)
       remember(specs, :expired, spec)
       leader = node_leader()
-      {host_a, _} = host_on_node(leader, env, specs: specs, owner_id: "node-a", lease_ttl_ms: 1_000)
+      {host_a, _} = host_on_node(leader, env, specs: specs, owner_id: "node-a", lease_ttl_ms: 2_000)
 
       assert :ok = RunHost.start_run(host_a, :expired, spec)
 

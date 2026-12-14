@@ -940,7 +940,9 @@ defmodule Elzoo.RunApprovalReleaseTest do
     Process.exit(intent_pid, :kill)
     assert_receive {:DOWN, ^ref, :process, ^intent_pid, :killed}
 
-    _ = :sys.get_state(p)
+    # The :DOWN to the test and the linked :EXIT to p have different receivers;
+    # wait for p to process the :EXIT rather than relying on a single :sys.get_state.
+    eventually(fn -> :sys.get_state(p).intents == %{} end)
     assert Process.alive?(p)
     assert :sys.get_state(p).intents == %{}
     assert :sys.get_state(p).intent_pids == %{}
@@ -988,6 +990,9 @@ defmodule Elzoo.RunApprovalReleaseTest do
 
     %{intents: %{^intent_key => intent_pid}} = :sys.get_state(p)
     ref = Process.monitor(intent_pid)
+    # Synchronize monitor installation before killing the linked owner so the
+    # owner's linked :killed exit cannot beat the test's monitor signal.
+    _ = Process.info(intent_pid, :monitored_by)
     Process.exit(p, :kill)
     assert_receive {:DOWN, ^ref, :process, ^intent_pid, :killed}
   end
