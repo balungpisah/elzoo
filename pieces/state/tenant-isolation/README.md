@@ -194,8 +194,10 @@ role that must not bypass row security. Finite scenarios, not proofs; row-level 
   policy creation and evaluation resist `search_path` operator shadowing on non-`text` tenant/space
   columns (such as `varchar` or `bpchar`). Existing databases installed by earlier revisions keep
   the previously created `elzoo_tenant_floor` policy expressions until upgraded. **To move on an
-  existing install:** re-run `Migration.protect/2` (or drop and recreate each `elzoo_tenant_floor`
-  policy with the qualified operator) as the table owner.
+  existing install:** as the table owner (inside one DDL transaction so the table is never exposed
+  without its floor), drop and recreate each `elzoo_tenant_floor` policy with the qualified
+  `OPERATOR(pg_catalog.=)` expression (note: calling `Migration.protect/2` directly on an already
+  protected table fails because `CREATE POLICY` has no `IF NOT EXISTS` or `DROP POLICY`).
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this
