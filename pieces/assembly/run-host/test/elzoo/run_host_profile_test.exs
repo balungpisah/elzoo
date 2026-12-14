@@ -881,7 +881,7 @@ defmodule Elzoo.RunHostProfileTest do
         "kind" => "local_work",
         "schema_id" => "result",
         "schema_version" => 1,
-        "payload" => %{"computed" => 99}
+        "payload" => %{"computed" => "unlogged-local-payload-sentinel"}
       }
 
       spec =
@@ -913,7 +913,7 @@ defmodule Elzoo.RunHostProfileTest do
 
       assert log =~ "lease admission"
       refute log =~ "computed"
-      refute log =~ "99"
+      refute log =~ "unlogged-local-payload-sentinel"
 
       assert heads(env, "unit/" <> spec.unit) == unit_heads_before
       refute_received {:terminal, :local_lost, _}
