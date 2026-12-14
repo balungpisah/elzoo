@@ -26,9 +26,9 @@ defmodule Elzoo.Quota.Migration do
       window_tag text NOT NULL,
       window_id text NOT NULL,
       unit text NOT NULL,
-      committed numeric(38,0) NOT NULL CHECK (committed >= 0),
-      held numeric(38,0) NOT NULL CHECK (held >= 0),
-      reserved numeric(38,0) NOT NULL CHECK (reserved >= 0),
+      committed numeric(38,0) NOT NULL CHECK (committed OPERATOR(pg_catalog.>=) 0::pg_catalog.numeric),
+      held numeric(38,0) NOT NULL CHECK (held OPERATOR(pg_catalog.>=) 0::pg_catalog.numeric),
+      reserved numeric(38,0) NOT NULL CHECK (reserved OPERATOR(pg_catalog.>=) 0::pg_catalog.numeric),
       PRIMARY KEY (tenant, window_tag, window_id, unit)
     )
     """)
@@ -56,9 +56,9 @@ defmodule Elzoo.Quota.Migration do
       tenant text NOT NULL,
       run_id text NOT NULL,
       unit text NOT NULL,
-      estimate numeric(38,0) NOT NULL CHECK (estimate > 0),
+      estimate numeric(38,0) NOT NULL CHECK (estimate OPERATOR(pg_catalog.>) 0::pg_catalog.numeric),
       settled_unknown boolean NOT NULL DEFAULT false,
-      actual numeric(38,0) CHECK (actual >= 0),
+      actual numeric(38,0) CHECK (actual OPERATOR(pg_catalog.>=) 0::pg_catalog.numeric),
       basis text CHECK (basis IN ('metering', 'write_off')),
       actor_ref text,
       reason text,

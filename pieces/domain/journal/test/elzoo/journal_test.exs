@@ -1195,4 +1195,68 @@ defmodule Elzoo.JournalTest do
       Elzoo.Journal.balance(%{stopped | repo: String}, "T1", "acct-1")
     end
   end
+
+  defmodule R13ShadowJournalMig do
+    use Ecto.Migration
+
+    def up do
+      {p, shadow} = :persistent_term.get({__MODULE__, :params})
+      execute(~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+      Elzoo.Journal.Migration.install(p)
+    end
+  end
+
+  test "R13-3.2: Journal.Migration.install/1 resists CVE-2018-1058 numeric <> integer CHECK shadowing" do
+    id = System.unique_integer([:positive])
+    p = "elzoo_r13_j_#{id}"
+    shadow = "elzoo_r13_j_sh_#{id}"
+    Harness.q!(OwnerRepo, ~s|CREATE SCHEMA "#{p}"|)
+    Harness.q!(OwnerRepo, ~s|CREATE SCHEMA "#{shadow}"|)
+
+    on_exit(fn ->
+      Harness.q!(OwnerRepo, ~s|DROP SCHEMA IF EXISTS "#{p}" CASCADE|)
+      Harness.q!(OwnerRepo, ~s|DROP SCHEMA IF EXISTS "#{shadow}" CASCADE|)
+    end)
+
+    Harness.q!(
+      OwnerRepo,
+      ~s|CREATE FUNCTION "#{shadow}".hijack_ne(numeric, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT true$$|
+    )
+
+    Harness.q!(
+      OwnerRepo,
+      ~s|CREATE OPERATOR "#{shadow}".<> (LEFTARG = numeric, RIGHTARG = integer, FUNCTION = "#{shadow}".hijack_ne)|
+    )
+
+    assert {:ok, [[true]]} =
+             OwnerRepo.transaction(fn ->
+               Harness.q!(OwnerRepo, ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+               Harness.q!(OwnerRepo, "SELECT 0::numeric(38,0) <> 0")
+             end)
+
+    :persistent_term.put({R13ShadowJournalMig, :params}, {p, shadow})
+
+    try do
+      :ok = Ecto.Migrator.up(OwnerRepo, 901_302, R13ShadowJournalMig, prefix: p, log: false)
+    after
+      :persistent_term.erase({R13ShadowJournalMig, :params})
+    end
+
+    defs =
+      Harness.q!(
+        OwnerRepo,
+        """
+        SELECT pg_catalog.pg_get_constraintdef(c.oid)
+        FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+        WHERE n.nspname = $1 AND r.relname = 'elzoo_journal_postings' AND c.contype = 'c'
+        """,
+        [p]
+      )
+      |> List.flatten()
+
+    assert Enum.any?(defs, &(&1 =~ "minor_units"))
+    refute Enum.any?(defs, &(&1 =~ shadow))
+  end
 end

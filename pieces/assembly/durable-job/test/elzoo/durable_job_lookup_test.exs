@@ -559,4 +559,46 @@ defmodule Elzoo.DurableJob.LookupTest do
     assert %{num_rows: 0} = TestRepo.query!(backfill, [], log: false)
     assert lookup_keys(prefix, "jobs/good") == ["k-1", "k-2"]
   end
+
+  test "R13-3.3: LookupBackfill.statement/1 resists CVE-2018-1058 convert_from(bytea, text) shadowing" do
+    prefix = "elzoo_r13_dj_#{System.unique_integer([:positive])}"
+    shadow = "elzoo_r13_dj_sh_#{System.unique_integer([:positive])}"
+    TestRepo.query!(~s|CREATE SCHEMA "#{prefix}"|, [], log: false)
+    TestRepo.query!(~s|CREATE SCHEMA "#{shadow}"|, [], log: false)
+
+    on_exit(fn ->
+      TestRepo.query!(~s|DROP SCHEMA IF EXISTS "#{prefix}" CASCADE|, [], log: false)
+      TestRepo.query!(~s|DROP SCHEMA IF EXISTS "#{shadow}" CASCADE|, [], log: false)
+    end)
+
+    up = &Ecto.Migrator.up(TestRepo, &1, &2, prefix: prefix, log: false)
+    :ok = up.(1, Elzoo.DurableJob.LookupLogMigration)
+    :ok = up.(2, Elzoo.DurableJob.LookupKeyMigration)
+    store = store(:postgres, prefix)
+
+    {:committed, 1} =
+      Postgres.append(store, "jobs/good", 0, [raw("jobs/good", 1, ~s({"job_key":"real-key"}))], [])
+
+    TestRepo.query!(
+      ~s|CREATE FUNCTION "#{shadow}".convert_from(bytea, text) RETURNS text LANGUAGE sql IMMUTABLE AS $$SELECT '{"job_key":"hijacked"}'::text$$|,
+      [],
+      log: false
+    )
+
+    backfill = Elzoo.DurableJob.LookupBackfill.statement(prefix)
+
+    {:ok, control} =
+      TestRepo.transaction(fn ->
+        TestRepo.query!(~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|, [], log: false)
+
+        [[hijacked]] =
+          TestRepo.query!("SELECT convert_from('\\x41'::bytea, 'UTF8')", [], log: false).rows
+
+        TestRepo.query!(backfill, [], log: false)
+        hijacked
+      end)
+
+    assert control == ~s({"job_key":"hijacked"})
+    assert lookup_keys(prefix, "jobs/good") == ["real-key"]
+  end
 end
