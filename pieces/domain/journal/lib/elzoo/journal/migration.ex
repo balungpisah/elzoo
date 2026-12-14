@@ -52,7 +52,7 @@ defmodule Elzoo.Journal.Migration do
       tenant text NOT NULL,
       operation_id text NOT NULL,
       account_id text NOT NULL,
-      minor_units numeric(38,0) NOT NULL CHECK (minor_units <> 0),
+      minor_units numeric(38,0) NOT NULL CHECK (minor_units OPERATOR(pg_catalog.<>) 0::pg_catalog.numeric),
       version bigint NOT NULL CHECK (version >= 1),
       balance numeric(38,0) NOT NULL,
       PRIMARY KEY (tenant, account_id, version),

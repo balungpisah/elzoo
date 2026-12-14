@@ -621,5 +621,23 @@ defmodule Elzoo.MoneyTest do
 
       assert M.from_minor_units(currency!("EUR"), 1.15) == {:error, {:malformed_amount, 1.15}}
     end
+
+    test "R12-14.5: option-taking Money functions and Codec.decode/2 reject non-keyword and improper opts" do
+      {:ok, usd} = M.parse("USD")
+      {:ok, amt} = M.from_minor_units(usd, 100)
+      bytes = Elzoo.Money.Codec.encode(amt)
+
+      for bad_opts <- [
+            %{version: "2026-09-17"},
+            :bad,
+            [:not_a_pair],
+            [{:version, "2026-09-17"} | :tail]
+          ] do
+        assert {:error, {:invalid_options, nil}} = M.parse("USD", bad_opts)
+        assert {:error, {:invalid_options, nil}} = M.parse_numeric("840", bad_opts)
+        assert {:error, {:invalid_options, nil}} = M.from_minor_units(usd, 100, bad_opts)
+        assert {:error, {:invalid_options, nil}} = Elzoo.Money.Codec.decode(bytes, bad_opts)
+      end
+    end
   end
 end

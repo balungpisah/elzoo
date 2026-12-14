@@ -886,4 +886,18 @@ defmodule Elzoo.NotificationTest do
     assert %{"outcome" => "completed"} = send_one(config)
     refute Enum.any?(Application.started_applications(), &(elem(&1, 0) == :swoosh))
   end
+
+  test "R13-12: configure/1 rejects non-server-reference transport_supervisor values" do
+    base = [
+      binding: SmtpServer.binding("127.0.0.1", 2525),
+      tenant: "t1",
+      credentials: fn -> {:ok, %{username: "u", password: "p"}} end,
+      tls: :plaintext_loopback
+    ]
+
+    for bad_sup <- ["bad", 123, true, false, nil, {:via, nil, :k}, {:via, false, :k}, {:bad, 1}] do
+      assert {:error, :configuration} =
+               Elzoo.Notification.configure([transport_supervisor: bad_sup] ++ base)
+    end
+  end
 end

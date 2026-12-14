@@ -329,4 +329,30 @@ defmodule Elzoo.AsyncWorkTest do
     {:ok, final} = AsyncWork.start(c.controller, fn -> :still_usable end, 5_000, &wrap/2)
     assert_receive {:offer, ^replacement, ^final, {:completed, :still_usable}, :late}
   end
+
+  test "R12-13: start_link/1 rejects non-keyword, improper, and bad-name opts while accepting name: nil",
+       c do
+    for bad <- [
+          %{},
+          :not_a_list,
+          [:bad],
+          [{:name, :ok_name} | :tail],
+          [name: 123],
+          [name: "bad"],
+          [name: {:via, nil, :x}]
+        ] do
+      assert {:error, :invalid_options} = AsyncWork.start_link(bad)
+    end
+
+    assert {:ok, pid} =
+             AsyncWork.start_link(
+               owner: c.owner,
+               task_supervisor:
+                 start_supervised!(Supervisor.child_spec(Task.Supervisor, id: make_ref())),
+               max_concurrency: 2,
+               name: nil
+             )
+
+    GenServer.stop(pid)
+  end
 end

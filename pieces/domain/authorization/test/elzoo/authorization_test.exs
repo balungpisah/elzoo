@@ -626,4 +626,36 @@ defmodule Elzoo.AuthorizationTest do
     {:reductions, r4} = Process.info(self(), :reductions)
     assert r4 - r3 < 25_000
   end
+
+  test "R13-8: record field names are validated before duplicate hashing and write lists stop early at max" do
+    # Duplicate oversized field names must fail immediately on field_name bound without hashing.
+    huge = String.duplicate("a", 1_000_000)
+    oversized_dups = {:record, List.duplicate({huge, 1}, 200)}
+
+    {:reductions, r1} = Process.info(self(), :reductions)
+
+    assert {:error, {:invalid_input, {:bound_exceeded, :field_name}}} =
+             Auth.validate_value(oversized_dups)
+
+    {:reductions, r2} = Process.info(self(), :reductions)
+    assert r2 - r1 < 5_000
+
+    # Invalid UTF-8 and non-binary duplicate field names also report their field error, not :duplicate_field.
+    assert {:error, {:invalid_input, :invalid_utf8}} =
+             Auth.validate_value({:record, [{<<0xFF>>, 1}, {<<0xFF>>, 2}]})
+
+    assert {:error, {:invalid_input, :record_field}} =
+             Auth.validate_value({:record, [{:atom_key, 1}, {:atom_key, 2}]})
+
+    # Valid duplicate field names still report :duplicate_field even when a value is invalid.
+    assert {:error, {:invalid_input, :duplicate_field}} =
+             Auth.validate_value({:record, [{"a", :bad_val}, {"a", 2}]})
+
+    # Oversized writes lists stop at @max_writes (256) in a single bounded pass.
+    big_writes = List.duplicate(%{target: "t", field: "f", value: 1}, 100_000)
+    {:reductions, r3} = Process.info(self(), :reductions)
+    assert {:error, {:invalid_input, {:bound_exceeded, :writes}}} = Auth.validate_writes(big_writes)
+    {:reductions, r4} = Process.info(self(), :reductions)
+    assert r4 - r3 < 5_000
+  end
 end

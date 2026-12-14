@@ -981,5 +981,26 @@ defmodule Elzoo.RuntimeGraphTest do
       {result, _} = Code.eval_file(Path.expand("../../examples/runtime_graph.exs", __DIR__))
       assert result == :ok
     end
+
+    test "R13-7 & R13-11: malformed ToolRegistry tuples return {:error, :invalid_context} and huge integers fail :too_large before JSON encoding" do
+      bad_registries = [
+        {:ToolRegistry, [], %{"t" => :bad}, %{}},
+        {:ToolRegistry, [], %{}, %{"src" => :not_a_list}},
+        {:ToolRegistry, [:a | :bad_tail], %{}, %{}}
+      ]
+
+      for bad <- bad_registries do
+        assert {:error, :invalid_context} =
+                 RuntimeGraph.accept(proposal([ask("a")]), context(%{"tools" => bad}))
+      end
+
+      huge_int = Bitwise.bsl(1, 2_000_000)
+      started = System.monotonic_time(:millisecond)
+
+      assert {:refused, [%{code: :too_large}]} =
+               RuntimeGraph.accept(Map.put(proposal([ask("a")]), "extra", huge_int), context())
+
+      assert System.monotonic_time(:millisecond) - started < 200
+    end
   end
 end

@@ -1189,4 +1189,25 @@ defmodule Elzoo.AiBatchTest do
                  structured_json: nil
              })
   end
+
+  test "R12-10: SubmitAdapter.orphans?/1 rejects improper lists and finish/5 delivers invalid-orphan-list sentinel",
+       ctx do
+    alias Elzoo.AiBatch.SubmitAdapter
+
+    improper = [%{kind: "file", provider_ref: "f1"} | :bad]
+    refute SubmitAdapter.orphans?(improper)
+
+    c =
+      config(ctx,
+        respond: fn :submit, _ -> {:failure, :throttled, %{orphans: improper}} end
+      )
+
+    {_pid, _a, _status, delivery} =
+      submit(c, ctx, submission(), "r12-10-improper-orphans")
+
+    assert {:outcome, _,
+            {:refused, :throttled,
+             %{orphans: [%{kind: "unreported", provider_ref: "invalid-orphan-list"}]}}} =
+             delivery
+  end
 end

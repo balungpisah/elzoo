@@ -607,35 +607,37 @@ defmodule Elzoo.Scheduler do
 
   @doc "List the durable status of every indexed schedule (`limit` bounds the page)."
   def list(scheduler, opts \\ []) do
-    limit = Keyword.get(opts, :limit, scheduler.max_schedules)
+    with :ok <- if(Keyword.keyword?(opts), do: :ok, else: {:error, :invalid_opts}),
+         limit = Keyword.get(opts, :limit, scheduler.max_schedules),
+         :ok <- if(is_integer(limit) and limit >= 0, do: :ok, else: {:error, :invalid_opts}) do
+      case Ledger.load_index(scheduler.store, @index_stream, scheduler.fold, scheduler.limits) do
+        {:error, :not_found} ->
+          {:ok, []}
 
-    case Ledger.load_index(scheduler.store, @index_stream, scheduler.fold, scheduler.limits) do
-      {:error, :not_found} ->
-        {:ok, []}
+        {:ok, _head, ids} ->
+          result =
+            ids
+            |> Enum.take(min(limit, scheduler.max_schedules))
+            |> Enum.map(&{&1, status(scheduler, &1)})
+            |> Enum.flat_map(fn
+              {_id, {:ok, status}} -> [status]
+              # A phantom index entry of a crashed create (documented limit).
+              {_id, {:error, :not_found}} -> []
+              # Never hide a schedule the scheduler can no longer read.
+              {id, {:error, reason}} -> [%{schedule: id, error: reason}]
+            end)
 
-      {:ok, _head, ids} ->
-        result =
-          ids
-          |> Enum.take(max(0, min(limit, scheduler.max_schedules)))
-          |> Enum.map(&{&1, status(scheduler, &1)})
-          |> Enum.flat_map(fn
-            {_id, {:ok, status}} -> [status]
-            # A phantom index entry of a crashed create (documented limit).
-            {_id, {:error, :not_found}} -> []
-            # Never hide a schedule the scheduler can no longer read.
-            {id, {:error, reason}} -> [%{schedule: id, error: reason}]
-          end)
+          {:ok, result}
 
-        {:ok, result}
+        {:error, :unreadable} ->
+          {:error, :watermark_invalid}
 
-      {:error, :unreadable} ->
-        {:error, :watermark_invalid}
+        {:error, :unavailable} ->
+          {:error, :store_unavailable}
 
-      {:error, :unavailable} ->
-        {:error, :store_unavailable}
-
-      {:error, :caller_transaction} ->
-        {:error, :caller_transaction}
+        {:error, :caller_transaction} ->
+          {:error, :caller_transaction}
+      end
     end
   end
 

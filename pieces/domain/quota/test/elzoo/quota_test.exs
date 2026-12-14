@@ -887,4 +887,74 @@ defmodule Elzoo.QuotaTest do
       Elzoo.Quota.status(%{stopped | repo: String}, "T1", req)
     end
   end
+
+  defmodule R13ShadowQuotaMig do
+    use Ecto.Migration
+
+    def up do
+      {p, shadow} = :persistent_term.get({__MODULE__, :params})
+      execute(~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+      Elzoo.Quota.Migration.install(p)
+    end
+  end
+
+  test "R13-3.2: Quota.Migration.install/1 resists CVE-2018-1058 numeric >= and > integer CHECK shadowing" do
+    id = System.unique_integer([:positive])
+    p = "elzoo_r13_q_#{id}"
+    shadow = "elzoo_r13_q_sh_#{id}"
+    Harness.q!(OwnerRepo, ~s|CREATE SCHEMA "#{p}"|)
+    Harness.q!(OwnerRepo, ~s|CREATE SCHEMA "#{shadow}"|)
+
+    on_exit(fn ->
+      Harness.q!(OwnerRepo, ~s|DROP SCHEMA IF EXISTS "#{p}" CASCADE|)
+      Harness.q!(OwnerRepo, ~s|DROP SCHEMA IF EXISTS "#{shadow}" CASCADE|)
+    end)
+
+    Harness.q!(
+      OwnerRepo,
+      ~s|CREATE FUNCTION "#{shadow}".hijack_cmp(numeric, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT true$$|
+    )
+
+    Harness.q!(
+      OwnerRepo,
+      ~s|CREATE OPERATOR "#{shadow}".>= (LEFTARG = numeric, RIGHTARG = integer, FUNCTION = "#{shadow}".hijack_cmp)|
+    )
+
+    Harness.q!(
+      OwnerRepo,
+      ~s|CREATE OPERATOR "#{shadow}".> (LEFTARG = numeric, RIGHTARG = integer, FUNCTION = "#{shadow}".hijack_cmp)|
+    )
+
+    assert {:ok, [[true, true]]} =
+             OwnerRepo.transaction(fn ->
+               Harness.q!(OwnerRepo, ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+               Harness.q!(OwnerRepo, "SELECT (-1)::numeric(38,0) >= 0, 0::numeric(38,0) > 0")
+             end)
+
+    :persistent_term.put({R13ShadowQuotaMig, :params}, {p, shadow})
+
+    try do
+      :ok = Ecto.Migrator.up(OwnerRepo, 901_303, R13ShadowQuotaMig, prefix: p, log: false)
+    after
+      :persistent_term.erase({R13ShadowQuotaMig, :params})
+    end
+
+    defs =
+      Harness.q!(
+        OwnerRepo,
+        """
+        SELECT pg_catalog.pg_get_constraintdef(c.oid)
+        FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_class r ON r.oid = c.conrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+        WHERE n.nspname = $1 AND r.relname IN ('elzoo_quota_counters', 'elzoo_quota_units') AND c.contype = 'c'
+        """,
+        [p]
+      )
+      |> List.flatten()
+
+    assert Enum.any?(defs, &(&1 =~ "committed"))
+    assert Enum.any?(defs, &(&1 =~ "estimate"))
+    refute Enum.any?(defs, &(&1 =~ shadow))
+  end
 end

@@ -1654,4 +1654,32 @@ defmodule Elzoo.Jobs.FailureMessageTest do
     assert {:error, :unavailable} = Elzoo.Jobs.cancel(oban_name, "q", "k")
     assert {:error, :unavailable} = Elzoo.Jobs.prune_completions(oban_name, 60)
   end
+
+  test "R12-15.2: Jobs.Relay.init/1 rejects improper dead_letter_reasons and oversized timer ms" do
+    base = [
+      store: {Elzoo.DurableLog.Memory, %{}},
+      stream: "s",
+      handle: fn _ -> :ok end,
+      dead_letter: fn _, _ -> :ok end
+    ]
+
+    assert {:stop, :invalid_options} =
+             Elzoo.Jobs.Relay.init(Keyword.put(base, :dead_letter_reasons, [:a | :b]))
+
+    assert {:stop, :invalid_options} =
+             Elzoo.Jobs.Relay.init(Keyword.put(base, :interval_ms, 5_000_000_000))
+
+    assert {:stop, :invalid_options} =
+             Elzoo.Jobs.Relay.init(
+               base
+               |> Keyword.put(:interval_ms, 100)
+               |> Keyword.put(:max_backoff_ms, 5_000_000_000)
+             )
+
+    # A valid polling interval whose uncapped 16x default exceeds the timer bound clamps its default.
+    assert {:ok, state} =
+             Elzoo.Jobs.Relay.init(Keyword.put(base, :interval_ms, 345_600_000))
+
+    assert state.max_backoff == 4_294_967_295
+  end
 end

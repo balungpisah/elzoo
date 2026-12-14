@@ -3229,4 +3229,27 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert {:ok, [], %{revision: 1, low_water: 0}} =
              Elzoo.DurableLog.Store.read(c.bound, :pending_snapshot, ["comp", 10])
   end
+
+  test "R13-3.4: secure/1 pins search_path on jsonb_redact_keys and set_transaction_id and passes verify/3",
+       c do
+    assert both(c) == {:ok, :ok}
+
+    rows =
+      query!(
+        TestRepo,
+        """
+        SELECT p.proname, p.proconfig
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = $1 AND p.proname IN ('jsonb_redact_keys', 'set_transaction_id')
+        ORDER BY p.proname
+        """,
+        [c.carbonite]
+      ).rows
+
+    assert rows == [
+             ["jsonb_redact_keys", ["search_path=pg_catalog, pg_temp"]],
+             ["set_transaction_id", ["search_path=pg_catalog, pg_temp"]]
+           ]
+  end
 end

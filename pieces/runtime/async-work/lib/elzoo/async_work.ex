@@ -10,7 +10,19 @@ defmodule Elzoo.AsyncWork do
   @killed [:kill, :killed, :shutdown]
 
   def start_link(opts) do
-    GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+    if Keyword.keyword?(opts) and valid_server_name?(opts),
+      do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name])),
+      else: {:error, :invalid_options}
+  end
+
+  defp valid_server_name?(opts) do
+    case Keyword.fetch(opts, :name) do
+      :error -> true
+      {:ok, name} when is_atom(name) -> true
+      {:ok, {:global, _}} -> true
+      {:ok, {:via, mod, _}} when is_atom(mod) and mod not in [nil, true, false] -> true
+      _ -> false
+    end
   end
 
   @doc "Admit local work; a call timeout after dispatch has an uncertain outcome."

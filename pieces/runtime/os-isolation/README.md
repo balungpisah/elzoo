@@ -256,6 +256,7 @@ macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `OsProcess.Config.validate/1` (and `OsProcess.start_link/1`) now validates `:name` as `nil`, an atom, `{:global, term}`, or `{:via, module, term}` (with a non-boolean/non-nil module atom) before starting `Provider`, returning `{:error, {:invalid_config, :name}}` instead of raising `ArgumentError` inside `Supervisor.start_link/3`. **To move:** pass a valid OTP process registration name (or omit `:name`) and match `{:error, {:invalid_config, :name}}` instead of rescuing `ArgumentError`.
 - **2026-12-14 (breaking):** `OsProcess.Result.validate_request/2` now rejects structs for `spec`, `env`, and `request`, returning `{:error, {:invalid_spec, ...}}`. Previously, passing a struct for `spec` (without `:env` or `:request` keys) was accepted via `Map.get/3`. **To move:** pass plain maps for `spec`, `env`, and `request`.
 
 - **2026-12-13 (not breaking):** Restart and queue-ownership redesign (ADR-0006):

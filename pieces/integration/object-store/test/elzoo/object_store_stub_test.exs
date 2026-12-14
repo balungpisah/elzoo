@@ -246,6 +246,7 @@ defmodule Elzoo.ObjectStoreStubTest do
     results = [
       OS.put(c, "k", "12345"),
       OS.put(c, "k", {:stream, ["1"], 5}, content_sha256: H.sha("1")),
+      OS.put(c, "k", {:stream, ["v" | :bad], 1}, content_sha256: H.sha("v")),
       OS.put(c, "k", "v", content_sha256: H.sha("other")),
       OS.put(c, "k", {:stream, ["v"], 1}),
       OS.put(c, "a//b", "v"),
@@ -268,7 +269,7 @@ defmodule Elzoo.ObjectStoreStubTest do
     end
 
     assert Enum.map(results, & &1.reason) ==
-             ~w(too_large too_large checksum_mismatch invalid_request invalid_key invalid_request invalid_request invalid_request invalid_request invalid_request invalid_request invalid_key invalid_request credentials_unavailable credentials_unavailable credentials_unavailable)a
+             ~w(too_large too_large invalid_request checksum_mismatch invalid_request invalid_key invalid_request invalid_request invalid_request invalid_request invalid_request invalid_request invalid_key invalid_request credentials_unavailable credentials_unavailable credentials_unavailable)a
 
     refute_received {:stub_connection, ^ref}
   end

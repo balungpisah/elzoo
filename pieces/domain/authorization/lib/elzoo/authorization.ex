@@ -210,8 +210,7 @@ defmodule Elzoo.Authorization do
   defp version(_, class), do: {:error, {class, :version}}
 
   defp effect_classes(list) when is_list(list) do
-    with :ok <- proper_list(list, :effect_classes, :unavailable_context),
-         :ok <- count_in(list, 1, @max_effect_classes, :effect_classes, :unavailable_context),
+    with :ok <- bounded_list(list, 1, @max_effect_classes, :effect_classes, :unavailable_context),
          {:ok, ids} <- map_ok(list, &identity_field(&1, :effect_class, :unavailable_context)) do
       if length(Enum.uniq(ids)) == length(ids),
         do: {:ok, ids},
@@ -222,8 +221,7 @@ defmodule Elzoo.Authorization do
   defp effect_classes(_), do: {:error, {:unavailable_context, :effect_classes}}
 
   defp rules(list, classes) when is_list(list) do
-    with :ok <- proper_list(list, :rules, :unavailable_context),
-         :ok <- count_in(list, 0, @max_rules, :rules, :unavailable_context),
+    with :ok <- bounded_list(list, 0, @max_rules, :rules, :unavailable_context),
          {:ok, rules} <- map_ok(list, &rule(&1, classes)) do
       ids = Enum.map(rules, & &1.id)
 
@@ -355,8 +353,7 @@ defmodule Elzoo.Authorization do
   end
 
   defp proposal_writes(writes, budget) do
-    with :ok <- proper_list(writes, :writes, :invalid_input),
-         :ok <- count_in(writes, 0, @max_writes, :writes, :invalid_input),
+    with :ok <- bounded_list(writes, 0, @max_writes, :writes, :invalid_input),
          {:ok, validated, budget} <- validate_write_list(writes, budget),
          :ok <- if(validated == [], do: {:error, {:invalid_input, :empty_writes}}, else: :ok) do
       case normalize_writes(validated) do
@@ -385,8 +382,7 @@ defmodule Elzoo.Authorization do
         do: authority_budget(),
         else: proposal_budget()
 
-    with :ok <- proper_list(list, name, class),
-         :ok <- count_in(list, 0, max, name, class),
+    with :ok <- bounded_list(list, 0, max, name, class),
          {:ok, validated, _budget} <- validate_write_list(list, budget) |> reclass(class) do
       normalize_writes(validated)
     end
@@ -455,8 +451,7 @@ defmodule Elzoo.Authorization do
   end
 
   defp validate_writes_budgeted(writes, min, budget) do
-    with :ok <- proper_list(writes, :writes, :invalid_input),
-         :ok <- count_in(writes, min, @max_writes, :writes, :invalid_input),
+    with :ok <- bounded_list(writes, min, @max_writes, :writes, :invalid_input),
          {:ok, validated, budget} <- validate_write_list(writes, budget) do
       case normalize_writes(validated) do
         {:ok, ^writes} -> {:ok, writes, budget}
@@ -660,12 +655,11 @@ defmodule Elzoo.Authorization do
              :invalid_input
            ),
          :ok <- pair_shapes(pairs),
-         :ok <- unique_names(pairs),
+         :ok <- validate_unique_field_names(pairs, budget),
          {:ok, budget} <- charge_nodes(budget, 1),
          {:ok, fields, rem_local, budget} <-
            children(pairs, local_left - 1, budget, fn {name, v}, ll, b ->
-             with :ok <- field_name(name),
-                  true <- ll >= 1 || {:error, {:invalid_input, {:bound_exceeded, :nodes}}},
+             with true <- ll >= 1 || {:error, {:invalid_input, {:bound_exceeded, :nodes}}},
                   {:ok, b} <- charge_nodes(b, 1),
                   {:ok, b} <- charge_bytes(b, byte_size(name)),
                   {:ok, nv, ll2, b2} <- value(v, depth + 1, ll - 1, b) do
@@ -701,13 +695,27 @@ defmodule Elzoo.Authorization do
       else: {:error, {:invalid_input, :record_field}}
   end
 
-  # Duplicate names are rejected before any map is built.
-  defp unique_names(pairs) do
-    names = Enum.map(pairs, &elem(&1, 0))
-
-    if length(Enum.uniq(names)) == length(names),
-      do: :ok,
-      else: {:error, {:invalid_input, :duplicate_field}}
+  # Validate each field name and enforce the aggregate byte budget before
+  # hashing into a set so oversized or non-binary keys cannot amplify hashing.
+  defp validate_unique_field_names(pairs, budget) do
+    Enum.reduce_while(pairs, {:ok, MapSet.new(), budget}, fn {name, _v}, {:ok, seen, b} ->
+      with :ok <- field_name(name) do
+        if MapSet.member?(seen, name) do
+          {:halt, {:error, {:invalid_input, :duplicate_field}}}
+        else
+          case charge_bytes(b, byte_size(name)) do
+            {:ok, b2} -> {:cont, {:ok, MapSet.put(seen, name), b2}}
+            error -> {:halt, error}
+          end
+        end
+      else
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, _, _} -> :ok
+      error -> error
+    end
   end
 
   defp field_name(name) when is_binary(name) do
@@ -766,6 +774,27 @@ defmodule Elzoo.Authorization do
   end
 
   defp do_bounded_proper_list(_, _n, _max_local, _max_budget, _tag, name, class),
+    do: {:error, {class, {:not_a_list, name}}}
+
+  @doc false
+  def bounded_list(list, min, max, name, class) when is_list(list) do
+    do_bounded_list(list, 0, min, max, name, class)
+  end
+
+  def bounded_list(_list, _min, _max, name, class),
+    do: {:error, {class, {:not_a_list, name}}}
+
+  defp do_bounded_list([], n, min, _max, name, class) do
+    if n < min, do: {:error, {class, {:bound_exceeded, name}}}, else: :ok
+  end
+
+  defp do_bounded_list([_ | _], n, _min, max, name, class) when n >= max,
+    do: {:error, {class, {:bound_exceeded, name}}}
+
+  defp do_bounded_list([_ | rest], n, min, max, name, class),
+    do: do_bounded_list(rest, n + 1, min, max, name, class)
+
+  defp do_bounded_list(_, _n, _min, _max, name, class),
     do: {:error, {class, {:not_a_list, name}}}
 
   @doc false

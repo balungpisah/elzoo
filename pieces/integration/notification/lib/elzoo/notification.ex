@@ -39,7 +39,7 @@ defmodule Elzoo.Notification do
          {:ok, _b, settings} <- Binding.load(opts[:binding]),
          true <- Wire.text?(opts[:tenant], 256),
          true <- is_function(opts[:credentials], 0),
-         true <- not is_nil(opts[:transport_supervisor]),
+         true <- valid_supervisor_ref?(opts[:transport_supervisor]),
          max when is_integer(max) and max in 1..65_536 <-
            Keyword.get(opts, :max_request_bytes, 65_536),
          timeout when is_integer(timeout) and timeout in 1..600_000 <-
@@ -68,6 +68,18 @@ defmodule Elzoo.Notification do
   end
 
   def configure(_), do: {:error, :configuration}
+
+  defp valid_supervisor_ref?(pid) when is_pid(pid), do: true
+  defp valid_supervisor_ref?(name) when is_atom(name), do: name not in [nil, true, false]
+  defp valid_supervisor_ref?({:global, _}), do: true
+
+  defp valid_supervisor_ref?({:via, mod, _}) when is_atom(mod),
+    do: mod not in [nil, true, false]
+
+  defp valid_supervisor_ref?({name, node}) when is_atom(name) and is_atom(node),
+    do: name not in [nil, true, false] and node not in [nil, true, false]
+
+  defp valid_supervisor_ref?(_), do: false
 
   defp tls(:plaintext_loopback, relay),
     do: if(Wire.loopback?(relay), do: {:ok, :plaintext_loopback}, else: :error)

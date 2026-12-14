@@ -1744,4 +1744,71 @@ defmodule Elzoo.TenantIsolationTest do
       )
     end
   end
+
+  defmodule R13ShadowProtectMig do
+    use Ecto.Migration
+
+    def up do
+      {p, shadow} = :persistent_term.get({__MODULE__, :params})
+      execute(~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+
+      Elzoo.TenantIsolation.Migration.protect({p, "r13_vc"},
+        prefix: p,
+        tenant_column: "tenant",
+        space_column: "space"
+      )
+    end
+  end
+
+  test "R13-3.1: protect/2 resists CVE-2018-1058 =(varchar, text) shadowing and passes verify/3",
+       %{p: p} do
+    shadow = "elzoo_r13_ti_#{System.unique_integer([:positive])}"
+    admin!(~s|CREATE SCHEMA "#{shadow}"|)
+    on_exit(fn -> admin!(~s|DROP SCHEMA IF EXISTS "#{shadow}" CASCADE|) end)
+
+    admin!(
+      ~s|CREATE FUNCTION "#{shadow}".hijack_eq(varchar, text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT true$$|
+    )
+
+    admin!(
+      ~s|CREATE OPERATOR "#{shadow}".= (LEFTARG = varchar, RIGHTARG = text, FUNCTION = "#{shadow}".hijack_eq)|
+    )
+
+    admin!(
+      ~s|CREATE TABLE "#{p}".r13_vc (tenant varchar(64) NOT NULL, space varchar(64) NOT NULL, body text NOT NULL)|
+    )
+
+    # Control: unqualified varchar = text is hijacked even with pg_catalog first.
+    assert {:ok, [[true]]} =
+             AdminRepo.transaction(fn ->
+               admin!(~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+               AdminRepo.query!("SELECT 'T1'::varchar = 'T2'::text", [], log: false).rows
+             end)
+
+    :persistent_term.put({R13ShadowProtectMig, :params}, {p, shadow})
+
+    try do
+      :ok = Ecto.Migrator.up(AdminRepo, 901_301, R13ShadowProtectMig, prefix: p, log: false)
+    after
+      :persistent_term.erase({R13ShadowProtectMig, :params})
+    end
+
+    # The created policy must reference pg_catalog.texteq, never the shadow operator, and verify/3 passes.
+    assert TI.verify(TestRepo, {p, "r13_vc"}, spaced(p)) == :ok
+
+    [[qual]] =
+      AdminRepo.query!(
+        """
+        SELECT pg_catalog.pg_get_expr(pol.polqual, pol.polrelid)
+        FROM pg_catalog.pg_policy pol
+        JOIN pg_catalog.pg_class c ON c.oid = pol.polrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname = 'r13_vc' AND pol.polname = 'elzoo_tenant_floor'
+        """,
+        [p],
+        log: false
+      ).rows
+
+    refute qual =~ shadow
+  end
 end

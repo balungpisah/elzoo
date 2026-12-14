@@ -257,10 +257,28 @@ defmodule Elzoo.RecipeCheck do
       texts?(declared["permissions"], 64)
   end
 
-  defp tools?({:ToolRegistry, sources, entries, removed}),
-    do: is_list(sources) and plain_map?(entries) and plain_map?(removed)
+  defp tools?({:ToolRegistry, sources, entries, removed}) do
+    proper_list?(sources) and plain_map?(entries) and plain_map?(removed) and
+      Enum.all?(entries, fn
+        {k, {%{alias: a, tool: t, version: v} = m, _desc}}
+        when is_binary(k) and is_binary(a) and is_binary(t) and is_binary(v) and
+               not is_struct(m) ->
+          true
+
+        _ ->
+          false
+      end) and
+      Enum.all?(removed, fn
+        {k, gone} when is_binary(k) -> proper_list?(gone) and Enum.all?(gone, &is_binary/1)
+        _ -> false
+      end)
+  end
 
   defp tools?(_), do: false
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | rest]), do: proper_list?(rest)
+  defp proper_list?(_), do: false
 
   defp requirements?(requirements) do
     plain_map?(requirements) and map_size(requirements) <= 1_000 and

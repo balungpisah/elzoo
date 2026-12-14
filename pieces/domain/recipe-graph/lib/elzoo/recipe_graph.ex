@@ -117,7 +117,12 @@ defmodule Elzoo.RecipeGraph do
     add(bytes, byte_size(Jason.encode!(value)))
   end
 
-  defp plain(value, _, bytes) when is_number(value) or value in [true, false, nil] do
+  defp plain(value, _, bytes) when is_integer(value) do
+    require!(bytes + min_int_bytes(value) <= 1_048_576, :too_large)
+    add(bytes, byte_size(Integer.to_string(value)))
+  end
+
+  defp plain(value, _, bytes) when is_float(value) or value in [true, false, nil] do
     case Jason.encode(value) do
       {:ok, json} -> add(bytes, byte_size(json))
       _ -> require!(false, :invalid_shape)
@@ -125,6 +130,13 @@ defmodule Elzoo.RecipeGraph do
   end
 
   defp plain(_, _, _), do: require!(false, :invalid_shape)
+
+  defp min_int_bytes(0), do: 1
+
+  defp min_int_bytes(n) do
+    k = byte_size(:binary.encode_unsigned(abs(n)))
+    div((k - 1) * 2408, 1000) + 1 + if(n < 0, do: 1, else: 0)
+  end
 
   defp plain_list([], _depth, bytes, _first?), do: bytes
 

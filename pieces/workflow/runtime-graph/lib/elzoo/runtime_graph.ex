@@ -119,10 +119,28 @@ defmodule Elzoo.RuntimeGraph do
     end
   end
 
-  defp tools?({:ToolRegistry, sources, entries, removed}),
-    do: is_list(sources) and plain_map?(entries) and plain_map?(removed)
+  defp tools?({:ToolRegistry, sources, entries, removed}) do
+    proper_list?(sources) and plain_map?(entries) and plain_map?(removed) and
+      Enum.all?(entries, fn
+        {k, {%{alias: a, tool: t, version: v} = m, _desc}}
+        when is_binary(k) and is_binary(a) and is_binary(t) and is_binary(v) and
+               not is_struct(m) ->
+          true
+
+        _ ->
+          false
+      end) and
+      Enum.all?(removed, fn
+        {k, gone} when is_binary(k) -> proper_list?(gone) and Enum.all?(gone, &is_binary/1)
+        _ -> false
+      end)
+  end
 
   defp tools?(_), do: false
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | rest]), do: proper_list?(rest)
+  defp proper_list?(_), do: false
 
   defp tool_costs?(costs) do
     plain_map?(costs) and map_size(costs) <= 1_000 and
@@ -168,7 +186,8 @@ defmodule Elzoo.RuntimeGraph do
   end
 
   defp walk(_value, left) when left < 0, do: :too_large
-  defp walk(value, left) when is_integer(value) or is_float(value), do: charge(left, 1)
+  defp walk(value, left) when is_integer(value), do: charge(left, min_int_bytes(value))
+  defp walk(value, left) when is_float(value), do: charge(left, 1)
   defp walk(value, left) when is_boolean(value) or is_nil(value), do: charge(left, 1)
 
   defp walk(value, left) when is_binary(value) do
@@ -212,6 +231,16 @@ defmodule Elzoo.RuntimeGraph do
 
   defp charge(left, cost) when left - cost < 0, do: :too_large
   defp charge(left, cost), do: {:ok, left - cost}
+
+  # Conservative lower bound on decimal JSON byte length without O(N^2) decimal conversion.
+  # A k-byte unsigned integer is >= 256^(k-1) > 10^(2.408*(k-1)), so it needs at least
+  # floor(2.408*(k-1)) + 1 digits (+ 1 sign byte when negative).
+  defp min_int_bytes(0), do: 1
+
+  defp min_int_bytes(n) do
+    k = byte_size(:binary.encode_unsigned(abs(n)))
+    div((k - 1) * 2408, 1000) + 1 + if(n < 0, do: 1, else: 0)
+  end
 
   # --- stage 2: the limits of the agent ------------------------------------------------
 

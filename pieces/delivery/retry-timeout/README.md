@@ -179,3 +179,10 @@ bounds the wait a failure can ask for; a delay above the deadline is still
 returned, and the runner's deadline wins as before. Full jitter can give 0 for
 a retryable result without a failure delay. The jittered range bounds are
 finite test evidence, not laws.
+
+## Changes
+
+- **2026-12-14 (breaking):** `next/4` now validates that `opts` is a proper
+  keyword list (`Keyword.keyword?/1`), returning `{:error, :invalid_options}`
+  instead of raising on non-lists/improper lists or silently skipping non-tuple
+  elements. **To move:** pass a proper keyword list of `{atom, value}` pairs.
