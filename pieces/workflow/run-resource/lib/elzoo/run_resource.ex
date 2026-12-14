@@ -1516,9 +1516,9 @@ defmodule Elzoo.RunResource do
   defp text?(s), do: is_binary(s) and byte_size(s) > 0 and String.valid?(s)
   defp json?(v) when is_binary(v), do: String.valid?(v)
   defp json?(v) when is_number(v) or is_boolean(v) or is_nil(v), do: true
-  defp json?(v) when is_list(v), do: Enum.all?(v, &json?/1)
+  defp json?(v) when is_list(v), do: not List.improper?(v) and Enum.all?(v, &json?/1)
 
-  defp json?(v) when is_map(v),
+  defp json?(v) when is_map(v) and not is_struct(v),
     do: Enum.all?(v, fn {k, v} -> is_binary(k) and String.valid?(k) and json?(v) end)
 
   defp json?(_), do: false

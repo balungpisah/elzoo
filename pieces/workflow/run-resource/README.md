@@ -250,6 +250,16 @@ Apache-2.0 application-owned source bundle; see [consuming](../../../docs/consum
   (so an open reported unknown before its dispatch keeps its cleanup); the
   next write is version 2. Do not roll back to earlier code after a version-2
   record is written.
+- **2026-12-14 (breaking):** `Elzoo.RunResource.json?/1` now rejects structs
+  (including empty `Enumerable` structs such as `MapSet.new()` and empty ranges)
+  and improper lists in command payloads instead of accepting empty `Enumerable`
+  structs on closed resources or raising `Protocol.UndefinedError` in
+  `Jason.encode!/1` on open/closing resources (which crashed the owner and forced
+  `:lost` recovery). **What breaks:** commands passing a struct or improper list
+  in JSON-domain fields (`{:event, ...}`, `{:observed, ...}`, `action["payload"]["data"]`,
+  or `{:input, ...}`) now return `{:refused, :invalid_input}`. **How to move:**
+  convert structs/improper lists to plain string-keyed maps and proper lists before
+  calling `command/2`.
 - **2026-12-10 (breaking):** `read/2` now checks live lease ownership and exact
   stream revision (`Lease.status/2` while open, head revision match when closed)
   and stops the stale owner with `{:error, :ownership_lost}` if fenced or expired;
