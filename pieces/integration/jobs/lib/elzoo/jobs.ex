@@ -204,6 +204,8 @@ defmodule Elzoo.Jobs do
     end
   rescue
     _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   @doc "Oban state of the job with `id` (falling back to durable completion facts after pruning), or `:absent`."
@@ -222,6 +224,8 @@ defmodule Elzoo.Jobs do
     end
   rescue
     _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   @doc "All `{id, state}` rows of the `(queue, job_key)` jobs (including pruned terminal facts), ordered by id."
@@ -243,6 +247,8 @@ defmodule Elzoo.Jobs do
     {:ok, Enum.sort_by(live ++ completed, &elem(&1, 0))}
   rescue
     _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   @doc "Best-effort cancellation of the `(queue, job_key)` job (Oban.cancel_all_jobs/2)."
@@ -250,6 +256,8 @@ defmodule Elzoo.Jobs do
     Oban.cancel_all_jobs(oban, query(queue, job_key))
   rescue
     _ -> {:error, :unavailable}
+  catch
+    :exit, _ -> {:error, :unavailable}
   end
 
   @doc """
@@ -281,6 +289,9 @@ defmodule Elzoo.Jobs do
         else: {:error, :unavailable}
 
     _ ->
+      {:error, :unavailable}
+  catch
+    :exit, _ ->
       {:error, :unavailable}
   end
 

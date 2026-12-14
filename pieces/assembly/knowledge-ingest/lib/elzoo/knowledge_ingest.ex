@@ -516,17 +516,61 @@ defmodule Elzoo.KnowledgeIngest do
 
   # Shape and bounds, then the caller's transaction, both before any query.
   defp check(c, caller, valid) do
-    with true <- config?(c) and caller?(caller),
-         {:ok, value} <- valid.() do
-      if c.repo.in_transaction?(), do: {:error, :in_transaction}, else: {:ok, value}
-    else
-      _ -> {:error, :invalid}
+    checked =
+      try do
+        with true <- config?(c) and caller?(caller),
+             {:ok, value} <- valid.() do
+          {:ok, value}
+        else
+          _ -> {:error, :invalid}
+        end
+      rescue
+        _ -> {:error, :invalid}
+      catch
+        _, _ -> {:error, :invalid}
+      end
+
+    with {:ok, value} <- checked do
+      case repo_in_transaction?(c.repo) do
+        {:ok, true} -> {:error, :in_transaction}
+        {:ok, false} -> {:ok, value}
+        {:error, :unavailable} -> {:error, :unavailable}
+      end
     end
-  rescue
-    _ -> {:error, :invalid}
-  catch
-    _, _ -> {:error, :invalid}
   end
+
+  defp repo_in_transaction?(repo) do
+    {:ok, repo.in_transaction?()}
+  rescue
+    e in [RuntimeError, ArgumentError] ->
+      if stopped_repo?(repo, e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
+  catch
+    :exit, _ -> {:error, :unavailable}
+  end
+
+  defp ecto_repo?(repo) when is_atom(repo) do
+    Code.ensure_loaded?(repo) and function_exported?(repo, :__adapter__, 0) and
+      Ecto.Repo in List.flatten(Keyword.get_values(repo.module_info(:attributes), :behaviour))
+  end
+
+  defp ecto_repo?(_), do: false
+
+  defp stopped_repo?(repo, %RuntimeError{message: "could not lookup Ecto repo " <> _}, [
+         {Ecto.Repo.Registry, :lookup, 1, _} | _
+       ]),
+       do: ecto_repo?(repo)
+
+  defp stopped_repo?(repo, %ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: ecto_repo?(repo)
+
+  defp stopped_repo?(repo, %ArgumentError{}, [
+         {:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _
+       ]),
+       do: ecto_repo?(repo)
+
+  defp stopped_repo?(_, _, _), do: false
 
   # All struct fields from new/1, checked again on every call: a forged or mutated struct
   # is :invalid before ingest_id/4 or any database query.

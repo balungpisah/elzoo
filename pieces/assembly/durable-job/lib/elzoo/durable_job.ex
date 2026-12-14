@@ -235,10 +235,35 @@ defmodule Elzoo.DurableJob do
   defp repo_in_transaction?(repo) do
     {:ok, repo.in_transaction?()}
   rescue
-    _ in [RuntimeError, ArgumentError] -> {:error, :unavailable}
+    e in [RuntimeError, ArgumentError] ->
+      if stopped_repo?(repo, e, __STACKTRACE__),
+        do: {:error, :unavailable},
+        else: reraise(e, __STACKTRACE__)
   catch
     :exit, _ -> {:error, :unavailable}
   end
+
+  defp ecto_repo?(repo) when is_atom(repo) do
+    Code.ensure_loaded?(repo) and function_exported?(repo, :__adapter__, 0) and
+      Ecto.Repo in List.flatten(Keyword.get_values(repo.module_info(:attributes), :behaviour))
+  end
+
+  defp ecto_repo?(_), do: false
+
+  defp stopped_repo?(repo, %RuntimeError{message: "could not lookup Ecto repo " <> _}, [
+         {Ecto.Repo.Registry, :lookup, 1, _} | _
+       ]),
+       do: ecto_repo?(repo)
+
+  defp stopped_repo?(repo, %ArgumentError{}, [{Ecto.Repo.Registry, :lookup, _, _} | _]),
+    do: ecto_repo?(repo)
+
+  defp stopped_repo?(repo, %ArgumentError{}, [
+         {:ets, :lookup_element, [Ecto.Repo.Registry | _], _} | _
+       ]),
+       do: ecto_repo?(repo)
+
+  defp stopped_repo?(_, _, _), do: false
 
   # Bound on the Task.Supervisor start call (Task.Supervisor itself waits
   # with :infinity, so a suspended or overloaded supervisor would block).

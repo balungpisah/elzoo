@@ -312,6 +312,13 @@ authority and prevents no injection.
 
 ## Changes
 
+- **2026-12-14 (breaking):** `submit/3`, `status/3`, `attempts/3`, `cancel/3`, and `resubmit/3`
+  now return `{:error, :unavailable}` when the configured `Ecto.Repo` is stopped or not started
+  instead of misclassifying the `Ecto.Repo.Registry` lookup failure as `{:error, :invalid}`.
+  Invalid/forged configs continue to return `{:error, :invalid}`. **To move:** handle
+  `{:error, :unavailable}` as a transient failure when the Repo is down rather than treating it as
+  `:invalid`.
+
 - 2026-12-13 (breaking): `submit/3`, `status/3`, `attempts/3`, `cancel/3`, `resubmit/3` and
   `verify/1` check the config's repo and prefix again against the rules of `new/1`. A config that
   `new/1` did not build, with a prefix outside `^[a-z_][a-z0-9_]{0,62}$` or a repo that is not a
