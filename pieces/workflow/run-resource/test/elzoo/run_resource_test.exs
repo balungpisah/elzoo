@@ -2086,4 +2086,23 @@ defmodule Elzoo.RunResourceTest do
     assert {:unknown, %{command_id: nil}} = RunResource.command(lost.(), ["action", "id"])
     assert {:unknown, %{command_id: "kept"}} = RunResource.command(lost.(), %{id: "kept"})
   end
+
+  test "R11-6: empty Enumerable structs (MapSet, Range) and improper lists are refused without crashing owner" do
+    f = fixture() |> open()
+    rev_before = :sys.get_state(f.owner).held.live.revision
+
+    for bad <- [MapSet.new(), 1..0//1, ["ok" | :improper]] do
+      assert {:refused, :invalid_input} =
+               RunResource.command(f.owner, %{
+                 id: "bad-#{:erlang.phash2(bad)}",
+                 at_ms: 10,
+                 body: {:event, "ev-#{:erlang.phash2(bad)}", bad}
+               })
+
+      assert Process.alive?(f.owner)
+    end
+
+    assert :sys.get_state(f.owner).held.live.revision == rev_before
+    assert {:ok, %{state: %{phase: :open}}} = RunResource.read(f.owner, 0)
+  end
 end
