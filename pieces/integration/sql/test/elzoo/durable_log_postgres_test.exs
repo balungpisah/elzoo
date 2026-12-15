@@ -2229,6 +2229,10 @@ defmodule Elzoo.DurableLog.PostgresTest do
     assert {:error, :malformed} =
              Postgres.ack_batch(store, [{item.idempotency_key, nonce} | :bad_tail])
 
+    for non_list <- [nil, 123, :bad, %{}, "pairs"] do
+      assert {:error, :malformed} = Postgres.ack_batch(store, non_list)
+    end
+
     assert {:rejected, :invalid_outbox_item} =
              Postgres.append(store, stream, 0, [rec], [item, item])
   end

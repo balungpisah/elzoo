@@ -75,6 +75,12 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
   database migrations and schedule `Jobs.prune_completions/2` on a retention
   window exceeding scheduler/durable-job settlement lag.
 
+- **2026-12-15 (breaking):**
+  - `Jobs.changeset/4` now drops reserved `"v"`, `"queue"`, `"job_key"` (and atom `:v`, `:queue`, `:job_key`) keys from `backoff` and enforces canonical values instead of letting `backoff` overwrite them, and rejects structs and non-map `backoff` arguments.
+  - `Jobs.prune_completions/2` now computes the cutoff in PostgreSQL (`pg_catalog.now() - pg_catalog.make_interval(secs => ...)`) and caps `older_than_seconds` to `1..2_147_483_647` (returning `{:error, :invalid_argument}` outside that range instead of risking clock-skew premature pruning or PostgreSQL date underflow).
+  - `Jobs.state/3` now orders matching jobs by `desc: j.id` with `limit(1)`, and nested `enqueue/2` runs `insert_and_settle` inside an explicit `SAVEPOINT` while handling `{count, _}` from `delete_all` without `MatchError`.
+  How to move: do not pass reserved keys (`v`, `queue`, `job_key`) or structs in `backoff`, and keep `prune_completions/2` retention windows within `1..2_147_483_647` seconds.
+
 - **2026-12-14 (breaking):** `Jobs.Relay.init/1` now rejects improper
   `:dead_letter_reasons` lists and timer values (`:interval_ms` or explicit
   `:max_backoff_ms`) above `4_294_967_295` ms at startup with
