@@ -821,6 +821,7 @@ defmodule Elzoo.AiEmbeddingTest do
     alias Elzoo.AiEmbedding.Descriptor
 
     assert Descriptor.normalization([[0.6, 0.8]]) == :unit_l2_verified
+    assert Descriptor.normalization([[0.6006, 0.8008]]) == :unit_l2_verified
     assert Descriptor.normalization([[1.0e200]]) == :none
     assert Descriptor.normalization([[0.0, 1.0e200]]) == :none
     assert Descriptor.normalization([[-1.0e200, 0.0]]) == :none

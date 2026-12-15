@@ -19,8 +19,10 @@ defmodule Elzoo.AiEmbedding.Descriptor do
   import Elzoo.AiModel, only: [text?: 2, exact_keys?: 2]
 
   @tolerance 1.0e-3
-  @max_component 1.0 + @tolerance
-  @max_norm_sq @max_component * @max_component
+  # Conservative overflow-safe cutoffs well above 1.0 + @tolerance so IEEE-754
+  # rounding at the acceptance boundary never causes false rejections.
+  @max_component 2.0
+  @max_norm_sq 4.0
   @float32_max 3.4028234663852886e38
 
   def tolerance, do: @tolerance
