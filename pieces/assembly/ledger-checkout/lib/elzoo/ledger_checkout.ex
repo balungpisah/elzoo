@@ -673,14 +673,16 @@ defmodule Elzoo.LedgerCheckout do
   # - :running with step :started/:failed -> durably record the step :succeeded (and advance
   #   checkout state via next_state/3) so a replacement recording a stale refusal sees the
   #   committed effect and either completes or compensates it.
-  # - :compensating with step :failed -> durably record the step :succeeded while keeping the
-  #   checkout :compensating so backward/4 compensates it before :compensated can finalize.
+  # - :compensating or :needs_operator with step :failed -> durably record the step :succeeded
+  #   with its result and compensation while keeping the checkout state (:compensating so
+  #   backward/4 compensates it before :compensated can finalize, or :needs_operator so the
+  #   operator sees the committed effect and compensation without running further compensations).
   # - :compensated with step :failed -> run idempotent compensation immediately, then
   #   settle_stale/7 records its outcome: compensated, compensation_failed (needs_operator), or
   #   for a compensation that waits or retries the step :succeeded and the checkout
   #   :compensating again, so the normal drive loop settles it.
   # Steps already :succeeded, :compensated, or :compensation_failed, or checkouts already
-  # :completed or :needs_operator, belong to the active owner or operator.
+  # :completed, belong to the active owner or operator.
   defp reconcile_stale_effect(b, tenant, d, name, result, compensation) do
     encoded = encode_compensation(compensation)
 
@@ -729,7 +731,8 @@ defmodule Elzoo.LedgerCheckout do
 
                   {:ok, :recorded}
 
-                checkout_state == :compensating and match?(%{state: :failed}, step) ->
+                checkout_state in [:compensating, :needs_operator] and
+                    match?(%{state: :failed}, step) ->
                   query(
                     b,
                     "UPDATE #{table(b, :steps)} SET state = 'succeeded', result = $4, compensation = $5, failure = NULL, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3",
