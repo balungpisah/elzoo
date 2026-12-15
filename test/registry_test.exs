@@ -976,4 +976,231 @@ defmodule Elzoo.RegistryTest do
       Elzoo.Registry.load!(root)
     end
   end
+
+  test "piece, provider, operations, and grounding schemas reject unknown keys" do
+    root = fixture()
+    manifest = "pieces/integration/json/piece.json"
+    original_piece = File.read!(Path.join(root, manifest))
+    providers_file = "registry/providers.json"
+    original_providers = File.read!(Path.join(root, providers_file))
+    catalogue_file = "registry/catalogue.json"
+    original_catalogue = File.read!(Path.join(root, catalogue_file))
+
+    # Top-level unknown keys in catalogue.json and providers.json
+    change_json(root, catalogue_file, &Map.put(&1, "extra_top", true))
+
+    assert_raise ArgumentError, ~r/catalogue file has unsupported keys: extra_top/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    File.write!(Path.join(root, catalogue_file), original_catalogue)
+    change_json(root, providers_file, &Map.put(&1, "extra_top", true))
+
+    assert_raise ArgumentError, ~r/providers file has unsupported keys: extra_top/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    # Piece manifest typos like "install_config" are refused.
+    File.write!(Path.join(root, providers_file), original_providers)
+    change_json(root, manifest, &Map.put(&1, "install_config", []))
+
+    assert_raise ArgumentError,
+                 ~r/piece manifest integration\/json has unsupported keys: install_config/,
+                 fn ->
+                   Elzoo.Registry.load!(root)
+                 end
+
+    # Provider typos and cross-source keys are refused.
+    File.write!(Path.join(root, manifest), original_piece)
+
+    for {provider_id, key, val} <- [
+          {"jason", "runtimes", false},
+          {"jason", "url", "https://example.invalid"},
+          {"cure", "runtimes", false},
+          {"cure", "tool", "cure"},
+          {"elixir", "runtime", false},
+          {"elixir", "package", "elixir"}
+        ] do
+      File.write!(Path.join(root, providers_file), original_providers)
+      change_json(root, providers_file, &put_in(&1, ["providers", provider_id, key], val))
+
+      assert_raise ArgumentError, ~r/provider #{provider_id} has unsupported keys: #{key}/, fn ->
+        Elzoo.Registry.load!(root)
+      end
+    end
+
+    File.write!(Path.join(root, providers_file), original_providers)
+
+    # Operations entries enforce closed key sets per status.
+    unit_manifest = "pieces/runtime/unit/piece.json"
+    original_unit = File.read!(Path.join(root, unit_manifest))
+
+    for {face, mutation, key} <- [
+          {"config", &put_in(&1, ["operations", "config", "note"], "extra"), "note"},
+          {"telemetry", &put_in(&1, ["operations", "telemetry", "evidence"], []), "evidence"}
+        ] do
+      File.write!(Path.join(root, unit_manifest), original_unit)
+      change_json(root, unit_manifest, mutation)
+
+      assert_raise ArgumentError,
+                   ~r/operations\.#{face} in runtime\/unit has unsupported keys: #{key}/,
+                   fn ->
+                     Elzoo.Registry.load!(root)
+                   end
+    end
+
+    File.write!(Path.join(root, unit_manifest), original_unit)
+
+    inherited_manifest = "pieces/assembly/ingest-dedup-accumulate/piece.json"
+    original_inherited = File.read!(Path.join(root, inherited_manifest))
+    change_json(root, inherited_manifest, &put_in(&1, ["operations", "control", "extra"], "x"))
+
+    assert_raise ArgumentError,
+                 ~r/operations\.control in assembly\/ingest-dedup-accumulate has unsupported keys: extra/,
+                 fn ->
+                   Elzoo.Registry.load!(root)
+                 end
+
+    File.write!(Path.join(root, inherited_manifest), original_inherited)
+
+    # Non-upstream grounding entries enforce closed key sets (proof, type, test, monitor, assumption).
+    op_manifest = "pieces/core/operator/piece.json"
+    original_op = File.read!(Path.join(root, op_manifest))
+    job_manifest = "pieces/assembly/durable-job/piece.json"
+    original_job = File.read!(Path.join(root, job_manifest))
+
+    for {target_manifest, original_src, kind, extra_key, extra_val} <- [
+          {op_manifest, original_op, "proof", "extra", "x"},
+          {op_manifest, original_op, "type", "extra", "x"},
+          {manifest, original_piece, "test", "extra", "x"},
+          {job_manifest, original_job, "monitor", "extra", "x"},
+          {job_manifest, original_job, "assumption", "file", "test/elzoo/durable_job_test.exs"}
+        ] do
+      File.write!(Path.join(root, target_manifest), original_src)
+
+      change_json(root, target_manifest, fn piece ->
+        assert Enum.any?(piece["grounding"], &(&1["kind"] == kind))
+
+        Map.update!(piece, "grounding", fn claims ->
+          Enum.map(claims, fn claim ->
+            if claim["kind"] == kind, do: Map.put(claim, extra_key, extra_val), else: claim
+          end)
+        end)
+      end)
+
+      assert_raise ArgumentError,
+                   ~r/#{kind} grounding in .* has unsupported keys: #{extra_key}/,
+                   fn ->
+                     Elzoo.Registry.load!(root)
+                   end
+
+      File.write!(Path.join(root, target_manifest), original_src)
+    end
+
+    # Empty symbol on a type grounding claim is refused.
+    change_json(root, op_manifest, fn piece ->
+      Map.update!(piece, "grounding", fn claims ->
+        Enum.map(claims, fn claim ->
+          if claim["kind"] == "type", do: Map.put(claim, "symbol", " "), else: claim
+        end)
+      end)
+    end)
+
+    assert_raise ArgumentError, ~r/missing type symbol: core\/operator/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+  end
+
+  test "duplicate dependencies, providers, applications, and operation evidence are rejected" do
+    root = fixture()
+    manifest = "pieces/assembly/ingest-dedup-accumulate/piece.json"
+    original = File.read!(Path.join(root, manifest))
+
+    change_json(root, manifest, fn piece ->
+      Map.update!(piece, "dependencies", fn [first | _] = deps -> [first | deps] end)
+    end)
+
+    assert_raise ArgumentError, ~r/duplicate dependencies: assembly\/ingest-dedup-accumulate/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    File.write!(Path.join(root, manifest), original)
+
+    change_json(root, manifest, fn piece ->
+      Map.update!(piece, "providers", fn [first | _] = provs -> [first | provs] end)
+    end)
+
+    assert_raise ArgumentError, ~r/duplicate providers: assembly\/ingest-dedup-accumulate/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+
+    File.write!(Path.join(root, manifest), original)
+
+    change_json(root, manifest, &Map.put(&1, "applications", ["crypto", "crypto"]))
+
+    assert_raise ArgumentError,
+                 ~r/duplicate OTP applications: assembly\/ingest-dedup-accumulate/,
+                 fn ->
+                   Elzoo.Registry.load!(root)
+                 end
+
+    File.write!(Path.join(root, manifest), original)
+
+    unit_manifest = "pieces/runtime/unit/piece.json"
+
+    change_json(root, unit_manifest, fn piece ->
+      update_in(piece, ["operations", "config", "evidence"], fn [first | _] = ev -> [first | ev] end)
+    end)
+
+    assert_raise ArgumentError, ~r/duplicate config test evidence: runtime\/unit/, fn ->
+      Elzoo.Registry.load!(root)
+    end
+  end
+
+  test "catalogue disposition is allowlisted and ledger escapes disposition cells" do
+    root = fixture()
+    catalogue = "registry/catalogue.json"
+    original = File.read!(Path.join(root, catalogue))
+
+    planned_id =
+      original
+      |> Jason.decode!()
+      |> Map.fetch!("entries")
+      |> Enum.find(&(&1["status"] == "planned"))
+      |> Map.fetch!("id")
+
+    for bad <- ["own | injected", "invented", ""] do
+      File.write!(Path.join(root, catalogue), original)
+
+      change_json(root, catalogue, fn index ->
+        Map.update!(index, "entries", fn entries ->
+          Enum.map(entries, fn entry ->
+            if entry["id"] == planned_id, do: Map.put(entry, "disposition", bad), else: entry
+          end)
+        end)
+      end)
+
+      assert_raise ArgumentError, ~r/invalid catalogue disposition: #{planned_id}/, fn ->
+        Elzoo.Registry.load!(root)
+      end
+    end
+
+    # Even if ledger/1 is invoked directly with an unvalidated map, disposition passes through cell/1.
+    synthetic = %{
+      entries: %{
+        "core/planned-cell" => %{
+          "id" => "core/planned-cell",
+          "status" => "planned",
+          "disposition" => "own | split\nline",
+          "reason" => "Pending | work\r\nnext"
+        }
+      },
+      providers: %{}
+    }
+
+    rendered = Elzoo.Registry.ledger(synthetic)
+
+    assert rendered =~
+             "| `core/planned-cell` | planned | own \\| split line (planned) | — | none claimed | unassessed | Pending \\| work  next |"
+  end
 end

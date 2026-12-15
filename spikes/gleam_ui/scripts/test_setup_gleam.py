@@ -63,14 +63,18 @@ class SetupGleamTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.temp.name)
-        self.data = archive()
+        self.binary_bytes = b"#!/bin/sh\necho gleam test\n"
+        self.data = archive(content=self.binary_bytes)
         target, asset_id, _size, _sha = setup_gleam.ASSETS[KEY]
         self.original = setup_gleam.ASSETS[KEY]
+        self.original_bin = setup_gleam.BINARY_DIGESTS[KEY]
         setup_gleam.ASSETS[KEY] = (target, asset_id, len(self.data), hashlib.sha256(self.data).hexdigest())
+        setup_gleam.BINARY_DIGESTS[KEY] = (len(self.binary_bytes), hashlib.sha256(self.binary_bytes).hexdigest())
         self.ran = []
 
     def tearDown(self):
         setup_gleam.ASSETS[KEY] = self.original
+        setup_gleam.BINARY_DIGESTS[KEY] = self.original_bin
         self.temp.cleanup()
 
     def run_install(self, fake, token="job-token", key=KEY):
@@ -90,10 +94,25 @@ class SetupGleamTest(unittest.TestCase):
         self.assertEqual((633423317, 9702221, "c578192530507b868c4a6c8cb7ad5d2ab0830890257f41036f17c82853f19d05"),
                          pins["x86_64-apple-darwin"])
 
+        bin_pins = self.original_binary_digests()
+        self.assertEqual((29436616, "659fdb7be27b7c00602fca107d35a1a30bca130fed264586debfabfd763ffb10"),
+                         bin_pins[("Linux", "x86_64")])
+        self.assertEqual((27584392, "1a9174bbc472e83372e3c5533b5360c381736b060efe2a60859c5c1bc225ad9f"),
+                         bin_pins[("Linux", "aarch64")])
+        self.assertEqual((25466368, "faca4fc474e45f35859c38584c51e2b31b3b5ecd401c51f35eb9fae0a61cfad4"),
+                         bin_pins[("Darwin", "arm64")])
+        self.assertEqual((27025376, "6805df9606725069e9848dc0016c1ea0ead1efd64db77518e45abcda2f944326"),
+                         bin_pins[("Darwin", "x86_64")])
+
     def original_assets(self):
         assets = dict(setup_gleam.ASSETS)
         assets[KEY] = self.original
         return assets
+
+    def original_binary_digests(self):
+        digests = dict(setup_gleam.BINARY_DIGESTS)
+        digests[KEY] = self.original_bin
+        return digests
 
     def test_install_through_redirect_and_token_only_to_api(self):
         fake = FakeHttp(self.data)
@@ -128,6 +147,16 @@ class SetupGleamTest(unittest.TestCase):
         setup_gleam.ASSETS[KEY] = (target, asset_id, len(other), sha)  # size fits, hash does not
         with self.assertRaisesRegex(SystemExit, "checksum mismatch"):
             self.run_install(fake)
+        self.assertFalse((self.root / ".tools" / "gleam").exists())
+
+    def test_extracted_binary_checksum_mismatch_fails_closed(self):
+        other_bin = b"#!/bin/sh\necho tampered\n"
+        other = archive(content=other_bin)
+        target, asset_id, _size, _sha = setup_gleam.ASSETS[KEY]
+        setup_gleam.ASSETS[KEY] = (target, asset_id, len(other), hashlib.sha256(other).hexdigest())
+        # Archive hash matches, but extracted binary hash does not match BINARY_DIGESTS[KEY].
+        with self.assertRaisesRegex(SystemExit, "compiler binary checksum mismatch"):
+            self.run_install(FakeHttp(other))
         self.assertFalse((self.root / ".tools" / "gleam").exists())
 
     def test_size_mismatch_fails_closed(self):
@@ -344,6 +373,84 @@ class SetupGleamTest(unittest.TestCase):
                 max_extracted_bytes=32,
             )
         self.assertFalse((self.root / ".tools" / "gleam").exists())
+
+    def test_ensure_installed_verifies_existing_binary_and_never_executes_symlink_or_tampered_file(self):
+        tools = self.root / ".tools"
+        tools.mkdir()
+        binary = tools / "gleam"
+
+        # 1. Valid pre-existing binary matching BINARY_DIGESTS is reused without downloading.
+        binary.write_bytes(self.binary_bytes)
+        binary.chmod(0o755)
+        fake = FakeHttp(self.data)
+        checked = []
+        result = setup_gleam.ensure_installed(
+            self.root, KEY[0], KEY[1], "job-token",
+            get=fake.get, sleep=fake.sleep,
+            run=lambda argv, check: self.ran.append((argv, check)),
+            check_output=lambda argv, text: (checked.append(argv), f"gleam {setup_gleam.VERSION}\n")[1],
+        )
+        self.assertEqual(binary, result)
+        self.assertEqual([], fake.calls)
+        self.assertEqual([[binary, "--version"]], checked)
+
+        # 2. Tampered pre-existing binary is NEVER executed; it is atomically replaced from verified download.
+        binary.write_bytes(b"#!/bin/sh\necho tampered\n")
+        checked.clear()
+        fake2 = FakeHttp(self.data)
+        result = setup_gleam.ensure_installed(
+            self.root, KEY[0], KEY[1], "job-token",
+            get=fake2.get, sleep=fake2.sleep,
+            run=lambda argv, check: self.ran.append((argv, check)),
+            check_output=lambda argv, text: (checked.append(argv), f"gleam {setup_gleam.VERSION}\n")[1],
+        )
+        self.assertEqual(binary, result)
+        self.assertEqual([], checked)  # tampered file was never executed
+        self.assertEqual(2, len(fake2.calls))
+        self.assertEqual(self.binary_bytes, binary.read_bytes())
+
+        # 3. Symlink at .tools/gleam is NEVER executed and atomic os.replace leaves symlink target untouched.
+        outside = self.root / "outside_target"
+        outside.write_bytes(self.binary_bytes)  # even if target bytes match the pinned digest!
+        binary.unlink()
+        binary.symlink_to(outside)
+        checked.clear()
+        fake3 = FakeHttp(self.data)
+        result = setup_gleam.ensure_installed(
+            self.root, KEY[0], KEY[1], "job-token",
+            get=fake3.get, sleep=fake3.sleep,
+            run=lambda argv, check: self.ran.append((argv, check)),
+            check_output=lambda argv, text: (checked.append(argv), f"gleam {setup_gleam.VERSION}\n")[1],
+        )
+        self.assertEqual(binary, result)
+        self.assertEqual([], checked)  # symlink was never executed
+        self.assertFalse(binary.is_symlink())
+        self.assertEqual(self.binary_bytes, outside.read_bytes())
+        # Verify no temporary .gleam-* files remain after atomic replace.
+        self.assertEqual(["gleam"], sorted(p.name for p in tools.iterdir()))
+
+        # 4. Non-executable pre-existing binary is reinstalled atomically with 0755 permissions.
+        binary.chmod(0o644)
+        checked.clear()
+        fake4 = FakeHttp(self.data)
+        result = setup_gleam.ensure_installed(
+            self.root, KEY[0], KEY[1], "job-token",
+            get=fake4.get, sleep=fake4.sleep,
+            run=lambda argv, check: self.ran.append((argv, check)),
+            check_output=lambda argv, text: (checked.append(argv), f"gleam {setup_gleam.VERSION}\n")[1],
+        )
+        self.assertEqual(binary, result)
+        self.assertEqual([], checked)
+        self.assertTrue(binary.stat().st_mode & 0o100)
+
+    def test_install_refuses_symlinked_tools_directory(self):
+        real_tools = self.root / "real_tools"
+        real_tools.mkdir()
+        (self.root / ".tools").symlink_to(real_tools)
+        fake = FakeHttp(self.data)
+        with self.assertRaisesRegex(SystemExit, "symlinked .tools directory"):
+            self.run_install(fake)
+        self.assertEqual([], list(real_tools.iterdir()))
 
 
 if __name__ == "__main__":

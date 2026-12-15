@@ -61,6 +61,7 @@ PIECE_SEGMENT = re.compile(r"[a-z0-9][a-z0-9-]*")
 # Strictly planned-only catalogue additions: new planned rows in catalogue.json plus generated LEDGER.md rows.
 PLANNED_FILES = ("registry/catalogue.json", "LEDGER.md")
 PLANNED_FIELDS = {"id", "summary", "disposition", "phase", "status", "reason"}
+PLANNED_DISPOSITIONS = {"own", "adapt", "reuse", "defer"}
 PLANNED_ID = re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*")
 LEDGER_TABLE = "| --- | --- | --- | --- | --- | --- | --- |\n"
 LEDGER_ROW = re.compile(r"\| (?:`([a-z][a-z0-9-]*/[a-z][a-z0-9-]*)` \||\[([a-z][a-z0-9-]*/[a-z][a-z0-9-]*)\]\()")
@@ -72,13 +73,9 @@ class Unclear(Exception):
 
 def doc_path(path):
     """True for one path that the allowlist accepts."""
-    if not isinstance(path, str) or not path or path != path.strip():
-        return False
-    if path.startswith("/") or "\\" in path or "\x00" in path or "\n" in path:
+    if not doc_path_shape(path):
         return False
     parts = path.split("/")
-    if any(part in ("", ".", "..") for part in parts):
-        return False
     if len(parts) == 1:
         return path in DOC_ROOT_FILES
     return path.startswith(DOC_DIRS) and path not in READ_BY_CODE
@@ -177,6 +174,7 @@ def added_planned_entries(base, head):
         raise Unclear("an existing catalogue entry changed, moved or went away")
     for entry in added:
         if not (isinstance(entry, dict) and set(entry) == PLANNED_FIELDS and entry["status"] == "planned" and
+                entry["disposition"] in PLANNED_DISPOSITIONS and
                 all(plain_text(value) for value in entry.values()) and PLANNED_ID.fullmatch(entry["id"])):
             raise Unclear("an added catalogue entry is not a planned row")
     ids = [entry["id"] for entry in new]
@@ -210,9 +208,10 @@ def ledger_with(ledger, added):
         if entry["id"] in ids:
             raise Unclear("the ledger already has a row for an added ID")
         at = bisect.bisect(ids, entry["id"])
+        disposition = entry["disposition"].replace("|", "\\|")
         reason = entry["reason"].replace("|", "\\|")
         ids.insert(at, entry["id"])
-        rows.insert(at, f"| `{entry['id']}` | {entry['status']} | {entry['disposition']} (planned) | — | none claimed | "
+        rows.insert(at, f"| `{entry['id']}` | {entry['status']} | {disposition} (planned) | — | none claimed | "
                         f"unassessed | {reason} |")
     return (head + table + "\n".join(rows) + "\n").encode("utf-8")
 

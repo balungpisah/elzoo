@@ -57,7 +57,7 @@ class Allowlist(unittest.TestCase):
         "a/docs/b.md", "a/tasks/b.md", "scripts/docs/a.md",
         # traversal and odd forms
         "docs/../scripts/x.py", "docs/..", "../docs/a.md", "docs/./a.md", "./docs/a.md", "docs//a.md",
-        "/docs/a.md", "docs\\a.md", "docs/a.md\nscripts/x.py", "docs/a.md\x00", " docs/a.md", "docs/a.md ",
+        "/docs/a.md", "docs\\a.md", "docs/a.md\nscripts/x.py", "docs/a\rb.md", "docs/a.md\x00", " docs/a.md", "docs/a.md ",
         "\tdocs/a.md", "", " ", None, 5, b"docs/a.md",
     ]
 
@@ -511,6 +511,12 @@ class PlannedPublication(unittest.TestCase):
                                          [READY_ROW, new_row.replace("unassessed", "assessed"), DEFERRED_ROW], ()),
             "an unescaped pipe": ([READY, planned("domain/x", "a | b"), DEFERRED],
                                   [READY_ROW, new_row.replace("New.", "a | b"), DEFERRED_ROW], ()),
+            "a disallowed disposition": ([READY, planned("domain/x", disposition="invented"), DEFERRED],
+                                         [READY_ROW, new_row.replace("own (planned)", "invented (planned)"),
+                                          DEFERRED_ROW], ()),
+            "a pipe in disposition": ([READY, planned("domain/x", disposition="own | bad"), DEFERRED],
+                                      [READY_ROW, new_row.replace("own (planned)", "own \\| bad (planned)"),
+                                       DEFERRED_ROW], ()),
             "an edited ready row in the ledger": ([READY, planned("domain/x"), DEFERRED],
                                                   [READY_ROW.replace("B.", "C."), new_row, DEFERRED_ROW], ()),
         }
@@ -518,6 +524,11 @@ class PlannedPublication(unittest.TestCase):
             with self.subTest(label=label):
                 self.setUp()
                 self.assertFalse(self.publish(entries, ledger_rows, extra=extra))
+
+    def test_ledger_with_escapes_pipe_in_disposition(self):
+        base = (LEDGER_HEAD + READY_ROW + "\n" + DEFERRED_ROW + "\n").encode("utf-8")
+        rendered = cc.ledger_with(base, [planned("domain/x", disposition="own | split")]).decode("utf-8")
+        self.assertIn("| `domain/x` | planned | own \\| split (planned) |", rendered)
 
     def test_the_catalogue_and_the_ledger_change_together_or_not_at_all(self):
         def catalogue_only():

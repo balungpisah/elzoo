@@ -14,7 +14,10 @@ import sysconfig
 VENDOR = Path(__file__).absolute().parent / "vendor"
 METADATA = "ruamel-yaml-0.19.1"
 DIST_INFO = "ruamel_yaml-0.19.1.dist-info"
-RECORDS = {f"{METADATA}/expected-members.json", f"{METADATA}/PROVENANCE.md"}
+MANIFEST_RECORD = f"{METADATA}/expected-members.json"
+MANIFEST_SIZE = 7696
+MANIFEST_SHA256 = "52cd2c955f9123971967291ccd12729df4327091242ada0975a650644aedc148"
+RECORDS = {MANIFEST_RECORD, f"{METADATA}/PROVENANCE.md"}
 NATIVE = {"_ruamel_yaml", "_ruamel_yaml_clibz"}
 
 
@@ -35,9 +38,15 @@ def verify_inventory():
     # lstat each directory before following any of its children.
     require(directory(VENDOR.parent) and directory(VENDOR), "vendor directory")
     require(directory(VENDOR / METADATA), "metadata directory")
-    manifest = VENDOR / METADATA / "expected-members.json"
+    manifest = VENDOR / MANIFEST_RECORD
     require(regular(manifest), "manifest must be a regular file")
-    entries = json.loads(manifest.read_text(encoding="utf-8"))
+    manifest_bytes = manifest.read_bytes()
+    require(
+        (len(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
+        == (MANIFEST_SIZE, MANIFEST_SHA256),
+        "manifest digest mismatch",
+    )
+    entries = json.loads(manifest_bytes.decode("utf-8"))
     require(isinstance(entries, list) and len(entries) == 39, "manifest count")
     members, expected = set(), {}
     for entry in entries:
@@ -81,6 +90,10 @@ def verify_inventory():
                     data = child.read_bytes()
                     require((len(data), hashlib.sha256(data).hexdigest()) == expected[name],
                             f"member mismatch: {name}")
+                elif name == MANIFEST_RECORD:
+                    data = child.read_bytes()
+                    require((len(data), hashlib.sha256(data).hexdigest()) == (MANIFEST_SIZE, MANIFEST_SHA256),
+                            f"manifest digest mismatch: {name}")
                 files.remove(name)
 
     visit(VENDOR)

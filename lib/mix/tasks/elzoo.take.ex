@@ -4,12 +4,24 @@ defmodule Mix.Tasks.Elzoo.Take do
   @requirements ["app.config"]
   @shortdoc "Copy selected piece sources and provenance into an existing Mix project"
   def run(args) do
-    {options, ids, invalid} = OptionParser.parse(args, strict: [to: :string, dry_run: :boolean])
+    {options, ids, invalid} =
+      OptionParser.parse(args, strict: [to: [:string, :keep], dry_run: :boolean])
 
-    if invalid != [] or ids == [] or is_nil(options[:to]),
-      do: Mix.raise("usage: mix elzoo.take ID [ID ...] --to PATH [--dry-run]")
+    to_values = Keyword.get_values(options, :to)
 
-    plan = Elzoo.Registry.load!() |> Elzoo.Export.plan!(ids, options[:to])
+    cond do
+      length(to_values) > 1 ->
+        Mix.raise("duplicate --to option; usage: mix elzoo.take ID [ID ...] --to PATH [--dry-run]")
+
+      invalid != [] or ids == [] or to_values == [] ->
+        Mix.raise("usage: mix elzoo.take ID [ID ...] --to PATH [--dry-run]")
+
+      true ->
+        :ok
+    end
+
+    [destination] = to_values
+    plan = Elzoo.Registry.load!() |> Elzoo.Export.plan!(ids, destination)
     Mix.shell().info("Pieces: " <> Enum.map_join(plan.pieces, ", ", & &1["id"]))
     Mix.shell().info("Files: #{map_size(plan.files)}; install instructions: #{plan.instructions}")
 

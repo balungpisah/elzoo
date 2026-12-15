@@ -312,15 +312,14 @@ defmodule Elzoo.CheckSelectionTest do
     refute workflow =~ "--affected"
 
     # Five work jobs run the five parts of the full check; together they are the full check.
-    # Execute the actual run blocks using a harmless stand-in for the check wrapper.
-    scripts =
+    # Sharded jobs pass shard index/count through step env (never inline ${{ ... }} in run:).
+    steps =
       for [_, step] <-
             Regex.scan(~r/      - name: Run mix check\n(.*?)      - name:/s, workflow) do
         [_, script] = Regex.run(~r/^        run: (.+)\n/m, step)
-        script
+        {step, script}
       end
 
-    # GitHub substitutes the index and the count of each part's matrix.
     shard_counts = %{"root-a" => "root_count", "aggregate" => "aggregate_count"}
 
     expected =
@@ -329,23 +328,19 @@ defmodule Elzoo.CheckSelectionTest do
 
         case Map.fetch(shard_counts, part) do
           {:ok, output} ->
-            command <> " --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.#{output} }}"
+            {command <> " --shard \"$SHARD/$SHARD_COUNT\"", output}
 
           :error ->
-            command
+            {command, nil}
         end
       end)
 
-    assert scripts == expected
+    assert Enum.map(steps, &elem(&1, 1)) == Enum.map(expected, &elem(&1, 0))
 
-    scripts =
-      Enum.map(
-        scripts,
-        &(&1
-          |> String.replace("${{ matrix.shard }}", "2")
-          |> String.replace("${{ needs.check-plan.outputs.aggregate_count }}", "5")
-          |> String.replace("${{ needs.check-plan.outputs.root_count }}", "4"))
-      )
+    for {{step, _script}, {_cmd, output}} <- Enum.zip(steps, expected), output != nil do
+      assert step =~ "SHARD: ${{ matrix.shard }}"
+      assert step =~ "SHARD_COUNT: ${{ needs.check-plan.outputs.#{output} }}"
+    end
 
     root = git_fixture()
     stub = Path.join(root, "sh")
@@ -354,15 +349,23 @@ defmodule Elzoo.CheckSelectionTest do
     base = "base with spaces; not shell code"
 
     # A leftover event or base variable must not select affected mode.
-    for {script, part} <- Enum.zip(scripts, Selection.parts()),
+    for {{_step, script}, part} <- Enum.zip(steps, Selection.parts()),
         event <- ["pull_request", "push", "workflow_dispatch", "unknown", ""] do
+      shard_env =
+        case part do
+          "aggregate" -> [{"SHARD", "2"}, {"SHARD_COUNT", "5"}]
+          "root-a" -> [{"SHARD", "2"}, {"SHARD_COUNT", "4"}]
+          _ -> []
+        end
+
       {output, 0} =
         System.cmd("/bin/sh", ["-eu", "-c", script],
-          env: [
-            {"PATH", root <> ":" <> System.fetch_env!("PATH")},
-            {"ELZOO_CHECK_EVENT", event},
-            {"ELZOO_CHECK_BASE", base}
-          ]
+          env:
+            [
+              {"PATH", root <> ":" <> System.fetch_env!("PATH")},
+              {"ELZOO_CHECK_EVENT", event},
+              {"ELZOO_CHECK_BASE", base}
+            ] ++ shard_env
         )
 
       shard =

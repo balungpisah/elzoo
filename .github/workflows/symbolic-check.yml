@@ -221,7 +221,10 @@ jobs:
             spikes/ash_foundation/_build
           key: ${{ steps.deps-cache.outputs.cache-primary-key }}
       - name: Run mix check
-        run: sh scripts/run-ci-check.sh --part root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }}
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ needs.check-plan.outputs.root_count }}
+        run: sh scripts/run-ci-check.sh --part root-a --shard "$SHARD/$SHARD_COUNT"
       - name: Report container resource observations
         if: always()
         run: |
@@ -453,7 +456,10 @@ jobs:
       - name: Set up Mix and refuse a stale lockfile
         run: sh scripts/ci-mix-setup.sh
       - name: Run mix check
-        run: sh scripts/run-ci-check.sh --part aggregate --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.aggregate_count }}
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ needs.check-plan.outputs.aggregate_count }}
+        run: sh scripts/run-ci-check.sh --part aggregate --shard "$SHARD/$SHARD_COUNT"
       - name: Report container resource observations
         if: always()
         run: |

@@ -9,12 +9,13 @@ workflow steps verbatim:
 - Strict YAML subset: single document, no directives, no anchors/aliases, no
   merge keys, no flow mappings, no quoted/non-string keys, no duplicate keys,
   lowercase keys in workflow/on/permissions/job/step mappings.
-- No `pull_request_target` or `workflow_run` triggers.
+- Only explicit allowlisted triggers (`push`, `pull_request`, `workflow_dispatch`).
 - Explicit read-only top-level `permissions:` (and read-only job permissions).
 - Every job uses `runs-on: ubuntu-24.04`, no job `container:`, no reusable
   workflow `uses:`.
 - Every step `uses:` action is pinned to a full 40-char commit SHA with a valid
   GitHub owner/repo path (no relative `.` or `..` segments).
+- No `${{` expression interpolation inside step `run:` scripts (pass values via `env:`).
 - Every job reachable on a fork `pull_request` (any entry job without `needs` or
   any job using `always()`/`failure()`/`cancelled()`/`success()`) enforces a
   fork-PR guard either in its job `if:` (exact safe disjunction) or in an
@@ -47,7 +48,7 @@ EXPECTED_WORKFLOWS = {
     "symbolic-gleam.yml": {"gleam-hosted"},
 }
 HOSTED_RUNNER = "ubuntu-24.04"
-FORBIDDEN_TRIGGERS = {"pull_request_target", "workflow_run"}
+ALLOWED_TRIGGERS = frozenset({"push", "pull_request", "workflow_dispatch"})
 ALLOWED_PERMISSION_VALUES = {"read", "none"}
 SHA_PIN = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
@@ -67,7 +68,7 @@ ALLOWED_SERVICE_OPTION_FLAGS = {
 }
 SERVICE_OPTION_UNQUOTED = re.compile(r"^[A-Za-z0-9/][A-Za-z0-9._:/-]*$")
 SERVICE_PORT_MAPPING = re.compile(r"^(?:([0-9]{1,5}):)?([0-9]{1,5})(?:/(?:tcp|udp))?$")
-SAFE_NON_PR_CLAUSE = r"github\.event_name\s*==\s*'(?:push|workflow_dispatch|schedule)'"
+SAFE_NON_PR_CLAUSE = r"github\.event_name\s*==\s*'(?:push|workflow_dispatch)'"
 SAFE_PR_CLAUSE = (
     r"\(\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*"
     r"github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository\s*\)"
@@ -392,9 +393,11 @@ def validate_workflow(parser, path, required_jobs):
     if "on" not in doc:
         fail(path, "workflow must declare `on` triggers")
     triggers = trigger_names(path, doc["on"])
-    forbidden = {t.lower() for t in triggers} & FORBIDDEN_TRIGGERS
-    if forbidden:
-        fail(path, f"forbidden triggers: {', '.join(sorted(forbidden))}")
+    if not triggers:
+        fail(path, "workflow `on` triggers must not be empty")
+    disallowed = triggers - ALLOWED_TRIGGERS
+    if disallowed:
+        fail(path, f"disallowed triggers: {', '.join(sorted(disallowed))}")
 
     if "permissions" not in doc:
         fail(path, "top-level explicit read-only `permissions` is required")
@@ -438,6 +441,15 @@ def validate_workflow(parser, path, required_jobs):
                 ref = step["uses"]
                 if not valid_sha_pin(ref):
                     fail(path, f"job {job_name} step {idx}: action {ref!r} must be pinned to a 40-char commit SHA")
+            if "run" in step:
+                run_cmd = step["run"]
+                if not isinstance(run_cmd, str):
+                    fail(path, f"job {job_name} step {idx}: run must be a string")
+                if "${{" in run_cmd:
+                    fail(
+                        path,
+                        f"job {job_name} step {idx}: expression interpolation in run: is not permitted; pass values via env:",
+                    )
 
         if "pull_request" in triggers:
             cond = job.get("if")

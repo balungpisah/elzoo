@@ -50,6 +50,27 @@ defmodule Elzoo.TakeTaskTest do
     end
   end
 
+  test "duplicate --to flag is refused without writing to either destination", %{
+    destination: destination
+  } do
+    second = Elzoo.CureConsumerCase.create_destination!()
+    File.write!(Path.join(second, "mix.exs"), "# second destination\n")
+    on_exit(fn -> File.rm_rf!(second) end)
+
+    for args <- [
+          ["core/envelope", "--to", destination, "--to", second],
+          ["core/envelope", "--to", destination, "--to", destination]
+        ] do
+      assert_raise Mix.Error, ~r/duplicate --to.*usage: mix elzoo\.take/, fn ->
+        Mix.Task.rerun("elzoo.take", args)
+      end
+    end
+
+    for dir <- [destination, second], path <- ["lib", "test", "licenses", ".elzoo"] do
+      refute File.exists?(Path.join(dir, path))
+    end
+  end
+
   test "concurrent consumer destinations are distinct and exclusively created" do
     paths =
       1..32

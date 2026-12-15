@@ -2,27 +2,52 @@
 defmodule Elzoo.Registry do
   @moduledoc "Development-time piece inventory, validation and dependency selection."
   @kinds ~w(owned adapter recipe)
+  @dispositions ~w(own adapt reuse defer)
   @grounding ~w(proof type test upstream assumption monitor)
   @faces ~w(telemetry config control)
+  @catalogue_file_keys ~w(schema_version entries)
+  @providers_file_keys ~w(schema_version providers)
   # The closed key set of a catalogue entry. A ready entry is merged with its manifest, so a key outside this set
   # could add a manifest-owned field (files, providers, applications, install_configuration, ...) that
   # validate_piece!/5 never checks; the Registry refuses it.
   @catalogue_keys ~w(id summary disposition phase status manifest reason coverage)
+  @piece_keys ~w(
+    schema_version id status kind license coverage contract limits
+    dependencies providers applications install_configuration files grounding operations
+  )
+  @proof_keys ~w(kind file symbol claim)
+  @type_keys ~w(kind file symbol claim)
+  @file_grounding_keys ~w(kind file claim)
+  @assumption_keys ~w(kind claim)
   @upstream_keys ~w(kind provider claim page)
+  @supported_operation_keys ~w(status contract evidence)
+  @inherited_operation_keys ~w(status contract from)
+  @plain_operation_keys ~w(status contract)
+  @hex_provider_keys ~w(source package version license runtime compile app override hexdocs system_env)
+  @git_provider_keys ~w(source package version license url revision runtime compile app override system_env)
+  @platform_provider_keys ~w(source tool version license)
 
   def load!(root \\ File.cwd!()) do
     root = Path.expand(root)
     index = json!(root, "registry/catalogue.json")
     provider_file = json!(root, "registry/providers.json")
+    ensure!(is_map(index), "catalogue file must be an object")
+    ensure!(is_map(provider_file), "providers file must be an object")
     version!(index)
     version!(provider_file)
+    check_keys!(index, @catalogue_file_keys, "catalogue file")
+    check_keys!(provider_file, @providers_file_keys, "providers file")
     providers = Map.fetch!(provider_file, "providers")
+    ensure!(is_map(providers), "providers must be an object")
     lock = File.read!(source!(root, "mix.lock"))
     Enum.each(providers, &validate_provider!(root, &1, lock))
     guard = version_guard(root, providers, lock)
 
+    raw_entries = Map.fetch!(index, "entries")
+    ensure!(is_list(raw_entries), "catalogue entries must be a list")
+
     entries =
-      Enum.map(Map.fetch!(index, "entries"), fn entry ->
+      Enum.map(raw_entries, fn entry ->
         ensure!(is_map(entry), "catalogue entry must be an object: #{inspect(entry)}")
         id!(entry["id"])
 
@@ -37,8 +62,16 @@ defmodule Elzoo.Registry do
             )
         end
 
+        if Map.has_key?(entry, "disposition") do
+          ensure!(
+            entry["disposition"] in @dispositions,
+            "invalid catalogue disposition: #{entry["id"]}"
+          )
+        end
+
         if manifest = entry["manifest"] do
           piece = json!(root, manifest)
+          ensure!(is_map(piece), "piece manifest must be an object: #{manifest}")
           version!(piece)
           ensure!(piece["id"] == entry["id"], "manifest ID mismatch: #{manifest}")
 
@@ -54,6 +87,12 @@ defmodule Elzoo.Registry do
           Map.merge(entry, piece) |> Map.put("directory", Path.dirname(manifest))
         else
           ensure!(entry["status"] in ~w(planned deferred), "invalid planned status: #{entry["id"]}")
+
+          ensure!(
+            entry["disposition"] in @dispositions,
+            "invalid catalogue disposition: #{entry["id"]}"
+          )
+
           nonempty!(entry["reason"], "planned reason: #{entry["id"]}")
           entry
         end
@@ -157,7 +196,7 @@ defmodule Elzoo.Registry do
 
           "| [#{entry["id"]}](#{entry["directory"]}/README.md) | ready (subset) | #{entry["kind"]} | #{providers} | #{evidence} | #{operations} | #{cell(entry["contract"])} |"
         else
-          "| `#{entry["id"]}` | #{entry["status"]} | #{entry["disposition"]} (planned) | — | none claimed | unassessed | #{cell(entry["reason"])} |"
+          "| `#{entry["id"]}` | #{entry["status"]} | #{cell(entry["disposition"])} (planned) | — | none claimed | unassessed | #{cell(entry["reason"])} |"
         end
       end)
 
@@ -227,6 +266,7 @@ defmodule Elzoo.Registry do
       "noncanonical piece location: #{id}"
     )
 
+    check_keys!(piece, @piece_keys, "piece manifest #{id}")
     ensure!(piece["status"] == "ready", "source manifest must be ready: #{id}")
     ensure!(piece["kind"] in @kinds, "unknown implementation kind: #{id}")
     ensure!(piece["license"] == "Apache-2.0", "missing owned-source license: #{id}")
@@ -236,11 +276,22 @@ defmodule Elzoo.Registry do
     Enum.each(piece["limits"], &nonempty!(&1, "limit: #{id}"))
     ensure!(is_list(piece["dependencies"]), "dependencies missing: #{id}")
     Enum.each(piece["dependencies"], &id!/1)
+
+    ensure!(
+      piece["dependencies"] == Enum.uniq(piece["dependencies"]),
+      "duplicate dependencies: #{id}"
+    )
+
     ensure!(is_list(piece["providers"]), "providers missing: #{id}")
 
     Enum.each(
       piece["providers"],
       &ensure!(Map.has_key?(providers, &1), "unknown provider #{&1}: #{id}")
+    )
+
+    ensure!(
+      piece["providers"] == Enum.uniq(piece["providers"]),
+      "duplicate providers: #{id}"
     )
 
     applications = Map.get(piece, "applications", [])
@@ -252,6 +303,8 @@ defmodule Elzoo.Registry do
         "invalid OTP application: #{id}"
       )
     end)
+
+    ensure!(applications == Enum.uniq(applications), "duplicate OTP applications: #{id}")
 
     validate_install_configuration!(piece, providers)
     readme = source!(root, "#{directory}/README.md")
@@ -285,39 +338,53 @@ defmodule Elzoo.Registry do
     ensure!(is_list(piece["grounding"]) and piece["grounding"] != [], "grounding missing: #{id}")
 
     ensure!(
-      Enum.any?(piece["grounding"], &(&1["kind"] == "test")),
+      Enum.any?(piece["grounding"], &(is_map(&1) and &1["kind"] == "test")),
       "executable evidence missing: #{id}"
     )
 
     Enum.reduce(piece["grounding"], %{}, fn claim, proofs ->
+      ensure!(is_map(claim), "grounding entry must be an object: #{id}")
       ensure!(claim["kind"] in @grounding, "invalid grounding kind: #{id}")
       nonempty!(claim["claim"], "grounding claim: #{id}")
 
       case claim["kind"] do
-        kind when kind in ~w(proof type test monitor) ->
+        "proof" ->
+          check_keys!(claim, @proof_keys, "proof grounding in #{id}")
           ensure!(claim["file"] in files, "evidence outside bundle: #{id}")
 
-          if kind == "proof" do
-            ensure!(
-              "cure" in piece["providers"] and
-                String.starts_with?(claim["file"], "cure/") and
-                String.ends_with?(claim["file"], ".cure"),
-              "proof evidence must be a compiled Cure source under cure/: #{id}"
-            )
+          ensure!(
+            "cure" in piece["providers"] and
+              String.starts_with?(claim["file"], "cure/") and
+              String.ends_with?(claim["file"], ".cure"),
+            "proof evidence must be a compiled Cure source under cure/: #{id}"
+          )
+
+        "type" ->
+          check_keys!(claim, @type_keys, "type grounding in #{id}")
+          ensure!(claim["file"] in files, "evidence outside bundle: #{id}")
+
+          if Map.has_key?(claim, "symbol") do
+            nonempty!(claim["symbol"], "type symbol: #{id}")
           end
 
-          if kind == "test",
-            do:
-              ensure!(
-                executable_test_file?(claim["file"]),
-                "test evidence must be executable: #{id}"
-              )
+        "test" ->
+          check_keys!(claim, @file_grounding_keys, "test grounding in #{id}")
+          ensure!(claim["file"] in files, "evidence outside bundle: #{id}")
+
+          ensure!(
+            executable_test_file?(claim["file"]),
+            "test evidence must be executable: #{id}"
+          )
+
+        "monitor" ->
+          check_keys!(claim, @file_grounding_keys, "monitor grounding in #{id}")
+          ensure!(claim["file"] in files, "evidence outside bundle: #{id}")
 
         "upstream" ->
           validate_upstream_claim!(id, piece, providers, claim)
 
         "assumption" ->
-          :ok
+          check_keys!(claim, @assumption_keys, "assumption grounding in #{id}")
       end
 
       if claim["kind"] == "proof" do
@@ -347,14 +414,7 @@ defmodule Elzoo.Registry do
   end
 
   defp validate_upstream_claim!(id, piece, providers, claim) do
-    case Enum.sort(Map.keys(claim) -- @upstream_keys) do
-      [] ->
-        :ok
-
-      extra ->
-        fail!("upstream grounding in #{id} has unsupported keys: " <> Enum.join(extra, ", "))
-    end
-
+    check_keys!(claim, @upstream_keys, "upstream grounding in #{id}")
     ensure!(claim["provider"] in piece["providers"], "undeclared upstream provider: #{id}")
 
     if Map.has_key?(claim, "page") do
@@ -725,11 +785,24 @@ defmodule Elzoo.Registry do
         "invalid #{face} applicability: #{id}"
       )
 
+      if entry["status"] != "inherited" do
+        ensure!(!Map.has_key?(entry, "from"), "unexpected #{face} inheritance: #{id}")
+      end
+
+      allowed_keys =
+        case entry["status"] do
+          "supported" -> @supported_operation_keys
+          "inherited" -> @inherited_operation_keys
+          _ -> @plain_operation_keys
+        end
+
+      check_keys!(entry, allowed_keys, "operations.#{face} in #{id}")
       nonempty!(entry["contract"], "#{face} contract/reason: #{id}")
 
       if entry["status"] == "supported" do
         evidence = entry["evidence"]
         ensure!(is_list(evidence) and evidence != [], "missing #{face} test evidence: #{id}")
+        ensure!(evidence == Enum.uniq(evidence), "duplicate #{face} test evidence: #{id}")
 
         Enum.each(evidence, fn file ->
           ensure!(
@@ -746,8 +819,6 @@ defmodule Elzoo.Registry do
           entry["from"] in (piece["providers"] ++ piece["dependencies"]),
           "undeclared #{face} inheritance: #{id}"
         )
-      else
-        ensure!(!Map.has_key?(entry, "from"), "unexpected #{face} inheritance: #{id}")
       end
     end
   end
@@ -841,6 +912,7 @@ defmodule Elzoo.Registry do
 
   defp validate_provider!(root, {id, provider}, lock) do
     ensure!(Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, id), "invalid provider ID")
+    ensure!(is_map(provider), "provider must be an object: #{id}")
     nonempty!(provider["version"], "provider version: #{id}")
     nonempty!(provider["license"], "provider license: #{id}")
 
@@ -849,15 +921,26 @@ defmodule Elzoo.Registry do
       "provider reference must be derived, not declared: #{id}"
     )
 
+    if Map.has_key?(provider, "hexdocs") do
+      ensure!(is_boolean(provider["hexdocs"]), "provider hexdocs: #{id}")
+      ensure!(provider["source"] == "hex", "provider hexdocs only applies to hex providers: #{id}")
+    end
+
+    allowed_keys =
+      case provider["source"] do
+        "hex" -> @hex_provider_keys
+        "git" -> @git_provider_keys
+        "platform" -> @platform_provider_keys
+        _ -> fail!("invalid provider source: #{id}")
+      end
+
+    check_keys!(provider, allowed_keys, "provider #{id}")
+
     for option <- ~w(runtime compile app override hexdocs) do
       ensure!(
         not Map.has_key?(provider, option) or is_boolean(provider[option]),
         "provider #{option}: #{id}"
       )
-    end
-
-    if Map.has_key?(provider, "hexdocs") do
-      ensure!(provider["source"] == "hex", "provider hexdocs only applies to hex providers: #{id}")
     end
 
     if Map.has_key?(provider, "system_env") do
@@ -988,9 +1071,6 @@ defmodule Elzoo.Registry do
           _ ->
             fail!("invalid platform: #{id}")
         end
-
-      _ ->
-        fail!("invalid provider source: #{id}")
     end
   end
 
@@ -1011,6 +1091,13 @@ defmodule Elzoo.Registry do
     end
   end
 
+  defp check_keys!(map, allowed, context) do
+    case Enum.sort(Map.keys(map) -- allowed) do
+      [] -> :ok
+      extra -> fail!("#{context} has unsupported keys: " <> Enum.join(extra, ", "))
+    end
+  end
+
   defp json!(root, file), do: root |> source!(file) |> File.read!() |> Jason.decode!()
   defp version!(data), do: ensure!(data["schema_version"] == 1, "unsupported registry schema")
 
@@ -1027,5 +1114,8 @@ defmodule Elzoo.Registry do
   defp ensure!(true, _), do: :ok
   defp ensure!(_, message), do: fail!(message)
   defp fail!(message), do: raise(ArgumentError, message)
-  defp cell(text), do: text |> String.replace("|", "\\|") |> String.replace("\n", " ")
+
+  defp cell(text) do
+    text |> String.replace("|", "\\|") |> String.replace("\r", " ") |> String.replace("\n", " ")
+  end
 end
