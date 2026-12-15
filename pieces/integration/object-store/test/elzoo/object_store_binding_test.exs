@@ -99,7 +99,21 @@ defmodule Elzoo.ObjectStoreBindingTest do
              Binding.decode(Binding.arguments(:delete, key: "k"))
 
     assert byte_size(upload_args("k", "x")) < 65_536
-    assert :error = Binding.decode(upload_args("a//b", "x"))
+    assert_raise ArgumentError, fn -> upload_args("a//b", "x") end
+    assert_raise ArgumentError, fn -> Binding.arguments(:delete, key: "a//b") end
+
+    raw_bad_key =
+      "elzoo/object-store-put/1" <>
+        <<4::unsigned-16, "a//b", H.sha("x")::binary, 1::unsigned-64, 10::unsigned-16,
+          "text/plain">>
+
+    assert :error = Binding.decode(raw_bad_key)
+
+    raw_bad_ct =
+      "elzoo/object-store-put/1" <>
+        <<1::unsigned-16, "k", H.sha("x")::binary, 1::unsigned-64, 11::unsigned-16, "text/plain\n">>
+
+    assert :error = Binding.decode(raw_bad_ct)
   end
 
   test "S18 dispatch commits the object and the intent is confirmed", %{c: c, p: p} = ctx do

@@ -264,3 +264,25 @@ The `:gcs` dialect:
   to open a connection and fail mid-stream as `unknown`. **To move:** pass a proper list or other
   valid `Enumerable` in `{:stream, enumerable, length}`, and match `refused{invalid_request}`
   instead of `unknown` for malformed stream lists.
+- **2026-12-15 (breaking):** Hardened XML decoding, Binding framing, streamed uploads, and bucket
+  name validation (Proposal #1737, #1745):
+  - `list/3` disables and bypasses `req_s3`'s `:req_s3_decode_body` (`:xmerl`) step and parses
+    `ListBucketResult` (`Contents/Key`, `IsTruncated`, `NextContinuationToken`) with an internal
+    non-atom-creating binary XML 1.0 parser (`Elzoo.ObjectStore.ListXml`), preventing BEAM atom
+    table exhaustion from untrusted XML element/attribute names while refusing DOCTYPE/DTD markup
+    and malformed XML as `unknown{unexpected}`.
+  - `Binding.arguments/2` now raises `ArgumentError` unless `key` satisfies
+    `Elzoo.ObjectStore.key?/1`, `content_type` satisfies `Config.text?/2` (valid UTF-8, no control
+    characters, 1..256 bytes), `bytes` is an integer in `0..0xFFFFFFFFFFFFFFFF`, and each length-
+    prefixed frame fits in 16 bits (`<= 65_535` bytes); `Binding.decode/1` also validates
+    `content_type` with `Config.text?/2`. Previously, oversized `bytes` and frame lengths wrapped
+    silently and invalid keys were accepted until `decode/1`.
+  - Streamed `put/4` (`{:stream, enumerable, length}`) now fails fast as `unknown{transport}` when
+    the stream finishes with fewer bytes than the declared `length` (underflow) instead of halting
+    silently and waiting for the deadline.
+  - `Config.new/1` (`bucket?/1`) now rejects bucket names containing consecutive dots (`..`) or
+    formatted as dotted-decimal IPv4 addresses (for example `192.168.1.1`) with
+    `{:error, {:invalid_config, :bucket}}`.
+  **To move:** pass valid S3 keys, UTF-8 `content_type` values of at most 256 bytes, and 64-bit
+  unsigned `bytes` counts to `Binding.arguments/2`; ensure streamed `put/4` enumerables yield
+  exactly their declared byte `length`; and use valid non-IPv4 S3 bucket names without `..`.
