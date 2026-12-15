@@ -216,6 +216,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~s|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS numeric LANGUAGE sql AS $$ SELECT 1.0 + 2 $$" end|},
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "DO $$ BEGIN PERFORM 1.0 + 2; END $$" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "DO $e\u0301$ BEGIN PERFORM 1.0 + 2; END $e\u0301$" end|},
         {:unqualified_hijackable_function,
          ~s|defmodule M do def q, do: "DO LANGUAGE 'plpgsql' $$ BEGIN PERFORM (SELECT lower('ABC')); END; $$" end|},
         {:unqualified_hijackable_function,

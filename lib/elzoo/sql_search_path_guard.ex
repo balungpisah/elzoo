@@ -113,7 +113,7 @@ defmodule Elzoo.SqlSearchPathGuard do
     pg_operator_is_visible
   ))
 
-  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|DO\s+(?:LANGUAGE\s+(?:'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\s+)?\$(?:\$|[\p{L}_][\p{L}\p{N}_]*\$)|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/iu
+  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|DO\s+(?:LANGUAGE\s+(?:'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\s+)?\$(?:\$|[a-z_\x{0080}-\x{10FFFF}][a-z0-9_\x{0080}-\x{10FFFF}]*\$)|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/iu
 
   @func_call_re ~r/(?<![.\w])([a-z_][a-z0-9_]*)\s*\(/i
   @bare_vector_op_re ~r/(?<!\.)<=>/
