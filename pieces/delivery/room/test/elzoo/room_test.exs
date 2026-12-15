@@ -1115,6 +1115,56 @@ defmodule Elzoo.RoomTest do
                "w"
              ]
     end
+
+    test "rollover/3 restarts with outcome \"failed\" on {:failed, %{}} and never leaks unexpected reply payloads",
+         %{role: role} do
+      w = world(role, engine_override: &stand_in/2)
+      alias Elzoo.Room.StandIn
+      run1 = open!(w, "c", start())
+      pid1 = engine(w, run1)
+
+      StandIn.set(pid1, %{
+        phase: :terminal,
+        outcome: :failed,
+        result:
+          {:failed,
+           %{
+             run_id: run1,
+             attempt_id: "attempt",
+             operation_id: "op-" <> run1,
+             action_id: "finish/1",
+             schema_id: "elzoo.room.finish",
+             schema_version: 1,
+             payload: %{"secret" => "sensitive-failure-payload"},
+             evidence_ref: "ev-1"
+           }},
+        transcript: {:ok, %{entries: [], cursor: nil}}
+      })
+
+      assert {:ok, %{seq: 2, carry_kind: :restarted}} = rollover(w, "c")
+      %{links: [first, _], tip: tip} = chain(w, "c")
+      assert {first.outcome, first.state} == {"failed", :closed}
+      assert tip.carry == %{start() | "link" => 2}
+
+      run2 = ids(w, "c", 2)
+      pid2 = engine(w, run2)
+
+      StandIn.set(pid2, %{
+        phase: :terminal,
+        result: {:unexpected, %{"secret" => "sensitive-result-payload"}}
+      })
+
+      assert rollover(w, "c", nil, 2) == {:error, {:engine, :unexpected_reply}}
+
+      StandIn.set(pid2, %{phase: :active})
+
+      StandIn.script(pid2, "mail:m-1", [
+        {{:unexpected, %{"secret" => "sensitive-input-payload"}}, %{}}
+      ])
+
+      assert {:ok, :applied} = put(w, "c", "m-1")
+      assert deliver(w, "c") == {:error, {:engine, :unexpected_reply}}
+    end
   end
 
   describe "case 11: delivery replies (real engine)" do

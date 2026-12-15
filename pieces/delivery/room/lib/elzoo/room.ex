@@ -403,6 +403,9 @@ defmodule Elzoo.Room do
       {:reply, {:terminal, outcome}} when is_atom(outcome) ->
         restart(room, tip, Atom.to_string(outcome))
 
+      {:reply, {:failed, %{}}} ->
+        restart(room, tip, "failed")
+
       {:reply, {:error, reason}} ->
         {:error, {:result, reason}}
 
@@ -617,7 +620,7 @@ defmodule Elzoo.Room do
 
   defp engine_error({:reply, {:indeterminate, _}}), do: {:error, {:engine, :indeterminate}}
   defp engine_error({:reply, {:error, reason}}), do: {:error, {:engine, reason}}
-  defp engine_error({:reply, other}), do: {:error, {:engine, other}}
+  defp engine_error({:reply, _other}), do: {:error, {:engine, :unexpected_reply}}
   defp engine_error(:no_reply), do: {:error, {:engine, :no_reply}}
 
   # An exit of an engine call (its 60,000 ms limit, or a dead engine process) is caught.

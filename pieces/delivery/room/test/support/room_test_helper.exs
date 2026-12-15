@@ -145,7 +145,7 @@ defmodule Elzoo.Room.StandIn do
   end
 
   def handle_call({kind, _scope, _limits}, _, s) when kind in [:result, :transcript],
-    do: {:reply, {:error, :reader_unconfigured}, s}
+    do: {:reply, Map.get(s.view, kind, {:error, :reader_unconfigured}), s}
 end
 
 defmodule Elzoo.Room.TestHelper do
