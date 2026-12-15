@@ -714,4 +714,118 @@ defmodule Elzoo.ScheduleOccurrenceTest do
     finish = Enum.drop(lines, start) |> Enum.find_index(&(&1 == "")) |> Kernel.+(start)
     (start + 1)..finish
   end
+
+  test "S16 invalid UTF-8 is refused at every boundary entry point" do
+    bad_utf8 = "bad-" <> <<0xFF>>
+    {:ok, state} = S.new(schedule(:skip), 0)
+    {:ok, state, _} = S.admit_slot(state, 1_000, arrival(1_000, 0))
+    bad_id = {:OccurrenceId, bad_utf8, 1, 1_000}
+
+    assert S.identify(bad_utf8, 1, 1_000) == {:error, :invalid_id}
+    assert S.new(schedule(:skip, %{schedule_id: bad_utf8}), 0) == {:error, :invalid_schedule_id}
+    assert S.new(schedule(:skip, %{payload: bad_utf8}), 0) == {:error, :invalid_payload}
+
+    assert S.restore(schedule(:skip, %{schedule_id: bad_utf8}), 1_000, []) ==
+             {:error, :invalid_schedule_id}
+
+    assert S.restore(schedule(:skip, %{payload: bad_utf8}), 1_000, []) ==
+             {:error, :invalid_payload}
+
+    assert S.restore(schedule(:skip), 1_000, [bad_id]) == {:error, :invalid_unsettled}
+    assert S.restore(schedule(:skip), 1_000, [:not_an_id]) == {:error, :invalid_unsettled}
+
+    assert S.redefine(state, schedule(:skip, %{generation: 2, schedule_id: bad_utf8})) ==
+             {:error, :invalid_schedule_id}
+
+    assert S.redefine(state, schedule(:skip, %{generation: 2, payload: bad_utf8})) ==
+             {:error, :invalid_payload}
+
+    assert S.admit_delivery(state, bad_id, "weekly") == {:error, :invalid_id}
+    assert S.admit_delivery(state, id(1_000), bad_utf8) == {:error, :invalid_delivery}
+    assert S.encode_id(bad_id) == {:error, :invalid_id}
+    assert S.decode_id("1:1000:" <> bad_utf8) == {:error, :invalid_encoded_id}
+    assert S.settle(state, {:acknowledged, bad_id}) == {:error, :invalid_id}
+    assert S.consumer_dedup(%{}, bad_id, 7) == {:error, :invalid_id}
+    assert S.forget_schedule(%{}, bad_utf8) == {:error, :invalid_schedule_id}
+
+    for malformed_cure_string <- [
+          "digest",
+          {:String, [0xD800]},
+          {:String, [0x110000]},
+          {:String, [?a | :improper]}
+        ] do
+      bad_state =
+        {:ScheduleState, {:Schedule, malformed_cure_string, 1, :Skip, {:String, ~c"weekly"}}, 0, []}
+
+      assert S.inspect_state(bad_state) == {:error, :invalid_state}
+      assert S.admit_slot(bad_state, 1_000, arrival(1_000, 0)) == {:error, :invalid_state}
+    end
+  end
+
+  test "S17 Cure caller constructing Schedule and OccurrenceId with Cure String literals interops with Elzoo.ScheduleOccurrence" do
+    caller_source = """
+    mod Elzoo.ScheduleOccurrenceCureCaller
+      use Elzoo.ScheduleOccurrence
+
+      fn make_schedule() -> Schedule =
+        Schedule{schedule_id: "café-sched", generation: 1, policy: Skip(), payload: "héllo 🚀"}
+
+      fn empty_schedule() -> Schedule =
+        Schedule{schedule_id: "", generation: 1, policy: Skip(), payload: "x"}
+
+      fn make_id(slot: Int) -> OccurrenceId =
+        OccurrenceId{schedule_id: "café-sched", generation: 1, scheduled_unix_ms: slot}
+
+      fn make_state(slot: Int) -> ScheduleState =
+        state_of(admit_slot(initial(make_schedule(), 0), slot, Arrival{now_unix_ms: slot, available_since_unix_ms: 0}))
+
+      fn check_valid(s: Schedule) -> Bool = schedule_valid(s)
+
+      fn check_delivery(state: ScheduleState, id: OccurrenceId, payload: String) -> Bool =
+        admitted(admit_delivery(state, id, payload))
+    end
+    """
+
+    assert {:ok, caller_mod} =
+             Cure.Compiler.compile_and_load(caller_source, source_roots: @roots)
+
+    cure_sched = caller_mod.make_schedule()
+    empty_sched = caller_mod.empty_schedule()
+    assert caller_mod.check_valid(cure_sched) == true
+    assert caller_mod.check_valid(empty_sched) == false
+
+    # Elixir boundary creates the identical Cure ScheduleState and OccurrenceId representations.
+    {:ok, ex_state} =
+      S.new(
+        %{schedule_id: "café-sched", generation: 1, policy: :skip, payload: "héllo 🚀"},
+        0
+      )
+
+    {:ok, ex_state, {:occurrence, ex_id, :live}} =
+      S.admit_slot(ex_state, 1_000, arrival(1_000, 0))
+
+    cure_state = caller_mod.make_state(1_000)
+    assert ex_state == cure_state
+    assert ex_id == {:OccurrenceId, "café-sched", 1, 1_000}
+
+    # Cure caller checks delivery against Elixir-created state and vice versa.
+    cure_id = caller_mod.make_id(1_000)
+
+    assert caller_mod.check_delivery(ex_state, cure_id, {:String, String.to_charlist("héllo 🚀")}) ==
+             true
+
+    assert {:ok, :admitted} = S.admit_delivery(cure_state, ex_id, "héllo 🚀")
+
+    assert {:ok,
+            %{
+              schedule: %{
+                schedule_id: "café-sched",
+                generation: 1,
+                policy: :skip,
+                payload: "héllo 🚀"
+              },
+              last_recorded_unix_ms: 1_000,
+              unsettled: [{:OccurrenceId, "café-sched", 1, 1_000}]
+            }} == S.inspect_state(cure_state)
+  end
 end
