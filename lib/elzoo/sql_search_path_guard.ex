@@ -113,7 +113,7 @@ defmodule Elzoo.SqlSearchPathGuard do
     pg_operator_is_visible
   ))
 
-  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|DO\s+(?:LANGUAGE\s+\S+\s+)?\$|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/i
+  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|DO\s+(?:LANGUAGE\s+(?:'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\s+)?\$(?:\$|[\p{L}_][\p{L}\p{N}_]*\$)|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/iu
 
   @func_call_re ~r/(?<![.\w])([a-z_][a-z0-9_]*)\s*\(/i
   @bare_vector_op_re ~r/(?<!\.)<=>/
@@ -950,12 +950,15 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp check_sql(file, line, raw_sql) do
     sql = strip_sql_comments_and_quotes(raw_sql)
+    regex_sql = mask_double_quoted_idents(sql)
 
     func_violations =
-      Regex.scan(@func_call_re, sql, return: :index)
+      Regex.scan(@func_call_re, regex_sql, return: :index)
       |> Enum.flat_map(fn [{full_start, full_len}, {name_start, name_len}] ->
-        name = binary_part(sql, name_start, name_len) |> String.downcase()
-        prefix = binary_part(sql, max(0, name_start - 25), name_start - max(0, name_start - 25))
+        name = binary_part(regex_sql, name_start, name_len) |> String.downcase()
+
+        prefix =
+          binary_part(regex_sql, max(0, name_start - 25), name_start - max(0, name_start - 25))
 
         qualified? =
           Regex.match?(~r/(?:pg_catalog|__ELIXIR_INTERP__|[a-z_][a-z0-9_"]*)\.\s*$/i, prefix)
@@ -969,7 +972,7 @@ defmodule Elzoo.SqlSearchPathGuard do
           name == "unnest" ->
             open_paren_idx = full_start + full_len - 1
 
-            case count_call_args(sql, open_paren_idx) do
+            case count_call_args(regex_sql, open_paren_idx) do
               1 ->
                 [
                   %{
@@ -1000,7 +1003,7 @@ defmodule Elzoo.SqlSearchPathGuard do
         end
       end)
 
-    stripped_vector_ops = Regex.replace(~r/OPERATOR\s*\([^)]*<=>\s*\)/i, sql, " ")
+    stripped_vector_ops = Regex.replace(~r/OPERATOR\s*\([^)]*<=>\s*\)/i, regex_sql, " ")
 
     op_violations =
       if Regex.match?(@bare_vector_op_re, stripped_vector_ops) do
@@ -1049,6 +1052,16 @@ defmodule Elzoo.SqlSearchPathGuard do
       end
 
     func_violations ++ op_violations ++ numeric_int_violations ++ varchar_text_violations
+  end
+
+  # Mask double-quoted identifier contents with same-byte-length `_` padding for regex-based
+  # function and operator checks so quoted aliases like `"$$lower(x)$$"` or `"a$$<=>$$"` are
+  # never misread as executable SQL while keeping quoted schema prefixes like `"pg_catalog".fn()`
+  # recognizable. `scan_sql_operators/1` still receives the unmasked `sql`.
+  defp mask_double_quoted_idents(sql) do
+    Regex.replace(~r/"(?:""|[^"])*"/, sql, fn m ->
+      "\"" <> String.duplicate("_", max(0, byte_size(m) - 2)) <> "\""
+    end)
   end
 
   # Single-pass PostgreSQL lexical stripper: replaces SQL comments (`-- ...`, nested `/* ... */`)
