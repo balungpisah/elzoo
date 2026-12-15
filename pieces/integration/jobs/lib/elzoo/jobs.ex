@@ -222,6 +222,9 @@ defmodule Elzoo.Jobs do
 
   # A terminal fact of another job of this key committed after the first lookup
   # (its row may already be pruned): delete the new row, answer the completed id.
+  # If deletion is suppressed (e.g. BEFORE DELETE returning NULL so row `id`
+  # still exists) or deletes an unexpected count, roll back the savepoint
+  # (nested) or transaction (non-nested) so no duplicate job commits.
   defp settle_insert(conf, queue, job_key, id, nested?) do
     case completion_by_key(conf, queue, job_key, id) do
       nil ->
@@ -229,14 +232,22 @@ defmodule Elzoo.Jobs do
 
       {completed_id, _state} ->
         case Oban.Repo.delete_all(conf, Oban.Job |> where([j], j.id == ^id)) do
-          {count, _} when count in [0, 1] ->
+          {1, _} ->
             {:ok, completed_id}
 
+          {0, _} ->
+            if Oban.Repo.exists?(conf, Oban.Job |> where([j], j.id == ^id)),
+              do: rollback_settle(conf, nested?),
+              else: {:ok, completed_id}
+
           {_count, _} ->
-            if nested?, do: {:error, :unavailable}, else: Oban.Repo.rollback(conf, :unavailable)
+            rollback_settle(conf, nested?)
         end
     end
   end
+
+  defp rollback_settle(_conf, true), do: {:error, :unavailable}
+  defp rollback_settle(conf, false), do: Oban.Repo.rollback(conf, :unavailable)
 
   @doc """
   Query for the job of `(queue, job_key)` (any state); it matches only jobs of

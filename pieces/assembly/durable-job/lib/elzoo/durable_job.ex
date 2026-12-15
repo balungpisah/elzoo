@@ -65,14 +65,9 @@ defmodule Elzoo.DurableJob do
     _ = Keyword.fetch!(opts, :oban)
 
     :global.trans({{__MODULE__, queue}, self()}, fn ->
-      case config(queue) do
-        %{sup: sup} when is_pid(sup) ->
-          if Process.alive?(sup),
-            do: {:error, {:already_started, sup}},
-            else: Supervisor.start_link(__MODULE__, opts)
-
-        _ ->
-          Supervisor.start_link(__MODULE__, opts)
+      case supervisor_pid(queue) do
+        pid when is_pid(pid) -> {:error, {:already_started, pid}}
+        nil -> Supervisor.start_link(__MODULE__, opts)
       end
     end)
   end
@@ -87,9 +82,11 @@ defmodule Elzoo.DurableJob do
   @impl true
   def init(opts) do
     queue = Keyword.fetch!(opts, :queue)
+    sup = self()
+    :persistent_term.put({__MODULE__, :supervisor, queue}, sup)
 
     config = %{
-      sup: self(),
+      sup: sup,
       queue: queue,
       store: Keyword.fetch!(opts, :store),
       repo: Keyword.fetch!(opts, :repo),
@@ -147,17 +144,19 @@ defmodule Elzoo.DurableJob do
   def relay_process(queue), do: process(queue, :relay)
 
   @doc false
-  def process(queue, :supervisor) do
-    case config(queue) do
-      %{sup: sup} when is_pid(sup) -> if Process.alive?(sup), do: sup
-      _ -> nil
-    end
-  end
+  def process(queue, :supervisor), do: supervisor_pid(queue)
 
   def process(queue, role) when role in [:tasks, :submitter, :relay] do
     case config(queue) do
       %{sup: sup} -> child_pid(sup, role)
       nil -> nil
+    end
+  end
+
+  defp supervisor_pid(queue) do
+    case :persistent_term.get({__MODULE__, :supervisor, queue}, nil) do
+      sup when is_pid(sup) -> if Process.alive?(sup), do: sup
+      _ -> nil
     end
   end
 
@@ -583,7 +582,7 @@ defmodule Elzoo.DurableJob do
             else: seq
         end)
 
-      if length(rows) == 1_000 and last >= from and last <= head.revision do
+      if rows != [] and last >= from and last < head.revision do
         read_run(store, stream, last + 1, [rows | acc], pages - 1)
       else
         {:ok, [rows | acc] |> Enum.reverse() |> Enum.concat(), head}

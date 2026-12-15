@@ -1603,6 +1603,25 @@ defmodule Elzoo.DurableJobTest do
                oban: f.oban
              )
 
+    # Stopping Registration under :one_for_one keeps the Supervisor and Relay alive, so duplicate
+    # start_link/1 still returns {:error, {:already_started, sup}}; stopping the Supervisor frees it.
+    relay_pid = DurableJob.process(f.queue, :relay)
+    assert is_pid(relay_pid)
+    :ok = Supervisor.terminate_child(sup, Elzoo.DurableJob.Registration)
+    assert DurableJob.status(f.queue, "any") == {:error, :not_started}
+    assert Process.alive?(sup)
+    assert Process.alive?(relay_pid)
+
+    assert {:error, {:already_started, ^sup}} =
+             DurableJob.start_link(
+               queue: f.queue,
+               store: f.store,
+               repo: TestRepo,
+               oban: f.oban
+             )
+
+    {:ok, _} = Supervisor.restart_child(sup, Elzoo.DurableJob.Registration)
+
     # 3. status/2 paginates >1,000 events up to head.revision instead of truncating at 1,000.
     key = "long-run"
     stream = Run.run_stream(f.queue, key)
@@ -1643,5 +1662,15 @@ defmodule Elzoo.DurableJobTest do
 
     assert {:ok, %{phase: :succeeded, attempts_made: 506, result: 42, stalled: false}} =
              DurableJob.status(f.queue, key)
+
+    # 4. Once the original Supervisor exits, starting the same queue again succeeds.
+    stop_supervised!({DurableJob, f.queue})
+    refute Process.alive?(sup)
+    assert DurableJob.process(f.queue, :supervisor) == nil
+
+    start_job(f.queue, f.store, f.oban, [])
+    new_sup = DurableJob.process(f.queue, :supervisor)
+    assert is_pid(new_sup) and new_sup != sup
+    assert {:ok, %{phase: :succeeded, result: 42}} = DurableJob.status(f.queue, key)
   end
 end
