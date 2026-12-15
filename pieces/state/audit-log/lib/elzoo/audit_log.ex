@@ -1035,8 +1035,12 @@ defmodule Elzoo.AuditLog do
     {action, result} = fun.()
 
     case action do
-      :keep -> SQL.query!(repo, "RELEASE SAVEPOINT elzoo_audit_probe_step", [], log: false)
-      :rollback -> SQL.query!(repo, "ROLLBACK TO SAVEPOINT elzoo_audit_probe_step", [], log: false)
+      :keep ->
+        SQL.query!(repo, "RELEASE SAVEPOINT elzoo_audit_probe_step", [], log: false)
+
+      :rollback ->
+        SQL.query!(repo, "ROLLBACK TO SAVEPOINT elzoo_audit_probe_step", [], log: false)
+        SQL.query!(repo, "RELEASE SAVEPOINT elzoo_audit_probe_step", [], log: false)
     end
 
     result

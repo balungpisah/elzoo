@@ -3534,4 +3534,369 @@ defmodule Elzoo.AuditLog.PostgresTest do
     # Sanity check: existing setup fixture c stays unaffected.
     assert both(c) == {:ok, :ok}
   end
+
+  test "R15 #1749: add_stream_index/1 qualifies ::pg_catalog.text, pins search_path, and resists pg_temp.text and shadow text",
+       c do
+    [installed] = index_row(c)
+    test_pid = self()
+    tag = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    shadow = "aud_idx_sh_#{tag}"
+    ddl!("CREATE SCHEMA #{shadow}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE") end)
+
+    run_notx = fn version, path_sql, fun ->
+      :persistent_term.put({ShadowNoTxMig, :job}, {path_sql, fun, test_pid})
+
+      try do
+        :ok = Ecto.Migrator.up(TestRepo, version, ShadowNoTxMig, prefix: c.carbonite, log: false)
+      after
+        :persistent_term.erase({ShadowNoTxMig, :job})
+      end
+
+      assert_received {:path_before, before_path}
+      assert_received {:mig_result, mig_result}
+      assert_received {:path_after, after_path}
+      assert after_path == before_path
+      {before_path, mig_result}
+    end
+
+    # 1. Default search_path with session-local pg_temp.text domain:
+    #    unqualified ::text binds to pg_temp.text on default search_path, whereas
+    #    add_stream_index/1 pins search_path and qualifies ::pg_catalog.text.
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+
+    handler = {:r15_add_stream_index_sql, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:elzoo, :audit_log, :test_repo, :query],
+        fn _, _, meta, _ -> send(test_pid, {:index_sql, meta.query}) end,
+        nil
+      )
+
+    try do
+      {_before_path, :ok} =
+        run_notx.(916_001, "RESET search_path", fn ->
+          TestRepo.query!("CREATE DOMAIN pg_temp.text AS pg_catalog.text", [], log: false)
+
+          try do
+            [[nsp, ty]] =
+              TestRepo.query!(
+                """
+                SELECT n.nspname, t.typname
+                FROM pg_catalog.pg_type t
+                JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+                WHERE t.oid = pg_catalog.pg_typeof('a'::text)
+                """,
+                [],
+                log: false
+              ).rows
+
+            send(test_pid, {:pg_temp_control, nsp, ty})
+            res = Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite)
+            # Without CASCADE, DROP DOMAIN fails if the created index depends on pg_temp.text.
+            TestRepo.query!("DROP DOMAIN pg_temp.text", [], log: false)
+            res
+          after
+            TestRepo.query!("DROP DOMAIN IF EXISTS pg_temp.text CASCADE", [], log: false)
+          end
+        end)
+    after
+      :telemetry.detach(handler)
+    end
+
+    assert_received {:pg_temp_control, nsp, "text"}
+    assert String.starts_with?(nsp, "pg_temp")
+
+    executed_sql = collect_messages(:index_sql)
+
+    assert Enum.any?(executed_sql, fn sql ->
+             sql =~ "CREATE INDEX CONCURRENTLY" and
+               sql =~ "(((table_pk[2])::pg_catalog.text), transaction_id)"
+           end),
+           inspect(executed_sql)
+
+    assert Elzoo.AuditLog.Migration.stream_index_state(
+             &query!(TestRepo, &1, &2).rows,
+             c.carbonite
+           ) == :valid
+
+    assert index_row(c) == [installed]
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+
+    # 2. Shadow schema ahead of pg_catalog with shadow.text domain:
+    ddl!("CREATE DOMAIN #{shadow}.text AS pg_catalog.text")
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+
+    {before_shadow, :ok} =
+      run_notx.(916_002, ~s|SET search_path = "#{shadow}", pg_catalog|, fn ->
+        Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite)
+      end)
+
+    assert String.contains?(before_shadow, shadow)
+    # Without CASCADE, DROP DOMAIN fails if the created index depends on shadow.text.
+    ddl!("DROP DOMAIN #{shadow}.text")
+
+    assert Elzoo.AuditLog.Migration.stream_index_state(
+             &query!(TestRepo, &1, &2).rows,
+             c.carbonite
+           ) == :valid
+
+    assert index_row(c) == [installed]
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+
+    # 3. Empty search_path ("") is preserved across add_stream_index/1.
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+
+    {before_empty, :ok} =
+      run_notx.(916_003, "SELECT pg_catalog.set_config('search_path', '', false)", fn ->
+        Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: c.carbonite)
+      end)
+
+    assert before_empty == ""
+    assert index_row(c) == [installed]
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+  end
+
+  test "R15 #1749: verify/4 refusal probe releases savepoint after every ROLLBACK TO SAVEPOINT",
+       c do
+    test_pid = self()
+
+    capture_probe_savepoints = fn fun ->
+      handler = {:r15_probe_savepoints, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:elzoo, :audit_log, :app_repo, :query],
+          fn _, _, meta, _ -> send(test_pid, {:probe_sql, meta.query}) end,
+          nil
+        )
+
+      try do
+        res = fun.()
+
+        sp_ops =
+          collect_messages(:probe_sql)
+          |> Enum.filter(&String.contains?(&1, "elzoo_audit_probe_step"))
+
+        {res, sp_ops}
+      after
+        :telemetry.detach(handler)
+      end
+    end
+
+    assert {:ok, ops} =
+             capture_probe_savepoints.(fn ->
+               AuditLog.verify(AppRepo, c.prefix, c.carbonite, probe: true)
+             end)
+
+    savepoints = Enum.count(ops, &(&1 == "SAVEPOINT elzoo_audit_probe_step"))
+    rollbacks = Enum.count(ops, &(&1 == "ROLLBACK TO SAVEPOINT elzoo_audit_probe_step"))
+    releases = Enum.count(ops, &(&1 == "RELEASE SAVEPOINT elzoo_audit_probe_step"))
+
+    assert savepoints == 10
+    assert rollbacks == 9
+    assert releases == savepoints
+    assert_savepoints_balanced!(ops)
+
+    # Failure path (probe step returns {:error, :not_secured} on rollback) also releases savepoint.
+    query!(TestRepo, "ALTER TABLE #{c.prefix}.elzoo_log_records DISABLE TRIGGER USER")
+
+    try do
+      assert {{:error, :not_secured}, fail_ops} =
+               capture_probe_savepoints.(fn ->
+                 AuditLog.verify(AppRepo, c.prefix, c.carbonite, probe: true, catalog: false)
+               end)
+
+      assert fail_ops == [
+               "SAVEPOINT elzoo_audit_probe_step",
+               "ROLLBACK TO SAVEPOINT elzoo_audit_probe_step",
+               "RELEASE SAVEPOINT elzoo_audit_probe_step"
+             ]
+    after
+      query!(TestRepo, "ALTER TABLE #{c.prefix}.elzoo_log_records ENABLE TRIGGER USER")
+    end
+
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite, probe: true)
+  end
+
+  test "R15 #1749: AuditLog.Store delegates read_acks/2 and ack_batch/2 to the inner Postgres Store",
+       c do
+    alias Elzoo.DurableLog.Codec
+
+    assert Code.ensure_loaded?(Elzoo.AuditLog.Store)
+    assert function_exported?(Elzoo.AuditLog.Store, :read_acks, 2)
+    assert function_exported?(Elzoo.AuditLog.Store, :ack_batch, 2)
+
+    store = Harness.store(TestRepo, c.prefix, fold: %{Harness.fold() | destinations: ["sink"]})
+    {:ok, bound} = AuditLog.bind(store, @a)
+
+    stream = "s-ack"
+    r1 = Harness.row(stream, 1, <<71::128>>)
+    r2 = Harness.row(stream, 2, <<72::128>>)
+
+    item_for = fn r, pos, payload ->
+      item = %{
+        stream: r.stream,
+        sequence: r.sequence,
+        position: pos,
+        destination: "sink",
+        payload: payload,
+        nonce: r.nonce,
+        state: :pending,
+        ack_nonce: nil,
+        ack_digest: nil,
+        idempotency_key: Codec.item_key(r.stream, r.sequence, pos)
+      }
+
+      Map.put(item, :digest, Codec.hash(Codec.item_bytes(item)))
+    end
+
+    i1 = item_for.(r1, 1, "p1")
+    i2 = item_for.(r2, 1, "p2")
+    i3 = item_for.(r2, 2, "p3")
+    missing = Codec.item_key(stream, 99, 1)
+
+    assert {:committed, 1} = write(bound, :append, [stream, 0, [r1], [i1]])
+    assert {:committed, 2} = write(bound, :append, [stream, 1, [r2], [i2, i3]])
+    assert transactions(c) == 2
+
+    # read_acks/2 via DurableLog.Store dispatch and direct AuditLog.Store call
+    assert {:ok, %{}} = Log.Store.read(bound, :read_acks, [[]])
+    assert {:ok, %{}} = Elzoo.AuditLog.Store.read_acks(bound, [])
+
+    assert {:ok, initial} =
+             Log.Store.read(bound, :read_acks, [
+               [i1.idempotency_key, i2.idempotency_key, missing, i1.idempotency_key]
+             ])
+
+    assert map_size(initial) == 3
+    assert %{state: :pending, nonce: <<71::128>>} = initial[i1.idempotency_key]
+    assert %{state: :pending, nonce: <<72::128>>} = initial[i2.idempotency_key]
+    assert initial[missing] == :absent
+
+    assert {:error, :malformed} = Log.Store.read(bound, :read_acks, [["bad-key"]])
+    assert {:error, :malformed} = Log.Store.read(bound, :read_acks, [:not_a_list])
+
+    assert {:ok, :checked} =
+             TestRepo.transaction(fn ->
+               assert {:error, :caller_transaction} =
+                        Log.Store.read(bound, :read_acks, [[i1.idempotency_key]])
+
+               :checked
+             end)
+
+    # ack_batch/2 delegates directly to the inner Postgres UNNEST batch update (unaudited outbox)
+    assert %{} = Elzoo.AuditLog.Store.ack_batch(bound, [])
+
+    n1 = <<81::128>>
+    n2 = <<82::128>>
+    n3 = <<83::128>>
+    n4 = <<84::128>>
+    n5 = <<85::128>>
+
+    handler = {:r15_ack_batch_sql, make_ref()}
+    test_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:elzoo, :audit_log, :test_repo, :query],
+        fn _, _, meta, _ -> send(test_pid, {:ack_sql, meta.query}) end,
+        nil
+      )
+
+    batch_result =
+      try do
+        Elzoo.AuditLog.Store.ack_batch(bound, [
+          {i1.idempotency_key, n1},
+          {i2.idempotency_key, n2},
+          {missing, n3}
+        ])
+      after
+        :telemetry.detach(handler)
+      end
+
+    assert batch_result == %{
+             i1.idempotency_key => {:committed, 1},
+             i2.idempotency_key => {:committed, 2},
+             missing => {:conflict, %{expected: 99, observed: :unknown}}
+           }
+
+    ack_sql = collect_messages(:ack_sql)
+
+    assert Enum.any?(ack_sql, fn sql ->
+             sql =~ "UPDATE " and sql =~ "elzoo_outbox" and sql =~ "pg_catalog.unnest"
+           end),
+           inspect(ack_sql)
+
+    assert {:ok, after_batch} =
+             Elzoo.AuditLog.Store.read_acks(bound, [
+               i1.idempotency_key,
+               i2.idempotency_key,
+               i3.idempotency_key,
+               missing
+             ])
+
+    assert %{state: :acked, ack_nonce: ^n1} = after_batch[i1.idempotency_key]
+    assert %{state: :acked, ack_nonce: ^n2} = after_batch[i2.idempotency_key]
+    assert %{state: :pending, ack_nonce: nil} = after_batch[i3.idempotency_key]
+    assert after_batch[missing] == :absent
+
+    # Duplicate keys, improper list, and caller transaction refusal propagate unchanged.
+    assert Elzoo.AuditLog.Store.ack_batch(bound, [
+             {i3.idempotency_key, n4},
+             {i3.idempotency_key, n5}
+           ]) == %{i3.idempotency_key => {:rejected, :invalid_outbox_item}}
+
+    assert {:error, :malformed} =
+             Elzoo.AuditLog.Store.ack_batch(bound, [{i3.idempotency_key, n4} | :tail])
+
+    assert {:ok, :checked} =
+             TestRepo.transaction(fn ->
+               assert Elzoo.AuditLog.Store.ack_batch(bound, [{i3.idempotency_key, n4}]) == %{
+                        i3.idempotency_key => {:rejected, :caller_transaction}
+                      }
+
+               :checked
+             end)
+
+    assert {:ok, %{state: :pending}} = Log.Store.read(bound, :read_ack, [i3.idempotency_key])
+    # Outbox acks are outside the audited elzoo_log_records surface.
+    assert transactions(c) == 2
+    assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+  end
+
+  defp collect_messages(tag, acc \\ []) do
+    receive do
+      {^tag, payload} -> collect_messages(tag, [payload | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp assert_savepoints_balanced!(ops) do
+    assert_savepoints_step!(ops)
+  end
+
+  defp assert_savepoints_step!([]), do: :ok
+
+  defp assert_savepoints_step!([
+         "SAVEPOINT elzoo_audit_probe_step",
+         "RELEASE SAVEPOINT elzoo_audit_probe_step" | rest
+       ]),
+       do: assert_savepoints_step!(rest)
+
+  defp assert_savepoints_step!([
+         "SAVEPOINT elzoo_audit_probe_step",
+         "ROLLBACK TO SAVEPOINT elzoo_audit_probe_step",
+         "RELEASE SAVEPOINT elzoo_audit_probe_step" | rest
+       ]),
+       do: assert_savepoints_step!(rest)
+
+  defp assert_savepoints_step!(unexpected) do
+    flunk("unbalanced or unreleased probe savepoint sequence: #{inspect(unexpected)}")
+  end
 end

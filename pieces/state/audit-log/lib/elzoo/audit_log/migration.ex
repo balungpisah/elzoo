@@ -17,13 +17,13 @@ defmodule Elzoo.AuditLog.Migration do
   Grants to the application role are the consumer's (README). It also creates the stream index
   `elzoo_audit_changes_stream` on `changes ((table_pk[2])::text, transaction_id)` that
   `Elzoo.AuditLog.read/3` uses with `stream:`; `add_stream_index/1` adds it concurrently to an
-  audit schema installed by an earlier revision. `up/1`, `secure/1` and `down/1` flush prior
-  queued migration commands, pin `search_path` to `pg_catalog, pg_temp` across both direct
-  queries (such as Carbonite V4's `pg_current_xact_id()` query) and queued DDL/DML
-  (transaction-locally inside a migration transaction — which `up/1` and `down/1` require
+  audit schema installed by an earlier revision. `up/1`, `secure/1`, `add_stream_index/1` and
+  `down/1` flush prior queued migration commands, pin `search_path` to `pg_catalog, pg_temp`
+  across both direct queries (such as Carbonite V4's `pg_current_xact_id()` query) and queued
+  DDL/DML (transaction-locally inside a migration transaction — which `up/1` and `down/1` require
   because Carbonite V4 executes `LOCK TABLE` — or via a single checked-out connection when
-  `secure/1` runs under `@disable_ddl_transaction true`), and restore the caller's `search_path`
-  before returning. `down/1` removes
+  `secure/1` or `add_stream_index/1` runs under `@disable_ddl_transaction true`), and restore the
+  caller's `search_path` before returning. `down/1` removes
   both triggers, the attribution function and Carbonite's objects; the audit schema itself is
   retained because it can contain the Ecto migrator's own `schema_migrations` table.
   """
@@ -137,19 +137,21 @@ defmodule Elzoo.AuditLog.Migration do
     carbonite = Keyword.get(opts, :carbonite_prefix)
     :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
 
-    case stream_index_state(&repo().query!(&1, &2, log: false).rows, carbonite) do
-      :valid ->
-        :ok
+    with_pinned_search_path(fn ->
+      case stream_index_state(&repo().query!(&1, &2, log: false).rows, carbonite) do
+        :valid ->
+          :ok
 
-      :invalid ->
-        raise "elzoo_audit_changes_stream is invalid (a failed concurrent build): drop it concurrently and run add_stream_index/1 again"
+        :invalid ->
+          raise "elzoo_audit_changes_stream is invalid (a failed concurrent build): drop it concurrently and run add_stream_index/1 again"
 
-      :mismatch ->
-        raise "elzoo_audit_changes_stream exists with another definition than up/1's: drop it and run add_stream_index/1 again"
+        :mismatch ->
+          raise "elzoo_audit_changes_stream exists with another definition than up/1's: drop it and run add_stream_index/1 again"
 
-      :missing ->
-        execute(stream_index(carbonite, " CONCURRENTLY"))
-    end
+        :missing ->
+          execute(stream_index(carbonite, " CONCURRENTLY"))
+      end
+    end)
   end
 
   @doc false
@@ -216,7 +218,7 @@ defmodule Elzoo.AuditLog.Migration do
   # expression, so the planner can use this index.
   defp stream_index(carbonite, mode),
     do:
-      "CREATE INDEX#{mode} #{stream_index_name()} ON #{carbonite}.changes (((table_pk[2])::text), transaction_id)"
+      "CREATE INDEX#{mode} #{stream_index_name()} ON #{carbonite}.changes (((table_pk[2])::pg_catalog.text), transaction_id)"
 
   def down(opts \\ []) do
     {store, carbonite, _} = options!(opts)
