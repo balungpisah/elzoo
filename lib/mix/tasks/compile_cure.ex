@@ -13,10 +13,10 @@ defmodule Mix.Tasks.Compile.Cure do
   source roots, the project `mix.lock`, every file in the loaded Cure `ebin`,
   this module's BEAM md5, the Elixir, OTP and ERTS versions, and whether Cure
   warnings are fatal (ELZ-463, below). The compile is
-  skipped only when the fingerprint matches, every listed BEAM exists, and
-  `--force` was not given. A mismatch on any named input recompiles. The
-  fingerprint covers these inputs only; it is not a proof that no other input
-  exists.
+  skipped only when the fingerprint matches, every listed BEAM exists with no
+  orphaned `Cure.*.beam` files in `output_dir`, and `--force` was not given. A
+  mismatch on any named input recompiles. The fingerprint covers these inputs
+  only; it is not a proof that no other input exists.
 
   ELZ-463: Cure warnings are fatal when `--warnings-as-errors` is given or the
   project sets `elixirc_options: [warnings_as_errors: true]`. The compiler then
@@ -37,6 +37,21 @@ defmodule Mix.Tasks.Compile.Cure do
   @module_line ~r/^Cure\.[A-Za-z0-9_.]+$/
 
   @impl Mix.Task.Compiler
+  def manifests do
+    [manifest_path(Mix.Project.compile_path())]
+  end
+
+  @impl Mix.Task.Compiler
+  def clean do
+    output_dir = Mix.Project.compile_path()
+    previous = read_manifest(output_dir)
+    remove_stale!(output_dir, previous.modules, [])
+    remove_stage_dirs!(output_dir)
+    Enum.each(manifests(), &File.rm/1)
+    :ok
+  end
+
+  @impl Mix.Task.Compiler
   def run(args) do
     force? = "--force" in args
     fatal? = warnings_as_errors?(args)
@@ -49,13 +64,13 @@ defmodule Mix.Tasks.Compile.Cure do
 
     sources =
       source_roots
-      |> Enum.flat_map(&Path.wildcard(Path.join(&1, "**/*.cure")))
+      |> Enum.flat_map(&Path.wildcard(Path.join(escape_wildcard(&1), "**/*.cure")))
       |> Enum.uniq()
       |> Enum.sort()
 
     output_dir = Mix.Project.compile_path()
     File.mkdir_p!(output_dir)
-    Path.wildcard(Path.join(output_dir, ".elzoo_cure_stage_*")) |> Enum.each(&File.rm_rf!/1)
+    remove_stage_dirs!(output_dir)
     previous = read_manifest(output_dir)
 
     if sources == [] do
@@ -121,7 +136,7 @@ defmodule Mix.Tasks.Compile.Cure do
         )
       end
 
-      beams = Path.wildcard(Path.join(stage, "Cure.*.beam"))
+      beams = Path.wildcard(Path.join(escape_wildcard(stage), "Cure.*.beam"))
       modules = Enum.map(beams, &(&1 |> Path.basename(".beam") |> String.to_atom()))
       remove_stale!(output_dir, previous_modules, modules)
 
@@ -141,12 +156,20 @@ defmodule Mix.Tasks.Compile.Cure do
     end
   end
 
-  # Skip only when the recorded fingerprint equals the current one and every
-  # recorded BEAM is present. A missing fingerprint (old manifest format,
-  # unreadable or malformed file) never skips.
+  # Skip only when the recorded fingerprint equals the current one, every
+  # recorded BEAM is present, and no orphaned `Cure.*.beam` files sit in
+  # `output_dir`. A missing fingerprint (old manifest format, unreadable or
+  # malformed file) never skips.
   defp skip?(%{fingerprint: recorded, modules: modules}, current, output_dir) do
-    is_binary(recorded) and recorded == current and modules != [] and
-      Enum.all?(modules, &File.regular?(Path.join(output_dir, "#{&1}.beam")))
+    if is_binary(recorded) and recorded == current and modules != [] do
+      expected = MapSet.new(modules, &Atom.to_string/1)
+      on_disk = on_disk_cure_beams(output_dir)
+
+      Enum.all?(on_disk, &File.regular?/1) and
+        MapSet.equal?(MapSet.new(on_disk, &Path.basename(&1, ".beam")), expected)
+    else
+      false
+    end
   end
 
   @doc false
@@ -267,7 +290,7 @@ defmodule Mix.Tasks.Compile.Cure do
         ordered =
           dep_map
           |> Cure.Compiler.DepGraph.toposort(Map.keys(dep_map))
-          |> Enum.map(&Map.fetch!(graph.modules, &1))
+          |> resolve_order!(graph.modules)
 
         unordered!(sources, graph, ordered)
         ordered
@@ -275,6 +298,21 @@ defmodule Mix.Tasks.Compile.Cure do
       {:error, reason} ->
         Mix.raise("Could not order Cure sources: #{inspect(reason)}")
     end
+  end
+
+  @doc false
+  def resolve_order!(order, modules) when is_list(order) do
+    order
+    |> Enum.map(&Map.fetch!(modules, &1))
+    |> Enum.uniq()
+  end
+
+  def resolve_order!({:error, reason}, _modules) do
+    Mix.raise("Could not order Cure sources: #{inspect(reason)}")
+  end
+
+  def resolve_order!(other, _modules) do
+    Mix.raise("Could not order Cure sources: unexpected toposort result #{inspect(other)}")
   end
 
   defp unordered!(sources, graph, ordered) do
@@ -351,6 +389,7 @@ defmodule Mix.Tasks.Compile.Cure do
 
   defp remove_stale!(output_dir, previous_modules, current_modules) do
     current = MapSet.new(current_modules)
+    current_names = MapSet.new(current_modules, &Atom.to_string/1)
 
     Enum.each(previous_modules, fn module ->
       if not MapSet.member?(current, module) do
@@ -359,6 +398,51 @@ defmodule Mix.Tasks.Compile.Cure do
         File.rm(Path.join(output_dir, "#{module}.beam"))
       end
     end)
+
+    output_dir
+    |> on_disk_cure_beams()
+    |> Enum.each(fn path ->
+      name = Path.basename(path, ".beam")
+
+      if not MapSet.member?(current_names, name) do
+        purge_if_existing(name)
+        File.rm(path)
+      end
+    end)
+  end
+
+  defp remove_stage_dirs!(output_dir) do
+    output_dir
+    |> escape_wildcard()
+    |> Path.join(".elzoo_cure_stage_*")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.each(&File.rm_rf!/1)
+  end
+
+  defp on_disk_cure_beams(output_dir) do
+    output_dir
+    |> escape_wildcard()
+    |> Path.join("Cure.*.beam")
+    |> Path.wildcard()
+    |> Enum.filter(&cure_beam_entry?(Path.basename(&1)))
+  end
+
+  defp escape_wildcard(path) do
+    String.replace(path, ~r/([\\*?\[\]{}])/, "\\\\\\1")
+  end
+
+  defp cure_beam_entry?("Cure." <> rest) do
+    String.ends_with?(rest, ".beam") and byte_size(rest) > 5
+  end
+
+  defp cure_beam_entry?(_entry), do: false
+
+  defp purge_if_existing(name) do
+    module = String.to_existing_atom(name)
+    :code.purge(module)
+    :code.delete(module)
+  rescue
+    ArgumentError -> :ok
   end
 
   defp ensure_cure_started! do
