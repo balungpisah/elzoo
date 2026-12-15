@@ -316,9 +316,8 @@ authority and prevents no injection.
   availability checks in `submit/3`, `status/3`, `attempts/3`, `cancel/3`, `resubmit/3`, and
   `verify/1`, and `repo.in_transaction?()` runs before requiring live Oban. When the configured
   `Oban` instance is stopped or restarting (including when `Repo` and `Oban` stop together),
-  these calls now return `{:error, :unavailable}` instead of `{:error, :invalid}`, while an
-  invalid Oban name shape or a running Oban instance bound to another Repo still returns
-  `{:error, :invalid}`. Additionally, `artifact.version` in `submit/3` is now bounded to
+  these calls now return `{:error, :unavailable}` instead of `{:error, :invalid}`, while `oban:
+  nil` or a running Oban instance bound to another Repo still returns `{:error, :invalid}`. Additionally, `artifact.version` in `submit/3` is now bounded to
   `1..9_223_372_036_854_775_807` (PostgreSQL `bigint`), returning `{:error, :invalid}` before
   any query rather than `{:error, :unavailable}` at encode time. **To move:** handle
   `{:error, :unavailable}` when Oban is stopped or restarting, and ensure `artifact.version`

@@ -175,9 +175,6 @@ defmodule Elzoo.KnowledgeIngestTest do
           %{c | artifact_scopes: ["a" | "b"]},
           %{c | intent: nil},
           %{c | oban: nil},
-          %{c | oban: true},
-          %{c | oban: false},
-          %{c | oban: "oban"},
           %{c | oban: other_oban},
           %{c | queue: ""},
           %{c | max_attempts: 0},
@@ -212,6 +209,14 @@ defmodule Elzoo.KnowledgeIngestTest do
              queries(fn -> KI.attempts(stopped_oban, caller(t), page) end)
 
     assert {{:error, :unavailable}, 0} = queries(fn -> KI.verify(stopped_oban) end)
+
+    # any non-nil Oban Registry key (including binaries) is accepted when running on the Repo
+    bin_oban = "ki_bin_oban_#{env.p}"
+    bin_oban_pid = Harness.oban!(bin_oban, env.p)
+    on_exit(fn -> Harness.stop_oban(bin_oban_pid) end)
+    assert {:ok, bin_c} = KI.new(Harness.opts(env, oban: bin_oban))
+    assert :ok = KI.verify(bin_c)
+    assert {:ok, %{state: :requested}} = KI.submit(bin_c, caller(t), %{r | source_ref: "bin-oban"})
 
     assert {:error, :invalid} = KI.submit(:not_a_config, caller(t), r)
     assert {:error, :invalid} = KI.status(%{}, caller(t), key(r))

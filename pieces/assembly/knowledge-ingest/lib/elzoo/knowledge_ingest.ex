@@ -126,7 +126,7 @@ defmodule Elzoo.KnowledgeIngest do
          true <- Enum.all?(keys, &(&1 in @keys)) and Enum.all?(@required, &(&1 in keys)),
          o = Map.new(opts),
          true <- repo?(o.repo) and Migration.prefix?(o.prefix),
-         true <- oban_name?(o.oban) and check_oban(o.oban, o.repo) == :ok,
+         true <- not is_nil(o.oban) and check_oban(o.oban, o.repo) == :ok,
          true <- is_binary(o.queue) and byte_size(o.queue) in 1..64,
          true <- search?(o.search),
          true <- match?(%Elzoo.Artifact{}, o.artifact),
@@ -596,7 +596,7 @@ defmodule Elzoo.KnowledgeIngest do
          limits: limits,
          seam: seam
        }) do
-    repo?(repo) and Migration.prefix?(prefix) and oban_name?(oban) and
+    repo?(repo) and Migration.prefix?(prefix) and not is_nil(oban) and
       is_binary(queue) and byte_size(queue) in 1..64 and
       search?(search) and scopes?(scopes) and intent?(intent) and
       is_integer(max) and max in 1..5 and
@@ -612,12 +612,6 @@ defmodule Elzoo.KnowledgeIngest do
   end
 
   defp config?(_), do: false
-
-  defp oban_name?(oban),
-    do:
-      (is_atom(oban) and oban not in [nil, true, false]) or
-        match?({:via, m, _} when is_atom(m), oban) or
-        match?({:global, _}, oban)
 
   defp check_oban(oban, repo) do
     case Oban.config(oban) do
