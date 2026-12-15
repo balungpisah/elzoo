@@ -3254,4 +3254,104 @@ defmodule Elzoo.AuditLog.PostgresTest do
              ["set_transaction_id", ["search_path=pg_catalog, pg_temp"]]
            ]
   end
+
+  defmodule ShadowPathMig do
+    use Ecto.Migration
+
+    def up do
+      {shadow, fun, test_pid} = :persistent_term.get({__MODULE__, :job})
+      execute(~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+
+      execute(fn ->
+        [[before_path]] = repo().query!("SHOW search_path", [], log: false).rows
+        send(test_pid, {:path_before, before_path})
+      end)
+
+      fun.()
+
+      execute(fn ->
+        [[after_path]] = repo().query!("SHOW search_path", [], log: false).rows
+        send(test_pid, {:path_after, after_path})
+      end)
+    end
+  end
+
+  test "CVE-2018-1058: Migration up/1, secure/1, and down/1 resist shadow varchar = operator and restore caller search_path",
+       c do
+    tag = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    shadow = "aud_sh_#{tag}"
+    audit_s = "aud_m_#{tag}"
+    ddl!("CREATE SCHEMA #{shadow}")
+    ddl!("CREATE SCHEMA #{audit_s}")
+
+    on_exit(fn ->
+      query!(TestRepo, "DROP SCHEMA IF EXISTS #{audit_s} CASCADE")
+      query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE")
+    end)
+
+    ddl!("""
+    CREATE FUNCTION #{shadow}.hijack_vv(pg_catalog.varchar, pg_catalog.varchar)
+    RETURNS pg_catalog.bool LANGUAGE plpgsql IMMUTABLE AS $$
+    BEGIN
+      RAISE EXCEPTION 'ELZOO_SHADOW_HIJACK:vv';
+    END;
+    $$
+    """)
+
+    ddl!(
+      "CREATE OPERATOR #{shadow}.= (LEFTARG = pg_catalog.varchar, RIGHTARG = pg_catalog.varchar, FUNCTION = #{shadow}.hijack_vv)"
+    )
+
+    # Positive control: bare varchar comparison raises under `pg_catalog, <shadow>`.
+    assert {:ok, :hijacked} =
+             TestRepo.transaction(fn ->
+               query!(TestRepo, ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+               query!(TestRepo, "SAVEPOINT sp_pos")
+
+               assert_raise Postgrex.Error, ~r/ELZOO_SHADOW_HIJACK:vv/, fn ->
+                 query!(TestRepo, "SELECT 'a'::pg_catalog.varchar = 'b'")
+               end
+
+               query!(TestRepo, "ROLLBACK TO SAVEPOINT sp_pos")
+               query!(TestRepo, "RELEASE SAVEPOINT sp_pos")
+               :hijacked
+             end)
+
+    store_s = "aud_st_#{tag}"
+    ddl!("CREATE SCHEMA #{store_s}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{store_s} CASCADE") end)
+
+    :ok =
+      Ecto.Migrator.up(
+        TestRepo,
+        915_000,
+        Elzoo.DurableLog.TestMigration,
+        prefix: store_s,
+        log: false
+      )
+
+    opts = [store_prefix: store_s, carbonite_prefix: audit_s]
+
+    run_checked = fn version, fun ->
+      :persistent_term.put({ShadowPathMig, :job}, {shadow, fun, self()})
+
+      try do
+        :ok = Ecto.Migrator.up(TestRepo, version, ShadowPathMig, prefix: audit_s, log: false)
+      after
+        :persistent_term.erase({ShadowPathMig, :job})
+      end
+
+      assert_received {:path_before, before_path}
+      assert_received {:path_after, after_path}
+      assert String.contains?(before_path, shadow)
+      assert after_path == before_path
+    end
+
+    run_checked.(915_001, fn -> Elzoo.AuditLog.Migration.up(opts) end)
+    run_checked.(915_002, fn -> Elzoo.AuditLog.Migration.secure(audit_s) end)
+    run_checked.(915_003, fn -> Elzoo.AuditLog.Migration.down(opts) end)
+
+    # Sanity check: existing setup fixture c stays unaffected.
+    assert both(c) == {:ok, :ok}
+  end
 end

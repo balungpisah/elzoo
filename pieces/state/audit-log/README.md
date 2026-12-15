@@ -42,7 +42,11 @@ No Cure source; nothing here needs the Cure compiler.
   offered; it would be a later change of the ready Pieces it touches, under the same IDs.
 - `Elzoo.AuditLog.Migration.up(store_prefix:, carbonite_prefix:, excluded_columns:)` inside a
   consumer-owned Ecto migration, run by the audit owner role, without a migrator `prefix:` or
-  with `prefix:` equal to `carbonite_prefix`. `Elzoo.AuditLog.Migration.secure(carbonite_prefix)`
+  with `prefix:` equal to `carbonite_prefix`. `up/1`, `secure/1` and `down/1` pin `search_path`
+  transaction-locally to `pg_catalog, pg_temp` around their DDL/DML (preventing `varchar =`
+  operator hijacks in upstream Carbonite trigger setup/teardown under
+  `search_path = pg_catalog, <untrusted>`) and restore the migration transaction's `search_path`
+  before returning. `Elzoo.AuditLog.Migration.secure(carbonite_prefix)`
   must run after any later Carbonite migration (Carbonite recreates `capture_changes()` and that
   resets `SECURITY DEFINER` and the fixed `search_path`). `down/1` retains the audit schema,
   because it can contain the Ecto migrator's own `schema_migrations` table; drop it yourself if

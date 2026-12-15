@@ -17,9 +17,12 @@ defmodule Elzoo.AuditLog.Migration do
   Grants to the application role are the consumer's (README). It also creates the stream index
   `elzoo_audit_changes_stream` on `changes ((table_pk[2])::text, transaction_id)` that
   `Elzoo.AuditLog.read/3` uses with `stream:`; `add_stream_index/1` adds it concurrently to an
-  audit schema installed by an earlier revision. `down/1` removes both triggers,
-  the attribution function and Carbonite's objects; the audit schema itself is retained because
-  it can contain the Ecto migrator's own `schema_migrations` table.
+  audit schema installed by an earlier revision. `up/1`, `secure/1` and `down/1` pin
+  `search_path` transaction-locally to `pg_catalog, pg_temp` around their DDL/DML (protecting
+  upstream Carbonite statements against `search_path = pg_catalog, <untrusted>` operator
+  hijacks) and restore the caller transaction's `search_path` before returning. `down/1` removes
+  both triggers, the attribution function and Carbonite's objects; the audit schema itself is
+  retained because it can contain the Ecto migrator's own `schema_migrations` table.
   """
   use Ecto.Migration
   alias Elzoo.AuditLog.Definitions
@@ -29,6 +32,7 @@ defmodule Elzoo.AuditLog.Migration do
 
   def up(opts \\ []) do
     {store, carbonite, excluded} = options!(opts)
+    pin_search_path()
     Carbonite.Migrations.up(1..12, carbonite_prefix: carbonite)
 
     Carbonite.Migrations.create_trigger(:elzoo_log_records,
@@ -71,7 +75,8 @@ defmodule Elzoo.AuditLog.Migration do
     ON "#{store}"."elzoo_log_records" FOR EACH ROW EXECUTE FUNCTION #{carbonite}.elzoo_attribute()
     """)
 
-    secure(carbonite)
+    secure_pinned(carbonite)
+    restore_search_path()
   end
 
   @doc """
@@ -85,7 +90,12 @@ defmodule Elzoo.AuditLog.Migration do
   """
   def secure(carbonite) do
     :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
+    pin_search_path()
+    secure_pinned(carbonite)
+    restore_search_path()
+  end
 
+  defp secure_pinned(carbonite) do
     execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on()")
 
     for {name, _args} <- Definitions.functions(),
@@ -208,6 +218,7 @@ defmodule Elzoo.AuditLog.Migration do
 
   def down(opts \\ []) do
     {store, carbonite, _} = options!(opts)
+    pin_search_path()
     execute(~s(DROP TRIGGER elzoo_audit_attribution ON "#{store}"."elzoo_log_records"))
     execute("DROP FUNCTION #{carbonite}.elzoo_attribute()")
     execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on(text)")
@@ -221,6 +232,32 @@ defmodule Elzoo.AuditLog.Migration do
     # The audit schema is retained: it can contain the Ecto migrator's own schema_migrations
     # table, which Carbonite's schema drop would remove under the migrator's lock.
     Carbonite.Migrations.down(12..1//-1, carbonite_prefix: carbonite, drop_schema: false)
+    restore_search_path()
+  end
+
+  # Pin search_path transaction-locally around upstream Carbonite DDL/DML (which compares
+  # varchar columns `triggers.table_prefix`/`table_name` with unqualified `=`) and restore the
+  # migration transaction's original search_path when done.
+  defp pin_search_path do
+    execute("""
+    SELECT pg_catalog.set_config(
+             'elzoo.audit_saved_search_path',
+             pg_catalog.current_setting('search_path'),
+             true
+           ),
+           pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)
+    """)
+  end
+
+  defp restore_search_path do
+    execute("""
+    SELECT pg_catalog.set_config(
+             'search_path',
+             pg_catalog.current_setting('elzoo.audit_saved_search_path'),
+             true
+           ),
+           pg_catalog.set_config('elzoo.audit_saved_search_path', '', true)
+    """)
   end
 
   @doc false
