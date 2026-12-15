@@ -206,6 +206,14 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~S|defmodule M do def a(repo), do: run(repo, {"lower(x)", []}); defp run(repo, input) do {frag, binds} = input; Ecto.Adapters.SQL.query!(repo, "SELECT " <> frag, binds) end end|},
         {:unqualified_hijackable_function,
          ~S|defmodule M do def a(repo), do: run(repo, "lower(x) = $1"); defp run(repo, binds \\ [], pred), do: Ecto.Adapters.SQL.query!(repo, "SELECT 1 FROM t WHERE #{pred}", binds) end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: upd(repo, [], "lower(x)"); defp upd(repo, opts, fallback) do set = Keyword.get(opts, :set, fallback); repo.query("UPDATE t SET #{set}") end end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: upd(repo, [set: "lower(x)", set: "1"]); defp upd(repo, opts) do set = Keyword.get(opts, :set); repo.query("UPDATE t SET #{set}") end end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: wrap(repo, predicate: "lower(x)", note: "ok"); defp wrap(repo, opts), do: run(repo, sql: opts[:predicate]); defp run(repo, opts) do s = Keyword.get(opts, :sql); repo.query("SELECT #{s}") end end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(conf), do: run(conf, "lower(x)"); defp run(conf, sql), do: Oban.Repo.query!(conf, sql, []) end|},
         # Numeric <op> integer (EXTRACT and explicit ::numeric casts, both orders and parenthesized)
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000" end|},
@@ -332,7 +340,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~s|defmodule M do alias MyApp.Repo; def a, do: ins("lower(x) failed"); defp ins(msg), do: Repo.query!("INSERT INTO notes VALUES ($1)", [msg]) end|,
         ~S'defmodule M do alias Ecto.Adapters.SQL; def a(repo), do: ins(repo, "lower(x) failed"); defp ins(repo, msg), do: repo |> SQL.query!("INSERT INTO notes VALUES ($1)", [msg]) end',
         ~S|defmodule M do def a(repo), do: upd(repo, set: "status = $1", note: "lower(x) failed"); defp upd(repo, opts) do set = Keyword.get(opts, :set); note = Keyword.get(opts, :note); Ecto.Adapters.SQL.query!(repo, "UPDATE t SET #{set}", [note]) end end|,
-        ~s|defmodule M do def a(repo), do: run(repo, {"1", ["lower(x) failed"]}); defp run(repo, input) do {frag, binds} = input; Ecto.Adapters.SQL.query!(repo, "SELECT " <> frag, binds) end end|
+        ~s|defmodule M do def a(repo), do: run(repo, {"1", ["lower(x) failed"]}); defp run(repo, input) do {frag, binds} = input; Ecto.Adapters.SQL.query!(repo, "SELECT " <> frag, binds) end end|,
+        ~s|defmodule M do def a(conf), do: run(conf, "lower(x) failed"); defp run(conf, msg), do: Oban.Repo.query!(conf, "SELECT $1", [msg]) end|
       ]
 
       for src <- good_samples do

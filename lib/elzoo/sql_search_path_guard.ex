@@ -820,8 +820,8 @@ defmodule Elzoo.SqlSearchPathGuard do
 
                   var_pr_edges =
                     case {lhs_sel, rhs_proj} do
-                      {:all, {:ok, src_var, rhs_sel}} ->
-                        MapSet.new([{src_var, rhs_sel}])
+                      {:all, {:ok, src_var, rhs_sel, extra_vars}} ->
+                        MapSet.new([{src_var, rhs_sel} | Enum.map(extra_vars, &{&1, :all})])
 
                       {sel, _} when sel != :all ->
                         case rhs do
@@ -871,14 +871,19 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   # Recognize literal key or tuple-element projections on a variable:
-  # `Keyword.get(v, :k)`, `Keyword.fetch!(v, :k)`, `Map.get(v, :k)`, `Map.fetch!(v, :k)`,
-  # `Access.get(v, :k)`, `v[:k]`, `v.k`, `elem(v, 0)`.
-  defp extract_rhs_projection({{:., _, [target, fun]}, _, [{var, _, ctx}, key | _]}, mod, aliases)
+  # `Keyword.get(v, :k, default)`, `Keyword.fetch!(v, :k)`, `Map.get(v, :k, default)`,
+  # `Map.fetch!(v, :k)`, `Access.get(v, :k, default)`, `v[:k]`, `v.k`, `elem(v, 0)`.
+  defp extract_rhs_projection(
+         {{:., _, [target, fun]}, _, [{var, _, ctx}, key | rest_args]},
+         mod,
+         aliases
+       )
        when is_atom(var) and is_atom(ctx) and is_atom(key) and
               fun in [:get, :fetch!, :get_lazy] do
     case resolve_target_mod(target, mod, aliases) do
       resolved when resolved in [[:Keyword], [:Map], [:Access]] ->
-        {:ok, var, {:key, key}}
+        {_c, default_vars} = extract_calls_and_vars(rest_args, mod, aliases)
+        {:ok, var, {:key, key}, MapSet.to_list(default_vars)}
 
       _ ->
         :none
@@ -887,18 +892,22 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp extract_rhs_projection({{:., _, [{var, _, ctx}, key]}, _, []}, _mod, _aliases)
        when is_atom(var) and is_atom(ctx) and is_atom(key) do
-    {:ok, var, {:key, key}}
+    {:ok, var, {:key, key}, []}
   end
 
   defp extract_rhs_projection({:elem, _, [{var, _, ctx}, pos]}, _mod, _aliases)
        when is_atom(var) and is_atom(ctx) and is_integer(pos) and pos >= 0 do
-    {:ok, var, {:tuple, pos}}
+    {:ok, var, {:tuple, pos}, []}
   end
 
   defp extract_rhs_projection(_, _mod, _aliases), do: :none
 
   defp resolve_vars_to_param_specs(seed_vars, var_proj_deps, param_specs) do
     seed_items = Enum.map(seed_vars, &{&1, :all})
+    resolve_seeded_param_specs(seed_items, var_proj_deps, param_specs)
+  end
+
+  defp resolve_seeded_param_specs(seed_items, var_proj_deps, param_specs) do
     visited = expand_proj_deps(seed_items, var_proj_deps, MapSet.new(seed_items))
 
     Enum.reduce(visited, MapSet.new(), fn {var, outer_sel}, acc ->
@@ -993,7 +1002,8 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp query_runner_sql_arg(_resolved, :execute, [sql | _]), do: sql
 
   defp query_runner_sql_arg(resolved, fun, [_repo, sql | _])
-       when resolved in [[:Ecto, :Adapters, :SQL], [:Postgrex]] and fun in [:query, :query!],
+       when resolved in [[:Ecto, :Adapters, :SQL], [:Postgrex], [:Oban, :Repo]] and
+              fun in [:query, :query!],
        do: sql
 
   defp query_runner_sql_arg(_resolved, fun, [sql | _]) when fun in [:query, :query!], do: sql
@@ -1155,7 +1165,15 @@ defmodule Elzoo.SqlSearchPathGuard do
         MapSet.union(acc, Map.get(ctx.var_sources, v, MapSet.new()))
       end)
 
-    pspecs = resolve_vars_to_param_specs(direct_vars, ctx.var_proj_deps, ctx.param_specs)
+    pspecs =
+      case extract_rhs_projection(arg_ast, ctx.mod, ctx.aliases) do
+        {:ok, src_var, proj_sel, extra_vars} ->
+          seed_items = [{src_var, proj_sel} | Enum.map(extra_vars, &{&1, :all})]
+          resolve_seeded_param_specs(seed_items, ctx.var_proj_deps, ctx.param_specs)
+
+        :none ->
+          resolve_vars_to_param_specs(direct_vars, ctx.var_proj_deps, ctx.param_specs)
+      end
 
     %{
       strings: direct_strings ++ var_arg_strings,
@@ -1168,7 +1186,9 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp extract_keyed_sub_args(list, ctx) when is_list(list) do
     if list != [] and Keyword.keyword?(list) do
-      Map.new(list, fn {k, v_ast} -> {k, extract_sub_arg(v_ast, ctx)} end)
+      list
+      |> Enum.reverse()
+      |> Map.new(fn {k, v_ast} -> {k, extract_sub_arg(v_ast, ctx)} end)
     else
       nil
     end
@@ -1507,10 +1527,10 @@ defmodule Elzoo.SqlSearchPathGuard do
 
             Enum.reduce(matching_sels, {sp, as_set, seeds, c}, fn sel, {sp_i, as_i, sd_i, c_i} ->
               case select_site_sub_arg(site, sel) do
-                nil ->
+                {nil, _consumed?} ->
                   {sp_i, as_i, sd_i, c_i}
 
-                sub ->
+                {sub, consumed?} ->
                   {as_i2, c_i2} =
                     Enum.reduce(sub.strings, {as_i, c_i}, fn {line, sql}, {s_acc, ch_acc} ->
                       item = {caller_entry.file, line, sql}
@@ -1542,7 +1562,8 @@ defmodule Elzoo.SqlSearchPathGuard do
 
                       forwarded =
                         Enum.reduce(sub.param_specs, prev, fn {pidx, psel}, acc_p ->
-                          MapSet.put(acc_p, {pidx, combine_selector(psel, sel)})
+                          next_sel = if consumed?, do: psel, else: combine_selector(psel, sel)
+                          MapSet.put(acc_p, {pidx, next_sel})
                         end)
 
                       if MapSet.equal?(prev, forwarded),
@@ -1586,14 +1607,14 @@ defmodule Elzoo.SqlSearchPathGuard do
     end
   end
 
-  defp select_site_sub_arg(site, :all), do: site.whole
+  defp select_site_sub_arg(site, :all), do: {site.whole, false}
 
   defp select_site_sub_arg(site, {:key, k}) do
-    if site.by_key != nil, do: Map.get(site.by_key, k), else: site.whole
+    if site.by_key != nil, do: {Map.get(site.by_key, k), true}, else: {site.whole, false}
   end
 
   defp select_site_sub_arg(site, {:tuple, pos}) do
-    if site.by_tuple != nil, do: Map.get(site.by_tuple, pos), else: site.whole
+    if site.by_tuple != nil, do: {Map.get(site.by_tuple, pos), true}, else: {site.whole, false}
   end
 
   defp bfs_reachable([], _index, visited), do: visited
