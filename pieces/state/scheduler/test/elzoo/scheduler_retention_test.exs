@@ -635,6 +635,79 @@ defmodule Elzoo.SchedulerRetentionTest do
     assert {:error, :watermark_invalid} = Scheduler.compact(hooked_s, "forge-state")
     assert %{low_water: 0} = head!(ctx.store, stream_state)
 
+    # 3b. Matching witness digest + conflict checkpoint that drops a live occurrence must fail closed.
+    TestHelper.create!(s, "forge-drop")
+    assert %{"forge-drop" => %{admitted: 1}} = Scheduler.tick(s, now: minute(1))
+    stream_drop = "scheduler/forge-drop"
+    rev_drop = head!(ctx.store, stream_drop).revision
+
+    [row_drop] =
+      Enum.filter(TestHelper.rows(ctx.store, stream_drop), &(&1.sequence == rev_drop))
+
+    {:ok, _head, proj_drop} = Ledger.load(ctx.store, stream_drop, s.fold, s.limits)
+    assert map_size(proj_drop.occurrences) == 1
+
+    forged_drop = %{
+      model: %{proj_drop | occurrences: %{}} |> Map.delete(:floor),
+      cursor: {rev_drop, false, []},
+      seen: %{rev_drop => row_drop.digest}
+    }
+
+    HookedStore.before_put_checkpoint(fn _cp ->
+      HookedStore.clear()
+
+      assert {:committed, ^rev_drop} =
+               Checkpoint.take(
+                 {ctx.store, forged_drop, TestHelper.limits()},
+                 stream_drop,
+                 version,
+                 &Elzoo.Scheduler.Snapshot.encode(:schedule, &1)
+               )
+    end)
+
+    assert {:error, :watermark_invalid} = Scheduler.compact(hooked_s, "forge-drop")
+    assert %{low_water: 0} = head!(ctx.store, stream_drop)
+
+    # 3c. Matching witness digest + conflict checkpoint that injects a phantom occurrence must fail closed.
+    TestHelper.create!(s, "forge-extra")
+    stream_extra = "scheduler/forge-extra"
+    rev_extra = head!(ctx.store, stream_extra).revision
+
+    [row_extra] =
+      Enum.filter(TestHelper.rows(ctx.store, stream_extra), &(&1.sequence == rev_extra))
+
+    {:ok, _head, proj_extra} = Ledger.load(ctx.store, stream_extra, s.fold, s.limits)
+
+    phantom = %{
+      "1:#{minute(1)}:forge-extra" => %{
+        status: :admitted,
+        origin: :live,
+        admitted_at: minute(1),
+        dispatch: proj_extra.definition.dispatch
+      }
+    }
+
+    forged_extra = %{
+      model: %{proj_extra | occurrences: phantom} |> Map.delete(:floor),
+      cursor: {rev_extra, false, []},
+      seen: %{rev_extra => row_extra.digest}
+    }
+
+    HookedStore.before_put_checkpoint(fn _cp ->
+      HookedStore.clear()
+
+      assert {:committed, ^rev_extra} =
+               Checkpoint.take(
+                 {ctx.store, forged_extra, TestHelper.limits()},
+                 stream_extra,
+                 version,
+                 &Elzoo.Scheduler.Snapshot.encode(:schedule, &1)
+               )
+    end)
+
+    assert {:error, :watermark_invalid} = Scheduler.compact(hooked_s, "forge-extra")
+    assert %{low_water: 0} = head!(ctx.store, stream_extra)
+
     # 4. Index stream: pre-existing forged checkpoint at head.revision fails closed.
     idx_rev = head!(ctx.store, "scheduler").revision
 
@@ -655,7 +728,14 @@ defmodule Elzoo.SchedulerRetentionTest do
     assert {:error, :watermark_invalid} = Scheduler.compact_index(s)
     assert %{low_water: 0} = head!(ctx.store, "scheduler")
     assert {:ok, statuses} = Scheduler.list(s)
-    assert Enum.map(statuses, & &1.schedule) == ["forge-both", "forge-digest", "forge-state"]
+
+    assert Enum.map(statuses, & &1.schedule) == [
+             "forge-both",
+             "forge-digest",
+             "forge-drop",
+             "forge-extra",
+             "forge-state"
+           ]
   end
 end
 

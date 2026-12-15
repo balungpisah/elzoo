@@ -645,4 +645,57 @@ defmodule Elzoo.SchedulerPostgresTest do
 
     Supervisor.stop(oban)
   end
+
+  test "P18: compaction retry at the same revision succeeds when a superseded job completes before retry",
+       ctx do
+    alias Elzoo.Scheduler.HookedStore
+    {:ok, oban} = Oban.start_link(TestHelper.oban_opts(:sched_oban_p18, ctx.prefix, sched: 2))
+    {s, _} = TestHelper.pg_scheduler(ctx.store, :sched_oban_p18)
+    hooked_s = %{s | store: HookedStore.wrap(ctx.store)}
+    on_exit(&HookedStore.clear/0)
+
+    TestHelper.create!(s, "retry-drop", spec: {:cron, "* * * * *"}, overlap_policy: {:queue, 4})
+    assert %{dispatched: 2} = Scheduler.tick(s, now: minute(2))["retry-drop"]
+    [r1, r2] = Enum.sort(Map.keys(pg_occurrences(s, "retry-drop")))
+
+    assert {:ok, %{superseded: [_, _]}} =
+             Scheduler.put_schedule(
+               s,
+               TestHelper.schedule("retry-drop",
+                 generation: 2,
+                 spec: {:cron, "* * * * *"},
+                 overlap_policy: {:queue, 4}
+               )
+             )
+
+    stream = "scheduler/retry-drop"
+    {:ok, %{revision: rev, low_water: 0}} = Elzoo.DurableLog.Store.read(ctx.store, :head, [stream])
+
+    # First compaction writes the checkpoint keeping both still-queued superseded
+    # occurrences, then fails before retain/4 runs.
+    HookedStore.before_retain(fn ^stream ->
+      HookedStore.clear()
+      raise "simulated crash before retain"
+    end)
+
+    assert {:error, :store_unavailable} = Scheduler.compact(hooked_s, "retry-drop")
+
+    assert {:ok, %{revision: ^rev, low_water: 0}} =
+             Elzoo.DurableLog.Store.read(ctx.store, :head, [stream])
+
+    # r1's Oban job completes without any schedule stream append (head revision unchanged).
+    set_job_state!(ctx.prefix, job_id(ctx.prefix, r1), "completed")
+
+    # Retrying compact/2 at the same revision hits put_checkpoint {:conflict, _} while
+    # droppable?/3 now omits r1; verify_checkpoint accepts the safe pre-existing checkpoint
+    # and completes retention.
+    assert {:ok, %{stream: ^stream, retained_through: ^rev, revision: ^rev}} =
+             Scheduler.compact(s, "retry-drop")
+
+    assert {:ok, %{revision: ^rev, low_water: ^rev}} =
+             Elzoo.DurableLog.Store.read(ctx.store, :head, [stream])
+
+    assert Enum.sort(Map.keys(pg_occurrences(s, "retry-drop"))) == [r1, r2]
+    Supervisor.stop(oban)
+  end
 end
