@@ -17,8 +17,10 @@ defmodule Elzoo.SqlSearchPathGuard do
   - bare `<=>` extension operators outside `OPERATOR(... <=>)`,
   - bare `EXTRACT(EPOCH FROM ...) <op> <int>` and explicit `::numeric`/`::decimal` `<op> <int>`
     comparisons or arithmetic without `OPERATOR(pg_catalog.<op>)` and numeric operands, and
-  - bare explicit `::varchar`/`::bpchar`/`::character [varying]` comparisons or concatenation
-    against string literals or `::text` without `OPERATOR(pg_catalog.<op>)` and `::pg_catalog.text`.
+  - bare explicit `::varchar`/`::character varying` operators against string/text/character
+    operands, and bare `::bpchar`/`::character` operators that lack an exact `pg_catalog` match
+    (such as `bpchar = text`, `bpchar || ...`, or `bpchar ~ bpchar`, while allowing PG19 exact
+    `pg_catalog` built-ins such as `bpchar = bpchar`, `bpchar = 'a'`, and `bpchar ~ text`).
 
   Limits: this static AST pass cannot infer PostgreSQL column types for untyped column
   expressions (for example, `WHERE minor_units <> 0` where `minor_units` is a `numeric`
@@ -120,6 +122,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   @char_binary_ops MapSet.new(~w(<> != >= <= = > < || !~* !~ ~* ~))
   @bpchar_cmp_ops MapSet.new(~w(<> != >= <= = > <))
   @bpchar_regex_ops MapSet.new(~w(!~* !~ ~* ~))
+  @max_pg_bigint 9_223_372_036_854_775_807
   @sql_clause_keywords MapSet.new(
                          ~w(select where and or not in values set then else when case return from using check distinct on having limit offset by as is between like ilike exists any all some array row filter over into join left right inner outer full cross union intersect except order group)
                        )
@@ -1149,6 +1152,10 @@ defmodule Elzoo.SqlSearchPathGuard do
        when c in [?=, ?>, ?<, ?+, ?-, ?*, ?/, ?~],
        do: tokenize_sql(rest, [{:op, <<c>>} | acc])
 
+  defp tokenize_sql(<<c, rest::binary>>, acc)
+       when c in [?%, ?^],
+       do: tokenize_sql(rest, [{:other_op, <<c>>} | acc])
+
   defp tokenize_sql(<<?(, rest::binary>>, acc), do: tokenize_sql(rest, [:lparen | acc])
   defp tokenize_sql(<<?), rest::binary>>, acc), do: tokenize_sql(rest, [:rparen | acc])
   defp tokenize_sql(<<?[, rest::binary>>, acc), do: tokenize_sql(rest, [:lbracket | acc])
@@ -1165,9 +1172,26 @@ defmodule Elzoo.SqlSearchPathGuard do
     tokenize_sql(rest, [{:ident, String.downcase(ident)} | acc])
   end
 
+  defp tokenize_sql(<<?$, ?$, rest::binary>>, acc) do
+    rest = consume_dollar_quoted(rest, "$$")
+    tokenize_sql(rest, [{:expr, :unknown_str} | acc])
+  end
+
   defp tokenize_sql(<<?$, d, rest::binary>>, acc) when d in ?0..?9 do
     rest = consume_digits(rest)
     tokenize_sql(rest, [{:expr, :unknown} | acc])
+  end
+
+  defp tokenize_sql(<<?$, c, rest::binary>>, acc)
+       when c in ?a..?z or c in ?A..?Z or c == ?_ do
+    case read_dollar_tag(rest, [c]) do
+      {:ok, tag, after_open} ->
+        after_close = consume_dollar_quoted(after_open, "$" <> tag <> "$")
+        tokenize_sql(after_close, [{:expr, :unknown_str} | acc])
+
+      :error ->
+        tokenize_sql(rest, [:other | acc])
+    end
   end
 
   defp tokenize_sql(<<?., d, rest::binary>>, acc) when d in ?0..?9 do
@@ -1179,7 +1203,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp tokenize_sql(<<?., rest::binary>>, acc), do: tokenize_sql(rest, [:dot | acc])
 
   defp tokenize_sql(<<d, rest::binary>>, acc) when d in ?0..?9 do
-    rest = consume_digits(rest)
+    {int_digits, rest} = collect_digits(rest, [d])
 
     {has_dot, rest} =
       case rest do
@@ -1189,7 +1213,7 @@ defmodule Elzoo.SqlSearchPathGuard do
       end
 
     {has_exp, rest} = consume_exponent(rest)
-    kind = if has_dot or has_exp, do: :numeric, else: :int
+    kind = if has_dot or has_exp or exceeds_bigint?(int_digits), do: :numeric, else: :int
     tokenize_sql(rest, [{:expr, kind} | acc])
   end
 
@@ -1216,6 +1240,41 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp consume_double_quoted(<<>>, acc),
     do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), <<>>}
+
+  defp read_dollar_tag(<<?$, rest::binary>>, acc),
+    do: {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
+
+  defp read_dollar_tag(<<c, rest::binary>>, acc)
+       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_,
+       do: read_dollar_tag(rest, [c | acc])
+
+  defp read_dollar_tag(_rest, _acc), do: :error
+
+  defp consume_dollar_quoted(bin, delim) do
+    case :binary.match(bin, delim) do
+      {pos, len} ->
+        start = pos + len
+        binary_part(bin, start, byte_size(bin) - start)
+
+      :nomatch ->
+        <<>>
+    end
+  end
+
+  defp collect_digits(<<d, rest::binary>>, acc) when d in ?0..?9,
+    do: collect_digits(rest, [d | acc])
+
+  defp collect_digits(<<?_, d, rest::binary>>, acc) when d in ?0..?9,
+    do: collect_digits(rest, [d | acc])
+
+  defp collect_digits(rest, acc), do: {acc, rest}
+
+  defp exceeds_bigint?(rev_digits) do
+    rev_digits
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
+    |> String.to_integer() > @max_pg_bigint
+  end
 
   defp consume_digits(<<d, rest::binary>>) when d in ?0..?9, do: consume_digits(rest)
   defp consume_digits(<<?_, d, rest::binary>>) when d in ?0..?9, do: consume_digits(rest)
@@ -1256,10 +1315,13 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp check_grouped_stream(tokens, flags) do
     {items, flags} = normalize_stream(tokens, [], flags)
 
-    items
-    |> fold_casts([])
-    |> fold_unary(nil, [])
-    |> check_binary_triples(flags)
+    {_reduced, flags} =
+      items
+      |> fold_casts([])
+      |> fold_unary(nil, [])
+      |> reduce_precedence(flags)
+
+    flags
   end
 
   defp normalize_stream([], acc, flags), do: {Enum.reverse(acc), flags}
@@ -1332,11 +1394,15 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp eval_group(inner, flags) do
     {items, flags} = normalize_stream(inner, [], flags)
-    folded = items |> fold_casts([]) |> fold_unary(nil, [])
-    flags = check_binary_triples(folded, flags)
+
+    {reduced, flags} =
+      items
+      |> fold_casts([])
+      |> fold_unary(nil, [])
+      |> reduce_precedence(flags)
 
     group_type =
-      case folded do
+      case reduced do
         [{:expr, t}] -> t
         _ -> :unknown
       end
@@ -1422,14 +1488,97 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp fold_unary([tok | rest], _prev, acc), do: fold_unary(rest, tok, [tok | acc])
 
-  defp check_binary_triples([{:expr, left_t}, {:op, op}, {:expr, right_t} | rest], {num?, str?}) do
-    num? = num? or hijackable_numeric_op?(left_t, op, right_t)
-    str? = str? or hijackable_char_op?(left_t, op, right_t)
-    check_binary_triples([{:expr, right_t} | rest], {num?, str?})
+  # Reduce binary operators in PostgreSQL precedence order (highest to lowest):
+  # 1. `^`
+  # 2. `*`, `/`, `%`
+  # 3. `+`, `-`
+  # 4. `||`, `~`, `~*`, `!~`, `!~*`, and other native/extension binary operators
+  # 5. `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`
+  defp reduce_precedence(tokens, flags) do
+    {tokens, flags} = reduce_level(tokens, &(&1 == {:other_op, "^"}), flags)
+
+    {tokens, flags} =
+      reduce_level(
+        tokens,
+        fn
+          {:op, op} -> op in ["*", "/"]
+          {:other_op, "%"} -> true
+          _ -> false
+        end,
+        flags
+      )
+
+    {tokens, flags} = reduce_level(tokens, &match?({:op, op} when op in ["+", "-"], &1), flags)
+
+    {tokens, flags} =
+      reduce_level(
+        tokens,
+        fn
+          {:op, op} -> op in ["||", "~", "~*", "!~", "!~*"]
+          {:other_op, _} -> true
+          _ -> false
+        end,
+        flags
+      )
+
+    reduce_level(
+      tokens,
+      &match?({:op, op} when op in ["=", "<>", "!=", "<", "<=", ">", ">="], &1),
+      flags
+    )
   end
 
-  defp check_binary_triples([_ | rest], flags), do: check_binary_triples(rest, flags)
-  defp check_binary_triples([], flags), do: flags
+  defp reduce_level(tokens, pred, flags), do: do_reduce_level(tokens, pred, [], flags)
+
+  defp do_reduce_level(
+         [{:expr, left_t}, op_tok, {:expr, right_t} | rest],
+         pred,
+         acc,
+         {num?, str?}
+       ) do
+    if pred.(op_tok) do
+      {num?, str?, result_t} =
+        case op_tok do
+          {:op, op} ->
+            {
+              num? or hijackable_numeric_op?(left_t, op, right_t),
+              str? or hijackable_char_op?(left_t, op, right_t),
+              combine_expr_type(left_t, op, right_t)
+            }
+
+          {:other_op, _op} ->
+            {num?, str?, :other}
+        end
+
+      do_reduce_level([{:expr, result_t} | rest], pred, acc, {num?, str?})
+    else
+      do_reduce_level(
+        [op_tok, {:expr, right_t} | rest],
+        pred,
+        [{:expr, left_t} | acc],
+        {num?, str?}
+      )
+    end
+  end
+
+  defp do_reduce_level([tok | rest], pred, acc, flags),
+    do: do_reduce_level(rest, pred, [tok | acc], flags)
+
+  defp do_reduce_level([], _pred, acc, flags),
+    do: {Enum.reverse(acc), flags}
+
+  defp combine_expr_type(left_t, op, right_t) when op in ["+", "-", "*", "/"] do
+    cond do
+      left_t == :other or right_t == :other -> :other
+      left_t == :unknown or right_t == :unknown -> :unknown
+      left_t == :numeric or right_t == :numeric -> :numeric
+      left_t == :int and right_t == :int -> :int
+      true -> :other
+    end
+  end
+
+  defp combine_expr_type(_left_t, "||", _right_t), do: :text
+  defp combine_expr_type(_left_t, _cmp_or_regex_op, _right_t), do: :other
 
   defp hijackable_numeric_op?(left_t, op, right_t) do
     MapSet.member?(@numeric_binary_ops, op) and
