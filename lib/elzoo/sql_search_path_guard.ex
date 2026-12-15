@@ -1051,19 +1051,151 @@ defmodule Elzoo.SqlSearchPathGuard do
     func_violations ++ op_violations ++ numeric_int_violations ++ varchar_text_violations
   end
 
-  # Replace SQL single-quoted string literals and `-- ...` / `/* ... */` comments with spaces
-  # so identifiers inside string values or SQL comments never cause false positives, while
-  # preserving string length and character positions.
+  # Single-pass PostgreSQL lexical stripper: replaces SQL comments (`-- ...`, nested `/* ... */`)
+  # with spaces and replaces single-quoted (`'...'`, `E'...'`) and ordinary dollar-quoted
+  # (`$$...$$`, `$tag$...$tag$` including UTF-8/non-ASCII identifier bytes per PostgreSQL lexical
+  # rules) string literals with same-byte-length `'   '` placeholders so identifiers, functions, or
+  # operators inside comments or string values never cause false positives while preserving
+  # string length, character offsets, and untyped string-literal tokens.
+  #
+  # Dollar-quoted executable routine / anonymous block bodies (`CREATE FUNCTION/PROCEDURE ... AS $$...$$`
+  # and `DO [LANGUAGE ...] $$...$$`) have only their opening/closing delimiters spaced out and their
+  # interior recursively stripped so SQL/PLpgSQL inside routine bodies remains checked.
   defp strip_sql_comments_and_quotes(sql) do
-    sql
-    |> then(&Regex.replace(~r/--[^\n]*/, &1, fn m -> String.duplicate(" ", byte_size(m)) end))
-    |> then(&Regex.replace(~r/\/\*.*?\*\//s, &1, fn m -> String.duplicate(" ", byte_size(m)) end))
-    |> then(
-      &Regex.replace(~r/'(?:''|[^'])*'/, &1, fn m ->
-        "'" <> String.duplicate(" ", max(0, byte_size(m) - 2)) <> "'"
-      end)
-    )
+    strip_sql_lex(sql, [], nil, nil)
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
   end
+
+  defp strip_sql_lex(<<>>, acc, _prev1, _prev2), do: acc
+
+  defp strip_sql_lex(<<"--", rest::binary>>, acc, prev1, prev2) do
+    {len, after_comment} = skip_line_comment(rest, 2)
+    strip_sql_lex(after_comment, [String.duplicate(" ", len) | acc], prev1, prev2)
+  end
+
+  defp strip_sql_lex(<<"/*", rest::binary>>, acc, prev1, prev2) do
+    {len, after_comment} = skip_block_comment(rest, 1, 2)
+    strip_sql_lex(after_comment, [String.duplicate(" ", len) | acc], prev1, prev2)
+  end
+
+  defp strip_sql_lex(<<e, ?', rest::binary>>, acc, prev1, _prev2) when e in [?e, ?E] do
+    {len, after_str} = skip_escape_single_quoted(rest, 2)
+    strip_sql_lex(after_str, [" " <> blank_quoted(len - 1) | acc], :lit, prev1)
+  end
+
+  defp strip_sql_lex(<<?', rest::binary>>, acc, prev1, _prev2) do
+    {len, after_str} = skip_single_quoted(rest, 1)
+    strip_sql_lex(after_str, [blank_quoted(len) | acc], :lit, prev1)
+  end
+
+  defp strip_sql_lex(<<?$, rest::binary>>, acc, prev1, prev2) do
+    case parse_dollar_delim(rest) do
+      {:ok, delim, after_open} ->
+        case :binary.match(after_open, delim) do
+          {pos, dlen} ->
+            body = binary_part(after_open, 0, pos)
+            start = pos + dlen
+            after_close = binary_part(after_open, start, byte_size(after_open) - start)
+
+            if routine_body_context?(prev1, prev2) do
+              pad = String.duplicate(" ", dlen)
+              stripped_body = strip_sql_lex(body, [], nil, nil) |> Enum.reverse()
+              strip_sql_lex(after_close, [pad, stripped_body, pad | acc], :body, prev1)
+            else
+              total_len = dlen + pos + dlen
+              strip_sql_lex(after_close, [blank_quoted(total_len) | acc], :lit, prev1)
+            end
+
+          :nomatch ->
+            strip_sql_lex(rest, ["$" | acc], :other, prev1)
+        end
+
+      :error ->
+        strip_sql_lex(rest, ["$" | acc], :other, prev1)
+    end
+  end
+
+  defp strip_sql_lex(<<c, rest::binary>>, acc, prev1, prev2)
+       when c in [?\s, ?\t, ?\n, ?\r] do
+    strip_sql_lex(rest, [<<c>> | acc], prev1, prev2)
+  end
+
+  defp strip_sql_lex(<<c, rest::binary>>, acc, prev1, _prev2)
+       when c in ?a..?z or c in ?A..?Z or c == ?_ do
+    {word, after_word} = consume_ident(rest, [c])
+    strip_sql_lex(after_word, [word | acc], String.downcase(word), prev1)
+  end
+
+  defp strip_sql_lex(<<c, rest::binary>>, acc, prev1, _prev2),
+    do: strip_sql_lex(rest, [<<c>> | acc], :other, prev1)
+
+  defp routine_body_context?("as", _prev2), do: true
+  defp routine_body_context?("do", _prev2), do: true
+  defp routine_body_context?(lang, "language") when lang in ["plpgsql", "sql"], do: true
+  defp routine_body_context?(_prev1, _prev2), do: false
+
+  defp blank_quoted(len) when len >= 2, do: "'" <> String.duplicate(" ", len - 2) <> "'"
+  defp blank_quoted(len), do: String.duplicate(" ", max(0, len))
+
+  defp skip_line_comment(<<?\n, _::binary>> = rest, len), do: {len, rest}
+  defp skip_line_comment(<<>>, len), do: {len, <<>>}
+  defp skip_line_comment(<<_, rest::binary>>, len), do: skip_line_comment(rest, len + 1)
+
+  defp skip_block_comment(rest, 0, len), do: {len, rest}
+  defp skip_block_comment(<<>>, _depth, len), do: {len, <<>>}
+
+  defp skip_block_comment(<<"/*", rest::binary>>, depth, len),
+    do: skip_block_comment(rest, depth + 1, len + 2)
+
+  defp skip_block_comment(<<"*/", rest::binary>>, depth, len),
+    do: skip_block_comment(rest, depth - 1, len + 2)
+
+  defp skip_block_comment(<<_, rest::binary>>, depth, len),
+    do: skip_block_comment(rest, depth, len + 1)
+
+  defp skip_single_quoted(<<?', ?', rest::binary>>, len),
+    do: skip_single_quoted(rest, len + 2)
+
+  defp skip_single_quoted(<<?', rest::binary>>, len), do: {len + 1, rest}
+  defp skip_single_quoted(<<>>, len), do: {len, <<>>}
+  defp skip_single_quoted(<<_, rest::binary>>, len), do: skip_single_quoted(rest, len + 1)
+
+  defp skip_escape_single_quoted(<<?\\, _, rest::binary>>, len),
+    do: skip_escape_single_quoted(rest, len + 2)
+
+  defp skip_escape_single_quoted(<<?', ?', rest::binary>>, len),
+    do: skip_escape_single_quoted(rest, len + 2)
+
+  defp skip_escape_single_quoted(<<?', rest::binary>>, len), do: {len + 1, rest}
+  defp skip_escape_single_quoted(<<>>, len), do: {len, <<>>}
+
+  defp skip_escape_single_quoted(<<_, rest::binary>>, len),
+    do: skip_escape_single_quoted(rest, len + 1)
+
+  # PostgreSQL dollar-quote tags: empty (`$$`) or ident_start followed by ident_cont*,
+  # where ident_start is `[A-Za-z_]` or any UTF-8 non-ASCII byte (>= 0x80) and ident_cont
+  # additionally allows `[0-9]`.
+  defp parse_dollar_delim(<<?$, rest::binary>>), do: {:ok, "$$", rest}
+
+  defp parse_dollar_delim(<<c, rest::binary>>)
+       when c in ?a..?z or c in ?A..?Z or c == ?_ or c >= 0x80 do
+    read_dollar_tag_bytes(rest, [c])
+  end
+
+  defp parse_dollar_delim(_), do: :error
+
+  defp read_dollar_tag_bytes(<<?$, rest::binary>>, acc) do
+    tag = acc |> Enum.reverse() |> IO.iodata_to_binary()
+    {:ok, "$" <> tag <> "$", rest}
+  end
+
+  defp read_dollar_tag_bytes(<<c, rest::binary>>, acc)
+       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_ or c >= 0x80 do
+    read_dollar_tag_bytes(rest, [c | acc])
+  end
+
+  defp read_dollar_tag_bytes(_, _acc), do: :error
 
   # Count top-level comma-separated arguments starting at the `(` index.
   defp count_call_args(sql, open_idx) do
@@ -1172,26 +1304,9 @@ defmodule Elzoo.SqlSearchPathGuard do
     tokenize_sql(rest, [{:ident, String.downcase(ident)} | acc])
   end
 
-  defp tokenize_sql(<<?$, ?$, rest::binary>>, acc) do
-    rest = consume_dollar_quoted(rest, "$$")
-    tokenize_sql(rest, [{:expr, :unknown_str} | acc])
-  end
-
   defp tokenize_sql(<<?$, d, rest::binary>>, acc) when d in ?0..?9 do
     rest = consume_digits(rest)
     tokenize_sql(rest, [{:expr, :unknown} | acc])
-  end
-
-  defp tokenize_sql(<<?$, c, rest::binary>>, acc)
-       when c in ?a..?z or c in ?A..?Z or c == ?_ do
-    case read_dollar_tag(rest, [c]) do
-      {:ok, tag, after_open} ->
-        after_close = consume_dollar_quoted(after_open, "$" <> tag <> "$")
-        tokenize_sql(after_close, [{:expr, :unknown_str} | acc])
-
-      :error ->
-        tokenize_sql(rest, [:other | acc])
-    end
   end
 
   defp tokenize_sql(<<?., d, rest::binary>>, acc) when d in ?0..?9 do
@@ -1240,26 +1355,6 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp consume_double_quoted(<<>>, acc),
     do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), <<>>}
-
-  defp read_dollar_tag(<<?$, rest::binary>>, acc),
-    do: {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
-
-  defp read_dollar_tag(<<c, rest::binary>>, acc)
-       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_,
-       do: read_dollar_tag(rest, [c | acc])
-
-  defp read_dollar_tag(_rest, _acc), do: :error
-
-  defp consume_dollar_quoted(bin, delim) do
-    case :binary.match(bin, delim) do
-      {pos, len} ->
-        start = pos + len
-        binary_part(bin, start, byte_size(bin) - start)
-
-      :nomatch ->
-        <<>>
-    end
-  end
 
   defp collect_digits(<<d, rest::binary>>, acc) when d in ?0..?9,
     do: collect_digits(rest, [d | acc])
@@ -1561,8 +1656,8 @@ defmodule Elzoo.SqlSearchPathGuard do
               combine_expr_type(left_t, op, right_t)
             }
 
-          {:other_op, _op} ->
-            {num?, str?, :other}
+          {:other_op, op} ->
+            {num?, str?, combine_other_op_type(left_t, op, right_t)}
         end
 
       do_reduce_level([{:expr, result_t} | rest], pred, acc, {num?, str?})
@@ -1594,6 +1689,11 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp combine_expr_type(_left_t, "||", _right_t), do: :text
   defp combine_expr_type(_left_t, _cmp_or_regex_op, _right_t), do: :other
+
+  defp combine_other_op_type(:int, "%", :int), do: :int
+  defp combine_other_op_type(:numeric, "%", :numeric), do: :numeric
+  defp combine_other_op_type(_left_t, op, _right_t) when op in ["->>", "#>>"], do: :text
+  defp combine_other_op_type(_left_t, _op, _right_t), do: :other
 
   defp hijackable_numeric_op?(left_t, op, right_t) do
     MapSet.member?(@numeric_binary_ops, op) and

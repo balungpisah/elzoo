@@ -209,11 +209,18 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT 9223372036854775807 + 1.0" end|},
         {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 1.0 + 2 * 3" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 1.0 + 5 % 2" end|},
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT vals[1]::numeric + 2 FROM t" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS numeric LANGUAGE sql AS $$ SELECT 1.0 + 2 $$" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT $$a--b$$,\n 1.0 + 2" end|},
         # Varchar / bpchar <op> incompatible string/text operand
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::varchar = 'a'" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE payload ->> 'k' = c::varchar" end|},
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE vals[1]::varchar = 'a'" end|},
         {:unqualified_varchar_text_op,
@@ -268,6 +275,9 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~s|defmodule M do def q, do: "SELECT 9223372036854775808 + 1.0" end|,
         ~s|defmodule M do def q, do: "SELECT $$1.0 + 2$$" end|,
         ~s|defmodule M do def q, do: "SELECT $tag$1.0 + 2$tag$" end|,
+        ~s|defmodule M do def q, do: "SELECT $$lower(x)$$" end|,
+        ~s|defmodule M do def q, do: "SELECT $tag$a <=> b$tag$" end|,
+        ~s|defmodule M do def q, do: "SELECT $é$ 1.0 + 2 $é$" end|,
         ~s|defmodule M do def q, do: "SELECT 1.0 + 2 * 3::float8" end|,
         ~s|defmodule M do def q, do: "SELECT 1.0 + 2 * 3.0::float8" end|,
         ~s|defmodule M do def q, do: "SELECT $1::numeric + $2" end|,
@@ -774,6 +784,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
           query_counter
         )
 
+      on_exit(fn -> :telemetry.detach(telemetry_id) end)
+
       {:ok, rt_repo} =
         ShadowRuntimeRepo.start_link(
           url: url,
@@ -788,7 +800,6 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       Process.unlink(rt_repo)
 
       on_exit(fn ->
-        :telemetry.detach(telemetry_id)
         :persistent_term.erase({Elzoo.SearchData, :vector_schema, ShadowRuntimeRepo})
         if Process.alive?(rt_repo), do: Supervisor.stop(rt_repo)
       end)
