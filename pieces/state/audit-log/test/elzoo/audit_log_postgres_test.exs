@@ -3337,7 +3337,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
     ddl!("CREATE DOMAIN #{shadow}.text AS pg_catalog.text")
 
     # Hostile `+(int8, int4)` operator proves `up/1` pins search_path BEFORE Carbonite V4's direct
-    # `SELECT pg_current_xact_id()::TEXT::BIGINT + 1000` query even under `"<shadow>", pg_catalog`.
+    # `SELECT pg_current_xact_id()::TEXT::BIGINT + 5000` query even under `"<shadow>", pg_catalog`.
     ddl!("""
     CREATE FUNCTION #{shadow}.hijack_add_i8_i4(pg_catalog.int8, pg_catalog.int4)
     RETURNS pg_catalog.int8 LANGUAGE plpgsql IMMUTABLE AS $$
@@ -3399,7 +3399,7 @@ defmodule Elzoo.AuditLog.PostgresTest do
 
     # 1. Transactional migration with shadow before AND after pg_catalog:
     #    up/1 under `"<shadow>", pg_catalog` proves both Carbonite V4's direct `pg_current_xact_id()
-    #    + 1000` query and queued `put_trigger_config` DDL/DML run under the pin; secure/1 verifies
+    #    + 5000` query and queued `put_trigger_config` DDL/DML run under the pin; secure/1 verifies
     #    `elzoo_capture_on` binds `pg_catalog.text`; down/1 preserves the 12-element return list.
     {p1, _} =
       run_checked.(

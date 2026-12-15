@@ -70,8 +70,8 @@ No Cure source; nothing here needs the Cure compiler.
   and run the step again) and `verify/3` give `:stream_index_missing`. A failed concurrent build leaves an
   invalid index, which the step refuses with a `RuntimeError` instead of skipping it; then run
   `DROP INDEX CONCURRENTLY <audit schema>.elzoo_audit_changes_stream` and the step again. Keep
-  `up/1` and the step in two migrations: in one migration the step reads the catalog before
-  `up/1`'s queued DDL has run, and the concurrent build cannot run inside `up/1`'s transaction.
+  `up/1` and the step in two migrations: the concurrent build cannot run inside `up/1`'s
+  transaction.
 - `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup, through the
   Repo the Store writes through: `:ok`, or `{:error, :not_installed | :trigger_disabled |
   :not_secured | :stream_index_missing | :unavailable}`, the first that holds in this order.
