@@ -26,7 +26,9 @@ fi
 # A run line that fetches dependencies, or installs Hex or Rebar, outside the
 # shared script. `mix elzoo.ash_spike --setup` runs a plain deps.get in the spike;
 # `mix elzoo.ash_spike` without --setup only checks the spike and stays allowed.
-UNCHECKED_FETCH = re.compile(r"\bmix (setup|deps\.get|local\.hex|local\.rebar|elzoo\.ash_spike\s+--setup)\b")
+UNCHECKED_FETCH = re.compile(
+    r"\bmix (setup|deps\.get|local\.hex|local\.rebar|archive\.install|elzoo\.ash_spike\s+--setup)\b"
+)
 
 
 def jobs(source):
@@ -69,7 +71,13 @@ class WorkflowTest(unittest.TestCase):
     def test_rejects_an_unchecked_setup_step(self):
         source = WORKFLOW.read_text(encoding="utf-8")
         step = "      - name: Set up Mix and refuse a stale lockfile\n" + SETUP_STEP
-        for command in ("mix setup", "mix deps.get", "mix local.hex --force", "mix elzoo.ash_spike --setup"):
+        for command in (
+            "mix setup",
+            "mix deps.get",
+            "mix local.hex --force",
+            "mix archive.install hex --force",
+            "mix elzoo.ash_spike --setup",
+        ):
             with self.subTest(replaced_by=command):
                 mutated = jobs(source.replace(step, f"      - run: {command}\n", 1))
                 self.assertEqual(1, len(missing_setup(mutated)))
@@ -111,22 +119,34 @@ class ScriptTest(unittest.TestCase):
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return result, calls
 
-    def test_checks_both_locks_before_mix_setup(self):
+    def test_pins_hex_and_rebar3_and_cleans_unused_deps_before_mix_setup(self):
         result, calls = self.run_script()
         self.assertEqual(0, result.returncode, result.stderr)
         outside = "/outside/_build|/outside/deps"
+        hex_url = "https://builds.hex.pm/installs/1.20.0/hex-2.8.0-otp-29.ez"
+        hex_sha512 = (
+            "1d10ab72a0db26ad19488d4bee21d5367da6b42279fba688f66ae051a8284a631"
+            "33888c9f4dedb1e40707ff4b88e64d7f6373770e755a22f0164112a5186164c"
+        )
+        rebar3_url = "https://builds.hex.pm/installs/1.18.4/rebar3-3.28.0-otp-29"
+        rebar3_sha512 = (
+            "b51946058fbe4aa823185bfe27204be59be439982ac3a3e1dbd9f8260b9af046"
+            "fcfdfbd9066283c3fbba5a2a45dc3570550c12a9a548daf223b80cac222a6d0f"
+        )
         self.assertEqual(
             [
-                f"{self.root}|unset|{outside}|local.hex --force",
-                f"{self.root}|unset|{outside}|local.rebar --force",
+                f"{self.root}|unset|{outside}|archive.install {hex_url} --sha512 {hex_sha512} --force",
+                f"{self.root}|unset|{outside}|local.rebar rebar3 {rebar3_url} --sha512 {rebar3_sha512} --force",
                 f"{self.root}|unset|{outside}|deps.get --check-locked",
+                f"{self.root}|unset|{outside}|deps.clean --unused",
                 f"{self.spike}|test|unset|unset|deps.get --check-locked",
+                f"{self.spike}|test|unset|unset|deps.clean --unused",
                 f"{self.root}|unset|{outside}|setup",
             ],
             calls,
         )
 
-    def test_a_stale_lock_stops_the_job_before_mix_setup(self):
+    def test_a_stale_lock_stops_the_job_before_deps_clean_and_mix_setup(self):
         for directory in (self.root, self.spike):
             with self.subTest(directory=directory):
                 self.log.unlink(missing_ok=True)
@@ -134,6 +154,10 @@ class ScriptTest(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn("out of date", result.stderr)
                 self.assertFalse(any(call.endswith("|setup") for call in calls), calls)
+                self.assertFalse(
+                    any(call.startswith(f"{directory}|") and call.endswith("|deps.clean --unused") for call in calls),
+                    calls,
+                )
 
 
 if __name__ == "__main__":

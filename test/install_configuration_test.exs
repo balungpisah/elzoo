@@ -96,18 +96,52 @@ defmodule Elzoo.InstallConfigurationTest do
     end
   end
 
-  test "an exact duplicate line keeps its first declaration in selection order", ctx do
+  test "an exact duplicate line is emitted once with every declaring piece and reason in order",
+       ctx do
     registry =
       declare(ctx.registry, "integration/ai-text", [%{"line" => @line, "reason" => "First."}])
 
     plan = Export.plan!(registry, [@anthropic], ctx.destination)
     assert plan.configuration == [@line]
 
-    assert [%{piece_id: "integration/ai-text", reason: "First."}] = plan.configuration_provenance
+    assert [
+             %{
+               line: @line,
+               declarations: [
+                 %{piece_id: "integration/ai-text", reason: "First."},
+                 %{piece_id: @anthropic, reason: anthropic_reason}
+               ]
+             }
+           ] = plan.configuration_provenance
 
     text = instructions(plan)
-    assert text =~ "# integration/ai-text: First.\n#{@line}\n"
-    refute text =~ "# integration/ai-text-anthropic:"
+
+    assert text =~
+             "# integration/ai-text: First.\n# #{@anthropic}: #{anthropic_reason}\n#{@line}\n"
+
+    assert length(String.split(text, "\n#{@line}\n")) == 2
+  end
+
+  test "multiple real pieces declaring the same line list every declaring piece once", ctx do
+    plan =
+      Export.plan!(
+        ctx.registry,
+        [@anthropic, "integration/ai-text-openai"],
+        ctx.destination
+      )
+
+    assert plan.configuration == [@line]
+
+    assert [%{line: @line, declarations: declarations}] = plan.configuration_provenance
+
+    assert Enum.map(declarations, & &1.piece_id) == [
+             @anthropic,
+             "integration/ai-text-openai"
+           ]
+
+    text = instructions(plan)
+    assert text =~ "# #{@anthropic}:"
+    assert text =~ "# integration/ai-text-openai:"
     assert length(String.split(text, "\n#{@line}\n")) == 2
   end
 

@@ -476,6 +476,85 @@ class MainTest(unittest.TestCase):
             taken.listen()
             self.assertNotEqual(busy, minio.free_port(busy))
 
+    def test_free_ports_allocates_two_distinct_ports(self):
+        import socket
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            busy = taken.getsockname()[1]
+            taken.listen()
+            port, console = minio.free_ports(busy)
+            self.assertNotEqual(busy, port)
+            self.assertNotEqual(port, console)
+            self.assertGreater(port, 0)
+            self.assertGreater(console, 0)
+
+    def test_post_spawn_failure_terminates_child_and_escalates_on_timeout(self):
+        import subprocess
+
+        events = []
+
+        class StubbornProcess:
+            pid = 4243
+
+            def __init__(self):
+                self.dead = False
+
+            def poll(self):
+                return 0 if self.dead else None
+
+            def terminate(self):
+                events.append("terminate")
+
+            def kill(self):
+                events.append("kill")
+                self.dead = True
+
+            def wait(self, timeout=None):
+                events.append(("wait", timeout))
+                if not self.dead:
+                    raise subprocess.TimeoutExpired(["minio"], timeout)
+                return 0
+
+        def bad_bucket(base, access, secret):
+            raise minio.Stop("signed HEAD of the bucket answered HTTP 403")
+
+        code, _started, _ = self.run_main(popen=lambda argv, **kw: StubbornProcess(), check=bad_bucket)
+        self.assertEqual(1, code)
+        self.assertEqual(["terminate", ("wait", 5), "kill", ("wait", 5)], events)
+
+        # Real child process is terminated and reaped on post-spawn health timeout (no orphan).
+        spawned = []
+
+        def spawn_sleeper(argv, **kw):
+            proc = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                stdout=kw["stdout"],
+                stderr=kw["stderr"],
+                stdin=kw["stdin"],
+                start_new_session=True,
+            )
+            spawned.append(proc)
+            return proc
+
+        net = FakeNet()
+
+        def failing_health(url, headers, timeout=5):
+            if "/minio/health/" in url:
+                return 503, {}, b""
+            return net.get(url, headers, timeout)
+
+        code = minio.main(
+            self.env,
+            out=self.lines.append,
+            get=failing_health,
+            sleep=lambda s: self.clock.sleep(s + 30),
+            clock=self.clock,
+            popen=spawn_sleeper,
+        )
+        self.assertEqual(1, code)
+        self.assertEqual(1, len(spawned))
+        self.assertIsNotNone(spawned[0].poll())
+
 
 if __name__ == "__main__":
     unittest.main()

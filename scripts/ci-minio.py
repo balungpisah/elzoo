@@ -181,6 +181,59 @@ def free_port(preferred=DEFAULT_PORT):
     raise Stop("no free loopback port")
 
 
+def free_ports(preferred=DEFAULT_PORT):
+    """Allocate two distinct free loopback ports while holding the first bound so they cannot collide."""
+    first = None
+    try:
+        for candidate in (preferred, 0):
+            probe = socket.socket()
+            try:
+                probe.bind(("127.0.0.1", candidate))
+                first = probe
+                break
+            except OSError:
+                probe.close()
+        if first is None:
+            raise Stop("no free loopback port")
+        port = first.getsockname()[1]
+        with socket.socket() as second:
+            try:
+                second.bind(("127.0.0.1", 0))
+                console = second.getsockname()[1]
+            except OSError as error:
+                raise Stop("no free loopback port") from error
+        if console == port:
+            raise Stop("no free loopback port")
+        return port, console
+    finally:
+        if first is not None:
+            first.close()
+
+
+def stop_process(process):
+    """Terminate and reap a spawned MinIO server child after a post-spawn startup failure."""
+    if process is None or process.poll() is not None:
+        return
+    terminate = getattr(process, "terminate", None)
+    kill = getattr(process, "kill", None)
+    wait = getattr(process, "wait", None)
+    try:
+        if terminate is not None:
+            terminate()
+        if wait is not None:
+            wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        if kill is not None:
+            kill()
+        if wait is not None:
+            try:
+                wait(timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+    except OSError:
+        pass
+
+
 def wait_health(base, sleep, clock, alive=lambda: True, seconds=HEALTH_SECONDS, get=http_get):
     end = clock() + seconds
     pending = ["/minio/health/live", "/minio/health/ready"]
@@ -259,26 +312,28 @@ def main(env=None, out=print, get=http_get, sleep=time.sleep, clock=time.monoton
         access, secret = "elzoo" + secrets.token_hex(8), secrets.token_urlsafe(30)
         out(f"::add-mask::{access}")
         out(f"::add-mask::{secret}")
-        port = free_port()
-        console = free_port(0)
+        port, console = free_ports()
         base = f"http://127.0.0.1:{port}"
-        log = open(work / "server.log", "ab")
         server_env = {"PATH": env.get("PATH", "/usr/bin:/bin"), "HOME": str(work), "MINIO_ROOT_USER": access,
                       "MINIO_ROOT_PASSWORD": secret, "MINIO_BROWSER": "off", "MINIO_CI_CD": "1",
                       "MINIO_UPDATE": "off", "MINIO_API_REQUESTS_MAX": "0"}
-        process = popen([str(binary), "server", str(work / "data"), "--address", f"127.0.0.1:{port}",
-                         "--console-address", f"127.0.0.1:{console}"],
-                        env=server_env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                        start_new_session=True)
-        log.close()   # the child holds its own copy of the descriptor
-        wait_health(base, sleep, clock, alive=lambda: process.poll() is None, get=get)
-        (check or check_bucket)(base, access, secret)
-        export({"ELZOO_TEST_S3_URL": base, "ELZOO_TEST_S3_BUCKET": BUCKET, "ELZOO_TEST_S3_ACCESS_KEY_ID": access,
-                "ELZOO_TEST_S3_SECRET_ACCESS_KEY": secret, "ELZOO_TEST_S3_REGION": REGION}, env)
-        target = env.get("GITHUB_OUTPUT")
-        if target:
-            with open(target, "a", encoding="utf-8") as handle:
-                handle.write(f"source={source}\n")
+        with open(work / "server.log", "ab") as log:
+            process = popen([str(binary), "server", str(work / "data"), "--address", f"127.0.0.1:{port}",
+                             "--console-address", f"127.0.0.1:{console}"],
+                            env=server_env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            start_new_session=True)
+        try:
+            wait_health(base, sleep, clock, alive=lambda: process.poll() is None, get=get)
+            (check or check_bucket)(base, access, secret)
+            export({"ELZOO_TEST_S3_URL": base, "ELZOO_TEST_S3_BUCKET": BUCKET, "ELZOO_TEST_S3_ACCESS_KEY_ID": access,
+                    "ELZOO_TEST_S3_SECRET_ACCESS_KEY": secret, "ELZOO_TEST_S3_REGION": REGION}, env)
+            target = env.get("GITHUB_OUTPUT")
+            if target:
+                with open(target, "a", encoding="utf-8") as handle:
+                    handle.write(f"source={source}\n")
+        except BaseException:
+            stop_process(process)
+            raise
         out(f"ELZOO MINIO ready: url={base} bucket={BUCKET} region={REGION} version={VERSION} "
             f"pid={process.pid} seconds={clock() - started:.1f}")
         return 0

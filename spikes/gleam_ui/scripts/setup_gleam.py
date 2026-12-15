@@ -12,8 +12,10 @@ import os
 import pathlib
 import platform
 import re
+import stat
 import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -31,6 +33,13 @@ ASSETS = {
                           "2ba2afb66ca9f6dcc01a4a6e9169b6942963bad6483bec9571ddc078cfe6f41f"),
     ("Linux", "aarch64"): ("aarch64-unknown-linux-musl", 633423257, 10126116,
                            "d1d1a9d53f6b317c0563a4806873c8ccace54291ead023373728af379402d4f1"),
+}
+# (size in bytes, SHA-256) of the extracted `gleam` binary per platform from the verified v1.19.2 archives.
+BINARY_DIGESTS = {
+    ("Darwin", "arm64"): (25466368, "faca4fc474e45f35859c38584c51e2b31b3b5ecd401c51f35eb9fae0a61cfad4"),
+    ("Darwin", "x86_64"): (27025376, "6805df9606725069e9848dc0016c1ea0ead1efd64db77518e45abcda2f944326"),
+    ("Linux", "x86_64"): (29436616, "659fdb7be27b7c00602fca107d35a1a30bca130fed264586debfabfd763ffb10"),
+    ("Linux", "aarch64"): (27584392, "1a9174bbc472e83372e3c5533b5360c381736b060efe2a60859c5c1bc225ad9f"),
 }
 RETRY_STATUS = {500, 502, 503, 504}
 ATTEMPTS = 3
@@ -125,13 +134,42 @@ def fetch_asset(asset_id, token, get=http_get, sleep=time.sleep):
     raise SystemExit(f"Gleam asset download failed: HTTP {last}")
 
 
+def verified_installed(binary, system, machine):
+    """Return True only when binary is a regular non-symlink file matching the pinned binary digest."""
+    key = (system, machine)
+    if key not in BINARY_DIGESTS:
+        return False
+    if binary.parent.is_symlink() or binary.is_symlink():
+        return False
+    expected_size, expected_sha = BINARY_DIGESTS[key]
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(binary, flags)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size != expected_size or not (st.st_mode & 0o100):
+            return False
+        with os.fdopen(fd, "rb") as handle:
+            fd = None
+            data = _read_bounded(handle, expected_size)
+    except (OSError, ValueError):
+        return False
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return len(data) == expected_size and hashlib.sha256(data).hexdigest() == expected_sha
+
+
 def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=subprocess.run,
             max_extracted_bytes=MAX_EXTRACTED_BYTES):
     binary = root / ".tools" / "gleam"
     key = (system, machine)
-    if key not in ASSETS:
+    if key not in ASSETS or key not in BINARY_DIGESTS:
         raise SystemExit(f"Unsupported spike toolchain platform: {key}")
     _target, asset_id, size, checksum = ASSETS[key]
+    expected_bin_size, expected_bin_sha = BINARY_DIGESTS[key]
     data = fetch_asset(asset_id, token, get=get, sleep=sleep)
     if len(data) != size:
         raise SystemExit("Gleam release archive size mismatch")
@@ -153,20 +191,46 @@ def install(root, system, machine, token, get=http_get, sleep=time.sleep, run=su
         raise SystemExit("Gleam release archive extracted binary exceeded limit") from error
     except (tarfile.TarError, EOFError, OSError) as error:
         raise SystemExit(f"Gleam release archive could not be read: {type(error).__name__}") from error
+    if len(compiler) != expected_bin_size or hashlib.sha256(compiler).hexdigest() != expected_bin_sha:
+        raise SystemExit("Gleam compiler binary checksum mismatch")
+    if binary.parent.is_symlink():
+        raise SystemExit("Refusing symlinked .tools directory")
     binary.parent.mkdir(parents=True, exist_ok=True)
-    binary.write_bytes(compiler)
-    binary.chmod(0o755)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=binary.parent, prefix=".gleam-", delete=False) as tmp:
+            tmp_path = pathlib.Path(tmp.name)
+            tmp.write(compiler)
+            tmp.flush()
+            os.fchmod(tmp.fileno(), 0o755)
+        os.replace(tmp_path, binary)
+        tmp_path = None
+    except OSError as error:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise SystemExit(f"Gleam compiler install failed: {type(error).__name__}") from error
     run([binary, "--version"], check=True)
     return binary
 
 
+def ensure_installed(root, system, machine, token, get=http_get, sleep=time.sleep,
+                     run=subprocess.run, check_output=subprocess.check_output):
+    binary = root / ".tools" / "gleam"
+    if verified_installed(binary, system, machine):
+        try:
+            if check_output([binary, "--version"], text=True).strip() == f"gleam {VERSION}":
+                return binary
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return install(root, system, machine, token, get=get, sleep=sleep, run=run)
+
+
 def main():
     root = pathlib.Path(__file__).resolve().parents[1]
-    binary = root / ".tools" / "gleam"
-    if binary.exists() and subprocess.check_output([binary, "--version"], text=True).strip() == f"gleam {VERSION}":
-        print(binary)
-        return
-    print(install(root, platform.system(), platform.machine(), os.environ.get("GITHUB_TOKEN")))
+    print(ensure_installed(root, platform.system(), platform.machine(), os.environ.get("GITHUB_TOKEN")))
 
 
 if __name__ == "__main__":

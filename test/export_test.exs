@@ -232,6 +232,101 @@ defmodule Elzoo.ExportTest do
     end
   end
 
+  test "provenance keeps git stderr separate, validates 40-char hex sha, isolates git env, and detects untracked/submodule dirtiness",
+       ctx do
+    repo = Path.join(ctx.destination, "prov-repo")
+    File.mkdir_p!(repo)
+    {_, 0} = System.cmd("git", ["-C", repo, "init", "-q"])
+
+    git_commit = fn dir, msg ->
+      {_, 0} =
+        System.cmd(
+          "git",
+          ~w(-c user.name=elzoo-test -c user.email=elzoo-test@example.invalid -c commit.gpgsign=false) ++
+            ["-C", dir, "commit", "-q", "--allow-empty", "-m", msg]
+        )
+    end
+
+    File.write!(Path.join(repo, "tracked.txt"), "ok\n")
+    {_, 0} = System.cmd("git", ["-C", repo, "add", "tracked.txt"])
+    git_commit.(repo, "initial")
+    {raw_sha, 0} = System.cmd("git", ["-C", repo, "rev-parse", "HEAD"])
+    expected_sha = String.trim(raw_sha)
+    assert Elzoo.Export.provenance(repo) == {expected_sha, false}
+
+    # Inherited GIT_INDEX_FILE / GIT_COMMON_DIR / GIT_OBJECT_DIRECTORY / GIT_ALTERNATE_OBJECT_DIRECTORIES
+    # pointing at bogus paths must not corrupt provenance.
+    bogus_vars = ~w(
+      GIT_INDEX_FILE
+      GIT_COMMON_DIR
+      GIT_OBJECT_DIRECTORY
+      GIT_ALTERNATE_OBJECT_DIRECTORIES
+    )
+
+    saved = Map.new(bogus_vars, &{&1, System.get_env(&1)})
+
+    try do
+      for var <- bogus_vars, do: System.put_env(var, Path.join(ctx.destination, "bogus-#{var}"))
+      assert Elzoo.Export.provenance(repo) == {expected_sha, false}
+    after
+      for {var, val} <- saved do
+        if val, do: System.put_env(var, val), else: System.delete_env(var)
+      end
+    end
+
+    # Even when repo config disables untracked files and ignores submodules, provenance still detects them.
+    {_, 0} = System.cmd("git", ["-C", repo, "config", "status.showUntrackedFiles", "no"])
+    {_, 0} = System.cmd("git", ["-C", repo, "config", "diff.ignoreSubmodules", "all"])
+    untracked = Path.join(repo, "untracked.txt")
+    File.write!(untracked, "dirty\n")
+    assert Elzoo.Export.provenance(repo) == {expected_sha, true}
+    File.rm!(untracked)
+    assert Elzoo.Export.provenance(repo) == {expected_sha, false}
+
+    # A nested repository registered as a gitlink with dirty state must mark provenance dirty.
+    sub = Path.join(repo, "sub")
+    File.mkdir_p!(sub)
+    {_, 0} = System.cmd("git", ["-C", sub, "init", "-q"])
+    git_commit.(sub, "sub-init")
+    {_, 0} = System.cmd("git", ["-C", repo, "add", "sub"])
+    git_commit.(repo, "add-sub")
+    {raw_sha2, 0} = System.cmd("git", ["-C", repo, "rev-parse", "HEAD"])
+    sha2 = String.trim(raw_sha2)
+    assert Elzoo.Export.provenance(repo) == {sha2, false}
+    File.write!(Path.join(sub, "dirty.txt"), "x\n")
+    assert Elzoo.Export.provenance(repo) == {sha2, true}
+    File.rm!(Path.join(sub, "dirty.txt"))
+    assert Elzoo.Export.provenance(repo) == {sha2, false}
+
+    # Stderr warnings from git must not corrupt sha or flip uncommitted_changes, and non-40-hex sha is refused.
+    orig_path = System.get_env("PATH")
+    real_git = System.find_executable("git")
+    wrapper_dir = Path.join(ctx.destination, "git-wrapper")
+    File.mkdir_p!(wrapper_dir)
+    wrapper = Path.join(wrapper_dir, "git")
+
+    try do
+      File.write!(
+        wrapper,
+        "#!/bin/sh\necho 'warning: simulated git stderr noise' >&2\nexec #{inspect(real_git)} \"$@\"\n"
+      )
+
+      File.chmod!(wrapper, 0o755)
+      System.put_env("PATH", "#{wrapper_dir}:#{orig_path}")
+      assert Elzoo.Export.provenance(repo) == {sha2, false}
+
+      File.write!(
+        wrapper,
+        "#!/bin/sh\nprintf '%s\\nnot-a-40-hex-sha\\n' #{inspect(repo)}\n"
+      )
+
+      File.chmod!(wrapper, 0o755)
+      assert Elzoo.Export.provenance(repo) == {nil, true}
+    after
+      if orig_path, do: System.put_env("PATH", orig_path), else: System.delete_env("PATH")
+    end
+  end
+
   defp receipt(registry, destination) do
     plan = Elzoo.Export.plan!(registry, ["integration/json"], destination)
     Jason.decode!(plan.files[plan.receipt])

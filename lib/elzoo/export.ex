@@ -277,11 +277,12 @@ defmodule Elzoo.Export do
     end)
   end
 
-  # ELZ-091: the selection's install configuration, validated once into retained provenance
-  # %{piece_id, line, reason, settings} in Piece selection order then declaration order. An exact
-  # duplicate line keeps its first declaration (and that reason). The lines are data: the Registry
-  # validated that each parses to one literal-only config call, and nothing here evaluates them.
-  # A differing value for the same {app, key} is refused before any preflight or write.
+  # ELZ-091: the selection's install configuration, validated once and grouped by exact line in
+  # Piece selection order then declaration order. Each unique line retains every declaring Piece
+  # and its reason while appearing once in the rendered Configuration block. The lines are data:
+  # the Registry validated that each parses to one literal-only config call, and nothing here
+  # evaluates them. A differing value for the same {app, key} is refused before any preflight or
+  # write.
   defp configuration!(pieces) do
     declared =
       for piece <- pieces,
@@ -313,7 +314,29 @@ defmodule Elzoo.Export do
       end)
     end)
 
-    Enum.uniq_by(declared, & &1.line)
+    {order, grouped} =
+      Enum.reduce(declared, {[], %{}}, fn entry, {order, grouped} ->
+        declaration = %{piece_id: entry.piece_id, reason: entry.reason}
+
+        case Map.fetch(grouped, entry.line) do
+          :error ->
+            {[entry.line | order],
+             Map.put(grouped, entry.line, %{
+               line: entry.line,
+               settings: entry.settings,
+               declarations: [declaration]
+             })}
+
+          {:ok, existing} ->
+            {order,
+             Map.put(grouped, entry.line, %{
+               existing
+               | declarations: existing.declarations ++ [declaration]
+             })}
+        end
+      end)
+
+    order |> Enum.reverse() |> Enum.map(&Map.fetch!(grouped, &1))
   end
 
   defp configuration_section([]), do: ""
@@ -321,7 +344,12 @@ defmodule Elzoo.Export do
   defp configuration_section(configuration) do
     body =
       Enum.map_join(configuration, "\n", fn entry ->
-        "# #{entry.piece_id}: #{entry.reason}\n#{entry.line}"
+        comments =
+          Enum.map_join(entry.declarations, "\n", fn %{piece_id: piece_id, reason: reason} ->
+            "# #{piece_id}: #{reason}"
+          end)
+
+        "#{comments}\n#{entry.line}"
       end)
 
     """
@@ -441,6 +469,15 @@ defmodule Elzoo.Export do
     """
   end
 
+  @cleared_git_env [
+    {"GIT_DIR", nil},
+    {"GIT_WORK_TREE", nil},
+    {"GIT_INDEX_FILE", nil},
+    {"GIT_COMMON_DIR", nil},
+    {"GIT_OBJECT_DIRECTORY", nil},
+    {"GIT_ALTERNATE_OBJECT_DIRECTORIES", nil}
+  ]
+
   # A revision is recorded only when the root is itself the top level of a Git work tree. A root
   # without Git, or one placed inside an unrelated repository, records no revision.
   @doc false
@@ -448,8 +485,14 @@ defmodule Elzoo.Export do
     with {output, 0} <- git(root, ["rev-parse", "--show-toplevel", "HEAD"]),
          {top, sha} <- split_rev_parse(output),
          true <- same_directory?(top, root),
-         {status, 0} <- git(root, ["status", "--porcelain"]) do
-      {sha, String.trim(status) != ""}
+         {status, 0} <-
+           git(root, [
+             "status",
+             "--porcelain",
+             "--untracked-files=normal",
+             "--ignore-submodules=none"
+           ]) do
+      {sha, status != ""}
     else
       _ -> {nil, true}
     end
@@ -466,15 +509,19 @@ defmodule Elzoo.Export do
         {pos, 1} = List.last(matches)
         top = binary_part(trimmed, 0, pos)
         sha = trimmed |> binary_part(pos + 1, byte_size(trimmed) - pos - 1) |> String.trim()
-        if top != "" and sha != "", do: {top, sha}, else: :error
+
+        if top != "" and Regex.match?(~r/\A[0-9a-f]{40}\z/, sha),
+          do: {top, sha},
+          else: :error
     end
   end
 
   defp git(root, args) do
-    # An inherited GIT_DIR or GIT_WORK_TREE (as in a Git hook) would point -C at another repository.
+    # Inherited Git repository-override variables (as in a Git hook) would point -C at another
+    # repository or index; stderr stays separate so warnings cannot corrupt stdout.
     System.cmd("git", ["-C", root | args],
-      stderr_to_stdout: true,
-      env: [{"GIT_DIR", nil}, {"GIT_WORK_TREE", nil}]
+      stderr_to_stdout: false,
+      env: @cleared_git_env
     )
   rescue
     # System.cmd/3 raises when no git executable is on the PATH.

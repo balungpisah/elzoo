@@ -497,6 +497,97 @@ class CiRunnerGuardTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("services", result.stderr)
 
+    def test_trigger_allowlist_rejects_non_allowlisted_and_empty_triggers(self):
+        for trigger in (
+            "issue_comment",
+            "discussion",
+            "workflow_call",
+            "schedule",
+            "repository_dispatch",
+            "pull_request_target",
+            "workflow_run",
+        ):
+            with self.subTest(trigger=trigger):
+                mutated = CHECK_SRC.replace("  workflow_dispatch:\n", f"  {trigger}:\n", 1)
+                (self.workflows / "symbolic-check.yml").write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("disallowed triggers", result.stderr)
+
+        empty_triggers = re.sub(
+            r"^on:\n(?:  .*\n)+",
+            "on: []\n",
+            CHECK_SRC,
+            count=1,
+            flags=re.M,
+        )
+        (self.workflows / "symbolic-check.yml").write_text(empty_triggers, encoding="utf-8")
+        result = self.run_guard()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("must not be empty", result.stderr)
+
+    def test_rejects_expression_interpolation_in_step_run(self):
+        for filename, src, anchor, injected in (
+            (
+                "symbolic-check.yml",
+                CHECK_SRC,
+                '        run: sh scripts/run-ci-check.sh --part root-a --shard "$SHARD/$SHARD_COUNT"\n',
+                "        run: sh scripts/run-ci-check.sh --part root-a --shard ${{ matrix.shard }}/${{ needs.check-plan.outputs.root_count }}\n",
+            ),
+            (
+                "symbolic-gleam.yml",
+                GLEAM_SRC,
+                "      - run: ./scripts/check.sh\n",
+                "      - run: echo ${{ github.event.pull_request.title }}\n",
+            ),
+        ):
+            with self.subTest(filename=filename):
+                mutated = src.replace(anchor, injected, 1)
+                self.assertNotEqual(src, mutated)
+                (self.workflows / filename).write_text(mutated, encoding="utf-8")
+                result = self.run_guard()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("expression interpolation in run:", result.stderr)
+                (self.workflows / filename).write_text(src, encoding="utf-8")
+
+    def test_yaml_parser_rejects_self_attesting_tampered_manifest(self):
+        import hashlib
+        import json
+        import shutil
+
+        sandbox = self.root / "yaml_tamper"
+        scripts_copy = sandbox / "scripts"
+        scripts_copy.mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts" / "ci-yaml-parser.py", scripts_copy / "ci-yaml-parser.py")
+        shutil.copytree(ROOT / "scripts" / "vendor", scripts_copy / "vendor")
+
+        # Tamper a vendored module AND update expected-members.json to match the tampered bytes.
+        target = scripts_copy / "vendor" / "ruamel" / "yaml" / "__init__.py"
+        tampered_bytes = target.read_bytes() + b"\n# tampered\n"
+        target.write_bytes(tampered_bytes)
+        manifest = scripts_copy / "vendor" / "ruamel-yaml-0.19.1" / "expected-members.json"
+        entries = json.loads(manifest.read_text(encoding="utf-8"))
+        for entry in entries:
+            if entry["destination"] == "ruamel/yaml/__init__.py":
+                entry["size"] = len(tampered_bytes)
+                entry["sha256"] = hashlib.sha256(tampered_bytes).hexdigest()
+        manifest.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+
+        probe = (
+            "import importlib.util, pathlib\n"
+            f"spec = importlib.util.spec_from_file_location('p', {str(scripts_copy / 'ci-yaml-parser.py')!r})\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "mod.load_pinned_yaml()\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", probe],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("manifest digest mismatch", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
