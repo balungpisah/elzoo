@@ -541,7 +541,13 @@ defmodule Elzoo.RunEngineHardeningTest do
             [{:name, :ok_name} | :tail],
             [name: 123],
             [name: "bad"],
-            [name: {:via, nil, :x}]
+            [name: true],
+            [name: false],
+            [name: :a, name: :b],
+            [name: nil, name: :a],
+            [name: {:via, nil, :x}],
+            [name: {:via, true, :x}],
+            [name: {:via, false, :x}]
           ] do
         assert {:error, :invalid_options_or_recovery} = RunEngine.start_link(bad)
       end
@@ -562,6 +568,292 @@ defmodule Elzoo.RunEngineHardeningTest do
           ] do
         assert {:error, :invalid_control} = RunEngine.control(engine, "ctl-bad", cmd, ctx)
       end
+    end
+  end
+
+  describe "Issue #1751: Coordinator.init option hygiene, struct guards, and EffectIntent lifecycles" do
+    test "rejects duplicate core keyword keys, duplicate/boolean :name, and unknown keys before starting a Unit" do
+      c = fixture()
+      base = Keyword.delete(c.opts, :name)
+
+      for bad_opts <- [
+            base ++ [tenant: "attacker"],
+            base ++ [principal: "attacker"],
+            base ++ [budget_rule: :pause],
+            base ++ [bindings: %{}],
+            base ++ [gate: %{id: "gate2", version: 1, call: fn _, _ -> :allow end}],
+            base ++ [schemas: %{}],
+            base ++ [clock: fn -> 9_999 end],
+            base ++ [context: fn -> %{} end],
+            base ++ [run_id: "other-run"],
+            base ++ [request_cap: 1],
+            base ++ [run_deadline: 70_000],
+            base ++ [name: :first_name, name: :second_name],
+            base ++ [name: true],
+            base ++ [name: false],
+            base ++ [unknown_option: :reject_me]
+          ] do
+        assert {:error, :invalid_options_or_recovery} = RunEngine.start_link(bad_opts)
+        assert DynamicUnits.find(c.directory, c.prefix) == :not_found
+      end
+
+      # Direct Coordinator.init/1 also enforces unique/non-boolean :name and unknown key rejection.
+      assert {:stop, :invalid_options_or_recovery} =
+               Elzoo.RunEngine.Coordinator.init(base ++ [name: true])
+
+      assert {:stop, :invalid_options_or_recovery} =
+               Elzoo.RunEngine.Coordinator.init(base ++ [name: :a, name: :b])
+
+      assert {:stop, :invalid_options_or_recovery} =
+               Elzoo.RunEngine.Coordinator.init(base ++ [tenant: "attacker"])
+
+      assert {:stop, :invalid_options_or_recovery} =
+               Elzoo.RunEngine.Coordinator.init(base ++ [unexpected_key: 1])
+
+      # Omitted :name and explicit name: nil remain valid unnamed starts.
+      assert {:ok, unnamed} = RunEngine.start_link(base)
+      GenServer.stop(unnamed)
+      assert {:ok, nil_named} = RunEngine.start_link(Keyword.put(base, :name, nil))
+      GenServer.stop(nil_named)
+    end
+
+    test "rejects struct map options and unexpected option exceptions without crashing supervisor or caller" do
+      c = fixture()
+      base = Keyword.delete(c.opts, :name)
+      uri = URI.parse("https://example.test")
+
+      bad_cases = [
+        Keyword.put(base, :bindings, uri),
+        Keyword.put(base, :bindings, Map.put(base[:bindings], "local_work", uri)),
+        Keyword.put(base, :schemas, uri),
+        Keyword.put(base, :schemas, %{{"action", 1} => uri}),
+        Keyword.put(base, :resources, uri),
+        Keyword.put(base, :effect_intent, uri),
+        Keyword.put(base, :gate, uri),
+        Keyword.put(base, :budget, uri),
+        Keyword.put(base, :evidence, uri),
+        Keyword.put(base, :result_reader, uri),
+        Keyword.merge(base, protocol_version: 2, event_source: uri),
+        # Binding missing :version raises KeyError in binding_identities/1; rescued cleanly.
+        Keyword.put(base, :bindings, %{"local_work" => %{id: "missing-version"}})
+      ]
+
+      for bad_opts <- bad_cases do
+        # Direct init/1 returns {:stop, :invalid_options_or_recovery} without raising.
+        assert {:stop, :invalid_options_or_recovery} = Elzoo.RunEngine.Coordinator.init(bad_opts)
+
+        # start_link/1 under a trapping caller/supervisor returns {:error, :invalid_options_or_recovery}
+        # instead of {:error, {%Protocol.UndefinedError{}, stacktrace}}.
+        assert {:error, :invalid_options_or_recovery} = RunEngine.start_link(bad_opts)
+        assert DynamicUnits.find(c.directory, c.prefix) == :not_found
+      end
+    end
+
+    test "EffectIntent stops on slot settlement, standalone stop, and engine kill; intent exit never crashes engine" do
+      # 1. Settlement via action_outcome immediately stops the slot's EffectIntent.
+      c1 =
+        fixture(
+          pattern: {TestPattern, :step, %{requests: [request([action("publish", "tool_call")])]}}
+        )
+
+      engine1 = start(c1)
+      assert {:ok, :applied} = send_input(engine1)
+      assert_receive {:effect_started, provider1, _}, 5_000
+      assert [intent1] = Map.values(:sys.get_state(engine1).intents)
+      intent1_ref = Process.monitor(intent1)
+      assert Process.alive?(intent1)
+
+      outcome = %{
+        "type" => "input",
+        "version" => 1,
+        "kind" => "action_outcome",
+        "action_id" => "publish",
+        "outcome" => "completed",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"ok" => true}
+      }
+
+      assert {:ok, :applied} =
+               RunEngine.input(
+                 engine1,
+                 "settle-publish",
+                 outcome,
+                 verified(%{occurrence: {1, 0}, actual: 1, dispatch: "dispatched"})
+               )
+
+      assert_receive {:DOWN, ^intent1_ref, :process, ^intent1, :normal}, 5_000
+      refute Process.alive?(intent1)
+      assert :sys.get_state(engine1).intents == %{}
+      assert :sys.get_state(engine1).intent_monitors == %{}
+      send(provider1, {:result, %{"ok" => true}})
+      GenServer.stop(engine1)
+
+      # 2. Standalone GenServer.stop stops live EffectIntent via terminate/2.
+      c2 =
+        fixture(
+          pattern: {TestPattern, :step, %{requests: [request([action("publish2", "tool_call")])]}}
+        )
+
+      {:ok, engine2} = RunEngine.start_link(Keyword.delete(c2.opts, :name))
+      assert {:ok, :applied} = send_input(engine2)
+      assert_receive {:effect_started, provider2, _}, 5_000
+      assert [intent2] = Map.values(:sys.get_state(engine2).intents)
+      intent2_ref = Process.monitor(intent2)
+
+      assert :ok = GenServer.stop(engine2)
+      assert_receive {:DOWN, ^intent2_ref, :process, ^intent2, :normal}, 5_000
+      refute Process.alive?(intent2)
+      send(provider2, {:result, %{}})
+
+      # 3. Forceful Process.exit(engine, :kill) also terminates linked EffectIntent.
+      c3 =
+        fixture(
+          pattern: {TestPattern, :step, %{requests: [request([action("publish3", "tool_call")])]}}
+        )
+
+      {:ok, engine3} = RunEngine.start_link(Keyword.delete(c3.opts, :name))
+      Process.unlink(engine3)
+      assert {:ok, :applied} = send_input(engine3)
+      assert_receive {:effect_started, provider3, _}, 5_000
+      assert [intent3] = Map.values(:sys.get_state(engine3).intents)
+      intent3_ref = Process.monitor(intent3)
+
+      Process.exit(engine3, :kill)
+      assert_receive {:DOWN, ^intent3_ref, :process, ^intent3, :killed}, 5_000
+      refute Process.alive?(intent3)
+      send(provider3, {:result, %{}})
+
+      # 4. Early abnormal EffectIntent exit during start_link never crashes RunEngine (trap_exit active).
+      c4 =
+        fixture(
+          pattern: {TestPattern, :step, %{requests: [request([action("publish4", "tool_call")])]}}
+        )
+
+      crashing_intent =
+        Keyword.put(c4.opts[:effect_intent]["effect"], :host, {
+          Elzoo.EffectIntent.StoreHost,
+          %{
+            store: c4.store,
+            authorize: fn _, _ -> Process.exit(self(), :kill) end
+          }
+        })
+
+      {:ok, engine4} =
+        RunEngine.start_link(
+          c4.opts
+          |> Keyword.delete(:name)
+          |> Keyword.put(:effect_intent, %{"effect" => crashing_intent})
+        )
+
+      assert {:error, :intent_recovery} = send_input(engine4)
+      assert Process.alive?(engine4)
+      assert {:ok, %{reconciliation: :intent_recovery}} = RunEngine.status(engine4)
+      GenServer.stop(engine4)
+    end
+
+    test "fence_unpaired/2 stops live EffectIntent processes before exiting" do
+      source = %{
+        id: "events",
+        version: 1,
+        head: fn _scope -> {:ok, %{revision: 0, low_water: 0}} end,
+        read: fn _scope, _id -> {:error, :not_found} end
+      }
+
+      req_v2 = %{
+        "type" => "request",
+        "version" => 2,
+        "actions" => [
+          action("publish", "tool_call"),
+          action("wait1", "wait_event")
+        ]
+      }
+
+      c =
+        fixture(
+          protocol_version: 2,
+          event_source: source,
+          pattern: {TestPattern, :step, %{requests: [req_v2]}}
+        )
+
+      {:ok, engine} = RunEngine.start_link(Keyword.delete(c.opts, :name))
+      Process.unlink(engine)
+      assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+      assert_receive {:effect_started, provider, _}, 5_000
+
+      assert [intent] = Map.values(:sys.get_state(engine).intents)
+      assert Process.alive?(intent)
+      intent_ref = Process.monitor(intent)
+      engine_ref = Process.monitor(engine)
+
+      # Append an unpaired outside_event input row directly to the Unit store so a retry hits fence_unpaired/2.
+      {:ok, existing_rows, head} = DurableLog.read(c.store, c.prefix, 1, 10)
+      template = Enum.find(existing_rows, &(&1.kind == "input"))
+      event_id = "unpaired-fence-event"
+
+      outside_neutral = %{
+        "type" => "input",
+        "version" => 2,
+        "kind" => "outside_event",
+        "event_id" => "ev-1",
+        "source_id" => "events",
+        "correlation_id" => "corr-1",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"ok" => true}
+      }
+
+      outside_context = %{
+        run_id: "run",
+        attempt_id: "attempt",
+        occurrence: {1, 1},
+        actual: 0,
+        dispatch: "not_dispatched"
+      }
+
+      unpaired_record = %{
+        version: 2,
+        kind: :protocol,
+        id: event_id,
+        input: Map.put(outside_neutral, "at_ms", 2_000),
+        run_id: "run",
+        attempt_id: "attempt",
+        correlation: %{occurrence: {1, 1}},
+        context: %{}
+      }
+
+      payload = :erlang.term_to_binary({1, {event_id, unpaired_record}})
+      nonce = :crypto.strong_rand_bytes(16)
+
+      row =
+        template
+        |> Map.delete(:lookup_key)
+        |> Map.merge(%{
+          sequence: head.revision + 1,
+          payload: payload,
+          nonce: nonce
+        })
+
+      row = %{row | digest: DurableLog.digest(row)}
+
+      req = %{
+        stream: c.prefix,
+        expected: head.revision,
+        target: head.revision + 1,
+        nonce: nonce,
+        digest: row.digest
+      }
+
+      assert {:committed, _} =
+               DurableLog.Store.write(c.store, :append, [c.prefix, head.revision, [row], []], req)
+
+      assert {:error, :delivery_unknown} =
+               RunEngine.input(engine, event_id, outside_neutral, outside_context)
+
+      assert_receive {:DOWN, ^intent_ref, :process, ^intent, :normal}, 5_000
+      assert_receive {:DOWN, ^engine_ref, :process, ^engine, :normal}, 5_000
+      refute Process.alive?(intent)
+      send(provider, {:result, %{}})
     end
   end
 

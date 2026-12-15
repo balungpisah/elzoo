@@ -166,14 +166,14 @@ not a sandbox. A receiver-only
 restart keeps its AsyncWork controller; replacing that controller requires
 tearing down the predecessor task subtree first.
 
-An Effect intent process is started unlinked and has no supervisor, so it
-outlives the engine and can still append its result or `Lost` to its store
-after the engine is gone. The engine has no `terminate/2` that would stop
-its intents, and stopping them there would not run on a kill anyway. A new
-start begins with no intent process and can start a second owner for the
-same identity while the old one is still alive. The host fences the old
-engine and its intent owners before a new start, as it already must for the
-engine itself.
+The engine traps exits (`Process.flag(:trap_exit, true)`) and keeps each
+started `EffectIntent` process linked and monitored so an early or abnormal
+intent exit cleans up tracking without crashing the engine, while an engine
+shutdown (`terminate/2`), kill, or unpaired-retry fence stops live intents.
+When a slot reaches `:settled` (or a Resource reports `:closed`), the engine
+stops that intent process and clears its monitor. The host still owns fencing
+of any external provider tasks, stores, and predecessor owners before a new
+start.
 
 ## Input and controls
 
@@ -460,12 +460,12 @@ native state against the size bounds before append; an over-bound input is
 refused without appending. The first accepted receipt is retained as its
 original input ID and sequence, not replaced by replay.
 
-An unpaired retry of an original outside-event input stops the Unit and
-AsyncWork before the Engine returns `:delivery_unknown` and stops after the
-reply. If either stop cannot be confirmed, `:stop_unknown` leaves the Engine
-halted. The host owns fencing callers, the Run owner, source/provider and
-connection trees before any replacement; this is not a general physical
-cancellation guarantee.
+An unpaired retry of an original outside-event input stops the Unit,
+AsyncWork, and live `EffectIntent` owners before the Engine returns
+`:delivery_unknown` and stops after the reply. If any stop cannot be
+confirmed, `:stop_unknown` leaves the Engine halted. The host owns fencing
+callers, the Run owner, source/provider and connection trees before any
+replacement; this is not a general physical cancellation guarantee.
 
 An estimate of exactly integer zero takes a no-reservation path only for a
 native v2 `wait_event`: it runs Budget's public `:status` step, retains the
@@ -3294,3 +3294,33 @@ fail). Listed finite scenarios, not a proof.
   (`:invalid_input`), and `:cancel` with a mismatched `attempt_id` silently
   returned `{:ok, :applied}` for an invalid `id`. **To move:** always pass a
   valid `1..160`-byte UTF-8 non-NUL binary `id` to `control/4`.
+- **2026-12-15 (breaking, Proposal #1737 / #1751):** Tightened `RunEngine.start_link/1`
+  and `Coordinator.init/1` option validation and hardened `EffectIntent` process
+  lifecycles:
+  - `Coordinator.init/1` now enforces an explicit allowlist and unique keyword
+    keys across all start options (rejecting unknown or duplicate keys such as
+    duplicate `:tenant`, `:principal`, `:budget_rule`, `:bindings`, `:gate`,
+    `:schemas`, `:clock`, or `:context`), validates strictly from the deduplicated
+    option map, guards `not is_struct(...)` on all map options (including nested
+    binding and schema entries), and rescues unexpected option exceptions into
+    `{:stop, :invalid_options_or_recovery}` (`{:error, :invalid_options_or_recovery}`
+    from `start_link/1`) before starting a Unit.
+  - `RunEngine.start_link/1` (and `Coordinator.init/1`) now reject duplicate
+    `:name` keys and boolean `:name` values (`true`/`false`), while continuing to
+    accept omitted `:name`, `name: nil`, non-boolean atom names, `{:global, _}`,
+    and `{:via, mod, _}` with a non-nil/non-boolean atom module.
+  - `RunEngine` now traps exits (`Process.flag(:trap_exit, true)`), keeps started
+    `EffectIntent` processes linked and monitored (closing the `start_link` ->
+    `unlink` crash window), stops terminal intents when their slot settles (or a
+    Resource closes), stops live intents during `fence_unpaired/2` (returning
+    `:stop_unknown` if any stop is unconfirmed), and defines `terminate/2` to
+    stop all live intents on standalone shutdown or startup failure.
+  - **What breaks:** callers passing unknown or duplicate keyword keys, boolean
+    `:name` values, or struct maps to `RunEngine.start_link/1` now receive
+    `{:error, :invalid_options_or_recovery}`; callers relying on `EffectIntent`
+    processes outliving `GenServer.stop(engine)`, `Process.exit(engine, :kill)`,
+    slot settlement, or unpaired-retry fencing will observe those intent
+    processes stopped. **How to move:** pass deduplicated allowlisted keyword
+    options with plain maps and non-boolean `:name` (or omit/`nil`), and do not
+    rely on stopped engines or settled slots keeping `EffectIntent` processes
+    alive.

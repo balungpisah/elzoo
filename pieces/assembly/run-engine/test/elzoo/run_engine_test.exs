@@ -2105,11 +2105,9 @@ defmodule Elzoo.RunEngineTest do
       assert view(engine).slots[{1, 0}].outcome == "unknown"
     end
 
-    # ELZ-242: an intent process is unlinked and has no supervisor, so it outlives
-    # the engine; a new start begins with no intent process and can start a second
-    # owner for the same identity. The host fences the old engine and its intent
-    # owners before a new start.
-    test "intent_owner_outlives_the_engine" do
+    # Proposal #1737 / #1751: RunEngine traps exits, keeps EffectIntent owners linked,
+    # stops live intents in terminate/2, and stops terminal intents on slot settlement.
+    test "intent_owner_stops_with_engine_and_on_settlement" do
       c =
         fixture(
           pattern: {TestPattern, :step, %{requests: [request([action("publish", "tool_call")])]}}
@@ -2124,22 +2122,17 @@ defmodule Elzoo.RunEngineTest do
 
       GenServer.stop(engine)
 
-      # The engine is gone; its intent owner is not.
-      assert Process.alive?(intent)
+      # Standalone shutdown stops live EffectIntent owners via terminate/2.
+      refute Process.alive?(intent)
 
       Agent.update(c.host_mode, fn _ -> :recover end)
       engine = start(c)
 
-      # The new start sees a second owner for the same identity: the old pid is
-      # still alive and the engine's map holds a different pid.
-      assert [intent2] = Map.values(:sys.get_state(engine).intents)
-      assert intent2 != intent
-      assert Process.alive?(intent)
-      assert Process.alive?(intent2)
-
-      # The engine behaves as the existing recovery records: the slot settles
-      # unknown and no second send happens.
+      # Recovery settles the tried slot as unknown without resending, and stops the
+      # settled intent owner immediately.
       assert view(engine).slots[{1, 0}].outcome == "unknown"
+      assert :sys.get_state(engine).intents == %{}
+      assert :sys.get_state(engine).intent_monitors == %{}
       refute_receive {:effect_started, _, _}
       send(task, {:result, %{}})
     end
