@@ -251,6 +251,56 @@ defmodule Elzoo.CompileCureFingerprintTest do
     assert ctx.module.answer() == 42
   end
 
+  test "clean/0 and orphan sweep on a bracketed build_path do not touch sibling build artifacts",
+       ctx do
+    bracket_ebin =
+      Path.join(ctx.dir, "build[1]/#{Mix.env()}/lib/cure_fingerprint_fixture/ebin")
+
+    sibling_ebin =
+      Path.join(ctx.dir, "build1/#{Mix.env()}/lib/cure_fingerprint_fixture/ebin")
+
+    File.mkdir_p!(sibling_ebin)
+    sibling_beam = Path.join(sibling_ebin, "Cure.Elzoo.SiblingKeep.beam")
+    sibling_stage = Path.join(sibling_ebin, ".elzoo_cure_stage_111")
+    File.write!(sibling_beam, "sibling")
+    File.mkdir_p!(sibling_stage)
+    File.write!(Path.join(sibling_stage, "Cure.Staged.beam"), "staged")
+
+    on_exit(fn -> :code.del_path(String.to_charlist(bracket_ebin)) end)
+
+    assert compile(ctx, build_path: "build[1]") == :compiled
+    assert compile(ctx, build_path: "build[1]") == :skipped
+
+    bracket_beam = Path.join(bracket_ebin, "#{ctx.module}.beam")
+    bracket_orphan = Path.join(bracket_ebin, "Cure.Elzoo.BracketOrphan.beam")
+    bracket_stage = Path.join(bracket_ebin, ".elzoo_cure_stage_222")
+    File.write!(bracket_orphan, "orphan")
+    File.mkdir_p!(bracket_stage)
+    File.write!(Path.join(bracket_stage, "Cure.Staged.beam"), "staged")
+
+    # Orphan inside build[1] prevents skip and is swept without touching build1.
+    assert compile(ctx, build_path: "build[1]") == :compiled
+    refute File.exists?(bracket_orphan)
+    refute File.exists?(bracket_stage)
+    assert File.regular?(bracket_beam)
+    assert File.read!(sibling_beam) == "sibling"
+    assert File.dir?(sibling_stage)
+
+    # clean/0 removes build[1] Cure artifacts and staging dirs without touching build1.
+    File.write!(bracket_orphan, "orphan")
+    File.mkdir_p!(bracket_stage)
+
+    Mix.Project.in_project(:cure_fingerprint_fixture, ctx.dir, [build_path: "build[1]"], fn _mod ->
+      assert :ok == Mix.Tasks.Compile.Cure.clean()
+    end)
+
+    refute File.exists?(bracket_beam)
+    refute File.exists?(bracket_orphan)
+    refute File.exists?(bracket_stage)
+    assert File.read!(sibling_beam) == "sibling"
+    assert File.dir?(sibling_stage)
+  end
+
   test "mix clean clears Cure BEAMs and manifest so the next compile does not skip", ctx do
     assert compile(ctx) == :compiled
     assert ctx.module.answer() == 42

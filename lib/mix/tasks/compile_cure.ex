@@ -64,7 +64,7 @@ defmodule Mix.Tasks.Compile.Cure do
 
     sources =
       source_roots
-      |> Enum.flat_map(&Path.wildcard(Path.join(&1, "**/*.cure")))
+      |> Enum.flat_map(&Path.wildcard(Path.join(escape_wildcard(&1), "**/*.cure")))
       |> Enum.uniq()
       |> Enum.sort()
 
@@ -136,7 +136,7 @@ defmodule Mix.Tasks.Compile.Cure do
         )
       end
 
-      beams = Path.wildcard(Path.join(stage, "Cure.*.beam"))
+      beams = Path.wildcard(Path.join(escape_wildcard(stage), "Cure.*.beam"))
       modules = Enum.map(beams, &(&1 |> Path.basename(".beam") |> String.to_atom()))
       remove_stale!(output_dir, previous_modules, modules)
 
@@ -413,6 +413,7 @@ defmodule Mix.Tasks.Compile.Cure do
 
   defp remove_stage_dirs!(output_dir) do
     output_dir
+    |> escape_wildcard()
     |> Path.join(".elzoo_cure_stage_*")
     |> Path.wildcard(match_dot: true)
     |> Enum.each(&File.rm_rf!/1)
@@ -420,9 +421,14 @@ defmodule Mix.Tasks.Compile.Cure do
 
   defp on_disk_cure_beams(output_dir) do
     output_dir
+    |> escape_wildcard()
     |> Path.join("Cure.*.beam")
     |> Path.wildcard()
     |> Enum.filter(&cure_beam_entry?(Path.basename(&1)))
+  end
+
+  defp escape_wildcard(path) do
+    String.replace(path, ~r/([\\*?\[\]{}])/, "\\\\\\1")
   end
 
   defp cure_beam_entry?("Cure." <> rest) do
