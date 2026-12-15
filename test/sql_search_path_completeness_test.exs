@@ -278,7 +278,139 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar ~ 'a'" end|},
         {:unqualified_varchar_text_op,
-         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE a::varchar = b::varchar" end|}
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE a::varchar = b::varchar" end|},
+        # Ecto.Query.fragment / Ecto.Query.API.fragment (no SQL verb required)
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q(x), do: where(T, [j], fragment("lower(?) = ?", j.name, ^x)) end|},
+        {:unqualified_extension_operator,
+         ~s|defmodule M do def q(v), do: where(T, [j], fragment("? <=> ?", j.embedding, ^v)) end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: where(T, [j], fragment("?::numeric + 2 > 0", j.amount)) end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: where(T, [j], fragment("?::varchar = 'a'", j.name)) end|},
+        {:unqualified_single_arg_unnest,
+         ~s|defmodule M do def q, do: where(T, [j], fragment("? IN (SELECT unnest(ARRAY[?, ?]))", j.id, j.a, j.b)) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q(x), do: where(T, [j], Ecto.Query.API.fragment("lower(?) = ?", j.name, ^x)) end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do alias Ecto.Query.API; def q, do: where(T, [j], API.fragment("?::numeric + 2", j.amount)) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a, do: run("lower(?)"); defp run(tpl), do: where(T, [j], fragment(tpl, j.name)) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: where(T, [j], fragment(frag(), j.name)); defp frag, do: "lower(?)" end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: where(T, [j], fragment("? = ?", j.name, fragment("lower(?)", j.other))) end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: where(T, [j], fragment("? = ?", j.amount, Ecto.Query.API.fragment("?::numeric + 2", j.other))) end|},
+        # unnest(ARRAY[...]) bracket depth tracking
+        {:unqualified_single_arg_unnest,
+         ~s|defmodule M do def q, do: "SELECT * FROM unnest(ARRAY['a'::text, 'b'::text])" end|},
+        {:unqualified_single_arg_unnest,
+         ~s|defmodule M do def q, do: "SELECT * FROM unnest(ARRAY[ARRAY[1, 2], ARRAY[3, 4]])" end|},
+        {:unqualified_single_arg_unnest,
+         ~s|defmodule M do def q, do: "SELECT * FROM unnest(ARRAY[1, 2, 3]::int4[])" end|},
+        # Single-quoted routine / DO bodies (plain '...' and escape E'...')
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS 'SELECT lower(''ABC'')'" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS numeric LANGUAGE sql AS 'SELECT 1.0 + 2'" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "CREATE PROCEDURE p() LANGUAGE plpgsql AS 'BEGIN PERFORM ''a''::varchar = ''b''; END'" end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: "DO 'BEGIN PERFORM lower(''ABC''); END'" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "DO 'BEGIN PERFORM 1.0 + 2; END'" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "DO LANGUAGE plpgsql 'BEGIN PERFORM 1.0 + 2; END'" end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: "DO LANGUAGE 'plpgsql' 'BEGIN PERFORM lower(''ABC''); END'" end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS E'SELECT lower(\\'ABC\\')'" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "DO E'BEGIN PERFORM 1.0 + 2; END'" end|},
+        # Unqualified OPERATOR(...) without schema prefix
+        {:unqualified_extension_operator,
+         ~s|defmodule M do def q, do: "SELECT embedding OPERATOR(<=>) $1 FROM t" end|},
+        {:unqualified_extension_operator,
+         ~s|defmodule M do def q, do: "SELECT embedding OPERATOR( <=> ) $1 FROM t" end|},
+        {:unqualified_extension_operator,
+         ~s|defmodule M do def q, do: "SELECT embedding OPERATOR(.<=>) $1 FROM t" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 1.0 OPERATOR(+) 2" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT x::numeric OPERATOR(<>) 0 FROM t" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 5::numeric OPERATOR(%) 2" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 2 OPERATOR(^) 3::numeric" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 1.0 + 2 OPERATOR(^) 3" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 1.0 + 2.0 OPERATOR(^) 3" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::varchar OPERATOR(=) 'a'" end|},
+        {:unqualified_varchar_text_op,
+         ~S{defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar OPERATOR(||) 'a' = 'aa'" end}},
+        # % and ^ cross-type numeric/int operators (including previously inverted good_samples entry)
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 1.0 + 5 % 2 ^ 3::numeric" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 5::numeric % 2" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 5 % 2::numeric" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 2::numeric ^ 3" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 2 ^ 3::numeric" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT (2.0 ^ 3.0) + 1" end|},
+        # General EXTRACT(...), char varying, dec, typed literals, and length/strpos/starts_with
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT EXTRACT(YEAR FROM ts) + 1 FROM t" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT EXTRACT('epoch' FROM ts) * 1000 FROM t" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT EXTRACT('year' FROM ts) = 2026 FROM t" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::char varying = 'a'" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE CAST(c AS char varying(16)) = 'a'" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE x::dec <> 0" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE CAST(x AS dec(10, 2)) + 1 > 0" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT NUMERIC '1' + 2" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT NUMERIC(10, 2) '1.5' + 2" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT DEC '1' + 2" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT pg_catalog.numeric '1' + 2" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT INT4 '2' + 1.0" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT VARCHAR 'a' = 'b'" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT CHAR VARYING 'a' = 'b'" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT CHARACTER 'a' = 'b'::text" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT TEXT 'a' = c::bpchar FROM t" end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: "SELECT length(col) FROM t" end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: "SELECT strpos(col, '/') FROM t" end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def q, do: "SELECT starts_with(col, 'jobs/') FROM t" end|},
+        # Runner arg-index fixes: execute/2 down_sql, local query(repo, sql), stream/prepare/prepare_execute
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a, do: run("CREATE TABLE t (id int)", "lower(x)"); defp run(u, d), do: execute(u, d) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule H do def down_sql, do: "lower(x)" end; defmodule M do def up, do: Ecto.Migration.execute("CREATE TABLE t (id int)", H.down_sql()) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a(repo), do: run(repo, "lower(x)"); defp run(repo, sql), do: query(repo, sql) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a(repo), do: run(repo, "lower(x)"); defp run(repo, sql), do: query!(repo, sql, []) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a(repo), do: run(repo, "lower(x)"); defp run(repo, sql), do: Ecto.Adapters.SQL.stream(repo, sql, []) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a(conn), do: run(conn, "lower(x)"); defp run(conn, sql), do: Postgrex.stream(conn, sql, []) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a(conn), do: run(conn, "lower(x)"); defp run(conn, sql), do: Postgrex.prepare(conn, "s", sql) end|},
+        {:unqualified_hijackable_function,
+         ~s|defmodule M do def a(conn), do: run(conn, "lower(x)"); defp run(conn, sql), do: Postgrex.prepare_execute!(conn, "s", sql, []) end|}
       ]
 
       for {expected_rule, src} <- bad_samples do
@@ -305,10 +437,16 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
       good_samples = [
         ~s|defmodule M do def q, do: "SELECT * FROM unnest($1::text[], $2::int4[]) AS u(a, b)" end|,
+        ~s|defmodule M do def q, do: "SELECT * FROM unnest(ARRAY['a'::pg_catalog.text, 'b'::pg_catalog.text], ARRAY[1, 2]) AS u(a, b)" end|,
         ~s|defmodule M do def q, do: "SELECT * FROM pg_catalog.unnest($1::pg_catalog.text[])" end|,
+        ~s|defmodule M do def q, do: "SELECT * FROM pg_catalog.unnest(ARRAY['a'::pg_catalog.text, 'b'::pg_catalog.text])" end|,
         ~s|defmodule M do def q, do: "SELECT pg_catalog.convert_from(payload, 'UTF8'::pg_catalog.name) FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT embedding OPERATOR(public.<=>) $1 FROM t" end|,
+        ~s|defmodule M do def q, do: "SELECT embedding OPERATOR(\\"public\\".<=>) $1 FROM t" end|,
+        ~S|defmodule M do def q(ext), do: "SELECT embedding OPERATOR(#{ext}.<=>) $1 FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000::pg_catalog.numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT EXTRACT(YEAR FROM ts) OPERATOR(pg_catalog.=) 2026::pg_catalog.numeric FROM t" end|,
+        ~s|defmodule M do def q, do: "SELECT EXTRACT('epoch' FROM ts) OPERATOR(pg_catalog.*) 1000::pg_catalog.numeric FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT 1.5 + $1::numeric" end|,
         ~s|defmodule M do def q, do: "SELECT x::numeric + 2." end|,
         ~s|defmodule M do def q, do: "SELECT 2.5e-3 + x::numeric" end|,
@@ -329,13 +467,38 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~s|defmodule M do def q, do: "How do $5 credits affect 1.0 + 2?" end|,
         ~s|defmodule M do def q, do: "SELECT 1.0 + 2 * 3::float8" end|,
         ~s|defmodule M do def q, do: "SELECT 1.0 + 2 * 3.0::float8" end|,
-        ~s|defmodule M do def q, do: "SELECT 1.0 + 5 % 2 ^ 3::numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT 5.0 % 2.0, 2.0 ^ 3.0, 5 % 2" end|,
+        ~s|defmodule M do def q, do: "SELECT 5::pg_catalog.numeric OPERATOR(pg_catalog.%) 2::pg_catalog.numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT 2::pg_catalog.numeric OPERATOR(pg_catalog.^) 3::pg_catalog.numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT 1.0 OPERATOR(pg_catalog.+) 2::pg_catalog.numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT 5.0 OPERATOR(*) 2 + 1::double precision" end|,
+        ~s|defmodule M do def q, do: "SELECT payload OPERATOR(pg_catalog.?) 'k' FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT $1::numeric + $2" end|,
         ~s|defmodule M do def q, do: "SELECT x::pg_catalog.numeric OPERATOR(pg_catalog.<>) 0::pg_catalog.numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT NUMERIC '1' OPERATOR(pg_catalog.+) 2::pg_catalog.numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT NUMERIC '1' + NUMERIC '2'" end|,
+        ~s|defmodule M do def q, do: "SELECT CHAR 'a' = 'b'" end|,
         ~s|defmodule M do def q, do: "SELECT c::bpchar = 'a'::bpchar FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT c::bpchar = 'a' FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT c::bpchar ~ 'a'::text FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT c::varchar::pg_catalog.text OPERATOR(pg_catalog.=) 'a'::pg_catalog.text" end|,
+        ~s|defmodule M do def q, do: "SELECT c::char varying::pg_catalog.text OPERATOR(pg_catalog.=) 'a'::pg_catalog.text FROM t" end|,
+        ~s|defmodule M do def q, do: "SELECT pg_catalog.length(col), pg_catalog.strpos(col, '/'), pg_catalog.starts_with(col, 'jobs/'), octet_length(col) FROM t" end|,
+        ~s|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS 'SELECT ''lower(x)'''" end|,
+        ~S|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS E'SELECT \\'lower(x)\\''" end|,
+        ~s|defmodule M do def q, do: "CREATE FUNCTION f() RETURNS text LANGUAGE sql AS 'SELECT pg_catalog.lower(''ABC'')'" end|,
+        ~s|defmodule M do def q, do: "DO 'BEGIN PERFORM pg_catalog.lower(''ABC''); END'" end|,
+        ~s|defmodule M do def q, do: "DO LANGUAGE plpgsql 'BEGIN PERFORM ''1.0 + 2''; END'" end|,
+        ~s|defmodule M do def q(v), do: where(T, [j], fragment("? @> ?", j.args, ^%{"k" => v})) end|,
+        ~s|defmodule M do def q(v), do: where(T, [j], fragment("pg_catalog.lower(?) = ?", j.name, ^v)) end|,
+        ~s|defmodule M do def q, do: where(T, [j], Ecto.Query.API.fragment("?::pg_catalog.numeric OPERATOR(pg_catalog.+) 2::pg_catalog.numeric", j.amount)) end|,
+        ~s|defmodule M do def q, do: where(T, [j], fragment("? = ?", j.name, "lower(x)")) end|,
+        ~s|defmodule M do def q, do: where(T, [j], fragment("? @> ?", j.args, ^%{"k" => "lower(x)"})) end|,
+        ~s|defmodule M do def q, do: where(T, [j], Ecto.Query.API.fragment("? = ?", j.name, "lower(x)")) end|,
+        ~s|defmodule M do alias Ecto.Query.API; def q, do: where(T, [j], API.fragment("? = ?", j.name, "lower(x)")) end|,
+        ~s|defmodule M do def q, do: where(T, [j], fragment("? = ?", j.name, fragment("? = ?", j.other, "lower(x)"))) end|,
+        ~s|defmodule M do def a, do: run("lower(x) failed"); defp run(msg), do: where(T, [j], fragment("? = ?", j.col, ^msg)) end|,
+        ~s|defmodule H do def err, do: "lower(x) failed" end; defmodule M do def q, do: where(T, [j], fragment("? = ?", j.col, ^H.err())) end|,
         ~s|defmodule M do @doc "SELECT unnest($1) and lower(x)"; def ok, do: :ok end|,
         ~s|defmodule H do def err, do: "lower(x) failed" end; defmodule Q do def q do _ = H.err(); "SELECT 1" end end|,
         ~s|defmodule M do def a(repo), do: ins(repo, "lower(x) failed"); defp ins(repo, msg), do: Ecto.Adapters.SQL.query!(repo, "INSERT INTO t VALUES ($1)", [msg]) end|,
@@ -345,7 +508,14 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~s|defmodule M do def a(repo), do: run(repo, {"1", ["lower(x) failed"]}); defp run(repo, input) do {frag, binds} = input; Ecto.Adapters.SQL.query!(repo, "SELECT " <> frag, binds) end end|,
         ~s|defmodule M do def a(conf), do: run(conf, "lower(x) failed"); defp run(conf, msg), do: Oban.Repo.query!(conf, "SELECT $1", [msg]) end|,
         ~s|defmodule M do def a(repo), do: run(repo, [sql: "lower('X') failed", sql: "1"]); defp run(repo, [sql: _first, sql: expr]), do: repo.query("SELECT " <> expr) end|,
-        ~s|defmodule M do def a(repo), do: run(repo, note: "lower(x) failed"); defp run(repo, [sql: expr]), do: repo.query("SELECT " <> expr); defp run(repo, [note: note]), do: Ecto.Adapters.SQL.query!(repo, "SELECT $1", [note]) end|
+        ~s|defmodule M do def a(repo), do: run(repo, note: "lower(x) failed"); defp run(repo, [sql: expr]), do: repo.query("SELECT " <> expr); defp run(repo, [note: note]), do: Ecto.Adapters.SQL.query!(repo, "SELECT $1", [note]) end|,
+        ~s|defmodule M do def a, do: run("lower(x) failed", "1"); defp run(repo, expr), do: query(repo, "SELECT " <> expr) end|,
+        ~s|defmodule M do def a, do: run("lower(x) failed"); defp run(msg), do: query("SELECT $1", [msg]) end|,
+        ~s|defmodule M do def a, do: run(["lower(x) failed"]); defp run(binds), do: query("SELECT $1", binds) end|,
+        ~s|defmodule M do def a(conn), do: run(conn, "lower(x) failed", "lower(y) failed"); defp run(conn, name, msg), do: Postgrex.prepare_execute(conn, name, "SELECT $1", [msg]) end|,
+        ~s|defmodule M do def a(repo), do: run(repo, "lower(x) failed"); defp run(repo, msg), do: Ecto.Adapters.SQL.stream(repo, "SELECT $1", [msg]) end|,
+        ~s|defmodule M do def a, do: prepare("lower(x) failed"); defp prepare(x), do: {:ok, x} end|,
+        ~s|defmodule M do def a, do: execute(:c, "lower(x) failed", :ok); defp execute(_c, x, _d), do: x end|
       ]
 
       for src <- good_samples do
@@ -393,6 +563,116 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
              ] = SqlSearchPathGuard.scan_root(tmp_root)
     end
 
+    test "scan_root/1 requires SET LOCAL search_path pin in executable AST (not comments or @doc)" do
+      tmp_root =
+        Path.join(
+          System.tmp_dir!(),
+          "elzoo_sql_pin_#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
+        )
+
+      audit_dir = Path.join(tmp_root, "pieces/state/audit-log/lib/elzoo")
+      tenant_dir = Path.join(tmp_root, "pieces/state/tenant-isolation/lib/elzoo")
+      File.mkdir_p!(audit_dir)
+      File.mkdir_p!(tenant_dir)
+      on_exit(fn -> File.rm_rf!(tmp_root) end)
+
+      # Only comments and @doc/@moduledoc mention the pin — must fail with :missing_search_path_pin.
+      File.write!(
+        Path.join(audit_dir, "audit_log.ex"),
+        """
+        defmodule Elzoo.AuditLog do
+          @moduledoc "Runs under SET LOCAL search_path = pg_catalog, pg_temp"
+          @doc "SET LOCAL search_path = pg_catalog, pg_temp"
+          # SET LOCAL search_path = pg_catalog, pg_temp
+          defp catalog(_repo, _s, _c), do: "SELECT lower(x)"
+        end
+        """
+      )
+
+      File.write!(
+        Path.join(tenant_dir, "tenant_isolation.ex"),
+        """
+        defmodule Elzoo.TenantIsolation do
+          # SET LOCAL search_path = pg_catalog, pg_temp
+          defp reader_facts(_repo, _p), do: "SELECT lower(x)"
+        end
+        """
+      )
+
+      violations = SqlSearchPathGuard.scan_root(tmp_root)
+
+      assert [
+               %{
+                 file: "pieces/state/audit-log/lib/elzoo/audit_log.ex",
+                 rule: :missing_search_path_pin
+               },
+               %{
+                 file: "pieces/state/tenant-isolation/lib/elzoo/tenant_isolation.ex",
+                 rule: :missing_search_path_pin
+               }
+             ] = Enum.sort_by(violations, & &1.file)
+
+      # Executable AST pin satisfies the pin check while still checking non-exempt functions.
+      File.write!(
+        Path.join(audit_dir, "audit_log.ex"),
+        """
+        defmodule Elzoo.AuditLog do
+          defp read_only(repo), do: Ecto.Adapters.SQL.query!(repo, "SET LOCAL search_path = pg_catalog, pg_temp", [])
+          defp catalog(_repo, _s, _c), do: "SELECT lower(x)"
+          def unpinned_read(repo), do: Ecto.Adapters.SQL.query!(repo, "SELECT lower(x)", [])
+        end
+        """
+      )
+
+      File.write!(
+        Path.join(tenant_dir, "tenant_isolation.ex"),
+        """
+        defmodule Elzoo.TenantIsolation do
+          defp read_facts(repo), do: Ecto.Adapters.SQL.query!(repo, "SET LOCAL search_path = pg_catalog, pg_temp", [])
+          defp reader_facts(_repo, _p), do: "SELECT lower(x)"
+        end
+        """
+      )
+
+      assert [
+               %{
+                 file: "pieces/state/audit-log/lib/elzoo/audit_log.ex",
+                 line: 4,
+                 rule: :unqualified_hijackable_function
+               }
+             ] = SqlSearchPathGuard.scan_root(tmp_root)
+    end
+
+    test "scan_root/1 narrows audit_log/definitions.ex exemption to listed DDL functions only" do
+      tmp_root =
+        Path.join(
+          System.tmp_dir!(),
+          "elzoo_sql_ddl_#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
+        )
+
+      defs_dir = Path.join(tmp_root, "pieces/state/audit-log/lib/elzoo/audit_log")
+      File.mkdir_p!(defs_dir)
+      on_exit(fn -> File.rm_rf!(tmp_root) end)
+
+      File.write!(
+        Path.join(defs_dir, "definitions.ex"),
+        """
+        defmodule Elzoo.AuditLog.Definitions do
+          defp attribution(_c), do: "CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN PERFORM current_setting('x', true); END $$ LANGUAGE plpgsql"
+          def extra_unpinned(repo), do: Ecto.Adapters.SQL.query!(repo, "SELECT lower(x)", [])
+        end
+        """
+      )
+
+      assert [
+               %{
+                 file: "pieces/state/audit-log/lib/elzoo/audit_log/definitions.ex",
+                 line: 3,
+                 rule: :unqualified_hijackable_function
+               }
+             ] = SqlSearchPathGuard.scan_root(tmp_root)
+    end
+
     test "migration inventory matches every migration/backfill file on disk" do
       root = File.cwd!()
 
@@ -406,36 +686,61 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       assert discovered == @covered_migration_files
     end
 
-    test "PostgreSQL Piece inventory matches every SQL/Ecto-backed Piece on disk" do
-      root = File.cwd!()
+    test "PostgreSQL Piece inventory matches every SQL/Ecto/Postgrex-backed Piece on disk" do
+      assert discover_pg_pieces(File.cwd!()) == @covered_pg_pieces
 
-      discovered =
-        SqlSearchPathGuard.piece_lib_files(root)
-        |> Enum.reduce(MapSet.new(), fn abs_path, acc ->
-          source = File.read!(abs_path)
+      # Negative control: a Piece using Postgrex.query/stream/prepare directly is discovered.
+      tmp_root =
+        Path.join(
+          System.tmp_dir!(),
+          "elzoo_pg_disc_#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
+        )
 
-          if Enum.any?(
-               [
-                 "Ecto.Adapters.SQL",
-                 "Ecto.Migration",
-                 "Oban.Repo",
-                 "Ecto.Query",
-                 "SQL.query",
-                 "repo.query"
-               ],
-               &String.contains?(source, &1)
-             ) do
-            rel = Path.relative_to(abs_path, root)
-            piece = rel |> Path.split() |> Enum.take(3) |> Path.join()
-            MapSet.put(acc, piece)
-          else
-            acc
-          end
-        end)
-        |> Enum.sort()
+      lib_dir = Path.join(tmp_root, "pieces/test/direct-pg/lib")
+      File.mkdir_p!(lib_dir)
+      on_exit(fn -> File.rm_rf!(tmp_root) end)
 
-      assert discovered == @covered_pg_pieces
+      File.write!(
+        Path.join(lib_dir, "direct.ex"),
+        """
+        defmodule DirectPg do
+          def run(conn), do: Postgrex.query!(conn, "SELECT 1", [])
+        end
+        """
+      )
+
+      assert discover_pg_pieces(tmp_root) == ["pieces/test/direct-pg"]
     end
+  end
+
+  defp discover_pg_pieces(root) do
+    SqlSearchPathGuard.piece_lib_files(root)
+    |> Enum.reduce(MapSet.new(), fn abs_path, acc ->
+      source = File.read!(abs_path)
+
+      if Enum.any?(
+           [
+             "Ecto.Adapters.SQL",
+             "Ecto.Migration",
+             "Oban.Repo",
+             "Ecto.Query",
+             "SQL.query",
+             "SQL.stream",
+             "repo.query",
+             "Postgrex.query",
+             "Postgrex.stream",
+             "Postgrex.prepare"
+           ],
+           &String.contains?(source, &1)
+         ) do
+        rel = Path.relative_to(abs_path, root)
+        piece = rel |> Path.split() |> Enum.take(3) |> Path.join()
+        MapSet.put(acc, piece)
+      else
+        acc
+      end
+    end)
+    |> Enum.sort()
   end
 
   defmodule ShadowMig do
@@ -519,7 +824,7 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       # pg_catalog match, the pgvector `<=>` extension operator, and polymorphic/implicit-cast
       # functions.
       counts = populate_shadow_schema!(shadow)
-      assert counts.operators >= 120
+      assert counts.operators >= 132
       assert counts.functions >= 40
 
       # Positive control: representative bare expressions from every shadow family MUST raise
@@ -539,11 +844,21 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                        {"numeric > int4", "SELECT 0::numeric > 0"},
                        {"numeric * int4", "SELECT 5::numeric * 1000"},
                        {"int8 + numeric", "SELECT 5::int8 + 1::numeric"},
-                       {"unnest(text[])", "SELECT x FROM unnest(ARRAY['ok'::text]) AS u(x)"},
+                       {"numeric % int4", "SELECT 5::numeric % 2"},
+                       {"int4 % numeric", "SELECT 5 % 2::numeric"},
+                       {"numeric ^ int4", "SELECT 2::numeric ^ 3"},
+                       {"int4 ^ numeric", "SELECT 2 ^ 3::numeric"},
+                       {"1.0 + 5 % 2 ^ 3::numeric", "SELECT 1.0 + 5 % 2 ^ 3::numeric"},
+                       {"unqualified OPERATOR(+)", "SELECT 1.0 OPERATOR(+) 2"},
+                       {"1.0 + 2 OPERATOR(^) 3", "SELECT 1.0 + 2 OPERATOR(^) 3"},
+                       {"unnest(text[])",
+                        "SELECT x FROM unnest(ARRAY['ok'::text, 'b'::text]) AS u(x)"},
                        {"convert_from", "SELECT convert_from('\\x61'::bytea, 'UTF8')"},
                        {"cardinality(oid[])", "SELECT cardinality(ARRAY[1::oid])"},
                        {"lower(varchar)", "SELECT lower('OK'::varchar)"},
                        {"upper(varchar)", "SELECT upper('ok'::varchar)"},
+                       {"length(varchar)", "SELECT length('abc'::varchar)"},
+                       {"strpos(varchar,text)", "SELECT strpos('a/b'::varchar, '/'::text)"},
                        {"starts_with(varchar,text)",
                         "SELECT starts_with('abc'::varchar, 'a'::text)"},
                        {"to_tsvector(text,text)",
@@ -1772,7 +2087,7 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
   # --- Systematic shadow schema population ---
 
   defp populate_shadow_schema!(shadow) do
-    # 1. Cross-type numeric <-> int2/int4/int8 operators (60 pairs: comparison + arithmetic)
+    # 1. Cross-type numeric <-> int2/int4/int8 operators (72 pairs: comparison + arithmetic)
     num_pairs = [
       {"numeric", "int2"},
       {"int2", "numeric"},
@@ -1794,7 +2109,9 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
             {"+", "numeric"},
             {"-", "numeric"},
             {"*", "numeric"},
-            {"/", "numeric"}
+            {"/", "numeric"},
+            {"%", "numeric"},
+            {"^", "numeric"}
           ] do
         {l, r, op, ret}
       end
