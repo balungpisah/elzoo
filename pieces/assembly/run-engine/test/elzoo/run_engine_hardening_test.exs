@@ -978,7 +978,7 @@ defmodule Elzoo.RunEngineHardeningTest do
       assert map_size(state_after.intent_monitors) == 1
 
       # Standalone shutdown invokes terminate/2, which sees the still-tracked intent and force-kills it.
-      assert :ok = GenServer.stop(engine)
+      assert :ok = GenServer.stop(engine, :normal, 10_000)
       assert_receive {:DOWN, ^blocking_ref, :process, ^blocking, :killed}, 5_000
       refute Process.alive?(blocking)
     end

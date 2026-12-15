@@ -283,7 +283,7 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   def terminate(_reason, s) do
-    stop_all_intents(s, force_kill?: true, timeout: 1_000)
+    stop_all_intents(s, force_kill?: true)
     :ok
   end
 
