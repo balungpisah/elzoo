@@ -160,12 +160,14 @@ defmodule Elzoo.WebhookOut.Adapter do
   end
 
   # Req.new/1 parses binary :url with URI.parse/1, which drops out-of-range or non-numeric ports
-  # back to nil/default. Validate an explicit :url strictly before Req.new/1 runs.
+  # back to nil/default, and applies the last :url entry when duplicate keys exist. Reject duplicate
+  # :url entries and validate a single explicit :url strictly before Req.new/1 runs.
   defp validate_pinned_url_opt(opts) do
-    case Keyword.fetch(opts, :url) do
-      :error -> :ok
-      {:ok, nil} -> :ok
-      {:ok, raw} -> with {:ok, _} <- parse_pinned_uri(raw), do: :ok
+    case Keyword.get_values(opts, :url) do
+      [] -> :ok
+      [nil] -> :ok
+      [raw] -> with {:ok, _} <- parse_pinned_uri(raw), do: :ok
+      [_ | _] -> :error
     end
   end
 

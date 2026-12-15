@@ -1723,8 +1723,13 @@ defmodule Elzoo.WebhookOutTest do
         [url: "https://93.184.215.14:65536"],
         [url: "https://93.184.215.14:0"],
         [url: "https://93.184.215.14:abc"],
+        [url: "https://93.184.215.14:008443"],
+        [base_url: "https://93.184.215.14:008443"],
         [url: %URI{scheme: "https", host: "93.184.215.14", port: 65_536}],
-        [url: "/relative-only"]
+        [url: "/relative-only"],
+        [url: nil, url: "https://93.184.215.14:65536"],
+        [url: "https://93.184.215.14:8443", url: "https://93.184.215.14:65536"],
+        [url: "https://93.184.215.14:8443", url: "https://93.184.215.14:8443"]
       ]
 
       for {opts, idx} <- Enum.with_index(bad_transports) do
