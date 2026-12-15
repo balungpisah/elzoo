@@ -139,8 +139,21 @@ defmodule Elzoo.RequestRouteRetry do
 
   def initial_state(_, _, _), do: {:error, :invalid_placement}
 
+  @allowed_options [
+    :placement,
+    :units,
+    :window,
+    :max_senders,
+    :capacity,
+    :policy,
+    :attempt_timeout_ms,
+    :task_supervisor,
+    :dead_letter,
+    :now_ms
+  ]
+
   def start_link(opts) when is_list(opts) do
-    if Keyword.keyword?(opts) do
+    if valid_keyword_opts?(opts, @allowed_options) do
       placement = Keyword.get(opts, :placement)
       units = Keyword.get(opts, :units)
 
@@ -180,6 +193,20 @@ defmodule Elzoo.RequestRouteRetry do
   end
 
   def start_link(_), do: {:error, :invalid_options}
+
+  defp valid_keyword_opts?(opts, allowed) do
+    proper_list?(opts) and Keyword.keyword?(opts) and
+      unique_keys?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in allowed))
+  end
+
+  defp unique_keys?(opts) do
+    keys = Keyword.keys(opts)
+    length(keys) == length(Enum.uniq(keys))
+  end
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | tail]), do: proper_list?(tail)
+  defp proper_list?(_), do: false
 
   def submit(runner, request) do
     data = topology(:fused)

@@ -1204,6 +1204,37 @@ defmodule Elzoo.EffectIntentTest do
                Intent.start_link(Keyword.put(ctx.opts, :identity, bad))
     end
   end
+
+  test "start_link/1 rejects duplicate/unknown keys, invalid allow_volatile/host, and boolean module/supervisor atoms",
+       ctx do
+    Process.flag(:trap_exit, true)
+
+    for bad <- [
+          ctx.opts ++ [deadline: 6000],
+          ctx.opts ++ [unexpected_opt: true],
+          Keyword.put(ctx.opts, :allow_volatile, :yes),
+          Keyword.put(ctx.opts, :binding, true),
+          Keyword.put(ctx.opts, :binding, false),
+          Keyword.put(ctx.opts, :binding, nil),
+          Keyword.put(ctx.opts, :store, {true, elem(ctx.opts[:store], 1)}),
+          Keyword.put(ctx.opts, :store, {false, elem(ctx.opts[:store], 1)}),
+          Keyword.put(ctx.opts, :store, {nil, elem(ctx.opts[:store], 1)}),
+          Keyword.put(ctx.opts, :host, :bogus),
+          Keyword.put(ctx.opts, :host, {true, %{}}),
+          Keyword.put(ctx.opts, :host, {false, %{}}),
+          Keyword.put(ctx.opts, :host, {nil, %{}}),
+          Keyword.put(ctx.opts, :task_supervisor, true),
+          Keyword.put(ctx.opts, :task_supervisor, false),
+          Keyword.put(ctx.opts, :task_supervisor, 123),
+          Keyword.put(ctx.opts, :task_supervisor, {:via, true, :sup})
+        ] do
+      assert {:error, :invalid_options_or_recovery} = Intent.start_link(bad)
+    end
+
+    assert {:ok, read_only_pid} = Intent.start_link(Keyword.put(ctx.opts, :host, nil))
+    refute Intent.status(read_only_pid).active
+    GenServer.stop(read_only_pid)
+  end
 end
 
 defmodule Elzoo.EffectIntent.HistoryTest do

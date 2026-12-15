@@ -160,4 +160,37 @@ defmodule Elzoo.RequestRouteRetryTest do
       IO.puts("ELZ-008 negative rejected: #{name}")
     end
   end
+
+  test "start_link/1 rejects duplicate keys, unknown keys (including :attempt), and boolean task_supervisor" do
+    tasks = start_supervised!({Task.Supervisor, []}, id: make_ref())
+    {:ok, policy} = Elzoo.RetryTimeout.policy(max_attempts: 1)
+    {:ok, %{"worker" => state}} = R.initial_state(:fused, 2, 1)
+
+    worker =
+      start_supervised!({Elzoo.Unit, {:"Cure.Elzoo.RequestRouteRetry", :worker, state}},
+        id: make_ref()
+      )
+
+    base = [
+      placement: :fused,
+      units: %{"worker" => worker},
+      window: 2,
+      max_senders: 1,
+      capacity: 1,
+      policy: policy,
+      task_supervisor: tasks,
+      attempt_timeout_ms: 1000,
+      dead_letter: fn _ -> :ok end
+    ]
+
+    for bad <- [
+          base ++ [window: 3],
+          base ++ [unknown_opt: :x],
+          base ++ [attempt: fn _ -> :ok end],
+          Keyword.put(base, :task_supervisor, true),
+          Keyword.put(base, :task_supervisor, false)
+        ] do
+      assert {:error, :invalid_options} = R.start_link(bad)
+    end
+  end
 end

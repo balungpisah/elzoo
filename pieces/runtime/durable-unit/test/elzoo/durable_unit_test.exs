@@ -1714,7 +1714,7 @@ defmodule Elzoo.DurableUnitTest do
     assert [{"input", 1, _}, {"result", 1, {"c1", 3}}] = contents(ctx.raw)
   end
 
-  test "R12-13: start_link/1 rejects non-keyword, improper, and bad-name opts while accepting name: nil",
+  test "R12-13: start_link/1 rejects non-keyword, improper, duplicate, unknown, and boolean-atom opts while accepting name: nil",
        ctx do
     for bad <- [
           %{},
@@ -1723,12 +1723,60 @@ defmodule Elzoo.DurableUnitTest do
           [{:name, :ok_name} | :tail],
           [name: 123],
           [name: "bad"],
-          [name: {:via, nil, :x}]
+          [name: true],
+          [name: false],
+          [name: {:via, nil, :x}],
+          [name: {:via, true, :x}],
+          [name: {:via, false, :x}],
+          ctx.opts ++ [name: true],
+          ctx.opts ++ [name: false],
+          ctx.opts ++ [retention_count: 5],
+          ctx.opts ++ [unknown_key: :x],
+          Keyword.put(ctx.opts, :operator, {true, :observed, 2}),
+          Keyword.put(ctx.opts, :operator, {Operator, false, 2}),
+          Keyword.put(ctx.opts, :store, {true, elem(ctx.opts[:store], 1)}),
+          Keyword.put(ctx.opts, :store, {false, elem(ctx.opts[:store], 1)})
         ] do
       assert {:error, :invalid_options} = DurableUnit.start_link(bad)
     end
 
     assert {:ok, pid} = DurableUnit.start_link(Keyword.put(ctx.opts, :name, nil))
     GenServer.stop(pid)
+  end
+
+  test "stop_writer/1 awaits Writer :DOWN on stop and escalates to :kill after bounded grace",
+       ctx do
+    unit = start(ctx.opts)
+    writer = writer_of(unit)
+    assert Process.alive?(writer)
+
+    assert :ok = GenServer.stop(unit)
+    refute Process.alive?(writer)
+
+    # A Writer trapping exits that stalls past the 500 ms grace is force-killed before stop returns.
+    stalled = start(ctx.opts)
+    stalled_writer = writer_of(stalled)
+
+    :sys.replace_state(stalled_writer, fn st ->
+      Process.flag(:trap_exit, true)
+      st
+    end)
+
+    spawn(fn ->
+      try do
+        Writer.query(stalled_writer, fn _ ->
+          receive do
+            :never -> :ok
+          end
+        end)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
+    # Allow the query to enter the Writer's mailbox so it cannot process :shutdown immediately.
+    Process.sleep(20)
+    assert :ok = GenServer.stop(stalled, :normal, 2_000)
+    refute Process.alive?(stalled_writer)
   end
 end

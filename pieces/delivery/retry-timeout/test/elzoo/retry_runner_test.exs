@@ -619,4 +619,70 @@ defmodule Elzoo.RetryRunnerTest do
     assert record["last_dispatch"] == "unknown"
     bounds(pid)
   end
+
+  test "Runner.init/1 rejects duplicate, unknown, and invalid task_supervisor options" do
+    sup = start_supervised!({Task.Supervisor, []}, id: make_ref())
+    {:ok, policy} = R.policy(max_attempts: 1)
+
+    base = [
+      capacity: 1,
+      policy: policy,
+      attempt_timeout_ms: 1000,
+      attempt: fn req -> result(req) end,
+      dead_letter: fn _ -> :ok end,
+      task_supervisor: sup
+    ]
+
+    for bad <- [
+          base ++ [capacity: 2],
+          base ++ [unknown_opt: true],
+          Keyword.put(base, :task_supervisor, true),
+          Keyword.put(base, :task_supervisor, false),
+          Keyword.put(base, :task_supervisor, 123),
+          Keyword.put(base, :task_supervisor, {:via, true, :sup})
+        ] do
+      assert {:error, :invalid_options} = Runner.start_link(bad)
+    end
+  end
+
+  for stop_mode <- [:normal, :supervisor_shutdown] do
+    @tag stop_mode: stop_mode
+    test "#{stop_mode} cleans active attempt tasks while Task.Supervisor remains alive", ctx do
+      sup = start_supervised!({Task.Supervisor, []}, id: make_ref())
+      {:ok, policy} = R.policy(max_attempts: 1)
+      parent = self()
+
+      opts = [
+        capacity: 1,
+        policy: policy,
+        attempt_timeout_ms: 30_000,
+        attempt: fn _req ->
+          Process.flag(:trap_exit, true)
+          send(parent, {:attempt_task, self()})
+          Process.sleep(:infinity)
+        end,
+        dead_letter: fn _ -> :ok end,
+        task_supervisor: sup
+      ]
+
+      runner =
+        start_supervised!(
+          Supervisor.child_spec({Runner, opts}, id: :retry_cleanup_runner, restart: :temporary)
+        )
+
+      {:ok, _ref} = Runner.submit(runner, request("cleanup-#{ctx.stop_mode}"))
+      assert_receive {:attempt_task, task}, 1_000
+      monitor = Process.monitor(task)
+
+      case ctx.stop_mode do
+        :normal -> GenServer.stop(runner, :normal)
+        :supervisor_shutdown -> stop_supervised!(:retry_cleanup_runner)
+      end
+
+      assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 1_000
+      refute Process.alive?(runner)
+      assert Process.alive?(sup)
+      assert Task.Supervisor.children(sup) == []
+    end
+  end
 end

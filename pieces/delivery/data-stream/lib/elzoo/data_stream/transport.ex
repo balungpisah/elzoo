@@ -171,6 +171,9 @@ defmodule Elzoo.DataStream.Transport do
       stopped and match?({:ok, %Req.Response{}}, response) ->
         :source_stop
 
+      match?({:error, %Req.TransportError{reason: :timeout}}, response) ->
+        :timeout
+
       match?({:error, _}, response) ->
         :transport
 

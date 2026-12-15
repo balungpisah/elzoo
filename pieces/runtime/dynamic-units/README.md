@@ -255,6 +255,13 @@ is Apache-2.0; rerun/adapt evidence after customization.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `start_link/1` now rejects duplicate keyword keys and
+  boolean atoms (`true`, `false`) for `:name`, `:registry`, and `:supervisor`,
+  and validates `:name` shapes (`nil`, non-boolean atom, `{:global, _}`, or
+  `{:via, mod, _}` with non-boolean atom `mod`), returning `{:error, :invalid_options}`
+  (while accepting `name: nil` as unnamed). **How to move:** pass unique
+  allowlisted keyword options and non-boolean atom names/modules.
+
 - 2026-12-14 (not breaking): `Directory` now catches `ArgumentError` when
   reading or updating a dead Registry table and marks the directory unavailable
   (`{:error, :unavailable}`) instead of crashing the shared directory process.

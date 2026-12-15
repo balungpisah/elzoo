@@ -182,6 +182,14 @@ finite test evidence, not laws.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `Runner.init/1` now rejects duplicate or unknown
+  keyword keys and invalid `:task_supervisor` references (including booleans)
+  with `:invalid_options`, and traps exits with a `terminate/2` callback that
+  cancels active timers and terminates in-flight attempt tasks on orderly stop
+  or supervised shutdown. **To move:** pass unique allowlisted keyword options
+  (`:capacity`, `:policy`, `:attempt_timeout_ms`, `:attempt`, `:dead_letter`,
+  `:task_supervisor`, optional `:now_ms`) with a valid supervisor reference.
+
 - **2026-12-14 (breaking):** `next/4` now validates that `opts` is a proper
   keyword list (`Keyword.keyword?/1`), returning `{:error, :invalid_options}`
   instead of raising on non-lists/improper lists or silently skipping non-tuple

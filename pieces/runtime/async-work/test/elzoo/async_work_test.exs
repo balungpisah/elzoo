@@ -330,7 +330,7 @@ defmodule Elzoo.AsyncWorkTest do
     assert_receive {:offer, ^replacement, ^final, {:completed, :still_usable}, :late}
   end
 
-  test "R12-13: start_link/1 rejects non-keyword, improper, and bad-name opts while accepting name: nil",
+  test "R12-13: start_link/1 rejects non-keyword, improper, duplicate, unknown, and boolean-atom opts while accepting name: nil",
        c do
     for bad <- [
           %{},
@@ -339,7 +339,22 @@ defmodule Elzoo.AsyncWorkTest do
           [{:name, :ok_name} | :tail],
           [name: 123],
           [name: "bad"],
-          [name: {:via, nil, :x}]
+          [name: true],
+          [name: false],
+          [name: {:via, nil, :x}],
+          [name: {:via, true, :x}],
+          [name: {:via, false, :x}],
+          c.opts ++ [name: true],
+          c.opts ++ [name: false],
+          c.opts ++ [max_concurrency: 4],
+          c.opts ++ [unknown: :option],
+          Keyword.put(c.opts, :owner, {:via, Registry, {true, :owner}}),
+          Keyword.put(c.opts, :owner, {:via, Registry, {false, :owner}}),
+          Keyword.put(c.opts, :owner, {:via, Registry, {nil, :owner}}),
+          Keyword.put(c.opts, :task_supervisor, true),
+          Keyword.put(c.opts, :task_supervisor, false),
+          Keyword.put(c.opts, :task_supervisor, 123),
+          Keyword.put(c.opts, :task_supervisor, {:via, true, :sup})
         ] do
       assert {:error, :invalid_options} = AsyncWork.start_link(bad)
     end

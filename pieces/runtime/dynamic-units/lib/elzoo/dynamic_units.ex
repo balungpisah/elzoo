@@ -4,15 +4,12 @@ defmodule Elzoo.DynamicUnits do
   use GenServer
   alias Elzoo.DurableUnit
 
+  @allowed_options [:registry, :supervisor, :unit_options, :idle_ms, :name]
+
   def start_link(opts) do
-    if Keyword.keyword?(opts) and
-         Enum.all?(
-           Keyword.keys(opts),
-           &(&1 in [:registry, :supervisor, :unit_options, :idle_ms, :name])
-         ) and
-         is_atom(opts[:registry]) and not is_nil(opts[:registry]) and
-         (is_pid(opts[:supervisor]) or
-            (is_atom(opts[:supervisor]) and not is_nil(opts[:supervisor]))) and
+    if valid_keyword_opts?(opts, @allowed_options) and valid_server_name?(opts) and
+         plain_atom?(opts[:registry]) and
+         (is_pid(opts[:supervisor]) or plain_atom?(opts[:supervisor])) and
          is_function(opts[:unit_options], 1) and is_integer(opts[:idle_ms]) and
          opts[:idle_ms] in 1..4_294_967_295 do
       GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
@@ -22,6 +19,33 @@ defmodule Elzoo.DynamicUnits do
   rescue
     ArgumentError -> {:error, :invalid_options}
   end
+
+  defp valid_keyword_opts?(opts, allowed) do
+    is_list(opts) and proper_list?(opts) and Keyword.keyword?(opts) and
+      unique_keys?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in allowed))
+  end
+
+  defp unique_keys?(opts) do
+    keys = Keyword.keys(opts)
+    length(keys) == length(Enum.uniq(keys))
+  end
+
+  defp valid_server_name?(opts) do
+    case Keyword.fetch(opts, :name) do
+      :error -> true
+      {:ok, nil} -> true
+      {:ok, name} when is_atom(name) and not is_boolean(name) -> true
+      {:ok, {:global, _}} -> true
+      {:ok, {:via, mod, _}} when is_atom(mod) and mod not in [nil, true, false] -> true
+      _ -> false
+    end
+  end
+
+  defp plain_atom?(term), do: is_atom(term) and term not in [nil, true, false]
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | tail]), do: proper_list?(tail)
+  defp proper_list?(_), do: false
 
   # The 60,000 ms limit bounds the caller's wait; the directory itself waits for no start,
   # callback, first answer or route barrier (they run in per-call processes).

@@ -66,15 +66,18 @@ defmodule Elzoo.Aggregation.Runner do
   @doc "Volatile counters: launched, running, accepted, refused, closed, outcome."
   def snapshot(runner), do: GenServer.call(runner, :snapshot)
 
+  @allowed_options [:join, :branches, :task_supervisor]
+
   @impl true
   def init(opts) do
-    with true <- proper_list?(opts) and Keyword.keyword?(opts),
+    with true <- valid_keyword_opts?(opts, @allowed_options),
          join when is_map(join) <- Keyword.get(opts, :join),
          true <- Aggregation.valid_state?(join),
          {:ok, branches} <- validate_branches(Keyword.get(opts, :branches), join),
          :ok <- carrier_supported?(join),
          :ok <- failure_capacity(join, branches),
-         supervisor when not is_nil(supervisor) <- Keyword.get(opts, :task_supervisor) do
+         supervisor <- Keyword.get(opts, :task_supervisor),
+         true <- valid_supervisor?(supervisor) do
       Process.flag(:trap_exit, true)
 
       state = %{
@@ -103,8 +106,14 @@ defmodule Elzoo.Aggregation.Runner do
 
   def handle_call({:decision, now}, _from, state) do
     case Aggregation.decision(state.join, now) do
-      {%{} = join, %{decision: _} = outcome} ->
-        {:reply, {join, outcome}, %{state | join: join}}
+      {%{} = join, %{decision: decision} = outcome} ->
+        state = %{state | join: join}
+        state = if decision == :expired, do: terminate_remaining_tasks(state), else: state
+
+        state =
+          if join.closed and map_size(state.tasks) == 0, do: cancel_deadline(state), else: state
+
+        {:reply, {join, outcome}, state}
 
       {:error, _} = error ->
         {:reply, error, state}
@@ -169,13 +178,24 @@ defmodule Elzoo.Aggregation.Runner do
   end
 
   def handle_info(:aggregation_deadline, state) do
-    now = read_clock(state.join)
-
-    if state.join.deadline_unix_ms != :unbounded and is_integer(now) and
-         now >= state.join.deadline_unix_ms do
-      {:noreply, expire(cancel_deadline(state), now)}
+    if state.join.closed and map_size(state.tasks) == 0 do
+      {:noreply, cancel_deadline(state)}
     else
-      {:noreply, arm_deadline(state, now)}
+      now = read_clock(state.join)
+
+      if state.join.deadline_unix_ms != :unbounded and is_integer(now) and
+           now >= state.join.deadline_unix_ms do
+        state = cancel_deadline(state)
+
+        state =
+          if state.join.closed,
+            do: terminate_remaining_tasks(state),
+            else: expire(state, now)
+
+        {:noreply, state}
+      else
+        {:noreply, arm_deadline(state, now)}
+      end
     end
   end
 
@@ -319,6 +339,10 @@ defmodule Elzoo.Aggregation.Runner do
         end
       end)
 
+    terminate_remaining_tasks(state)
+  end
+
+  defp terminate_remaining_tasks(state) do
     branches =
       Map.new(state.branches, fn {id, task} ->
         if task do
@@ -337,8 +361,9 @@ defmodule Elzoo.Aggregation.Runner do
 
     tasks = Map.delete(state.tasks, task_ref)
     branches = Map.put(state.branches, branch_id, nil)
+    state = %{state | tasks: tasks, branches: branches}
 
-    %{state | tasks: tasks, branches: branches}
+    if state.join.closed and map_size(tasks) == 0, do: cancel_deadline(state), else: state
   end
 
   # Tasks run with :brutal_kill, so a healthy supervisor removes the child with
@@ -359,11 +384,16 @@ defmodule Elzoo.Aggregation.Runner do
   defp arm_deadline(state, now) do
     state = cancel_deadline(state)
 
-    case state.join.deadline_unix_ms do
-      :unbounded ->
+    cond do
+      state.join.closed and map_size(state.tasks) == 0 ->
         state
 
-      deadline ->
+      state.join.deadline_unix_ms == :unbounded ->
+        state
+
+      true ->
+        deadline = state.join.deadline_unix_ms
+
         remaining =
           case now do
             now when is_integer(now) -> min(max(deadline - now, 0), @max_timer_ms)
@@ -442,6 +472,23 @@ defmodule Elzoo.Aggregation.Runner do
        do: :ok
 
   defp carrier_supported?(_), do: {:error, :unsupported_branch_key}
+
+  defp valid_keyword_opts?(opts, allowed) do
+    is_list(opts) and proper_list?(opts) and Keyword.keyword?(opts) and
+      unique_keys?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in allowed))
+  end
+
+  defp unique_keys?(opts) do
+    keys = Keyword.keys(opts)
+    length(keys) == length(Enum.uniq(keys))
+  end
+
+  defp plain_atom?(term), do: is_atom(term) and term not in [nil, true, false]
+
+  defp valid_supervisor?(sup) when is_pid(sup), do: true
+  defp valid_supervisor?({:global, _}), do: true
+  defp valid_supervisor?({:via, mod, _}), do: plain_atom?(mod)
+  defp valid_supervisor?(sup), do: plain_atom?(sup)
 
   defp proper_list?([]), do: true
   defp proper_list?([_ | tail]), do: proper_list?(tail)
