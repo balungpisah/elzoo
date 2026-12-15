@@ -63,7 +63,7 @@ This table summarizes the sections below; it adds no Contract or claim.
 | Claim-level grounding and limits, including selected laws, tests, upstream contracts or assumptions where recorded in the README and `piece.json` | Evidence for its own edits and composition; copied evidence does not survive edits automatically |
 | Explicit Needs where declared by a Piece | Supplying the external capabilities a selected Piece declares it needs |
 | Pure Operators and explicit Effect and Adapter boundaries where provided | Its effects, delivery policy and persistence, and an OTP shell where a lifecycle needs a process |
-| The default `Elzoo.*` / `Cure.Elzoo.*` namespace for application-owned copies and documented public record tags | Before redistributing copied source as a library, renaming modules, Cure imports, Elixir MFA/atom references and tests; explicitly renaming public record tags or translating them at an Adapter and testing the boundary |
+| The default `Elzoo.*` / `Cure.Elzoo.*` namespace for application-owned copies; bare runtime Cure record and sum-type constructor tags | Before redistributing copied source as a library, renaming modules, Cure imports, Elixir MFA/atom references and tests; explicitly renaming public record and constructor tags or translating them at an Adapter and testing the boundary |
 | Known conflicts detected before writing, identical files left intact and no force replacement; copying is not a multi-file transaction | No concurrent writers against a destination, and deliberate merging of updates through a scratch project |
 | A ready Piece that keeps its ID as it improves and also through a breaking change, with an entry in the `## Changes` section of its README for each breaking change: the task, what breaks and how to move; a changed stored format comes with a reader of the old format or a stated migration step | Reading the `## Changes` entries since the revision in its receipt before it takes again and making the moves they name; opting in to a new ID for a new capability or a split, and resolving any module or data-tag overlap |
 
@@ -138,12 +138,23 @@ copies**, with one coordinated revision of each module per BEAM release.
 Two libraries cannot safely embed different copies under those same names.
 A library redistributing copied source must rename all modules, Cure imports,
 Elixir MFA/atom references and tests into its own namespace before shipping.
-Cure records also erase to bare tags such as `:Transition` and `:Joined`;
-Envelope/Edge add `:EnvelopeMessage`, `:ReplyEndpoint`, `:DeliveryResult`,
-`:RouteReference`, `:PortBinding` and `:EdgeDeclaration`. These are distinct
-from the existing Operator/Port/Assembly tags, not namespaced at runtime;
-module renaming alone does not distinguish these data shapes. Explicitly rename
-public record tags or translate them at an Adapter and test the boundary.
+All Cure records (`rec`) and sum-type or indexed constructors (`type`) also erase
+without module namespaces at runtime (outside Cure's built-in kernel representations
+such as `Bool`, `Nat`, `List`, `Int`, and tuples): a nullary constructor becomes its bare atom
+(such as `:Open`), and an n-ary constructor or record becomes a tagged tuple headed
+by its bare atom (such as `{:Transition, state, output}`, `{:Joined, left, right}`,
+`{:Config, ...}`, `{:State, ...}`, `{:Decision, ...}`, `{:Step, ...}`, `{:Message, ...}`,
+or `{:Descriptor, ...}`; Cure lowers `Ok`, `Error`, `Some`, and `None` to `:ok`,
+`:error`, `:some`, and `:none`). Across the catalogue, `test/cure_record_tags_test.exs`
+keeps all Cure record tags unique and freezes pre-existing cross-piece bare constructor
+collisions so no new collision enters silently. Pre-existing Pieces already share bare
+sum-constructor atoms across Piece boundaries—including tags with incompatible runtime
+shapes or tuple arities such as `:Admit`, `:Admitted`, `:Expired`, `:Open`, `:Released`,
+and `:Settled`—so module renaming alone does not distinguish Cure data shapes at
+runtime. Do not mix raw Cure records or sum-type values from different Pieces on a
+shared untagged boundary, mailbox, or store; translate them at each Piece's Elixir
+Adapter boundary (or explicitly rename the record and constructor tags) and test the
+boundary.
 The copier does not perform or certify this renaming. Loading two different
 revisions with unchanged names is unsupported; the second module can replace
 the first in the VM. Applications also must not mix conflicting copies.
