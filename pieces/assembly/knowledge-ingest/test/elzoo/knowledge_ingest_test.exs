@@ -93,6 +93,7 @@ defmodule Elzoo.KnowledgeIngestTest do
     bad_requests = [
       put_in(r.artifact.version, :head),
       put_in(r.artifact.version, 0),
+      put_in(r.artifact.version, Bitwise.bsl(1, 63)),
       put_in(r.artifact.artifact_id, "a/b"),
       Map.put(r, :index, "handbook"),
       Map.delete(r, :chunking),
@@ -149,6 +150,12 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert {{:error, :not_found}, n} = queries(fn -> KI.status(c, caller(t), key(r)) end)
     assert n > 0
 
+    # a live Oban instance bound to another Repo is :invalid before any query
+    Harness.start!(Elzoo.KnowledgeIngest.AppRepo, pool_size: 1)
+    other_oban = :"ki_other_oban_#{env.p}"
+    other_oban_pid = Harness.oban!(other_oban, env.p, repo: Elzoo.KnowledgeIngest.AppRepo)
+    on_exit(fn -> Harness.stop_oban(other_oban_pid) end)
+
     # a config whose repo or prefix did not come from new/1 is :invalid before any query
     p = c.prefix
 
@@ -168,7 +175,7 @@ defmodule Elzoo.KnowledgeIngestTest do
           %{c | artifact_scopes: ["a" | "b"]},
           %{c | intent: nil},
           %{c | oban: nil},
-          %{c | oban: :nonexistent_oban_instance},
+          %{c | oban: other_oban},
           %{c | queue: ""},
           %{c | max_attempts: 0},
           %{c | embedding: []},
@@ -185,14 +192,48 @@ defmodule Elzoo.KnowledgeIngestTest do
       assert {{:error, :invalid}, 0} = queries(fn -> KI.verify(f) end)
     end
 
+    # a stopped/non-running Oban instance is :unavailable (not :invalid) before any query
+    stopped_oban = %{c | oban: :nonexistent_oban_instance}
+    assert {{:error, :unavailable}, 0} = queries(fn -> KI.submit(stopped_oban, caller(t), r) end)
+
+    assert {{:error, :unavailable}, 0} =
+             queries(fn -> KI.status(stopped_oban, caller(t), key(r)) end)
+
+    assert {{:error, :unavailable}, 0} =
+             queries(fn -> KI.cancel(stopped_oban, caller(t), key(r)) end)
+
+    assert {{:error, :unavailable}, 0} =
+             queries(fn -> KI.resubmit(stopped_oban, caller(t), key(r)) end)
+
+    assert {{:error, :unavailable}, 0} =
+             queries(fn -> KI.attempts(stopped_oban, caller(t), page) end)
+
+    assert {{:error, :unavailable}, 0} = queries(fn -> KI.verify(stopped_oban) end)
+
+    # any non-nil Oban Registry key (including binaries) is accepted when running on the Repo
+    bin_oban = "ki_bin_oban_#{env.p}"
+    bin_oban_pid = Harness.oban!(bin_oban, env.p)
+    on_exit(fn -> Harness.stop_oban(bin_oban_pid) end)
+    assert {:ok, bin_c} = KI.new(Harness.opts(env, oban: bin_oban))
+    assert :ok = KI.verify(bin_c)
+    assert {:ok, %{state: :requested}} = KI.submit(bin_c, caller(t), %{r | source_ref: "bin-oban"})
+
     assert {:error, :invalid} = KI.submit(:not_a_config, caller(t), r)
     assert {:error, :invalid} = KI.status(%{}, caller(t), key(r))
 
-    # the edges: a 64-byte tenant, versions 1 and 2^31-1, chunk_size 2,000 and 8,192 (a quarter
-    # of max_input_bytes 32,768), chunk_overlap 200
+    # the edges: a 64-byte tenant, versions 1 and 2^31-1, artifact.version 2^63-1, chunk_size
+    # 2,000 and 8,192 (a quarter of max_input_bytes 32,768), chunk_overlap 200
     long = String.duplicate("t", 64)
     assert {:ok, %{state: :requested}} = KI.submit(c, caller(long), r)
     assert {:ok, _} = KI.submit(c, caller(t), %{r | version: 2_147_483_647})
+
+    assert {:ok, _} =
+             KI.submit(
+               c,
+               caller(t),
+               %{r | source_ref: "s-int8"}
+               |> put_in([:artifact, :version], 9_223_372_036_854_775_807)
+             )
 
     assert {:ok, _} =
              KI.submit(c, caller(t), %{r | source_ref: "s2", chunking: [chunk_size: 2_000]})
@@ -1415,5 +1456,135 @@ defmodule Elzoo.KnowledgeIngestTest do
     assert_raise ArgumentError, "fault repo", fn ->
       KI.status(fault_c, caller(t), req_key)
     end
+
+    # Stopping Oban while FaultRepo still raises ensures repo_in_transaction?/1 runs before check_oban/2.
+    :ok = stop_supervised!(oban_fault)
+
+    assert_raise ArgumentError, "fault repo", fn ->
+      KI.status(fault_c, caller(t), req_key)
+    end
+  end
+
+  test "#1764: stopped Oban (alone or with Repo) returns {:error, :unavailable}, while in_transaction? still runs first",
+       ctx do
+    env = env(ctx)
+    t = tenant()
+    url = System.fetch_env!("ELZOO_TEST_DATABASE_URL")
+    oban_rest = :"Elzoo.KI.RestOban#{System.unique_integer([:positive])}"
+    req_key = %{source_ref: "doc-1", version: 1}
+    page_req = Map.merge(req_key, %{after: nil, limit: 1})
+
+    start_supervised!({TempStoppedKIRepo, url: url, pool_size: 1, log: false},
+      id: TempStoppedKIRepo
+    )
+
+    start_supervised!(
+      {Oban,
+       name: oban_rest,
+       repo: TempStoppedKIRepo,
+       prefix: env.c.prefix,
+       testing: :manual,
+       queues: false},
+      id: oban_rest
+    )
+
+    {:ok, search} =
+      Elzoo.SearchData.new(TempStoppedKIRepo, env.search.declaration, prefix: env.p)
+
+    {:ok, rest_c} =
+      Harness.config(env,
+        repo: TempStoppedKIRepo,
+        oban: oban_rest,
+        search: search
+      )
+
+    # 1. Stop Oban while Repo stays up: repo_in_transaction?/1 still reports :in_transaction inside a tx.
+    :ok = stop_supervised!(oban_rest)
+
+    assert {:ok, :checked} =
+             TempStoppedKIRepo.transaction(fn ->
+               assert {:error, :in_transaction} = KI.status(rest_c, caller(t), req_key)
+               :checked
+             end)
+
+    for call <- [
+          fn -> KI.status(rest_c, caller(t), req_key) end,
+          fn -> KI.attempts(rest_c, caller(t), page_req) end,
+          fn -> KI.cancel(rest_c, caller(t), req_key) end,
+          fn -> KI.resubmit(rest_c, caller(t), req_key) end,
+          fn -> KI.submit(rest_c, caller(t), doc(env, t, "stopped-oban")) end,
+          fn -> KI.verify(rest_c) end
+        ] do
+      assert {:error, :unavailable} = call.()
+    end
+
+    # 2. Stop Repo as well (:rest_for_one supervision shutdown): all calls return {:error, :unavailable}.
+    :ok = stop_supervised!(TempStoppedKIRepo)
+
+    for call <- [
+          fn -> KI.status(rest_c, caller(t), req_key) end,
+          fn -> KI.attempts(rest_c, caller(t), page_req) end,
+          fn -> KI.cancel(rest_c, caller(t), req_key) end,
+          fn -> KI.resubmit(rest_c, caller(t), req_key) end,
+          fn -> KI.submit(rest_c, caller(t), doc(env, t, "stopped-both")) end,
+          fn -> KI.verify(rest_c) end
+        ] do
+      assert {:error, :unavailable} = call.()
+    end
+  end
+
+  defmodule PgTempKIRepo do
+    use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+  end
+
+  test "#1764: pg_temp array domain shadowing does not break stage! or apply_outcome", ctx do
+    env = env(ctx)
+    t = tenant()
+
+    Harness.start!(PgTempKIRepo, pool_size: 1)
+
+    Harness.query!(PgTempKIRepo, "CREATE DOMAIN pg_temp.int4 AS pg_catalog.int4 CHECK (false)")
+    Harness.query!(PgTempKIRepo, "CREATE DOMAIN pg_temp.int8 AS pg_catalog.int8 CHECK (false)")
+    Harness.query!(PgTempKIRepo, "CREATE DOMAIN pg_temp.bytea AS pg_catalog.bytea CHECK (false)")
+
+    # Live control: unqualified array casts hit pg_temp domains on default search_path.
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Ecto.Adapters.SQL.query(PgTempKIRepo, "SELECT * FROM unnest($1::int4[])", [[1]],
+               log: false
+             )
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Ecto.Adapters.SQL.query(PgTempKIRepo, "SELECT * FROM unnest($1::int8[])", [[1]],
+               log: false
+             )
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Ecto.Adapters.SQL.query(
+               PgTempKIRepo,
+               "SELECT * FROM unnest($1::bytea[])",
+               [[<<1>>]],
+               log: false
+             )
+
+    pg_oban = :"ki_pg_temp_oban_#{env.p}"
+    pg_oban_pid = Harness.oban!(pg_oban, env.p, repo: PgTempKIRepo)
+    on_exit(fn -> Harness.stop_oban(pg_oban_pid) end)
+
+    {:ok, search} = Elzoo.SearchData.new(PgTempKIRepo, env.search.declaration, prefix: env.p)
+
+    {:ok, c} =
+      Harness.config(env,
+        repo: PgTempKIRepo,
+        oban: pg_oban,
+        search: search
+      )
+
+    :ok = Elzoo.Jobs.register(env.queue, KI.runner(c))
+    r = doc(env, t, xs(2), chunking: [chunk_overlap: 0])
+    assert {:ok, %{state: :requested}} = KI.submit(c, caller(t), r)
+    Oban.drain_queue(pg_oban, queue: env.queue, with_scheduled: true, with_recursion: true)
+
+    assert {:ok, %{state: :indexed, batches: %{done: 1, total: 1}}} =
+             KI.status(c, caller(t), key(r))
   end
 end

@@ -97,7 +97,7 @@ returns `{:ok, value}` or `{:error, reason}`.
   C1 control. `request` exactly `%{source_ref, version, artifact: %{artifact_id, version},
   media_type, chunking}`: `source_ref` 1..1,024 bytes of UTF-8 without a C0 control or DEL;
   `version` 1..2,147,483,647; `artifact_id` under the tenant's segment rule and its `version` an
-  integer ≥ 1 (`:head` is refused); `media_type` `"text/plain"`, `"text/markdown"` or
+  integer in 1..9,223,372,036,854,775,807 (`:head` is refused); `media_type` `"text/plain"`, `"text/markdown"` or
   `"text/html"`; `chunking` a keyword list of `chunk_size` (2,000..8,192, default 2,000),
   `chunk_overlap` (0..200, default 200) and `max_chunks` (1..65,536, default 4,096), each at most
   once, with `chunk_size × 4 ≤ max_input_bytes`.
@@ -311,6 +311,17 @@ attempt. The actor and the caller are host-vouched, not authenticated. Ingesting
 authority and prevents no injection.
 
 ## Changes
+
+- **2026-12-15 (breaking):** Static config shape validation is now separated from live Oban
+  availability checks in `submit/3`, `status/3`, `attempts/3`, `cancel/3`, `resubmit/3`, and
+  `verify/1`, and `repo.in_transaction?()` runs before requiring live Oban. When the configured
+  `Oban` instance is stopped or restarting (including when `Repo` and `Oban` stop together),
+  these calls now return `{:error, :unavailable}` instead of `{:error, :invalid}`, while `oban:
+  nil` or a running Oban instance bound to another Repo still returns `{:error, :invalid}`. Additionally, `artifact.version` in `submit/3` is now bounded to
+  `1..9_223_372_036_854_775_807` (PostgreSQL `bigint`), returning `{:error, :invalid}` before
+  any query rather than `{:error, :unavailable}` at encode time. **To move:** handle
+  `{:error, :unavailable}` when Oban is stopped or restarting, and ensure `artifact.version`
+  fits signed 64-bit integer range.
 
 - **2026-12-14 (breaking):** `submit/3`, `status/3`, `attempts/3`, `cancel/3`, and `resubmit/3`
   now run `repo.in_transaction?()` outside the validation `try` block. When the configured

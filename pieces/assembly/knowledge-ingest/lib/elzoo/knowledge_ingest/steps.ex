@@ -439,7 +439,7 @@ defmodule Elzoo.KnowledgeIngest.Steps do
       INSERT INTO #{KI.table(c, :chunks)}
         (tenant, ingest_id, chunk_index, start_byte, end_byte, content, content_digest, embedding)
       SELECT $1, $2, i, s, e, t, d, NULL
-      FROM unnest($3::integer[], $4::bigint[], $5::bigint[], $6::bytea[], $7::bytea[]) AS u(i, s, e, t, d)
+      FROM unnest($3::pg_catalog.int4[], $4::pg_catalog.int8[], $5::pg_catalog.int8[], $6::pg_catalog.bytea[], $7::pg_catalog.bytea[]) AS u(i, s, e, t, d)
       """,
       [
         row.tenant,
@@ -458,7 +458,7 @@ defmodule Elzoo.KnowledgeIngest.Steps do
       INSERT INTO #{KI.table(c, :batches)}
         (tenant, ingest_id, batch, first_chunk, chunk_count, completed, budget_base)
       SELECT $1, $2, b, f, n, false, 0
-      FROM unnest($3::integer[], $4::integer[], $5::integer[]) AS u(b, f, n)
+      FROM unnest($3::pg_catalog.int4[], $4::pg_catalog.int4[], $5::pg_catalog.int4[]) AS u(b, f, n)
       """,
       [
         row.tenant,
@@ -798,7 +798,7 @@ defmodule Elzoo.KnowledgeIngest.Steps do
       c,
       """
       UPDATE #{KI.table(c, :chunks)} AS c SET embedding = u.e
-      FROM unnest($3::integer[], $4::bytea[]) AS u(i, e)
+      FROM unnest($3::pg_catalog.int4[], $4::pg_catalog.bytea[]) AS u(i, e)
       WHERE c.tenant = $1 AND c.ingest_id = $2 AND c.chunk_index = u.i
       """,
       [row.tenant, row.ingest_id, indices, embeddings]
