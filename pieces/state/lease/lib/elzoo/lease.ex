@@ -29,12 +29,14 @@ defmodule Elzoo.Lease do
   @cure :"Cure.Elzoo.Lease"
   @max_limit 1_000
   @max_candidates 1_000
+  @max_timeout_ms 2_147_483_647
 
   defstruct [:backend, :module, :store, :fold, :limits]
 
   @doc "Lease kinds to merge into the consumer's fold (`:non_state_bearing`)."
   def kinds, do: Record.kinds()
   def reasons, do: Record.reasons()
+  def max_timeout_ms, do: @max_timeout_ms
 
   @doc """
   Build a lease over a Store. Options: `store` (a Store term whose own `fold`
@@ -44,7 +46,7 @@ defmodule Elzoo.Lease do
   equal to the Store's), `clock` (`:store` for the PostgreSQL Store;
   `{:manual, pid}` for the Memory Store), `timeout_ms` (the PostgreSQL
   transaction-local lock deadline, with a larger client transaction budget;
-  the Memory read-only call timeout; default 30_000),
+  the Memory read-only call timeout; `1..2_147_483_647`, default 30_000),
   `test_hook` (test seams).
   """
   def new(opts) when is_list(opts) do
@@ -82,7 +84,7 @@ defmodule Elzoo.Lease do
       not match?({module, _} when is_atom(module), store) ->
         {:error, {:invalid, :store}}
 
-      not (is_integer(timeout_ms) and timeout_ms >= 1) ->
+      not (is_integer(timeout_ms) and timeout_ms in 1..@max_timeout_ms) ->
         {:error, {:invalid, :timeout_ms}}
 
       Keyword.has_key?(opts, :fold) and Keyword.get(opts, :fold) != fold ->
@@ -352,17 +354,27 @@ defmodule Elzoo.Lease do
 
           case decision do
             :Permit ->
-              release =
-                {"lease_released", Record.version(),
-                 Record.release_payload(recorded, owner, ctx.now, :terminal)}
+              if not Record.stamp?(ctx.now) do
+                {:refuse, {:error, :malformed}}
+              else
+                release =
+                  {"lease_released", Record.version(),
+                   Record.release_payload(recorded, owner, ctx.now, :terminal)}
 
-              case Record.records(key, ctx.revision, records ++ [release], lease.fold, lease.limits) do
-                {:ok, rows, request} ->
-                  {:write, rows, request,
-                   {:completed, %{key: key, owner: owner, revision: request.target}}}
+                case Record.records(
+                       key,
+                       ctx.revision,
+                       records ++ [release],
+                       lease.fold,
+                       lease.limits
+                     ) do
+                  {:ok, rows, request} ->
+                    {:write, rows, request,
+                     {:completed, %{key: key, owner: owner, revision: request.target}}}
 
-                {:error, {:rejected, reason}} ->
-                  {:refuse, {:rejected, reason}}
+                  {:error, {:rejected, reason}} ->
+                    {:refuse, {:rejected, reason}}
+                end
               end
 
             :RefuseAmbiguous ->
@@ -434,55 +446,64 @@ defmodule Elzoo.Lease do
     now = ctx.now
     v = Record.version()
 
-    specs =
-      case op do
-        :OpClaim when status == :stale ->
-          [
-            {"lease_released", v, Record.release_payload(recorded, owner, now, :stale)},
-            {"lease_claimed", v, Record.holder_payload(owner, now, ttl_ms)}
-          ]
+    cond do
+      not Record.stamp?(now) ->
+        {:refuse, {:error, :malformed}}
 
-        :OpClaim ->
-          [{"lease_claimed", v, Record.holder_payload(owner, now, ttl_ms)}]
+      op != :OpRelease and not Record.stamp?(Record.until(now, ttl_ms)) ->
+        {:refuse, {:error, {:invalid, :until}}}
 
-        :OpClaimExpired ->
-          [
-            {"lease_released", v, Record.release_payload(recorded, owner, now, :stale)},
-            {"lease_claimed", v, Record.holder_payload(owner, now, ttl_ms)}
-          ]
+      true ->
+        specs =
+          case op do
+            :OpClaim when status == :stale ->
+              [
+                {"lease_released", v, Record.release_payload(recorded, owner, now, :stale)},
+                {"lease_claimed", v, Record.holder_payload(owner, now, ttl_ms)}
+              ]
 
-        :OpRenew ->
-          [{"lease_renewed", v, Record.holder_payload(owner, now, ttl_ms)}]
+            :OpClaim ->
+              [{"lease_claimed", v, Record.holder_payload(owner, now, ttl_ms)}]
 
-        :OpRelease ->
-          [
-            {"lease_released", v,
-             Record.release_payload(
-               owner,
-               owner,
-               now,
-               if(status == :stale, do: :stale, else: :released)
-             )}
-          ]
+            :OpClaimExpired ->
+              [
+                {"lease_released", v, Record.release_payload(recorded, owner, now, :stale)},
+                {"lease_claimed", v, Record.holder_payload(owner, now, ttl_ms)}
+              ]
 
-        :OpSeize ->
-          [
-            {"lease_released", v, Record.release_payload(recorded, owner, now, reason)},
-            {"lease_seized", v, Record.holder_payload(owner, now, ttl_ms)}
-          ]
-      end
+            :OpRenew ->
+              [{"lease_renewed", v, Record.holder_payload(owner, now, ttl_ms)}]
 
-    case Record.records(ctx.key, ctx.revision, specs, lease.fold, lease.limits) do
-      {:ok, rows, request} ->
-        result =
-          if op == :OpRelease,
-            do: {:free, %{revision: request.target, as_of: request.target}},
-            else: {:held, held(ctx.key, owner, request.target, now, Record.until(now, ttl_ms))}
+            :OpRelease ->
+              [
+                {"lease_released", v,
+                 Record.release_payload(
+                   owner,
+                   owner,
+                   now,
+                   if(status == :stale, do: :stale, else: :released)
+                 )}
+              ]
 
-        {:write, rows, request, result}
+            :OpSeize ->
+              [
+                {"lease_released", v, Record.release_payload(recorded, owner, now, reason)},
+                {"lease_seized", v, Record.holder_payload(owner, now, ttl_ms)}
+              ]
+          end
 
-      {:error, {:rejected, reason}} ->
-        {:refuse, {:error, {:rejected, reason}}}
+        case Record.records(ctx.key, ctx.revision, specs, lease.fold, lease.limits) do
+          {:ok, rows, request} ->
+            result =
+              if op == :OpRelease,
+                do: {:free, %{revision: request.target, as_of: request.target}},
+                else: {:held, held(ctx.key, owner, request.target, now, Record.until(now, ttl_ms))}
+
+            {:write, rows, request, result}
+
+          {:error, {:rejected, reason}} ->
+            {:refuse, {:error, {:rejected, reason}}}
+        end
     end
   end
 

@@ -15,8 +15,10 @@ defmodule Elzoo.Lease.Clock do
     do:
       "SELECT (EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000000::pg_catalog.numeric)::pg_catalog.int8"
 
-  @doc "Start a manual clock at `start_us`; returns `{:ok, pid}`."
-  def manual(start_us) when is_integer(start_us) and start_us >= 0,
+  @max_stamp 9_223_372_036_854_775_807
+
+  @doc "Start a manual clock at `start_us` (`0..@max_stamp`); returns `{:ok, pid}`."
+  def manual(start_us) when is_integer(start_us) and start_us >= 0 and start_us <= @max_stamp,
     do: Agent.start_link(fn -> %{now: start_us, fail: false} end)
 
   @doc "Sample the manual clock: `{:ok, now_us}` or `{:error, :clock_unavailable}`."
@@ -29,10 +31,22 @@ defmodule Elzoo.Lease.Clock do
     :exit, _ -> {:error, :clock_unavailable}
   end
 
-  def advance(pid, delta_us) when is_integer(delta_us),
-    do: Agent.update(pid, &%{&1 | now: &1.now + delta_us})
+  def advance(pid, delta_us) when is_integer(delta_us) do
+    case Agent.get_and_update(pid, fn %{now: now} = state ->
+           next = now + delta_us
 
-  def set(pid, now_us) when is_integer(now_us) and now_us >= 0,
+           if next >= 0 and next <= @max_stamp do
+             {:ok, %{state | now: next}}
+           else
+             {{:error, next}, state}
+           end
+         end) do
+      :ok -> :ok
+      {:error, next} -> raise ArgumentError, "manual clock out of stamp range: #{next}"
+    end
+  end
+
+  def set(pid, now_us) when is_integer(now_us) and now_us >= 0 and now_us <= @max_stamp,
     do: Agent.update(pid, &%{&1 | now: now_us})
 
   @doc "Make the manual clock fail (`fail?` true) or answer again."

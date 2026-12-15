@@ -97,26 +97,32 @@ defmodule Elzoo.Lease.Postgres do
   defp build(opts, audit_store, lease_opts) do
     opts = Map.new(opts)
 
-    with {:ok, repo} when is_atom(repo) and repo not in [nil, true, false] <-
-           Map.fetch(opts, :repo),
-         {:ok, fold} <- Map.fetch(opts, :fold),
-         {:ok, limits} <- Map.fetch(opts, :limits) do
-      backend = %__MODULE__{
-        repo: repo,
-        prefix: Map.get(opts, :prefix, "public"),
-        fold: fold,
-        limits: limits,
-        timeout: Keyword.get(lease_opts, :timeout_ms, 30_000),
-        hook: Keyword.get(lease_opts, :test_hook),
-        audit_store: audit_store
-      }
+    timeout = Keyword.get(lease_opts, :timeout_ms, 30_000)
 
-      cond do
-        caller_transaction?(backend) -> {:error, :caller_transaction}
-        true -> with :ok <- schema_check(backend), do: {:ok, backend}
-      end
+    if not (is_integer(timeout) and timeout in 1..2_147_483_647) do
+      {:error, {:invalid, :timeout_ms}}
     else
-      _ -> {:error, {:invalid, :store}}
+      with {:ok, repo} when is_atom(repo) and repo not in [nil, true, false] <-
+             Map.fetch(opts, :repo),
+           {:ok, fold} <- Map.fetch(opts, :fold),
+           {:ok, limits} <- Map.fetch(opts, :limits) do
+        backend = %__MODULE__{
+          repo: repo,
+          prefix: Map.get(opts, :prefix, "public"),
+          fold: fold,
+          limits: limits,
+          timeout: timeout,
+          hook: Keyword.get(lease_opts, :test_hook),
+          audit_store: audit_store
+        }
+
+        cond do
+          caller_transaction?(backend) -> {:error, :caller_transaction}
+          true -> with :ok <- schema_check(backend), do: {:ok, backend}
+        end
+      else
+        _ -> {:error, {:invalid, :store}}
+      end
     end
   end
 
@@ -582,6 +588,7 @@ defmodule Elzoo.Lease.Postgres do
 
       {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} ->
         query(backend, "ROLLBACK TO SAVEPOINT lease_probe")
+        query(backend, "RELEASE SAVEPOINT lease_probe")
         :locked_elsewhere
 
       {:error, error} ->
@@ -773,7 +780,7 @@ defmodule Elzoo.Lease.Postgres do
 
   defp clock(backend) do
     case query(backend, Clock.postgres_sql()).rows do
-      [[now]] when is_integer(now) and now >= 0 -> now
+      [[now]] -> if Record.stamp?(now), do: now, else: throw(:malformed)
       _ -> throw(:malformed)
     end
   end

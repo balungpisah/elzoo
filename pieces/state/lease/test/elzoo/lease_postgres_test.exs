@@ -2741,4 +2741,98 @@ defmodule Elzoo.LeasePostgresTest do
     assert hijacked == 7
     assert actual > 1_000_000_000_000_000
   end
+
+  test "issue #1754: claim_expired releases SAVEPOINT lease_probe on lock_not_available across >64 locked keys + write",
+       %{store: store, prefix: prefix} do
+    {:ok, lease} = TestHelper.pg_lease(store)
+
+    locked_keys = for i <- 1..70, do: "sp/#{String.pad_leading(Integer.to_string(i), 2, "0")}"
+    expired_keys = ["sp/71", "sp/72"]
+
+    for key <- locked_keys do
+      assert {:held, _} = Lease.claim(lease, key, "holder", @minute)
+    end
+
+    for key <- expired_keys do
+      assert {:held, _} = Lease.claim(lease, key, "old", 10)
+    end
+
+    Process.sleep(25)
+
+    # Hold row locks on all 70 keys from a separate connection so every one triggers
+    # FOR UPDATE SKIP LOCKED -> SAVEPOINT lease_probe -> FOR UPDATE NOWAIT -> 55P03.
+    parent = self()
+
+    locker =
+      Task.async(fn ->
+        TestRepo.transaction(
+          fn ->
+            SQL.query!(
+              TestRepo,
+              "SELECT stream FROM \"#{prefix}\".elzoo_log_heads WHERE stream = ANY($1) FOR UPDATE",
+              [locked_keys],
+              log: false
+            )
+
+            send(parent, :locks_held)
+
+            receive do
+              :release_locks -> :ok
+            after
+              30_000 -> :timeout
+            end
+          end,
+          timeout: 35_000
+        )
+      end)
+
+    assert_receive :locks_held, 10_000
+
+    # After sp/71 writes inside the sweep transaction, sp/72 enters :after_clock inside the same
+    # transaction on the same backend. Without RELEASE SAVEPOINT lease_probe, all 70 leaked
+    # savepoints receive SubXIDs on sp/71's write, producing 71 transactionid locks in pg_locks
+    # (overflowing PGPROC_MAX_CACHED_SUBXIDS = 64). With RELEASE SAVEPOINT, only the 1 top-level
+    # XID lock is held.
+    hook = fn
+      :after_clock, %{key: "sp/72", repo: repo} ->
+        [[txid_locks]] =
+          SQL.query!(
+            repo,
+            "SELECT pg_catalog.count(*) FROM pg_catalog.pg_locks WHERE pid = pg_catalog.pg_backend_pid() AND locktype = 'transactionid'",
+            [],
+            log: false
+          ).rows
+
+        send(parent, {:txid_locks, txid_locks})
+
+      _, _ ->
+        :ok
+    end
+
+    try do
+      {:ok, hooked} = TestHelper.pg_lease(store, hook: hook)
+
+      assert {:claimed, %{held: held, skipped_locked: skipped_locked, refused: %{}, skipped: []}} =
+               Lease.claim_expired(hooked, "sweeper", @minute, 10, locked_keys ++ expired_keys)
+
+      assert Enum.sort(skipped_locked) == locked_keys
+      assert Enum.map(held, & &1.live.key) == expired_keys
+      assert_received {:txid_locks, 1}
+    after
+      send(locker.pid, :release_locks)
+      Task.await(locker, 10_000)
+    end
+  end
+
+  test "issue #1754: Postgres Lease accepts timeout_ms at PG int32 max and rejects above it", %{
+    store: store
+  } do
+    max_timeout = Lease.max_timeout_ms()
+
+    assert {:error, {:invalid, :timeout_ms}} =
+             TestHelper.pg_lease(store, timeout_ms: max_timeout + 1)
+
+    assert {:ok, lease} = TestHelper.pg_lease(store, timeout_ms: max_timeout)
+    assert {:held, _} = Lease.claim(lease, "pg-max-timeout", "alice", @minute)
+  end
 end
