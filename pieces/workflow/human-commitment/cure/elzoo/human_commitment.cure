@@ -175,6 +175,14 @@ mod Elzoo.HumanCommitment
 
   @total true
   @reducible
+  fn active_backup_absent(s: HcCore, allowed: Bool, window: Bool) -> HcDecision =
+    pickup
+      not allowed -> HcRefused(HcUnauthorized())
+      not window -> HcRefused(HcEventWindowClosed())
+      else -> scale(s, s.cutoff, HcEventNightUnfilled())
+
+  @total true
+  @reducible
   fn change_phase(s: HcCore, p: HcPhase, plan: HcPlan) -> HcDecision =
     HcAccepted(core(p, s.delivered, s.cutoff, s.steward, s.backup, s.fallback), plan)
 
@@ -215,7 +223,7 @@ mod Elzoo.HumanCommitment
           allowed -> shift(late)
           else -> HcRefused(HcUnauthorized())
       HcReportStewardNoShow(allowed, window) -> absent(s, allowed, window)
-      HcReportActiveBackupNoShow(allowed, window) -> absent(s, allowed, window)
+      HcReportActiveBackupNoShow(allowed, window) -> active_backup_absent(s, allowed, window)
       HcRaiseDispute() -> HcAccepted(s, HcDispute())
       HcCompleteHandoff(started) ->
         pickup

@@ -384,10 +384,13 @@ defmodule Elzoo.SkillTest do
       assert {:error, :invalid_input} = Skill.read("s", 1, [], ok)
       assert {:error, :invalid_input} = Skill.read("s", nil, [], ok)
       assert {:error, :invalid_input} = Skill.read("s", "1", "t", ok)
+      assert {:error, :invalid_input} = Skill.read("s", "1", ["t1" | "t2"], ok)
+      assert {:error, :invalid_input} = Skill.read("s", "1", ["t1" | :tail], ok)
       assert {:error, :invalid_input} = Skill.read("s", "1", %{}, ok)
       assert {:error, :invalid_input} = Skill.read("s", "1", nil, ok)
       assert {:error, :invalid_input} = Skill.read("s", "1", [], [])
       assert {:error, :invalid_input} = Skill.read("s", "1", [], nil)
+      assert {:error, :invalid_input} = Skill.read("s", "1", [], %URI{})
       assert {:error, :invalid_input} = Skill.read("s", "1", [], [{"SKILL.md", "x"}])
       assert {:error, :invalid_input} = Skill.read("s", "1", [], Map.put(ok, :atom, "x"))
       assert {:error, :invalid_input} = Skill.read("s", "1", [], Map.put(ok, 1, "x"))
@@ -1494,7 +1497,9 @@ defmodule Elzoo.SkillTest do
 
       # 4: the files operand, before a missing file.
       assert Skill.read_file(checked, :nope, good) == {:error, :invalid_input}
+      assert Skill.read_file(checked, %URI{}, good) == {:error, :invalid_input}
       assert Skill.read_file(checked, %{"alpha" => "text"}, good) == {:error, :invalid_input}
+      assert Skill.read_file(checked, %{"alpha" => %URI{}}, good) == {:error, :invalid_input}
       assert Skill.read_file(checked, %{"alpha" => %{"a" => 1}}, good) == {:error, :invalid_input}
       assert Skill.read_file(checked, %{"alpha" => %{"a" => nil}}, good) == {:error, :invalid_input}
 

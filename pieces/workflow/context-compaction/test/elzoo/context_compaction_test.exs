@@ -180,6 +180,63 @@ defmodule Elzoo.ContextCompactionTest do
     assert ContextCompaction.check(entries(), compacted) == :ok
   end
 
+  test "check/2 requires exact equality (===) for every keep-rule record" do
+    numeric_record = %{kind: :record, id: "r_num", keep: :decision, record: %{"count" => 1}}
+    source_entries = [numeric_record | entries()]
+
+    assert {:ok, state, _request} =
+             ContextCompaction.open(input(entries: source_entries), &estimate/1)
+
+    assert {:ok, compacted} = ContextCompaction.accept(state, outcome())
+    assert ContextCompaction.check(source_entries, compacted) == :ok
+
+    [r_num, r1, r2, summary] = compacted.entries
+
+    # Modified record payload with same id is refused.
+    tampered_payload = %{
+      compacted
+      | entries: [r_num, %{r1 | record: %{"goal" => "tampered"}}, r2, summary]
+    }
+
+    assert ContextCompaction.check(source_entries, tampered_payload) ==
+             {:error, {:keep_items_lost, ["r1"]}}
+
+    # Modified keep tag with same id and payload is refused.
+    tampered_keep = %{compacted | entries: [r_num, %{r1 | keep: :decision}, r2, summary]}
+
+    assert ContextCompaction.check(source_entries, tampered_keep) ==
+             {:error, {:keep_items_lost, ["r1"]}}
+
+    # Extra map key on a record entry is refused.
+    extra_key = %{compacted | entries: [r_num, Map.put(r1, :extra, true), r2, summary]}
+
+    assert ContextCompaction.check(source_entries, extra_key) ==
+             {:error, {:keep_items_lost, ["r1"]}}
+
+    # Type coercion (integer 1 vs float 1.0: == is true, === is false) is refused.
+    float_coerced = %{
+      compacted
+      | entries: [%{r_num | record: %{"count" => 1.0}}, r1, r2, summary]
+    }
+
+    assert ContextCompaction.check(source_entries, float_coerced) ==
+             {:error, {:keep_items_lost, ["r_num"]}}
+
+    # Replacing a :record with another kind sharing the same id is refused.
+    wrong_kind = %{
+      compacted
+      | entries: [
+          r_num,
+          %{kind: :content, id: "r1", content: marked("fake"), ref_media_type: nil},
+          r2,
+          summary
+        ]
+    }
+
+    assert ContextCompaction.check(source_entries, wrong_kind) ==
+             {:error, {:keep_items_lost, ["r1"]}}
+  end
+
   test "open refusals" do
     records = Enum.filter(entries(), &(&1.kind == :record))
 

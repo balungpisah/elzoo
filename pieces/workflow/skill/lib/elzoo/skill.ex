@@ -341,11 +341,12 @@ defmodule Elzoo.Skill do
 
   defp file_arguments(_arguments), do: {:error, :invalid_arguments}
 
-  defp fetch_file(files, _skill, _path) when not is_map(files), do: {:error, :invalid_input}
+  defp fetch_file(files, _skill, _path) when not is_map(files) or is_struct(files),
+    do: {:error, :invalid_input}
 
   defp fetch_file(files, skill, path) do
     with {:ok, folder} <- Map.fetch(files, skill) |> found(),
-         true <- is_map(folder) || {:error, :invalid_input},
+         true <- (is_map(folder) and not is_struct(folder)) || {:error, :invalid_input},
          {:ok, bytes} <- Map.fetch(folder, path) |> found() do
       if is_binary(bytes), do: {:ok, bytes}, else: {:error, :invalid_input}
     end
@@ -357,7 +358,8 @@ defmodule Elzoo.Skill do
   defp check_input(name, version, tools, files)
        when is_binary(name) and is_binary(version) and is_list(tools) and is_map(files) and
               not is_struct(files) do
-    if Enum.all?(files, fn {path, bytes} -> is_binary(path) and is_binary(bytes) end) do
+    if not List.improper?(tools) and
+         Enum.all?(files, fn {path, bytes} -> is_binary(path) and is_binary(bytes) end) do
       :ok
     else
       {:error, :invalid_input}

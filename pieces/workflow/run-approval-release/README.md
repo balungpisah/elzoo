@@ -341,3 +341,14 @@ case at the claim; both are restored.
   changes. **To move:** callers expecting a crash on a malformed
   `intent.identity` should handle `{:refused, :intent_binding}` like any other
   invalid intent binding.
+- **2026-12-15 (breaking):** `dispatch_approved` now requires
+  `is_function(opts[:clock], 0)` on the selected `effect_intent` binding inside
+  `intent_binding/2`, returning `{:refused, :intent_binding}` before committing
+  intent binding or consuming approval consent; runtime exceptions, throws,
+  exits, or non-`uint` returns from `opts[:clock].()` during first dispatch are
+  caught and recorded fail-closed as `{:unknown, :not_dispatchable}` instead of
+  crashing the RunApprovalRelease owner (`workflow/run` changes the same way).
+  No event, fold or stored format changes. **To move:** ensure every
+  `effect_intent` binding supplies a 0-arity `:clock` function and handle
+  `{:refused, :intent_binding}` / `:unknown` (`:not_dispatchable`) rather than
+  owner termination.
