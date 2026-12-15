@@ -211,6 +211,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         {:unqualified_hijackable_function,
          ~S|defmodule M do def a(repo), do: upd(repo, [set: "lower(x)", set: "1"]); defp upd(repo, opts) do set = Keyword.get(opts, :set); repo.query("UPDATE t SET #{set}") end end|},
         {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: run(repo, [sql: "1", sql: "lower('X')"]); defp run(repo, [sql: _first, sql: expr]), do: repo.query("SELECT " <> expr) end|},
+        {:unqualified_hijackable_function,
          ~S|defmodule M do def a(repo), do: wrap(repo, predicate: "lower(x)", note: "ok"); defp wrap(repo, opts), do: run(repo, sql: opts[:predicate]); defp run(repo, opts) do s = Keyword.get(opts, :sql); repo.query("SELECT #{s}") end end|},
         {:unqualified_hijackable_function,
          ~S|defmodule M do def a(conf), do: run(conf, "lower(x)"); defp run(conf, sql), do: Oban.Repo.query!(conf, sql, []) end|},
@@ -341,7 +343,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~S'defmodule M do alias Ecto.Adapters.SQL; def a(repo), do: ins(repo, "lower(x) failed"); defp ins(repo, msg), do: repo |> SQL.query!("INSERT INTO notes VALUES ($1)", [msg]) end',
         ~S|defmodule M do def a(repo), do: upd(repo, set: "status = $1", note: "lower(x) failed"); defp upd(repo, opts) do set = Keyword.get(opts, :set); note = Keyword.get(opts, :note); Ecto.Adapters.SQL.query!(repo, "UPDATE t SET #{set}", [note]) end end|,
         ~s|defmodule M do def a(repo), do: run(repo, {"1", ["lower(x) failed"]}); defp run(repo, input) do {frag, binds} = input; Ecto.Adapters.SQL.query!(repo, "SELECT " <> frag, binds) end end|,
-        ~s|defmodule M do def a(conf), do: run(conf, "lower(x) failed"); defp run(conf, msg), do: Oban.Repo.query!(conf, "SELECT $1", [msg]) end|
+        ~s|defmodule M do def a(conf), do: run(conf, "lower(x) failed"); defp run(conf, msg), do: Oban.Repo.query!(conf, "SELECT $1", [msg]) end|,
+        ~s|defmodule M do def a(repo), do: run(repo, [sql: "lower('X') failed", sql: "1"]); defp run(repo, [sql: _first, sql: expr]), do: repo.query("SELECT " <> expr) end|
       ]
 
       for src <- good_samples do

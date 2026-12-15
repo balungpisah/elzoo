@@ -491,6 +491,10 @@ defmodule Elzoo.SqlSearchPathGuard do
           if(site.by_key,
             do: Map.new(site.by_key, fn {k, v} -> {k, remap_sub_arg(v, idx_map)} end)
           ),
+        by_kw_pos:
+          if(site.by_kw_pos,
+            do: Map.new(site.by_kw_pos, fn {i, v} -> {i, remap_sub_arg(v, idx_map)} end)
+          ),
         by_tuple:
           if(site.by_tuple,
             do: Map.new(site.by_tuple, fn {i, v} -> {i, remap_sub_arg(v, idx_map)} end)
@@ -604,8 +608,10 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp extract_pattern_bindings(list) when is_list(list) do
     if Keyword.keyword?(list) do
-      Enum.flat_map(list, fn {k, pat} ->
-        Enum.map(extract_pattern_vars(pat), fn v -> {v, {:key, k}} end)
+      list
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {{_k, pat}, pos} ->
+        Enum.map(extract_pattern_vars(pat), fn v -> {v, {:kw_pos, pos}} end)
       end)
     else
       Enum.map(extract_pattern_vars(list), fn v -> {v, :all} end)
@@ -1124,9 +1130,10 @@ defmodule Elzoo.SqlSearchPathGuard do
     |> Enum.flat_map(fn {arg_ast, idx} ->
       whole = extract_sub_arg(arg_ast, ctx)
       by_key = extract_keyed_sub_args(arg_ast, ctx)
+      by_kw_pos = extract_kw_pos_sub_args(arg_ast, ctx)
       by_tuple = extract_tuple_sub_args(arg_ast, ctx)
 
-      if empty_sub_arg?(whole) and by_key == nil and by_tuple == nil do
+      if empty_sub_arg?(whole) and by_key == nil and by_kw_pos == nil and by_tuple == nil do
         []
       else
         [
@@ -1135,6 +1142,7 @@ defmodule Elzoo.SqlSearchPathGuard do
             arg_idx: idx,
             whole: whole,
             by_key: by_key,
+            by_kw_pos: by_kw_pos,
             by_tuple: by_tuple
           }
         ]
@@ -1206,6 +1214,18 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   defp extract_keyed_sub_args(_, _ctx), do: nil
+
+  defp extract_kw_pos_sub_args(list, ctx) when is_list(list) do
+    if list != [] and Keyword.keyword?(list) do
+      list
+      |> Enum.with_index()
+      |> Map.new(fn {{_k, v_ast}, pos} -> {pos, extract_sub_arg(v_ast, ctx)} end)
+    else
+      nil
+    end
+  end
+
+  defp extract_kw_pos_sub_args(_, _ctx), do: nil
 
   defp extract_tuple_sub_args({a, b}, ctx) do
     %{0 => extract_sub_arg(a, ctx), 1 => extract_sub_arg(b, ctx)}
@@ -1611,6 +1631,10 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp select_site_sub_arg(site, {:key, k}) do
     if site.by_key != nil, do: {Map.get(site.by_key, k), true}, else: {site.whole, false}
+  end
+
+  defp select_site_sub_arg(site, {:kw_pos, pos}) do
+    if site.by_kw_pos != nil, do: {Map.get(site.by_kw_pos, pos), true}, else: {site.whole, false}
   end
 
   defp select_site_sub_arg(site, {:tuple, pos}) do
