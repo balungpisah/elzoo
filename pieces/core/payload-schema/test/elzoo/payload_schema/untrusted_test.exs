@@ -306,8 +306,8 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
   end
 
   test "the validator follows the target the scan resolved, for escaped pointers" do
-    # RFC 6901 fragment form: percent-decode, split, then ~1 and ~0. Where JSV
-    # 0.28.1's order (split, ~1, ~0, then percent-decode) reads the same
+    # RFC 6901 fragment form: percent-decode, split, then ~1 and ~0. Where JSV's
+    # order (split, ~1, ~0, then percent-decode) reads the same
     # segments, the validator follows that target.
     defs = %{"a/b" => %{"type" => "integer"}, "a~1b" => %{"type" => "string"}}
 
@@ -501,7 +501,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     assert {:error, :invalid_schema} = build(relative)
 
     # A bundler can inline one $id definition twice: equal content is accepted,
-    # as JSV 0.28.1 accepts it.
+    # as JSV accepts it.
     inlined = %{"$id" => "https://example.invalid/count", "type" => "integer", "minimum" => 0}
 
     bundled = %{
@@ -561,7 +561,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     end
 
     # A relative root $id is an opaque key (tool schemas use names such as
-    # `CreateIssueInput`), as JSV 0.28.1 builds it; a relative $id below it
+    # `CreateIssueInput`), as JSV builds it; a relative $id below it
     # has no base and is refused, an absolute one below it is fine.
     named = %{
       "$id" => "CreateIssueInput",
@@ -1389,7 +1389,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
     refute_received _
   end
 
-  ## Differential: the checker against JSV 0.28.1 on the original schema.
+  ## Differential: the checker against JSV on the original schema.
 
   # Fixed-seed generator of small schemas over draft-07 and 2020-12 that
   # combine `$id` (absolute, relative, a relative root id, differing only in
@@ -2488,7 +2488,7 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
 
   test "draft-07 prefixItems beside items is refused; prefixItems alone is ignored" do
     d7 = "http://json-schema.org/draft-07/schema#"
-    # JSV 0.28.1 lets draft-07 fall back to the 2020-12 prefixItems, which
+    # JSV lets draft-07 fall back to the 2020-12 prefixItems, which
     # replaces the draft-07 array check: ["wrong"] passes against items
     # of type integer.
     for items <- [%{"type" => "integer"}, [%{"type" => "integer"}]],
@@ -2674,5 +2674,39 @@ defmodule Elzoo.PayloadSchema.UntrustedTest do
       },
       [[1], ["wrong"]]
     )
+  end
+
+  test "Untrusted.check/3 validates backstop_ms and option keys even when handle is invalid" do
+    for handle <- [:forged, nil, {:other, :handle}, {Untrusted, :forged}] do
+      assert {:error, :schema_mismatch} = Untrusted.check(handle, %{})
+      assert {:error, :schema_mismatch} = Untrusted.check(handle, %{}, backstop_ms: 1_000)
+
+      for bad_opts <- [
+            [backstop_ms: 0],
+            [backstop_ms: 999],
+            [backstop_ms: 600_001],
+            [backstop_ms: "1000"],
+            [backstop_ms: nil],
+            [bad_opt: 1],
+            [backstop_ms: 1_000, extra: 1],
+            [backstop_ms: 1_000, backstop_ms: 2_000],
+            [:bad],
+            :not_a_list
+          ] do
+        assert_raise ArgumentError, fn -> Untrusted.check(handle, %{}, bad_opts) end
+      end
+    end
+  end
+
+  test "improper lists in untrusted schemas classify as :json rather than :exception" do
+    for schema <- [
+          %{"enum" => [1 | 2]},
+          %{"const" => [1 | 2]},
+          %{"allOf" => [%{"type" => "string"} | :tail]},
+          %{"properties" => %{"a" => %{"enum" => ["x" | "y"]}}}
+        ] do
+      assert Untrusted.explain(schema) == :json
+      assert {:error, :invalid_schema} = Untrusted.build(schema)
+    end
   end
 end

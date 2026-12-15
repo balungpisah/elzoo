@@ -71,8 +71,11 @@
       "contract": "No logs or telemetry emitted; the caller owns instrumentation."
     },
     "config": {
-      "status": "not_applicable",
-      "contract": "Intrinsic Port/schema/payload operands and fixed bounds, including the Untrusted reduction and heap bounds; one per-call option, the Untrusted wall-clock backstop_ms (default 30,000, 1,000..600,000)."
+      "status": "supported",
+      "contract": "Per-call only (no hot reconfiguration): intrinsic Port/schema/payload operands and fixed bounds, including the Untrusted reduction and heap bounds; one per-call option, the Untrusted wall-clock backstop_ms (default 30,000, 1,000..600,000, the only option, other options or values raise ArgumentError).",
+      "evidence": [
+        "test/elzoo/payload_schema/untrusted_test.exs"
+      ]
     },
     "control": {
       "status": "not_applicable",

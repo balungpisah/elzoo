@@ -6,7 +6,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
 
   Governing rule: every schema `build/2` accepts is validated as its canonical
   copy (every `$id` removed, every `$ref` the canonical root pointer of the
-  target the scan resolved), which validates every value as JSV 0.28.1 does
+  target the scan resolved), which validates every value as JSV does
   against the original. The checker translates the HTTPS spelling of
   draft-07 to HTTP, which JSV recognizes. Apart from that spelling,
   `build/2` refuses where JSV would refuse the original or its meaning is
@@ -29,7 +29,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     "http://json-schema.org/draft-07/schema",
     "http://json-schema.org/draft-07/schema#"
   ]
-  # The https spelling of draft-07, which JSV 0.28.1 does not know, is the same
+  # The https spelling of draft-07, which JSV does not know, is the same
   # dialect: it is handed to JSV as the http spelling.
   @draft07_https [
     "https://json-schema.org/draft-07/schema",
@@ -90,7 +90,10 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     end
   end
 
-  def check(_, _, _), do: {:error, :schema_mismatch}
+  def check(_, _, opts) do
+    backstop(opts)
+    {:error, :schema_mismatch}
+  end
 
   @doc false
   # The caller monitors both processes and sends the input only to the worker.
@@ -367,17 +370,26 @@ defmodule Elzoo.PayloadSchema.Untrusted do
     end)
   end
 
-  defp json(list, depth) when is_list(list) do
-    if Enum.all?(list, &(json(&1, depth + 1) == :ok)), do: :ok, else: :error
-  end
+  defp json(list, depth) when is_list(list), do: json_list(list, depth + 1)
 
   defp json(value, _) when is_binary(value), do: if(String.valid?(value), do: :ok, else: :error)
   defp json(value, _) when is_number(value) or value in [nil, true, false], do: :ok
   defp json(_, _), do: :error
 
+  defp json_list([], _), do: :ok
+
+  defp json_list([head | tail], depth) do
+    case json(head, depth) do
+      :ok -> json_list(tail, depth)
+      :error -> :error
+    end
+  end
+
+  defp json_list(_, _), do: :error
+
   defp draft07?(schema), do: Map.get(schema, "$schema", "") =~ "draft-07"
 
-  # Draft-07 has no `prefixItems`, but JSV 0.28.1 lets its draft-07
+  # Draft-07 has no `prefixItems`, but JSV lets its draft-07
   # vocabulary fall back to the 2020-12 one: a list-valued `prefixItems`
   # beside `items` replaces the draft-07 array check
   # (`JSV.Vocabulary.V202012.Applicator` `finalize_items/1`), which then
@@ -407,7 +419,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   # with a `$id` starts a new resource: `#...` references below it resolve
   # inside it. `bases` is `{this resource, enclosing resource}`: in draft-07 a
   # `$ref` beside a `$id` resolves against the enclosing resource, as JSV
-  # 0.28.1 does (`JSV.Vocabulary.V7.Core`). Paths are reversed segment lists.
+  # does (`JSV.Vocabulary.V7.Core`). Paths are reversed segment lists.
   # Refused: a `$schema` below the root, and a `$ref` or `$id` inside `const`
   # or `enum` data (JSV gets a rewritten copy, which must not change literals).
   # `mode` is `{draft07, names}`: `names` is true for the value of a name-map
@@ -434,7 +446,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
           bases
       end
 
-    # Draft-07 in JSV 0.28.1: a `$ref` beside a nested `$id` resolves against
+    # Draft-07 in JSV: a `$ref` beside a nested `$id` resolves against
     # the enclosing resource when that resource has a `$id` of its own, and
     # against the sibling `$id` otherwise.
     ref_base =
@@ -462,7 +474,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
         {key, value}, {:ok, acc} when key in ["const", "enum"] and not names ->
           if literal?(value), do: {:cont, {:ok, acc}}, else: {:halt, :error}
 
-        # JSV 0.28.1 does not register a `$id` inside `examples` data, but a
+        # JSV does not register a `$id` inside `examples` data, but a
         # pointer into that data takes its namespace from the `$id`, so
         # `JSV.build/2` refuses such a schema: a `$id` there is refused.
         {"examples", value}, {:ok, acc} when not names ->
@@ -511,7 +523,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp refs(_, _, _, _, acc), do: {:ok, acc}
 
   # Two subschemas may register the same resource URI only with equal content
-  # (a bundler can inline one `$id` definition twice; JSV 0.28.1 accepts that and
+  # (a bundler can inline one `$id` definition twice; JSV accepts that and
   # refuses different content; the canonical copy has no `$id`, so the check is
   # made here).
   # Each `$id` is resolved against its enclosing resource: with `URI.merge/2`
@@ -552,7 +564,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
       base == :error ->
         :error
 
-      # Draft-07 in JSV 0.28.1: beside a list-valued `items`, an
+      # Draft-07 in JSV: beside a list-valued `items`, an
       # `additionalItems` with a `$id` is built as an alias, and JSV then
       # validates no element of the array (`JSV.Vocabulary.V7.Applicator`).
       state.draft07 and not names and is_list(Map.get(map, "items")) and
@@ -590,12 +602,12 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   end
 
   # A relative root `$id` (for example `CreateIssueInput`) is an opaque key, as
-  # JSV 0.28.1 builds it. A relative `$id` below the root needs an enclosing
+  # JSV builds it. A relative `$id` below the root needs an enclosing
   # base with an authority (`https://...`, `file://...`), as JSV requires: it
   # refuses the merge under no base, under a relative root `$id`, or under a
   # base such as `urn:` or `tag:`. An absolute `$id` must already be
   # in the form JSV registers it in (parsed and reserialised: scheme
-  # lowercased); JSV 0.28.1 registers some other spellings raw and resolves
+  # lowercased); JSV registers some other spellings raw and resolves
   # through the normalised one, so another spelling (`HTTPS://...`) is
   # ambiguous and refused.
   defp resolve_id(base, id) do
@@ -644,7 +656,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
   defp literal?(_), do: true
 
   # RFC 6901 pointer in its URI fragment form (section 6): percent-decode the
-  # fragment, split on `/`, then `~1` -> `/` and `~0` -> `~`. JSV 0.28.1 splits
+  # fragment, split on `/`, then `~1` -> `/` and `~0` -> `~`. JSV splits
   # first and percent-decodes last, so a pointer that the two orders read
   # differently (a percent-encoded `~` or `/`) is ambiguous and refused, as are
   # a `~` not followed by `0` or `1` and `#/` (the member named "", which JSV
@@ -719,7 +731,7 @@ defmodule Elzoo.PayloadSchema.Untrusted do
       with {:ok, target} <- locate(get_in_path(schema, Enum.reverse(base)), segments, base),
            false <- name_map?(target),
            # The root member named "": its only pointer, `#/`, is the root to
-           # JSV 0.28.1 (`JSV.Ref`), so no canonical copy can name it.
+           # JSV (`JSV.Ref`), so no canonical copy can name it.
            false <- target == [""] do
         {:cont, {:ok, Map.put(acc, from, target)}}
       else
