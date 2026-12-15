@@ -171,7 +171,7 @@ consumer fold and keep version `1` in `fold.versions`.
 
 `:not_found`, `:invalid_schedule`, `:invalid_spec`, `:invalid_clock`
 (returned by `put_schedule/2`, `pause/2`, `resume/2`, `delete/2`, `tick/2`,
-and `reap/2` when `clock.()` or `opts[:now]` raises/exits or is not a
+and `reap/2` when `clock.()` or `opts[:now]` raises/exits/throws or is not a
 nonnegative integer Unix ms timestamp), `:invalid_opts` (from `tick/2` and
 `reap/2` when `opts` is not a keyword list; `new/1` uses `{:invalid, :opts}`
 and `{:invalid, :fold}` for invalid option/store shapes), `:generation_conflict`,

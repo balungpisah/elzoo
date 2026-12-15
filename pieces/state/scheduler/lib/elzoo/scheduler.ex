@@ -1195,8 +1195,9 @@ defmodule Elzoo.Scheduler do
             {[], _} ->
               {:ok, head.revision}
 
-            {chunk, _} ->
+            {chunk, rest} ->
               case append(scheduler, stream, head.revision, chunk) do
+                {:committed, revision} when rest == [] -> {:ok, revision}
                 {:committed, revision} -> append_fenced(scheduler, stream, entries, revision)
                 {:conflict, _} -> {:error, :contended}
                 {:rejected, reason} -> {:error, reason}
@@ -1427,7 +1428,7 @@ defmodule Elzoo.Scheduler do
 
     with {:ok, digest} <- witness(scheduler, stream, through),
          :ok <- put_checkpoint(scheduler, stream, through, digest, kind, snapshot),
-         :ok <- verify_checkpoint(scheduler, stream, head, kind, snapshot) do
+         :ok <- verify_checkpoint(scheduler, stream, head, digest, kind, snapshot) do
       retain(scheduler, stream, head.low_water, through)
     end
   end
@@ -1474,11 +1475,10 @@ defmodule Elzoo.Scheduler do
   end
 
   # Retention happens only over a checkpoint that the Ledger itself would seed
-  # from. The checkpoint this call wrote must decode to exactly its snapshot;
-  # one that an earlier compaction wrote at the same sequence must be usable.
-  defp verify_checkpoint(scheduler, stream, head, kind, snapshot) do
+  # from at `head.revision`, with a witness digest equal to the stored row and
+  # a decoded snapshot equal to `snapshot`.
+  defp verify_checkpoint(scheduler, stream, head, digest, kind, snapshot) do
     version = Ledger.checkpoint_version()
-    ours = Snapshot.encode(kind, snapshot)
 
     expected =
       if kind == :schedule,
@@ -1488,8 +1488,8 @@ defmodule Elzoo.Scheduler do
     case Store.read(scheduler.store, :read_checkpoint, [stream, head.revision, version]) do
       {:ok, checkpoint} when is_map(checkpoint) ->
         case Ledger.usable_checkpoint(kind, checkpoint, stream, head) do
-          {:ok, %{state: state}} ->
-            if checkpoint.model != ours or state == expected,
+          {:ok, %{sequence: sequence, digest: seed_digest, state: state}} ->
+            if sequence == head.revision and seed_digest === digest and state == expected,
               do: :ok,
               else: {:error, :watermark_invalid}
 
@@ -1602,7 +1602,7 @@ defmodule Elzoo.Scheduler do
   defp store_error({:error, :caller_transaction}), do: {:error, :caller_transaction}
   defp store_error(other), do: {:error, {:store, other}}
 
-  defp store_reason({:indeterminate, _}), do: :store_unavailable
+  defp store_reason(_), do: :store_unavailable
 
   defp not_found, do: {:error, :not_found}
 
@@ -1625,6 +1625,7 @@ defmodule Elzoo.Scheduler do
     _ -> {:error, :invalid_clock}
   catch
     :exit, _ -> {:error, :invalid_clock}
+    :throw, _ -> {:error, :invalid_clock}
   end
 
   defp resolve_now(scheduler, opts) do

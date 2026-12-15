@@ -229,8 +229,16 @@ defmodule Elzoo.Scheduler.HookedStore do
   def read_checkpoint(store, stream, sequence, version),
     do: provider(store).read_checkpoint(inner(store), stream, sequence, version)
 
-  def put_checkpoint(store, checkpoint),
-    do: provider(store).put_checkpoint(inner(store), checkpoint)
+  def put_checkpoint(store, checkpoint) do
+    case Process.get({__MODULE__, :before_put_checkpoint}) do
+      nil -> :ok
+      hook -> hook.(checkpoint)
+    end
+
+    provider(store).put_checkpoint(inner(store), checkpoint)
+  end
+
+  def before_put_checkpoint(fun), do: Process.put({__MODULE__, :before_put_checkpoint}, fun)
 
   def retain(store, stream, expected, through, nonce) do
     case Process.get({__MODULE__, :before_retain}) do
@@ -246,17 +254,28 @@ defmodule Elzoo.Scheduler.HookedStore do
 
   def before_retain(fun), do: Process.put({__MODULE__, :before_retain}, fun)
 
+  def after_append(fun), do: Process.put({__MODULE__, :after_append}, fun)
+
   def append(store, stream, expected, records, items) do
     case Process.get({__MODULE__, :before_append}) do
       nil -> :ok
       hook -> hook.(stream, records)
     end
 
-    provider(store).append(inner(store), stream, expected, records, items)
+    result = provider(store).append(inner(store), stream, expected, records, items)
+
+    case Process.get({__MODULE__, :after_append}) do
+      nil -> :ok
+      hook -> hook.(stream, records, result)
+    end
+
+    result
   end
 
   def clear do
     Process.delete({__MODULE__, :before_append})
+    Process.delete({__MODULE__, :after_append})
+    Process.delete({__MODULE__, :before_put_checkpoint})
     Process.delete({__MODULE__, :before_retain})
     Process.delete({__MODULE__, :before_read})
   end
