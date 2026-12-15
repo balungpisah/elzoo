@@ -174,12 +174,12 @@ per `{label, member}` as a queue.
 ## Environment and checks
 
 - PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1), and MinIO RELEASE.2025-09-07T16-13-09Z as the
-  disposable S3 test server, on the worker's orb (4 vCPU, 7 GB).
+  disposable S3 test server, on the worker host (4 vCPU, 7 GB).
 - `elzoo_app`: `NOSUPERUSER`, `NOBYPASSRLS`, `NOLOGIN`, `NOINHERIT`, `NOCREATEROLE`,
   `NOCREATEDB`, and not a member of the session role (`pg_has_role(…, 'MEMBER')` is false; read
   by the setup test and on each Store's Repo).
 - The time of the acceptance module, `MIX_ENV=test mix test test/wave8_bots_talk_test.exs
-  --trace --warnings-as-errors` on that orb at 2216fb42, alone on its database server (exit 0, 7 tests,
+  --trace --warnings-as-errors` on that host at 2216fb42, alone on its database server (exit 0, 7 tests,
   0 failures):
 
   | Test | Time |

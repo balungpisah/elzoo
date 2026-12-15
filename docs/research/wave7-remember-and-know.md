@@ -210,7 +210,7 @@ Setup. The role guard, the exact grants map above, nothing owned, every `verify`
 
 ## Environment and checks
 
-Toolchain: Elixir 1.20.4 / Erlang-OTP 29. The orb's disposable PostgreSQL 16.16 with pgvector
+Toolchain: Elixir 1.20.4 / Erlang-OTP 29. The host's disposable PostgreSQL 16.16 with pgvector
 0.8.7, in a database of this worker's own. The roles are those of ELZ-285, read from
 `pg_roles`: `elzoo_app` `NOSUPERUSER NOINHERIT NOCREATEROLE NOCREATEDB NOLOGIN NOBYPASSRLS`;
 `elzoo_test` `NOSUPERUSER NOBYPASSRLS LOGIN`, a member of `elzoo_app` with `SET TRUE`,
