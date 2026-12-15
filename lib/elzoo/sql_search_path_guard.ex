@@ -8,8 +8,9 @@ defmodule Elzoo.SqlSearchPathGuard do
   an implicit-cast or polymorphic candidate in `pg_catalog`. This guard parses every Piece
   Elixir file via `Code.string_to_quoted!/2`, builds a module-aware call and module-attribute
   graph (resolving `alias` directives, default-argument arity ranges, local helper calls,
-  module attribute references, and cross-module helpers called in string-building/SQL
-  contexts), propagates reachability from every SQL-emitting function or attribute (excluding
+  module attribute references, cross-module helpers called in string-building/SQL contexts,
+  and caller-supplied SQL fragment arguments/options/functions passed into SQL-building
+  parameters), propagates reachability from every SQL-emitting function or attribute (excluding
   docs and declared runtime-pinned helpers), and flags:
 
   - unqualified single-argument `unnest(...)` (multi-arg `UNNEST(a, b, ...)` SQL grammar is allowed),
@@ -349,6 +350,7 @@ defmodule Elzoo.SqlSearchPathGuard do
           {def_kind, meta, [head, body]} when def_kind in [:def, :defp, :defmacro, :defmacrop] ->
             here = Keyword.get(meta, :line, 1)
             {name, min_arity, max_arity} = def_head_arities(head)
+            param_vars = def_head_param_vars(head)
 
             {add_fun_clause(
                nodes_acc,
@@ -359,12 +361,14 @@ defmodule Elzoo.SqlSearchPathGuard do
                here,
                mod,
                aliases,
-               exempt_funs
+               exempt_funs,
+               param_vars
              ), top_idx}
 
           {def_kind, meta, [head]} when def_kind in [:def, :defp, :defmacro, :defmacrop] ->
             here = Keyword.get(meta, :line, 1)
             {name, min_arity, max_arity} = def_head_arities(head)
+            param_vars = def_head_param_vars(head)
 
             {add_fun_clause(
                nodes_acc,
@@ -375,7 +379,8 @@ defmodule Elzoo.SqlSearchPathGuard do
                here,
                mod,
                aliases,
-               exempt_funs
+               exempt_funs,
+               param_vars
              ), top_idx}
 
           other ->
@@ -401,17 +406,28 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp add_attr_node(nodes_acc, _other, _mod, _aliases, top_idx), do: {nodes_acc, top_idx}
 
-  defp add_fun_clause(nodes_acc, nil, _min_a, _max_a, _ast, _line, _mod, _aliases, _exempt),
+  defp add_fun_clause(nodes_acc, nil, _min_a, _max_a, _ast, _line, _mod, _aliases, _exempt, _pv),
     do: nodes_acc
 
-  defp add_fun_clause(nodes_acc, name, min_a, max_a, ast, line, mod, aliases, exempt_funs) do
+  defp add_fun_clause(
+         nodes_acc,
+         name,
+         min_a,
+         max_a,
+         ast,
+         line,
+         mod,
+         aliases,
+         exempt_funs,
+         param_vars
+       ) do
     arities =
       Enum.reject(min_a..max_a, fn a -> MapSet.member?(exempt_funs, {name, a}) end)
 
     if arities == [] do
       nodes_acc
     else
-      info = analyze_expr(ast, line, mod, aliases)
+      info = analyze_expr(ast, line, mod, aliases, param_vars)
 
       Enum.reduce(arities, nodes_acc, fn arity, acc ->
         merge_node(acc, {:fun, name, arity}, info)
@@ -425,7 +441,9 @@ defmodule Elzoo.SqlSearchPathGuard do
         strings: prev.strings ++ info.strings,
         local_calls: MapSet.union(prev.local_calls, info.local_calls),
         attr_refs: MapSet.union(prev.attr_refs, info.attr_refs),
-        string_remote_calls: MapSet.union(prev.string_remote_calls, info.string_remote_calls)
+        string_remote_calls: MapSet.union(prev.string_remote_calls, info.string_remote_calls),
+        sql_param_indices: MapSet.union(prev.sql_param_indices, info.sql_param_indices),
+        call_sites: prev.call_sites ++ info.call_sites
       }
     end)
   end
@@ -447,18 +465,96 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp def_head_arities({name, _, nil}) when is_atom(name), do: {name, 0, 0}
   defp def_head_arities(_), do: {nil, 0, 0}
 
-  # --- Expression analysis: strings, local calls, @attr refs, and string-context remote calls ---
+  defp def_head_param_vars({:when, _, [inner | _]}), do: def_head_param_vars(inner)
 
-  defp analyze_expr(ast, line, mod, aliases) do
+  defp def_head_param_vars({_name, _, args}) when is_list(args) do
+    args
+    |> Enum.with_index()
+    |> Map.new(fn {arg_ast, idx} ->
+      pattern_ast =
+        case arg_ast do
+          {:\\, _, [pat, _default]} -> pat
+          pat -> pat
+        end
+
+      {idx, extract_pattern_vars(pattern_ast)}
+    end)
+  end
+
+  defp def_head_param_vars(_), do: %{}
+
+  defp extract_pattern_vars(ast) do
+    {_, vars} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {:^, _, _} = node, acc ->
+          {node, acc}
+
+        {var, _, ctx} = node, acc when is_atom(var) and is_atom(ctx) and var != :_ ->
+          {node, MapSet.put(acc, var)}
+
+        other, acc ->
+          {other, acc}
+      end)
+
+    vars
+  end
+
+  # --- Expression analysis: strings, local calls, @attr refs, string-context calls & param flow ---
+
+  defp analyze_expr(ast, line, mod, aliases, param_vars \\ %{}) do
     strings = ast |> collect_strings(line, []) |> Enum.reverse()
     {local_calls, attr_refs} = collect_local_edges(ast, mod, aliases)
-    string_remote_calls = collect_string_remote_calls(ast, mod, aliases)
+
+    {var_sources, var_deps, var_strings, var_locals, var_attrs} =
+      collect_var_flow(ast, line, mod, aliases)
+
+    {direct_calls, used_vars} = collect_string_context_refs(ast, mod, aliases)
+    all_vars = expand_var_deps(MapSet.to_list(used_vars), var_deps, used_vars)
+
+    indirect_calls =
+      Enum.reduce(all_vars, MapSet.new(), fn var, acc ->
+        case Map.get(var_sources, var) do
+          nil -> acc
+          calls -> MapSet.union(acc, calls)
+        end
+      end)
+
+    string_remote_calls = MapSet.union(direct_calls, indirect_calls)
+
+    # Identify function parameter indices whose bound variables flow into SQL string
+    # construction (`<<...>>`, `<>`, `Enum.join`/`Enum.map_join`/`IO.iodata_to_binary`, or
+    # the SQL statement argument of a query runner) so caller-supplied fragments are checked.
+    sql_ctx_vars = collect_sql_fragment_vars(ast, mod, aliases)
+    all_sql_ctx_vars = expand_var_deps(MapSet.to_list(sql_ctx_vars), var_deps, sql_ctx_vars)
+
+    sql_param_indices =
+      for {idx, pvars} <- param_vars,
+          not MapSet.disjoint?(pvars, all_sql_ctx_vars),
+          into: MapSet.new() do
+        idx
+      end
+
+    call_sites =
+      collect_call_sites(
+        ast,
+        line,
+        mod,
+        aliases,
+        param_vars,
+        var_deps,
+        var_strings,
+        var_locals,
+        var_attrs,
+        var_sources
+      )
 
     %{
       strings: strings,
       local_calls: local_calls,
       attr_refs: attr_refs,
-      string_remote_calls: string_remote_calls
+      string_remote_calls: string_remote_calls,
+      sql_param_indices: sql_param_indices,
+      call_sites: call_sites
     }
   end
 
@@ -518,25 +614,6 @@ defmodule Elzoo.SqlSearchPathGuard do
     acc
   end
 
-  # Collect remote calls `Mod.fun(args)` whose result flows into a string/SQL expression
-  # (direct interpolation `#{...}`, `<>`, `Enum.join`/`Enum.map_join`/`IO.iodata_to_binary`,
-  # a query runner call, or via local variable bindings `x = Mod.fun(...)` used in those).
-  defp collect_string_remote_calls(ast, mod, aliases) do
-    {var_sources, var_deps} = collect_var_remote_sources(ast, mod, aliases)
-    {direct_calls, used_vars} = collect_string_context_refs(ast, mod, aliases)
-    all_vars = expand_var_deps(MapSet.to_list(used_vars), var_deps, used_vars)
-
-    indirect_calls =
-      Enum.reduce(all_vars, MapSet.new(), fn var, acc ->
-        case Map.get(var_sources, var) do
-          nil -> acc
-          calls -> MapSet.union(acc, calls)
-        end
-      end)
-
-    MapSet.union(direct_calls, indirect_calls)
-  end
-
   defp expand_var_deps([], _deps, visited), do: visited
 
   defp expand_var_deps([var | rest], deps, visited) do
@@ -552,12 +629,15 @@ defmodule Elzoo.SqlSearchPathGuard do
     expand_var_deps(q, deps, vis)
   end
 
-  defp collect_var_remote_sources(ast, mod, aliases) do
+  defp collect_var_flow(ast, line, mod, aliases) do
     {_, acc} =
-      Macro.prewalk(ast, {%{}, %{}}, fn
-        {op, _meta, [{var, _, ctx}, rhs]} = node, {sources, deps}
+      Macro.prewalk(ast, {%{}, %{}, %{}, %{}, %{}}, fn
+        {op, meta, [{var, _, ctx}, rhs]} = node, {sources, deps, strs, locs, attrs}
         when op in [:=, :<-] and is_atom(var) and is_atom(ctx) and var != :_ ->
+          here = Keyword.get(meta, :line, line)
           {calls, rhs_vars} = extract_calls_and_vars(rhs, mod, aliases)
+          rhs_strings = rhs |> collect_strings(here, []) |> Enum.reverse()
+          {rhs_locals, rhs_attrs} = collect_local_edges(rhs, mod, aliases)
 
           sources2 =
             if MapSet.size(calls) > 0,
@@ -569,13 +649,344 @@ defmodule Elzoo.SqlSearchPathGuard do
               do: Map.update(deps, var, rhs_vars, &MapSet.union(&1, rhs_vars)),
               else: deps
 
-          {node, {sources2, deps2}}
+          strs2 =
+            if rhs_strings != [],
+              do: Map.update(strs, var, rhs_strings, &(&1 ++ rhs_strings)),
+              else: strs
+
+          locs2 =
+            if MapSet.size(rhs_locals) > 0,
+              do: Map.update(locs, var, rhs_locals, &MapSet.union(&1, rhs_locals)),
+              else: locs
+
+          attrs2 =
+            if MapSet.size(rhs_attrs) > 0,
+              do: Map.update(attrs, var, rhs_attrs, &MapSet.union(&1, rhs_attrs)),
+              else: attrs
+
+          {node, {sources2, deps2, strs2, locs2, attrs2}}
 
         other, acc ->
           {other, acc}
       end)
 
     acc
+  end
+
+  # Collect variables directly used in SQL/string construction (excluding query bind parameter
+  # lists like `[val]` so ordinary bound values are not misclassified as SQL fragments).
+  defp collect_sql_fragment_vars(ast, mod, aliases) do
+    {_, vars} =
+      Macro.prewalk(ast, MapSet.new(), fn node, acc ->
+        case node do
+          {:@, _, [{attr, _, _}]} when attr in [:doc, :moduledoc, :typedoc] ->
+            {nil, acc}
+
+          {:<>, _, [left, right]} ->
+            {_c, v} = extract_calls_and_vars([left, right], mod, aliases)
+            {node, MapSet.union(acc, v)}
+
+          {:<<>>, _, parts} when is_list(parts) ->
+            non_lit = Enum.reject(parts, &is_binary/1)
+            {_c, v} = extract_calls_and_vars(non_lit, mod, aliases)
+            {node, MapSet.union(acc, v)}
+
+          {:|>, _, [lhs, {{:., _, [target, fun]}, _, args}]}
+          when is_atom(fun) and is_list(args) ->
+            resolved = resolve_target_mod(target, mod, aliases)
+
+            cond do
+              MapSet.member?(@string_join_calls, {resolved, fun}) ->
+                {_c, v} = extract_calls_and_vars([lhs | args], mod, aliases)
+                {node, MapSet.union(acc, v)}
+
+              MapSet.member?(@query_runner_names, fun) ->
+                sql_arg = query_runner_sql_arg(target, fun, [lhs | args])
+                {_c, v} = extract_calls_and_vars(sql_arg, mod, aliases)
+                {node, MapSet.union(acc, v)}
+
+              true ->
+                {node, acc}
+            end
+
+          {:|>, _, [lhs, {fun, _, args}]} when is_atom(fun) and is_list(args) ->
+            if MapSet.member?(@query_runner_names, fun) do
+              sql_arg = query_runner_sql_arg(nil, fun, [lhs | args])
+              {_c, v} = extract_calls_and_vars(sql_arg, mod, aliases)
+              {node, MapSet.union(acc, v)}
+            else
+              {node, acc}
+            end
+
+          {{:., _, [target, fun]}, _, args} when is_atom(fun) and is_list(args) ->
+            resolved = resolve_target_mod(target, mod, aliases)
+
+            cond do
+              MapSet.member?(@string_join_calls, {resolved, fun}) ->
+                {_c, v} = extract_calls_and_vars(args, mod, aliases)
+                {node, MapSet.union(acc, v)}
+
+              MapSet.member?(@query_runner_names, fun) ->
+                sql_arg = query_runner_sql_arg(target, fun, args)
+                {_c, v} = extract_calls_and_vars(sql_arg, mod, aliases)
+                {node, MapSet.union(acc, v)}
+
+              true ->
+                {node, acc}
+            end
+
+          {fun, _, args} when is_atom(fun) and is_list(args) ->
+            if MapSet.member?(@query_runner_names, fun) do
+              sql_arg = query_runner_sql_arg(nil, fun, args)
+              {_c, v} = extract_calls_and_vars(sql_arg, mod, aliases)
+              {node, MapSet.union(acc, v)}
+            else
+              {node, acc}
+            end
+
+          _ ->
+            {node, acc}
+        end
+      end)
+
+    vars
+  end
+
+  defp query_runner_sql_arg(_target, :execute, [sql | _]), do: sql
+
+  defp query_runner_sql_arg({:__aliases__, _, _}, fun, [_repo, sql | _])
+       when fun in [:query, :query!], do: sql
+
+  defp query_runner_sql_arg(_target, fun, [sql | _]) when fun in [:query, :query!], do: sql
+  defp query_runner_sql_arg(_target, _fun, [_repo, sql | _]), do: sql
+  defp query_runner_sql_arg(_target, _fun, _args), do: nil
+
+  defp collect_call_sites(
+         ast,
+         line,
+         mod,
+         aliases,
+         param_vars,
+         var_deps,
+         var_strings,
+         var_locals,
+         var_attrs,
+         var_sources
+       ) do
+    {_, sites} =
+      Macro.prewalk(ast, [], fn node, acc ->
+        case node do
+          {:@, _, [{attr, _, _}]} when attr in [:doc, :moduledoc, :typedoc] ->
+            {nil, acc}
+
+          {:|>, meta, [lhs, {{:., _, [target, fun]}, _, args}]}
+          when is_atom(fun) and is_list(args) ->
+            here = Keyword.get(meta, :line, line)
+
+            case resolve_target_mod(target, mod, aliases) do
+              nil ->
+                {node, acc}
+
+              tmod ->
+                full_args = [lhs | args]
+                callee = {tmod, {:fun, fun, length(full_args)}}
+
+                new_sites =
+                  build_arg_sites(
+                    callee,
+                    full_args,
+                    here,
+                    mod,
+                    aliases,
+                    param_vars,
+                    var_deps,
+                    var_strings,
+                    var_locals,
+                    var_attrs,
+                    var_sources
+                  )
+
+                {node, new_sites ++ acc}
+            end
+
+          {:|>, meta, [lhs, {fun, _, args}]} when is_atom(fun) and is_list(args) ->
+            if special_or_kernel_form?(fun) do
+              {node, acc}
+            else
+              here = Keyword.get(meta, :line, line)
+              full_args = [lhs | args]
+              callee = {mod, {:fun, fun, length(full_args)}}
+
+              new_sites =
+                build_arg_sites(
+                  callee,
+                  full_args,
+                  here,
+                  mod,
+                  aliases,
+                  param_vars,
+                  var_deps,
+                  var_strings,
+                  var_locals,
+                  var_attrs,
+                  var_sources
+                )
+
+              {node, new_sites ++ acc}
+            end
+
+          {:|>, meta, [lhs, {fun, _, nil}]} when is_atom(fun) ->
+            if special_or_kernel_form?(fun) do
+              {node, acc}
+            else
+              here = Keyword.get(meta, :line, line)
+              callee = {mod, {:fun, fun, 1}}
+
+              new_sites =
+                build_arg_sites(
+                  callee,
+                  [lhs],
+                  here,
+                  mod,
+                  aliases,
+                  param_vars,
+                  var_deps,
+                  var_strings,
+                  var_locals,
+                  var_attrs,
+                  var_sources
+                )
+
+              {node, new_sites ++ acc}
+            end
+
+          {{:., meta, [target, fun]}, _, args} when is_atom(fun) and is_list(args) ->
+            here = Keyword.get(meta, :line, line)
+
+            case resolve_target_mod(target, mod, aliases) do
+              nil ->
+                {node, acc}
+
+              tmod ->
+                callee = {tmod, {:fun, fun, length(args)}}
+
+                new_sites =
+                  build_arg_sites(
+                    callee,
+                    args,
+                    here,
+                    mod,
+                    aliases,
+                    param_vars,
+                    var_deps,
+                    var_strings,
+                    var_locals,
+                    var_attrs,
+                    var_sources
+                  )
+
+                {node, new_sites ++ acc}
+            end
+
+          {fun, meta, args} when is_atom(fun) and is_list(args) ->
+            if special_or_kernel_form?(fun) do
+              {node, acc}
+            else
+              here = Keyword.get(meta, :line, line)
+              callee = {mod, {:fun, fun, length(args)}}
+
+              new_sites =
+                build_arg_sites(
+                  callee,
+                  args,
+                  here,
+                  mod,
+                  aliases,
+                  param_vars,
+                  var_deps,
+                  var_strings,
+                  var_locals,
+                  var_attrs,
+                  var_sources
+                )
+
+              {node, new_sites ++ acc}
+            end
+
+          _ ->
+            {node, acc}
+        end
+      end)
+
+    sites
+  end
+
+  defp build_arg_sites(
+         callee,
+         args,
+         line,
+         mod,
+         aliases,
+         param_vars,
+         var_deps,
+         var_strings,
+         var_locals,
+         var_attrs,
+         var_sources
+       ) do
+    args
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {arg_ast, idx} ->
+      direct_strings = arg_ast |> collect_strings(line, []) |> Enum.reverse()
+      {direct_locals, direct_attrs} = collect_local_edges(arg_ast, mod, aliases)
+      {direct_remotes, direct_vars} = extract_calls_and_vars(arg_ast, mod, aliases)
+      all_arg_vars = expand_var_deps(MapSet.to_list(direct_vars), var_deps, direct_vars)
+
+      var_arg_strings =
+        Enum.flat_map(all_arg_vars, &Map.get(var_strings, &1, []))
+
+      var_arg_locals =
+        Enum.reduce(all_arg_vars, direct_locals, fn v, acc ->
+          MapSet.union(acc, Map.get(var_locals, v, MapSet.new()))
+        end)
+
+      var_arg_attrs =
+        Enum.reduce(all_arg_vars, direct_attrs, fn v, acc ->
+          MapSet.union(acc, Map.get(var_attrs, v, MapSet.new()))
+        end)
+
+      var_arg_remotes =
+        Enum.reduce(all_arg_vars, direct_remotes, fn v, acc ->
+          MapSet.union(acc, Map.get(var_sources, v, MapSet.new()))
+        end)
+
+      arg_param_indices =
+        for {pidx, pvars} <- param_vars,
+            not MapSet.disjoint?(pvars, all_arg_vars),
+            into: MapSet.new() do
+          pidx
+        end
+
+      all_strings = direct_strings ++ var_arg_strings
+
+      if all_strings == [] and MapSet.size(var_arg_locals) == 0 and
+           MapSet.size(var_arg_attrs) == 0 and MapSet.size(var_arg_remotes) == 0 and
+           MapSet.size(arg_param_indices) == 0 do
+        []
+      else
+        [
+          %{
+            callee: callee,
+            arg_idx: idx,
+            arg_strings: all_strings,
+            arg_local_calls: var_arg_locals,
+            arg_attr_refs: var_arg_attrs,
+            arg_remote_calls: var_arg_remotes,
+            arg_param_indices: arg_param_indices
+          }
+        ]
+      end
+    end)
   end
 
   defp collect_string_context_refs(ast, mod, aliases) do
@@ -795,7 +1206,10 @@ defmodule Elzoo.SqlSearchPathGuard do
               strings: prev.strings ++ entry.strings,
               local_calls: MapSet.union(prev.local_calls, entry.local_calls),
               attr_refs: MapSet.union(prev.attr_refs, entry.attr_refs),
-              string_remote_calls: MapSet.union(prev.string_remote_calls, entry.string_remote_calls)
+              string_remote_calls:
+                MapSet.union(prev.string_remote_calls, entry.string_remote_calls),
+              sql_param_indices: MapSet.union(prev.sql_param_indices, entry.sql_param_indices),
+              call_sites: prev.call_sites ++ entry.call_sites
             }
           end)
         end)
@@ -809,17 +1223,121 @@ defmodule Elzoo.SqlSearchPathGuard do
 
     reachable = bfs_reachable(roots, node_index, MapSet.new(roots))
 
-    # Preserve deterministic order by file and line number.
-    reachable
-    |> Enum.flat_map(fn full_key ->
-      entry = Map.fetch!(node_index, full_key)
+    # Propagate caller-supplied SQL fragment arguments into reachable SQL-builder parameters
+    # (fixed point over multi-hop forwarding wrappers and helper calls passed as arguments).
+    initial_sql_params =
+      for {full_key, entry} <- node_index,
+          MapSet.member?(reachable, full_key),
+          MapSet.size(entry.sql_param_indices) > 0,
+          into: %{} do
+        {full_key, entry.sql_param_indices}
+      end
 
-      Enum.flat_map(entry.strings, fn {line, sql} ->
-        check_sql(entry.file, line, sql)
+    {reachable, caller_arg_strings} =
+      propagate_caller_fragments(node_index, reachable, initial_sql_params, MapSet.new())
+
+    node_violations =
+      Enum.flat_map(reachable, fn full_key ->
+        entry = Map.fetch!(node_index, full_key)
+
+        Enum.flat_map(entry.strings, fn {line, sql} ->
+          check_sql(entry.file, line, sql)
+        end)
       end)
-    end)
+
+    caller_violations =
+      Enum.flat_map(caller_arg_strings, fn {file, line, sql} ->
+        check_sql(file, line, sql)
+      end)
+
+    # Preserve deterministic order by file and line number.
+    (node_violations ++ caller_violations)
     |> Enum.uniq()
     |> Enum.sort_by(fn v -> {v.file, v.line, v.rule, v.detail} end)
+  end
+
+  defp propagate_caller_fragments(node_index, reachable, sql_params, arg_strings) do
+    {next_sql_params, next_arg_strings, new_seeds, changed?} =
+      Enum.reduce(node_index, {sql_params, arg_strings, [], false}, fn
+        {caller_key, caller_entry}, {sp_acc, as_acc, seeds_acc, ch} ->
+          {caller_mod, _} = caller_key
+
+          Enum.reduce(caller_entry.call_sites, {sp_acc, as_acc, seeds_acc, ch}, fn site,
+                                                                                   {sp, as_set,
+                                                                                    seeds, c} ->
+            callee_params = Map.get(sp, site.callee)
+
+            if callee_params != nil and MapSet.member?(callee_params, site.arg_idx) do
+              {as_set2, c2} =
+                Enum.reduce(site.arg_strings, {as_set, c}, fn {line, sql}, {s_acc, ch_acc} ->
+                  item = {caller_entry.file, line, sql}
+
+                  if MapSet.member?(s_acc, item),
+                    do: {s_acc, ch_acc},
+                    else: {MapSet.put(s_acc, item), true}
+                end)
+
+              arg_targets =
+                Enum.map(site.arg_local_calls, fn {name, arity} ->
+                  {caller_mod, {:fun, name, arity}}
+                end) ++
+                  Enum.map(site.arg_attr_refs, fn attr -> {caller_mod, {:attr, attr}} end) ++
+                  Enum.map(site.arg_remote_calls, fn {tmod, name, arity} ->
+                    {tmod, {:fun, name, arity}}
+                  end)
+
+              {seeds2, c3} =
+                Enum.reduce(arg_targets, {seeds, c2}, fn nb, {sd_acc, ch_acc} ->
+                  if Map.has_key?(node_index, nb) and not MapSet.member?(reachable, nb),
+                    do: {[nb | sd_acc], true},
+                    else: {sd_acc, ch_acc}
+                end)
+
+              {sp2, c4} =
+                if MapSet.size(site.arg_param_indices) > 0 do
+                  prev = Map.get(sp, caller_key, MapSet.new())
+                  merged = MapSet.union(prev, site.arg_param_indices)
+
+                  if MapSet.equal?(prev, merged),
+                    do: {sp, c3},
+                    else: {Map.put(sp, caller_key, merged), true}
+                else
+                  {sp, c3}
+                end
+
+              {sp2, as_set2, seeds2, c4}
+            else
+              {sp, as_set, seeds, c}
+            end
+          end)
+      end)
+
+    if changed? do
+      unique_seeds = Enum.uniq(new_seeds)
+
+      next_reachable =
+        bfs_reachable(unique_seeds, node_index, MapSet.union(reachable, MapSet.new(unique_seeds)))
+
+      next_sql_params2 =
+        Enum.reduce(next_reachable, next_sql_params, fn key, acc ->
+          entry = Map.fetch!(node_index, key)
+
+          if MapSet.size(entry.sql_param_indices) > 0 do
+            Map.update(
+              acc,
+              key,
+              entry.sql_param_indices,
+              &MapSet.union(&1, entry.sql_param_indices)
+            )
+          else
+            acc
+          end
+        end)
+
+      propagate_caller_fragments(node_index, next_reachable, next_sql_params2, next_arg_strings)
+    else
+      {reachable, next_arg_strings}
+    end
   end
 
   defp bfs_reachable([], _index, visited), do: visited

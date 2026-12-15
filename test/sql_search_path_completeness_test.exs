@@ -186,6 +186,19 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~S|defmodule H do def col(c), do: "lower(#{c})" end; defmodule Q do def q(cs), do: "SELECT " <> Enum.map_join(cs, ", ", &H.col/1) <> " FROM t" end|},
         {:unqualified_hijackable_function,
          ~S'defmodule H do def pred, do: "upper(k) = $1" end; defmodule Q do def q, do: "SELECT 1 FROM t WHERE " <> ([H.pred()] |> Enum.join(" AND ")) end'},
+        # Caller-supplied fragments passed into SQL builders (direct arg, concat, keyword, fn, multi-hop, cross-module)
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: upd(repo, "lower(x)"); defp upd(repo, set), do: repo.query("UPDATE t SET #{set}") end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: upd(repo, "lower(x)"); defp upd(repo, set), do: Ecto.Adapters.SQL.query!(repo, "UPDATE t SET " <> set, []) end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: upd(repo, set: "lower(x)"); defp upd(repo, opts) do set = Keyword.get(opts, :set); repo.query("UPDATE t SET #{set}") end end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: upd(repo, fn -> "lower(x)" end); defp upd(repo, f), do: repo.query("UPDATE t SET #{f.()}") end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule M do def a(repo), do: wrap(repo, frag()); defp frag, do: "lower(x)"; defp wrap(repo, s), do: upd(repo, s); defp upd(repo, set), do: repo.query("UPDATE t SET #{set}") end|},
+        {:unqualified_hijackable_function,
+         ~S|defmodule B do def upd(repo, set), do: repo.query("UPDATE t SET #{set}") end; defmodule A do def a(repo), do: B.upd(repo, "lower(x)") end|},
         # Numeric <op> integer (EXTRACT and explicit ::numeric casts, both orders and parenthesized)
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000" end|},
@@ -307,7 +320,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~s|defmodule M do def q, do: "SELECT c::bpchar ~ 'a'::text FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT c::varchar::pg_catalog.text OPERATOR(pg_catalog.=) 'a'::pg_catalog.text" end|,
         ~s|defmodule M do @doc "SELECT unnest($1) and lower(x)"; def ok, do: :ok end|,
-        ~s|defmodule H do def err, do: "lower(x) failed" end; defmodule Q do def q do _ = H.err(); "SELECT 1" end end|
+        ~s|defmodule H do def err, do: "lower(x) failed" end; defmodule Q do def q do _ = H.err(); "SELECT 1" end end|,
+        ~s|defmodule M do def a(repo), do: ins(repo, "lower(x) failed"); defp ins(repo, msg), do: Ecto.Adapters.SQL.query!(repo, "INSERT INTO t VALUES ($1)", [msg]) end|
       ]
 
       for src <- good_samples do
