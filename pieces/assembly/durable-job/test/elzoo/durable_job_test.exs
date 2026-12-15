@@ -324,7 +324,7 @@ defmodule Elzoo.DurableJobTest do
   test "late_new_key_is_refused: a deadline that is not an integer never reaches the Submitter",
        %{prefix: prefix} do
     f = late_flow(prefix, :memory)
-    pid = Process.whereis(:"Elixir.Elzoo.DurableJob.submitter.#{f.queue}")
+    pid = DurableJob.process(f.queue, :submitter)
     assert is_pid(pid)
     :ok = :sys.suspend(pid)
 
@@ -814,13 +814,13 @@ defmodule Elzoo.DurableJobTest do
     # submit: the submission-stream head is locked for 7 s
     g = flow(prefix, :postgres)
     {:ok, _} = submit(g, "s2a")
-    submitter = Process.whereis(:"Elixir.Elzoo.DurableJob.submitter.#{g.queue}")
-    relay = Process.whereis(:"Elixir.Elzoo.DurableJob.relay.#{g.queue}")
+    submitter = DurableJob.process(g.queue, :submitter)
+    relay = DurableJob.process(g.queue, :relay)
     lock = hold_head_lock(prefix, Run.submission_stream(g.queue), 7_000)
     assert catching(fn -> submit(g, "s2b") end) == {:ok, %{phase: :submitted}}
     Task.await(lock, 20_000)
-    assert Process.whereis(:"Elixir.Elzoo.DurableJob.submitter.#{g.queue}") == submitter
-    assert Process.whereis(:"Elixir.Elzoo.DurableJob.relay.#{g.queue}") == relay
+    assert DurableJob.process(g.queue, :submitter) == submitter
+    assert DurableJob.process(g.queue, :relay) == relay
 
     # cancel: the Run head is locked for 7 s
     h = flow(prefix, :postgres)
@@ -850,8 +850,8 @@ defmodule Elzoo.DurableJobTest do
     {:ok, _} = submit(f, "t1", [3], max_attempts: 1, base_backoff_ms: 0, max_backoff_ms: 0)
     {:ok, _} = relay!(f.queue)
     id = job_id(f, "t1")
-    submitter = Process.whereis(:"Elixir.Elzoo.DurableJob.submitter.#{f.queue}")
-    relay = Process.whereis(:"Elixir.Elzoo.DurableJob.relay.#{f.queue}")
+    submitter = DurableJob.process(f.queue, :submitter)
+    relay = DurableJob.process(f.queue, :relay)
 
     with_head_lock(prefix, run_stream(f, "t1"), fn lock_backend ->
       :ok = Oban.resume_queue(f.oban, queue: f.queue)
@@ -947,8 +947,8 @@ defmodule Elzoo.DurableJobTest do
 
     assert {:ok, %{phase: :cancelled}} = DurableJob.status(f.queue, "t3")
     assert Enum.count(kinds(f.store, run_stream(f, "t3")), &(&1 == "cancelled")) == 1
-    assert Process.whereis(:"Elixir.Elzoo.DurableJob.submitter.#{f.queue}") == submitter
-    assert Process.whereis(:"Elixir.Elzoo.DurableJob.relay.#{f.queue}") == relay
+    assert DurableJob.process(f.queue, :submitter) == submitter
+    assert DurableJob.process(f.queue, :relay) == relay
   end
 
   @tag timeout: 120_000
@@ -1046,7 +1046,7 @@ defmodule Elzoo.DurableJobTest do
     :ok = Oban.pause_queue(f.oban, queue: f.queue)
     {:ok, _} = submit(f, "ts1")
     {:ok, _} = relay!(f.queue)
-    tasks = :"Elixir.Elzoo.DurableJob.tasks.#{f.queue}"
+    tasks = DurableJob.process(f.queue, :tasks)
     :ok = :sys.suspend(tasks)
 
     result =
@@ -1061,15 +1061,14 @@ defmodule Elzoo.DurableJobTest do
     # The queued start request may still run the cancel after the resume.
     poll(fn -> phase(f, "ts1") in [:requested, :cancelled] end)
 
-    sup = :"Elixir.Elzoo.DurableJob.supervisor.#{f.queue}"
-    # The Task.Supervisor child id is its registered name; once terminated it
-    # stays down (one_for_one), so its name is unregistered: :noproc.
-    :ok = Supervisor.terminate_child(sup, tasks)
+    sup = DurableJob.process(f.queue, :supervisor)
+    # Once :tasks is terminated it stays down (one_for_one), so child_pid is nil.
+    :ok = Supervisor.terminate_child(sup, :tasks)
 
     try do
       assert DurableJob.cancel(f.queue, "ts1", "operator") == {:error, :unavailable}
     after
-      {:ok, _} = Supervisor.restart_child(sup, tasks)
+      {:ok, _} = Supervisor.restart_child(sup, :tasks)
     end
   end
 
@@ -1111,7 +1110,7 @@ defmodule Elzoo.DurableJobTest do
     prefix: prefix
   } do
     f = lifecycle_flow(prefix, "l2")
-    sup = Process.whereis(:"Elixir.Elzoo.DurableJob.supervisor.#{f.queue}")
+    sup = DurableJob.process(f.queue, :supervisor)
     owner = :persistent_term.get({DurableJob, f.queue}).owner
     ref = Process.monitor(sup)
     owner_ref = Process.monitor(owner)
@@ -1128,7 +1127,7 @@ defmodule Elzoo.DurableJobTest do
     prefix: prefix
   } do
     f = lifecycle_flow(prefix, "l4")
-    sup = Process.whereis(:"Elixir.Elzoo.DurableJob.supervisor.#{f.queue}")
+    sup = DurableJob.process(f.queue, :supervisor)
     owner = :persistent_term.get({DurableJob, f.queue}).owner
     # Suspend the supervisor so it cannot restart the killed Registration,
     # kill the Registration (terminate/2 is skipped), then kill the supervisor.
@@ -1368,7 +1367,11 @@ defmodule Elzoo.DurableJobTest do
                DurableJob.cancel(f.queue, "endless", "operator")
              end) == {:error, :replay_too_long}
 
-      assert :counters.get(counter, 1) == 30_000
+      assert with_config(f.queue, endless, fn ->
+               DurableJob.status(f.queue, "endless")
+             end) == {:error, :replay_too_long}
+
+      assert :counters.get(counter, 1) == 40_000
     after
       Process.flag(:trap_exit, previous)
     end
@@ -1382,7 +1385,7 @@ defmodule Elzoo.DurableJobTest do
     :ok = Oban.pause_queue(f.oban, queue: f.queue)
     {:ok, _} = submit(f, "late-start")
     {:ok, _} = relay!(f.queue)
-    tasks = :"#{DurableJob}.tasks.#{f.queue}"
+    tasks = DurableJob.process(f.queue, :tasks)
     :ok = :sys.suspend(tasks)
 
     result =
@@ -1409,7 +1412,7 @@ defmodule Elzoo.DurableJobTest do
     cfg = :persistent_term.get({DurableJob, f.queue})
     # Result timeout: 3 * 100 + 5_000 ms.
     stalled = %{cfg | store: StalledStore.store(self()), writer_timeout: 100}
-    tasks = :"#{DurableJob}.tasks.#{f.queue}"
+    tasks = DurableJob.process(f.queue, :tasks)
 
     result =
       with_config(f.queue, stalled, fn -> DurableJob.cancel(f.queue, "late-result", "operator") end)
@@ -1558,5 +1561,120 @@ defmodule Elzoo.DurableJobTest do
     assert_raise RuntimeError, "could not lookup Ecto repo spoof", fn ->
       DurableJob.status(spoof_queue, "job-1")
     end
+  end
+
+  test "issue #1765: start_link/1 allocates zero per-queue atoms and status/2 paginates >1,000 Run events",
+       %{prefix: prefix} do
+    # 1. Invalid start_link opts fail before allocating any per-queue atom.
+    bad_queue = "noatomq#{System.unique_integer([:positive])}"
+
+    for bad_opts <- [
+          %{queue: bad_queue},
+          [queue: "INVALID", store: {:m, %{}}, repo: TestRepo, oban: :o]
+        ] do
+      assert_raise ArgumentError, fn -> DurableJob.start_link(bad_opts) end
+    end
+
+    assert_raise KeyError, fn -> DurableJob.start_link(queue: bad_queue) end
+
+    for role <- [:supervisor, :tasks, :submitter, :relay] do
+      assert_raise ArgumentError, fn ->
+        String.to_existing_atom("#{DurableJob}.#{role}.#{bad_queue}")
+      end
+    end
+
+    # 2. Starting a live queue allocates zero per-queue role atoms and rejects duplicate start_link.
+    f = flow(prefix, :memory)
+
+    for role <- [:supervisor, :tasks, :submitter, :relay] do
+      assert_raise ArgumentError, fn ->
+        String.to_existing_atom("#{DurableJob}.#{role}.#{f.queue}")
+      end
+    end
+
+    sup = DurableJob.process(f.queue, :supervisor)
+    assert is_pid(sup)
+
+    assert {:error, {:already_started, ^sup}} =
+             DurableJob.start_link(
+               queue: f.queue,
+               store: f.store,
+               repo: TestRepo,
+               oban: f.oban
+             )
+
+    # Stopping Registration under :one_for_one keeps the Supervisor and Relay alive, so duplicate
+    # start_link/1 still returns {:error, {:already_started, sup}}; stopping the Supervisor frees it.
+    relay_pid = DurableJob.process(f.queue, :relay)
+    assert is_pid(relay_pid)
+    :ok = Supervisor.terminate_child(sup, Elzoo.DurableJob.Registration)
+    assert DurableJob.status(f.queue, "any") == {:error, :not_started}
+    assert Process.alive?(sup)
+    assert Process.alive?(relay_pid)
+
+    assert {:error, {:already_started, ^sup}} =
+             DurableJob.start_link(
+               queue: f.queue,
+               store: f.store,
+               repo: TestRepo,
+               oban: f.oban
+             )
+
+    {:ok, _} = Supervisor.restart_child(sup, Elzoo.DurableJob.Registration)
+
+    # 3. status/2 paginates >1,000 events up to head.revision instead of truncating at 1,000.
+    key = "long-run"
+    stream = Run.run_stream(f.queue, key)
+    {:ok, req} = Run.request(key, [40, 2], [], 9_999_999_999_999, 1_000)
+
+    {:ok, w} =
+      Writer.start_link(
+        store: f.store,
+        stream: stream,
+        fold: Run.run_fold(),
+        limits: Run.limits()
+      )
+
+    {:committed, 1} =
+      Writer.append(w, [
+        {"accepted", 1, Run.encode(%{"request" => req, "submission" => "jobs/#{f.queue}/1/1"})}
+      ])
+
+    for attempt <- 1..505 do
+      {:committed, _} =
+        Writer.append(w, [
+          {"attempt_started", 1,
+           Run.encode(%{"attempt" => attempt, "oban_job_id" => 1, "oban_attempt" => attempt})},
+          {"attempt_failed", 1, Run.encode(%{"attempt" => attempt, "class" => "transient"})}
+        ])
+    end
+
+    {:committed, _} =
+      Writer.append(w, [
+        {"attempt_started", 1,
+         Run.encode(%{"attempt" => 506, "oban_job_id" => 1, "oban_attempt" => 506})},
+        {"succeeded", 1, Run.encode(%{"attempt" => 506, "result" => 42})}
+      ])
+
+    GenServer.stop(w)
+    {:ok, head} = Elzoo.DurableLog.Store.read(f.store, :head, [stream])
+    assert head.revision == 1_013
+
+    assert {:ok, %{phase: :succeeded, attempts_made: 506, result: 42, stalled: false}} =
+             DurableJob.status(f.queue, key)
+
+    # 4. Once the original Supervisor exits, :global registration is cleaned up and restart succeeds.
+    stop_supervised!({DurableJob, f.queue})
+    refute Process.alive?(sup)
+    assert DurableJob.process(f.queue, :supervisor) == nil
+    assert :global.whereis_name({DurableJob, node(), f.queue}) == :undefined
+
+    start_job(f.queue, f.store, f.oban, [])
+    new_sup = DurableJob.process(f.queue, :supervisor)
+    assert is_pid(new_sup) and new_sup != sup
+    assert {:ok, %{phase: :succeeded, result: 42}} = DurableJob.status(f.queue, key)
+
+    stop_supervised!({DurableJob, f.queue})
+    assert :global.whereis_name({DurableJob, node(), f.queue}) == :undefined
   end
 end

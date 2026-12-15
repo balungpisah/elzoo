@@ -19,7 +19,7 @@ defmodule Elzoo.DurableJob.Submitter do
   @probe "elzoo-durable-job-migration-probe"
 
   def start_link(opts),
-    do: GenServer.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))
+    do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   @doc "Default call timeouts derive from `Elzoo.DurableJob.writer_timeout_ms/0`."
   def submit(server, request, timeout \\ 3 * Elzoo.DurableJob.writer_timeout_ms() + 5_000),

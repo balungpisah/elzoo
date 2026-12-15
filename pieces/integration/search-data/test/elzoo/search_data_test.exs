@@ -866,4 +866,67 @@ defmodule Elzoo.SearchDataTest do
     assert put(stopped, "s1", "hello") == {:indeterminate, :unavailable}
     assert Store.delete_source(stopped, "tenant-a", "s1", 1) == {:indeterminate, :unavailable}
   end
+
+  test "issue #1765: retrieve/7 passes narrowed statement_timeout_ms to require_index! and ranked!",
+       %{binding: b} do
+    assert {:committed, 1} = put(b, "s1", "hello")
+    assert b.statement_timeout_ms > 250
+
+    parent = self()
+
+    tracer =
+      spawn_link(fn ->
+        forward = fn loop ->
+          receive do
+            :stop ->
+              :ok
+
+            {:trace, _, :call, {Ecto.Adapters.SQL, :query!, [_target, sql, _params, opts]}} ->
+              send(parent, {:sql_call, sql, Keyword.get(opts, :timeout)})
+              loop.(loop)
+
+            _ ->
+              loop.(loop)
+          end
+        end
+
+        forward.(forward)
+      end)
+
+    :erlang.trace(self(), true, [:call, {:tracer, tracer}])
+    :erlang.trace_pattern({Ecto.Adapters.SQL, :query!, 4}, true, [])
+
+    on_exit(fn ->
+      :erlang.trace_pattern({Ecto.Adapters.SQL, :query!, 4}, false, [])
+      :erlang.trace(self(), false, [:call])
+      send(tracer, :stop)
+    end)
+
+    assert {:ok, [%{source: "s1"}]} =
+             Store.query(b, request(%{allowed_sources: ["s1"], statement_timeout_ms: 250}))
+
+    :erlang.trace(self(), false, [:call])
+    calls = collect_sql_timeouts([])
+
+    index_timeout =
+      Enum.find_value(calls, fn {q, t} ->
+        if String.contains?(q, "elzoo_search_indexes"), do: t
+      end)
+
+    ranked_timeout =
+      Enum.find_value(calls, fn {q, t} ->
+        if String.starts_with?(String.trim(q), "WITH ranked AS MATERIALIZED"), do: t
+      end)
+
+    assert index_timeout == 1_250
+    assert ranked_timeout == 1_250
+  end
+
+  defp collect_sql_timeouts(acc) do
+    receive do
+      {:sql_call, sql, timeout} -> collect_sql_timeouts([{sql, timeout} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
 end

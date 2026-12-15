@@ -57,9 +57,14 @@ defmodule Elzoo.DurableJob do
   reconfiguration.
   """
   def start_link(opts) do
+    if not Keyword.keyword?(opts), do: raise(ArgumentError, "expected keyword options")
     queue = Keyword.fetch!(opts, :queue)
     if not Run.queue?(queue), do: raise(ArgumentError, "invalid queue")
-    Supervisor.start_link(__MODULE__, opts, name: name(queue, :supervisor))
+    _ = Keyword.fetch!(opts, :store)
+    _ = Keyword.fetch!(opts, :repo)
+    _ = Keyword.fetch!(opts, :oban)
+
+    Supervisor.start_link(__MODULE__, opts, name: {:global, {__MODULE__, node(), queue}})
   end
 
   def child_spec(opts),
@@ -74,6 +79,7 @@ defmodule Elzoo.DurableJob do
     queue = Keyword.fetch!(opts, :queue)
 
     config = %{
+      sup: self(),
       queue: queue,
       store: Keyword.fetch!(opts, :store),
       repo: Keyword.fetch!(opts, :repo),
@@ -83,45 +89,44 @@ defmodule Elzoo.DurableJob do
       slack: Keyword.get(opts, :provider_slack, 2),
       snooze: Keyword.get(opts, :snooze_s, 1),
       test_hook: Keyword.get(opts, :test_hook, fn _event, _data -> :ok end),
-      writer_timeout: Keyword.get(opts, :writer_timeout_ms, @writer_timeout_ms),
-      tasks: name(queue, :tasks),
-      submitter: name(queue, :submitter),
-      relay: name(queue, :relay)
+      writer_timeout: Keyword.get(opts, :writer_timeout_ms, @writer_timeout_ms)
     }
+
+    relay_opts =
+      [
+        store: config.store,
+        stream: Run.submission_stream(queue),
+        limit: Keyword.get(opts, :relay_limit, 100),
+        interval_ms: Keyword.get(opts, :relay_interval_ms, 1_000),
+        dead_letter: Keyword.get(opts, :relay_dead_letter),
+        dead_letter_reasons:
+          Keyword.get(
+            opts,
+            :relay_dead_letter_reasons,
+            if(is_function(Keyword.get(opts, :relay_dead_letter), 2),
+              do: [:malformed],
+              else: []
+            )
+          ),
+        handle: fn item -> relay(config, item) end
+      ] ++
+        if(Keyword.has_key?(opts, :relay_max_backoff_ms),
+          do: [max_backoff_ms: Keyword.fetch!(opts, :relay_max_backoff_ms)],
+          else: []
+        )
 
     # The Registration is first: it registers the config and the worker
     # runner with itself as owner and erases them when it terminates.
     children = [
       {Elzoo.DurableJob.Registration, config},
-      {Task.Supervisor, name: config.tasks},
-      {Submitter,
-       name: config.submitter,
-       store: config.store,
-       queue: queue,
-       writer_timeout_ms: config.writer_timeout},
-      {Elzoo.Jobs.Relay,
-       [
-         name: config.relay,
-         store: config.store,
-         stream: Run.submission_stream(queue),
-         limit: Keyword.get(opts, :relay_limit, 100),
-         interval_ms: Keyword.get(opts, :relay_interval_ms, 1_000),
-         dead_letter: Keyword.get(opts, :relay_dead_letter),
-         dead_letter_reasons:
-           Keyword.get(
-             opts,
-             :relay_dead_letter_reasons,
-             if(is_function(Keyword.get(opts, :relay_dead_letter), 2),
-               do: [:malformed],
-               else: []
-             )
-           ),
-         handle: fn item -> relay(config, item) end
-       ] ++
-         if(Keyword.has_key?(opts, :relay_max_backoff_ms),
-           do: [max_backoff_ms: Keyword.fetch!(opts, :relay_max_backoff_ms)],
-           else: []
-         )}
+      %{id: :tasks, start: {Task.Supervisor, :start_link, [[]]}},
+      %{
+        id: :submitter,
+        start:
+          {Submitter, :start_link,
+           [[store: config.store, queue: queue, writer_timeout_ms: config.writer_timeout]]}
+      },
+      %{id: :relay, start: {Elzoo.Jobs.Relay, :start_link, [relay_opts]}}
     ]
 
     # one_for_one: a Submitter or Relay restart never restarts the other.
@@ -129,14 +134,38 @@ defmodule Elzoo.DurableJob do
   end
 
   @doc "Relay process of `queue` (for `Elzoo.Jobs.Relay.run_once/1`), or `nil` when not started."
-  def relay_process(queue) do
+  def relay_process(queue), do: process(queue, :relay)
+
+  @doc false
+  def process(queue, :supervisor), do: supervisor_pid(queue)
+
+  def process(queue, role) when role in [:tasks, :submitter, :relay] do
     case config(queue) do
-      %{relay: relay} -> relay
+      %{sup: sup} -> child_pid(sup, role)
       nil -> nil
     end
   end
 
-  defp name(queue, role), do: String.to_atom("#{__MODULE__}.#{role}.#{queue}")
+  defp supervisor_pid(queue) do
+    case :global.whereis_name({__MODULE__, node(), queue}) do
+      sup when is_pid(sup) -> if Process.alive?(sup), do: sup
+      :undefined -> nil
+    end
+  end
+
+  defp child_pid(sup, id) when is_pid(sup) do
+    if Process.alive?(sup) do
+      case List.keyfind(Supervisor.which_children(sup), id, 0) do
+        {^id, pid, _, _} when is_pid(pid) -> pid
+        _ -> nil
+      end
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  defp child_pid(_, _), do: nil
+
   # A registration whose owner is dead (brutal kill skipped terminate/2) is
   # treated as absent: nothing is sent, the result is {:error, :not_started}.
   defp config(queue) do
@@ -163,7 +192,13 @@ defmodule Elzoo.DurableJob do
   # The request reached the Submitter, so an exit (timeout or Submitter
   # crash) leaves the submission's commit unknown.
   defp submit_call(cfg, request) do
-    Submitter.submit(cfg.submitter, request, @rounds * cfg.writer_timeout + 5_000)
+    case child_pid(cfg.sup, :submitter) do
+      nil ->
+        {:error, :unavailable}
+
+      pid ->
+        Submitter.submit(pid, request, @rounds * cfg.writer_timeout + 5_000)
+    end
   catch
     # :noproc: no Submitter process received the request, so nothing was sent.
     :exit, reason ->
@@ -294,31 +329,37 @@ defmodule Elzoo.DurableJob do
   end
 
   defp start_owned(cfg, job_key, fun, ref) do
-    body = fn ->
-      Process.flag(:trap_exit, true)
-      send(ref, {ref, :result, fun.()})
-    end
+    case child_pid(cfg.sup, :tasks) do
+      nil ->
+        {:error, :unavailable}
 
-    {starter, monitor} =
-      spawn_monitor(fn ->
-        {:ok, pid} = Task.Supervisor.start_child(cfg.tasks, body)
-        send(ref, {ref, :started, pid})
-      end)
+      tasks ->
+        body = fn ->
+          Process.flag(:trap_exit, true)
+          send(ref, {ref, :result, fun.()})
+        end
 
-    receive do
-      {^ref, :started, pid} ->
-        Process.demonitor(monitor, [:flush])
-        await_owned(cfg, job_key, ref, pid)
+        {starter, monitor} =
+          spawn_monitor(fn ->
+            {:ok, pid} = Task.Supervisor.start_child(tasks, body)
+            send(ref, {ref, :started, pid})
+          end)
 
-      {:DOWN, ^monitor, :process, _, reason} ->
-        if noproc?(reason),
-          do: {:error, :unavailable},
-          else: {:indeterminate, unknown(:cancel, cfg, job_key, reason)}
-    after
-      @task_start_timeout_ms ->
-        Process.exit(starter, :kill)
-        Process.demonitor(monitor, [:flush])
-        {:indeterminate, unknown(:cancel, cfg, job_key, :timeout)}
+        receive do
+          {^ref, :started, pid} ->
+            Process.demonitor(monitor, [:flush])
+            await_owned(cfg, job_key, ref, pid)
+
+          {:DOWN, ^monitor, :process, _, reason} ->
+            if noproc?(reason),
+              do: {:error, :unavailable},
+              else: {:indeterminate, unknown(:cancel, cfg, job_key, reason)}
+        after
+          @task_start_timeout_ms ->
+            Process.exit(starter, :kill)
+            Process.demonitor(monitor, [:flush])
+            {:indeterminate, unknown(:cancel, cfg, job_key, :timeout)}
+        end
     end
   end
 
@@ -461,48 +502,84 @@ defmodule Elzoo.DurableJob do
 
   # Read-only Submitter query: nothing is written, so an exit is :unavailable.
   defp known?(cfg, key) do
-    Submitter.known?(cfg.submitter, key, cfg.writer_timeout + 5_000)
+    case child_pid(cfg.sup, :submitter) do
+      nil -> {:error, :unavailable}
+      pid -> Submitter.known?(pid, key, cfg.writer_timeout + 5_000)
+    end
   catch
     :exit, _ -> {:error, :unavailable}
   end
 
+  @max_replay_pages 10_000
+
   defp status_of(cfg, key) do
     stream = Run.run_stream(cfg.queue, key)
 
-    with {:ok, rows, head} <- Log.read(cfg.store, stream, 1, 1_000) do
-      replay = Log.replay(rows, head, Map.put(Run.run_fold(), :limits, Run.limits()))
-      {_, damaged, _} = replay.cursor
-      m = replay.model
+    case read_run(cfg.store, stream) do
+      {:ok, rows, head} ->
+        replay = Log.replay(rows, head, Map.put(Run.run_fold(), :limits, Run.limits()))
+        {_, damaged, _} = replay.cursor
+        m = replay.model
 
-      cond do
-        damaged ->
-          {:error, :damaged}
+        cond do
+          damaged ->
+            {:error, :damaged}
 
-        m.phase == :none ->
-          case known?(cfg, key) do
-            {:ok, true} ->
-              {:ok,
-               %{phase: :submitted, attempts_made: 0, deadline_ms: nil, result: nil, stalled: false}}
+          m.phase == :none ->
+            case known?(cfg, key) do
+              {:ok, true} ->
+                {:ok,
+                 %{
+                   phase: :submitted,
+                   attempts_made: 0,
+                   deadline_ms: nil,
+                   result: nil,
+                   stalled: false
+                 }}
 
-            {:ok, false} ->
-              {:error, :not_found}
+              {:ok, false} ->
+                {:error, :not_found}
 
-            {:error, reason} ->
-              {:error, reason}
-          end
+              {:error, reason} ->
+                {:error, reason}
+            end
 
-        true ->
-          {:ok,
-           %{
-             phase: m.phase,
-             attempts_made: m.attempts_made,
-             deadline_ms: m.request["deadline_ms"],
-             result: m.result,
-             stalled: stalled?(cfg, key, m)
-           }}
+          true ->
+            {:ok,
+             %{
+               phase: m.phase,
+               attempts_made: m.attempts_made,
+               deadline_ms: m.request["deadline_ms"],
+               result: m.result,
+               stalled: stalled?(cfg, key, m)
+             }}
+        end
+
+      {:error, :replay_too_long} ->
+        {:error, :replay_too_long}
+
+      {:error, _} ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp read_run(store, stream, from \\ 1, acc \\ [], pages \\ @max_replay_pages)
+  defp read_run(_store, _stream, _from, _acc, 0), do: {:error, :replay_too_long}
+
+  defp read_run(store, stream, from, acc, pages) do
+    with {:ok, rows, head} <- Log.read(store, stream, from, 1_000) do
+      last =
+        Enum.reduce(rows, from - 1, fn row, seq ->
+          if is_map(row) and is_integer(Map.get(row, :sequence)),
+            do: max(seq, row.sequence),
+            else: seq
+        end)
+
+      if rows != [] and last >= from and last < head.revision do
+        read_run(store, stream, last + 1, [rows | acc], pages - 1)
+      else
+        {:ok, [rows | acc] |> Enum.reverse() |> Enum.concat(), head}
       end
-    else
-      {:error, _} -> {:error, :unavailable}
     end
   end
 

@@ -273,12 +273,14 @@ defmodule Elzoo.SearchData do
   # $1 is the query input, $2..$5 the tenant, permitted sources, k and content bound; both access
   # predicates apply in `ranked` before ordering and LIMIT.
   defp retrieve(binding, request, ranked, {score_type, order}, input, key, extra \\ []) do
+    b = %{binding | statement_timeout_ms: request.statement_timeout_ms}
+
     transaction(
-      %{binding | statement_timeout_ms: request.statement_timeout_ms},
+      b,
       :read,
       request.tenant,
       fn ->
-        require_index!(binding)
+        require_index!(b)
 
         if request.allowed_sources == [] do
           {:ok, []}
@@ -288,7 +290,7 @@ defmodule Elzoo.SearchData do
 
           result =
             ranked!(
-              binding,
+              b,
               key,
               """
               WITH ranked AS MATERIALIZED (
@@ -302,7 +304,7 @@ defmodule Elzoo.SearchData do
               SELECT * FROM (
                 SELECT c.source_ref,c.version,c.chunk_index,c.content,c.content_digest,
                        c.source_digest,c.start_byte,c.end_byte,r.score,false AS overflow
-                FROM admitted r JOIN #{table(binding)} c
+                FROM admitted r JOIN #{table(b)} c
                   ON c.tenant=$2 AND c.source_ref=r.source_ref AND c.version=r.version
                      AND c.chunk_index=r.chunk_index
                 UNION ALL
@@ -323,7 +325,7 @@ defmodule Elzoo.SearchData do
 
           case result.rows do
             [[nil, nil, nil, nil, nil, nil, nil, nil, nil, true]] ->
-              binding.repo.rollback({:refused, :invalid_request})
+              b.repo.rollback({:refused, :invalid_request})
 
             rows ->
               {:ok, Enum.map(rows, &candidate(&1, request, key))}

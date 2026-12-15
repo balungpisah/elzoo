@@ -126,7 +126,7 @@ a Run that was not accepted yet).
 | --- | --- |
 | `submit(queue, job_key, input, policy, deadline_ms)` | `{:error, {:invalid, :job_key \| :input \| :max_attempts \| :backoff \| :deadline_ms}}` (first failing field; `:deadline_ms` here when it is not an integer); `{:ok, %{phase: :submitted}}` when the `requested` record and its `jobs` outbox item commit; `{:duplicate, status}` for a stored key with the same request, `status` being what `status/2` returns; `{:error, :job_key_conflict}` for a stored key with another request; `{:error, {:invalid, :deadline_ms}}` for a key that is not stored and a deadline not later than the clock (nothing stored); `{:error, {:rejected, reason}}` for a Store refusal; `{:error, :contended}` after three conflicting rounds; `{:error, :unavailable}` when no Submitter receives the call; `{:indeterminate, info}` when the call exits or the append is indeterminate |
 | `cancel(queue, job_key, requested_by)` | `{:error, {:invalid, :requested_by}}` unless `requested_by` is 1..200 bytes of UTF-8 without NUL; `{:ok, :cancelled}` when the `cancelled` record commits (the Oban job is then cancelled best-effort); `{:error, :not_found}` for a key that was never submitted; `{:error, {:terminal, phase}}`; `{:error, :damaged}` for a damaged Run stream; `{:error, :replay_too_long}` when the Run stream outgrew the Writer's replay bound; `{:error, :unavailable}` when the Run Writer cannot start otherwise or the task supervisor is gone; `{:error, {:rejected, reason}}`; `{:error, :contended}` after three conflicting rounds; `{:indeterminate, info}` when the start or the result of the cancel task times out or exits, or the write is indeterminate |
-| `status(queue, job_key)` | `{:ok, %{phase, attempts_made, deadline_ms, result, stalled}}`, with `phase: :submitted`, `attempts_made: 0`, `deadline_ms: nil`, `result: nil` and `stalled: false` for a stored key whose Run is not accepted yet; `{:error, :not_found}`; `{:error, :damaged}`; `{:error, :unavailable}` for a failed Store read |
+| `status(queue, job_key)` | `{:ok, %{phase, attempts_made, deadline_ms, result, stalled}}`, with `phase: :submitted`, `attempts_made: 0`, `deadline_ms: nil`, `result: nil` and `stalled: false` for a stored key whose Run is not accepted yet; `{:error, :not_found}`; `{:error, :damaged}`; `{:error, :replay_too_long}` when the Run stream outgrew the replay bound; `{:error, :unavailable}` for a failed Store read |
 
 Worker execution results (Oban return values):
 
@@ -155,6 +155,11 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
 `{:skip, {:insert, reason}}` otherwise.
 
 ## Changes
+
+- **2026-12-15:**
+  - `DurableJob.start_link/1` now validates keyword options and required `:queue`, `:store`, `:repo`, `:oban` keys upfront and addresses children via the supervisor pid (`child_pid/2`) instead of allocating 4 dynamic `String.to_atom/1` atoms per queue.
+  - `DurableJob.status/2` (`status_of/2`) now paginates Run-stream reads up to `head.revision` with the 10,000-page replay bound (`{:error, :replay_too_long}`) instead of reading only the first 1,000 rows.
+  - **To move:** use `DurableJob.relay_process/1` (or `Supervisor.which_children/1`) rather than guessing registered child atom names.
 
 - **2026-12-14 (breaking):**
   - `status/2` and `cancel/3` now guard `is_binary(job_key)` before building the Run stream name,

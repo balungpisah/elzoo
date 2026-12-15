@@ -698,6 +698,8 @@ defmodule Elzoo.DurableLog.Postgres do
     end
   end
 
+  def ack_batch(_store, _pairs), do: {:error, :malformed}
+
   defp partition_ack_batch(pairs) do
     counts =
       Enum.reduce(pairs, %{}, fn

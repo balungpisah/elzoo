@@ -1683,3 +1683,340 @@ defmodule Elzoo.Jobs.FailureMessageTest do
     assert state.max_backoff == 4_294_967_295
   end
 end
+
+defmodule Elzoo.Jobs.Issue1765Test do
+  use ExUnit.Case, async: false
+  alias Elzoo.Jobs
+  alias Elzoo.Jobs.{TestHelper, TestRepo, Worker}
+
+  setup_all do
+    prefix = TestHelper.setup_database!()
+    on_exit(fn -> TestHelper.drop!(prefix) end)
+    %{prefix: prefix}
+  end
+
+  setup %{prefix: prefix} do
+    TestRepo.query!(
+      "truncate #{prefix}.oban_jobs, #{prefix}.elzoo_job_completions restart identity",
+      [],
+      log: false
+    )
+
+    :ok
+  end
+
+  defp oban(ctx, name),
+    do: start_supervised!({Oban, TestHelper.oban_opts(name, ctx.prefix, [])}, id: name) && name
+
+  test "changeset/4 protects reserved args keys and rejects structs/non-maps", ctx do
+    cs =
+      Jobs.changeset("q", "k", 3, %{
+        "v" => 99,
+        "queue" => "hijack",
+        "job_key" => "hijack",
+        "base_backoff_ms" => 500,
+        v: 99,
+        queue: "hijack_atom",
+        job_key: "hijack_atom"
+      })
+
+    assert cs.valid?
+
+    assert cs.changes.args == %{
+             "v" => 1,
+             "queue" => "q",
+             "job_key" => "k",
+             "base_backoff_ms" => 500
+           }
+
+    o = oban(ctx, JobsReservedCheck)
+    assert {:ok, id} = Jobs.enqueue(o, cs)
+    assert {:ok, {^id, "available"}} = Jobs.state(o, "q", "k")
+
+    for bad <- [URI.parse("https://example.com"), nil, [], 42] do
+      assert_raise FunctionClauseError, fn -> Jobs.changeset("q", "k", 3, bad) end
+    end
+  end
+
+  test "state/3 orders matching rows by desc: j.id with limit(1)", ctx do
+    o = oban(ctx, JobsStateOrder)
+    args = %{"v" => 1, "queue" => "q-ord", "job_key" => "k-ord"}
+
+    {:ok, %Oban.Job{id: id1}} = Oban.insert(o, Worker.new(args, queue: "q-ord"))
+    {:ok, %Oban.Job{id: id2}} = Oban.insert(o, Worker.new(args, queue: "q-ord"))
+    assert id2 > id1
+
+    TestRepo.query!(
+      "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+      [id2],
+      log: false
+    )
+
+    assert Jobs.state(o, "q-ord", "k-ord") == {:ok, {id2, "completed"}}
+  end
+
+  test "prune_completions/2 uses PostgreSQL now() and rejects out-of-range seconds", ctx do
+    o = oban(ctx, JobsPruneBounds)
+
+    for bad <- [0, -1, 2_147_483_648, 9_999_999_999_999, "60", nil] do
+      assert Jobs.prune_completions(o, bad) == {:error, :invalid_argument}
+    end
+
+    TestRepo.query!(
+      """
+      INSERT INTO #{ctx.prefix}.elzoo_job_completions (job_id, queue, job_key, state, recorded_at)
+      VALUES
+        (101, 'q', 'old', 'completed', pg_catalog.now() - interval '120 seconds'),
+        (102, 'q', 'fresh', 'completed', pg_catalog.now() - interval '30 seconds')
+      """,
+      [],
+      log: false
+    )
+
+    assert Jobs.prune_completions(o, 60) == {:ok, 1}
+    assert Jobs.state_by_id(o, 101) == {:ok, :absent}
+    assert Jobs.state_by_id(o, 102) == {:ok, {102, "completed"}}
+    assert Jobs.prune_completions(o, 2_147_483_647) == {:ok, 0}
+  end
+
+  test "nested enqueue/2 uses SAVEPOINT and handles {0, _} delete_all without aborting caller transaction",
+       ctx do
+    o = oban(ctx, JobsNestedSavepoint)
+    {:ok, first} = Jobs.enqueue(o, Jobs.changeset("q", "race-del", 3))
+
+    # 1. Trigger a completion + delete of the new row during insert_and_settle so delete_all sees {0, nil}.
+    parent = self()
+    handler_id = {__MODULE__, :race_delete, make_ref()}
+
+    :telemetry.attach(
+      handler_id,
+      [:oban, :engine, :insert_job, :stop],
+      fn _, _, %{changeset: cs, job: %Oban.Job{id: new_id}}, _ ->
+        if Ecto.Changeset.get_field(cs, :args)["job_key"] == "race-del" do
+          Task.async(fn ->
+            TestRepo.query!(
+              "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+              [first],
+              log: false
+            )
+
+            TestRepo.query!("DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1", [first],
+              log: false
+            )
+          end)
+          |> Task.await(30_000)
+
+          # Delete the just-inserted row inside the same transaction so settle_insert's delete_all returns {0, nil}.
+          TestRepo.query!("DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1", [new_id], log: false)
+          send(parent, :raced_and_deleted)
+        end
+      end,
+      nil
+    )
+
+    try do
+      assert {:ok, {{:ok, other}, {:ok, ^first}, [[1]]}} =
+               TestRepo.transaction(fn ->
+                 other = Jobs.enqueue(o, Jobs.changeset("q", "beside-race-del", 3))
+                 res = Jobs.enqueue(o, Jobs.changeset("q", "race-del", 3))
+                 {other, res, TestRepo.query!("SELECT 1", [], log: false).rows}
+               end)
+
+      assert_received :raced_and_deleted
+      assert Jobs.state_by_id(o, other) == {:ok, {other, "available"}}
+    after
+      :telemetry.detach(handler_id)
+    end
+
+    # 2. A SQL error inside nested settle_insert (after Oban.insert committed inside its inner
+    # savepoint) rolls back SAVEPOINT elzoo_jobs_insert so no duplicate row leaks, DBConnection
+    # stays connected, PostgreSQL exits 25P02, and the caller's outer transaction commits cleanly.
+    {:ok, first_del_fail} = Jobs.enqueue(o, Jobs.changeset("q", "delete-fail", 3))
+
+    TestRepo.query!(
+      """
+      CREATE FUNCTION #{ctx.prefix}.fail_delete_marked_job()
+      RETURNS pg_catalog.trigger
+      LANGUAGE plpgsql
+      AS $$
+      BEGIN
+        IF OLD.args->>'job_key' = 'delete-fail' AND OLD.state = 'available' THEN
+          RAISE EXCEPTION 'simulated settle delete failure';
+        END IF;
+        RETURN OLD;
+      END;
+      $$
+      """,
+      [],
+      log: false
+    )
+
+    TestRepo.query!(
+      """
+      CREATE TRIGGER fail_delete_marked_job_trg
+      BEFORE DELETE ON #{ctx.prefix}.oban_jobs
+      FOR EACH ROW
+      EXECUTE FUNCTION #{ctx.prefix}.fail_delete_marked_job()
+      """,
+      [],
+      log: false
+    )
+
+    on_exit(fn ->
+      TestRepo.query!(
+        "DROP TRIGGER IF EXISTS fail_delete_marked_job_trg ON #{ctx.prefix}.oban_jobs",
+        [],
+        log: false
+      )
+
+      TestRepo.query!(
+        "DROP FUNCTION IF EXISTS #{ctx.prefix}.fail_delete_marked_job()",
+        [],
+        log: false
+      )
+    end)
+
+    del_fail_handler = {__MODULE__, :race_delete_fail, make_ref()}
+
+    :telemetry.attach(
+      del_fail_handler,
+      [:oban, :engine, :insert_job, :start],
+      fn _, _, %{changeset: cs}, _ ->
+        if Ecto.Changeset.get_field(cs, :args)["job_key"] == "delete-fail" do
+          Task.async(fn ->
+            TestRepo.query!(
+              "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+              [first_del_fail],
+              log: false
+            )
+
+            TestRepo.query!("DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1", [first_del_fail],
+              log: false
+            )
+          end)
+          |> Task.await(30_000)
+        end
+      end,
+      nil
+    )
+
+    try do
+      assert {:ok, {{:error, {:exception, Postgrex.Error}}, [[1]], {:ok, survived_id}}} =
+               TestRepo.transaction(fn ->
+                 failed = Jobs.enqueue(o, Jobs.changeset("q", "delete-fail", 3))
+                 probe = TestRepo.query!("SELECT 1", [], log: false).rows
+                 survived = Jobs.enqueue(o, Jobs.changeset("q", "after-fail", 3))
+                 {failed, probe, survived}
+               end)
+
+      assert Jobs.state_by_id(o, survived_id) == {:ok, {survived_id, "available"}}
+      assert Jobs.states(o, "q", "delete-fail") == {:ok, [{first_del_fail, "completed"}]}
+    after
+      :telemetry.detach(del_fail_handler)
+    end
+
+    # 3. A BEFORE DELETE trigger returning NULL suppresses delete_all ({0, nil}) while the
+    # inserted row still exists: settle_insert verifies existence and rolls back the savepoint
+    # (nested) or enqueue transaction (non-nested) so no duplicate runnable job commits.
+    {:ok, first_suppressed} = Jobs.enqueue(o, Jobs.changeset("q", "delete-null", 3))
+    {:ok, first_suppressed_nested} = Jobs.enqueue(o, Jobs.changeset("q", "delete-null-nested", 3))
+
+    TestRepo.query!(
+      """
+      CREATE FUNCTION #{ctx.prefix}.suppress_delete_marked_job()
+      RETURNS pg_catalog.trigger
+      LANGUAGE plpgsql
+      AS $$
+      BEGIN
+        IF OLD.args->>'job_key' IN ('delete-null', 'delete-null-nested') AND OLD.state = 'available' THEN
+          RETURN NULL;
+        END IF;
+        RETURN OLD;
+      END;
+      $$
+      """,
+      [],
+      log: false
+    )
+
+    TestRepo.query!(
+      """
+      CREATE TRIGGER suppress_delete_marked_job_trg
+      BEFORE DELETE ON #{ctx.prefix}.oban_jobs
+      FOR EACH ROW
+      EXECUTE FUNCTION #{ctx.prefix}.suppress_delete_marked_job()
+      """,
+      [],
+      log: false
+    )
+
+    on_exit(fn ->
+      TestRepo.query!(
+        "DROP TRIGGER IF EXISTS suppress_delete_marked_job_trg ON #{ctx.prefix}.oban_jobs",
+        [],
+        log: false
+      )
+
+      TestRepo.query!(
+        "DROP FUNCTION IF EXISTS #{ctx.prefix}.suppress_delete_marked_job()",
+        [],
+        log: false
+      )
+    end)
+
+    suppressed_handler = {__MODULE__, :race_delete_null, make_ref()}
+
+    :telemetry.attach(
+      suppressed_handler,
+      [:oban, :engine, :insert_job, :start],
+      fn _, _, %{changeset: cs}, _ ->
+        target_id =
+          case Ecto.Changeset.get_field(cs, :args)["job_key"] do
+            "delete-null" -> first_suppressed
+            "delete-null-nested" -> first_suppressed_nested
+            _ -> nil
+          end
+
+        if target_id do
+          Task.async(fn ->
+            TestRepo.query!(
+              "UPDATE #{ctx.prefix}.oban_jobs SET state = 'completed' WHERE id = $1",
+              [target_id],
+              log: false
+            )
+
+            TestRepo.query!(
+              "DELETE FROM #{ctx.prefix}.oban_jobs WHERE id = $1",
+              [target_id],
+              log: false
+            )
+          end)
+          |> Task.await(30_000)
+        end
+      end,
+      nil
+    )
+
+    try do
+      # 3a. Non-nested: rolls back the enqueue transaction, returning {:error, :unavailable} with no duplicate job.
+      assert {:error, :unavailable} = Jobs.enqueue(o, Jobs.changeset("q", "delete-null", 3))
+      assert Jobs.states(o, "q", "delete-null") == {:ok, [{first_suppressed, "completed"}]}
+
+      # 3b. Nested: rolls back SAVEPOINT elzoo_jobs_insert without aborting caller's outer transaction.
+      assert {:ok, {{:error, :unavailable}, [[1]], {:ok, ok_after_null}}} =
+               TestRepo.transaction(fn ->
+                 suppressed = Jobs.enqueue(o, Jobs.changeset("q", "delete-null-nested", 3))
+                 probe = TestRepo.query!("SELECT 1", [], log: false).rows
+                 ok = Jobs.enqueue(o, Jobs.changeset("q", "after-null", 3))
+                 {suppressed, probe, ok}
+               end)
+
+      assert Jobs.state_by_id(o, ok_after_null) == {:ok, {ok_after_null, "available"}}
+
+      assert Jobs.states(o, "q", "delete-null-nested") ==
+               {:ok, [{first_suppressed_nested, "completed"}]}
+    after
+      :telemetry.detach(suppressed_handler)
+    end
+  end
+end

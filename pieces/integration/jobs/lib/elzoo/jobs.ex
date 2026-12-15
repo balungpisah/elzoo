@@ -32,9 +32,15 @@ defmodule Elzoo.Jobs do
   budget (the Run budget is owned by the caller); `backoff` holds the retry
   policy fields the worker's `backoff/1` needs.
   """
-  def changeset(queue, job_key, max_attempts, backoff \\ %{}) do
+  def changeset(queue, job_key, max_attempts, backoff \\ %{})
+      when is_map(backoff) and not is_struct(backoff) do
+    args =
+      backoff
+      |> Map.drop(["v", "queue", "job_key", :v, :queue, :job_key])
+      |> Map.merge(%{"v" => 1, "queue" => queue, "job_key" => job_key})
+
     Elzoo.Jobs.Worker.new(
-      Map.merge(%{"v" => 1, "queue" => queue, "job_key" => job_key}, backoff),
+      args,
       queue: queue,
       max_attempts: max_attempts,
       unique: [keys: [:queue, :job_key], period: :infinity, states: :all]
@@ -50,7 +56,8 @@ defmodule Elzoo.Jobs do
   For a valid changeset of this Piece's worker whose args carry the binary
   `queue` of the job and a binary `job_key`, a terminal fact of that key in
   `elzoo_job_completions` answers `{:ok, completed_id}` and inserts nothing,
-  also after Oban pruned the finished row; such a key takes no lock, so it never
+  also after Oban pruned the finished row, for as long as the ledger keeps its
+  row (`prune_completions/2` ends that); such a key takes no lock, so it never
   answers `{:retry, :unique_lock_held}`. Otherwise the lookup and the insert
   run in one transaction (or the caller's) in which Oban's insert takes its
   unique advisory lock until commit; a fact that commits between the lookup and
@@ -127,7 +134,9 @@ defmodule Elzoo.Jobs do
   # Oban's insert_unique takes pg_try_advisory_xact_lock inside this
   # transaction, so the lock is held until the outer commit and concurrent
   # enqueues of one key serialize. Nested in a caller's transaction, neither
-  # transaction may retry (Oban.Repo.transaction/3 nested-transaction warning).
+  # transaction may retry (Oban.Repo.transaction/3 nested-transaction warning),
+  # and insert_and_settle runs inside an explicit SAVEPOINT so any insert or
+  # settle failure never leaves the caller's outer transaction aborted (25P02).
   defp enqueue_once(conf, oban, changeset, queue, job_key) do
     nested? = Oban.Repo.in_transaction?(conf)
 
@@ -139,7 +148,13 @@ defmodule Elzoo.Jobs do
             {:ok, id}
 
           nil ->
-            insert_and_settle(conf, oban, changeset, queue, job_key)
+            if nested? do
+              in_nested_savepoint(conf, fn ->
+                insert_and_settle(conf, oban, changeset, queue, job_key, true)
+              end)
+            else
+              insert_and_settle(conf, oban, changeset, queue, job_key, false)
+            end
         end
       end,
       if(nested?, do: [retry: false], else: [])
@@ -150,14 +165,54 @@ defmodule Elzoo.Jobs do
     end
   end
 
+  defp in_nested_savepoint(conf, fun) do
+    case Oban.Repo.query(conf, "SAVEPOINT elzoo_jobs_insert", [], log: false) do
+      {:ok, _} ->
+        try do
+          case fun.() do
+            {:ok, _} = ok ->
+              case Oban.Repo.query(conf, "RELEASE SAVEPOINT elzoo_jobs_insert", [], log: false) do
+                {:ok, _} -> ok
+                {:error, _} -> {:error, :unavailable}
+              end
+
+            other ->
+              rollback_savepoint(conf)
+              other
+          end
+        rescue
+          e ->
+            rollback_savepoint(conf)
+            {:error, {:exception, e.__struct__}}
+        catch
+          :exit, _ ->
+            rollback_savepoint(conf)
+            {:error, :exit}
+
+          :throw, _ ->
+            rollback_savepoint(conf)
+            {:error, :unavailable}
+        end
+
+      {:error, _} ->
+        {:error, :unavailable}
+    end
+  end
+
+  defp rollback_savepoint(conf) do
+    _ = Oban.Repo.query(conf, "ROLLBACK TO SAVEPOINT elzoo_jobs_insert", [], log: false)
+    _ = Oban.Repo.query(conf, "RELEASE SAVEPOINT elzoo_jobs_insert", [], log: false)
+    :ok
+  end
+
   # Runs on a ledger miss; refuses before Oban.insert so no pg_notify can run.
-  defp insert_and_settle(conf, oban, changeset, queue, job_key) do
+  defp insert_and_settle(conf, oban, changeset, queue, job_key, nested?) do
     if notifier_channel_too_long?(conf) do
       {:error, :notifier_channel_too_long}
     else
       case Oban.insert(oban, changeset, retry: false) do
         {:ok, %Oban.Job{id: id, conflict?: false}} when is_integer(id) ->
-          settle_insert(conf, queue, job_key, id)
+          settle_insert(conf, queue, job_key, id, nested?)
 
         other ->
           reply(other)
@@ -167,16 +222,32 @@ defmodule Elzoo.Jobs do
 
   # A terminal fact of another job of this key committed after the first lookup
   # (its row may already be pruned): delete the new row, answer the completed id.
-  defp settle_insert(conf, queue, job_key, id) do
+  # If deletion is suppressed (e.g. BEFORE DELETE returning NULL so row `id`
+  # still exists) or deletes an unexpected count, roll back the savepoint
+  # (nested) or transaction (non-nested) so no duplicate job commits.
+  defp settle_insert(conf, queue, job_key, id, nested?) do
     case completion_by_key(conf, queue, job_key, id) do
       nil ->
         {:ok, id}
 
       {completed_id, _state} ->
-        {1, _} = Oban.Repo.delete_all(conf, Oban.Job |> where([j], j.id == ^id))
-        {:ok, completed_id}
+        case Oban.Repo.delete_all(conf, Oban.Job |> where([j], j.id == ^id)) do
+          {1, _} ->
+            {:ok, completed_id}
+
+          {0, _} ->
+            if Oban.Repo.exists?(conf, Oban.Job |> where([j], j.id == ^id)),
+              do: rollback_settle(conf, nested?),
+              else: {:ok, completed_id}
+
+          {_count, _} ->
+            rollback_settle(conf, nested?)
+        end
     end
   end
+
+  defp rollback_settle(_conf, true), do: {:error, :unavailable}
+  defp rollback_settle(conf, false), do: Oban.Repo.rollback(conf, :unavailable)
 
   @doc """
   Query for the job of `(queue, job_key)` (any state); it matches only jobs of
@@ -192,14 +263,20 @@ defmodule Elzoo.Jobs do
   def state(oban, queue, job_key) do
     conf = Oban.config(oban)
 
-    case Oban.Repo.all(conf, query(queue, job_key) |> select([j], {j.id, j.state})) do
+    case Oban.Repo.all(
+           conf,
+           query(queue, job_key)
+           |> order_by([j], desc: j.id)
+           |> limit(1)
+           |> select([j], {j.id, j.state})
+         ) do
       [] ->
         case completion_by_key(conf, queue, job_key) do
           nil -> {:ok, :absent}
           pair -> {:ok, pair}
         end
 
-      [{id, state} | _] ->
+      [{id, state}] ->
         {:ok, {id, state}}
     end
   rescue
@@ -260,22 +337,29 @@ defmodule Elzoo.Jobs do
     :exit, _ -> {:error, :unavailable}
   end
 
+  @max_prune_seconds 2_147_483_647
+
   @doc """
-  Prune durable completion records older than `older_than_seconds` (positive
-  integer) from `elzoo_job_completions`. Returns `{:ok, deleted_count}` or
-  `{:error, :invalid_argument | :unavailable}`.
+  Prune durable completion records older than `older_than_seconds` (`1..2_147_483_647`)
+  from `elzoo_job_completions`, computing the cutoff in PostgreSQL (`pg_catalog.now()`).
+  Returns `{:ok, deleted_count}` or `{:error, :invalid_argument | :unavailable}`.
   """
   def prune_completions(oban, older_than_seconds)
-      when is_integer(older_than_seconds) and older_than_seconds > 0 do
+      when is_integer(older_than_seconds) and older_than_seconds in 1..@max_prune_seconds do
     conf = Oban.config(oban)
 
     if completions_table_exists?(conf) do
-      cutoff = DateTime.add(DateTime.utc_now(), -older_than_seconds, :second)
-
       {count, _} =
         Oban.Repo.delete_all(
           conf,
-          from(c in "elzoo_job_completions", where: c.recorded_at < ^cutoff)
+          from(c in "elzoo_job_completions",
+            where:
+              fragment(
+                "? < pg_catalog.now() - pg_catalog.make_interval(secs => ?::pg_catalog.int4)",
+                c.recorded_at,
+                ^older_than_seconds
+              )
+          )
         )
 
       {:ok, count}
