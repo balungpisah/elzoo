@@ -42,7 +42,13 @@ No Cure source; nothing here needs the Cure compiler.
   offered; it would be a later change of the ready Pieces it touches, under the same IDs.
 - `Elzoo.AuditLog.Migration.up(store_prefix:, carbonite_prefix:, excluded_columns:)` inside a
   consumer-owned Ecto migration, run by the audit owner role, without a migrator `prefix:` or
-  with `prefix:` equal to `carbonite_prefix`. `Elzoo.AuditLog.Migration.secure(carbonite_prefix)`
+  with `prefix:` equal to `carbonite_prefix`. `up/1`, `secure/1` and `down/1` flush prior queued
+  migration commands, pin `search_path` to `pg_catalog, pg_temp` across both direct queries
+  (including Carbonite V4's `pg_current_xact_id()` query) and queued DDL/DML (transaction-locally
+  inside a migration transaction — which `up/1` and `down/1` require because Carbonite V4
+  executes `LOCK TABLE` — or on a single checked-out connection when `secure/1` runs under
+  `@disable_ddl_transaction true`), and restore the caller's `search_path` before returning.
+  `Elzoo.AuditLog.Migration.secure(carbonite_prefix)`
   must run after any later Carbonite migration (Carbonite recreates `capture_changes()` and that
   resets `SECURITY DEFINER` and the fixed `search_path`). `down/1` retains the audit schema,
   because it can contain the Ecto migrator's own `schema_migrations` table; drop it yourself if
@@ -64,8 +70,8 @@ No Cure source; nothing here needs the Cure compiler.
   and run the step again) and `verify/3` give `:stream_index_missing`. A failed concurrent build leaves an
   invalid index, which the step refuses with a `RuntimeError` instead of skipping it; then run
   `DROP INDEX CONCURRENTLY <audit schema>.elzoo_audit_changes_stream` and the step again. Keep
-  `up/1` and the step in two migrations: in one migration the step reads the catalog before
-  `up/1`'s queued DDL has run, and the concurrent build cannot run inside `up/1`'s transaction.
+  `up/1` and the step in two migrations: the concurrent build cannot run inside `up/1`'s
+  transaction.
 - `Elzoo.AuditLog.verify(repo, store_prefix, carbonite_prefix)` — call at startup, through the
   Repo the Store writes through: `:ok`, or `{:error, :not_installed | :trigger_disabled |
   :not_secured | :stream_index_missing | :unavailable}`, the first that holds in this order.

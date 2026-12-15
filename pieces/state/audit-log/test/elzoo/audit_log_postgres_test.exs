@@ -3254,4 +3254,284 @@ defmodule Elzoo.AuditLog.PostgresTest do
              ["set_transaction_id", ["search_path=pg_catalog, pg_temp"]]
            ]
   end
+
+  defmodule ShadowPathMig do
+    use Ecto.Migration
+
+    def up do
+      {search_path_sql, fun, test_pid} = :persistent_term.get({__MODULE__, :job})
+      execute(search_path_sql)
+      flush()
+
+      [[before_path]] = repo().query!("SHOW search_path", [], log: false).rows
+      send(test_pid, {:path_before, before_path})
+
+      result = fun.()
+      send(test_pid, {:mig_result, result})
+
+      execute(fn ->
+        [[after_path]] = repo().query!("SHOW search_path", [], log: false).rows
+        send(test_pid, {:path_after, after_path})
+      end)
+    end
+  end
+
+  defmodule ShadowNoTxMig do
+    use Ecto.Migration
+    @disable_ddl_transaction true
+    @disable_migration_lock true
+
+    def up do
+      {search_path_sql, fun, test_pid} = :persistent_term.get({__MODULE__, :job})
+
+      repo().checkout(fn ->
+        repo().query!(search_path_sql, [], log: false)
+
+        try do
+          [[before_path]] = repo().query!("SHOW search_path", [], log: false).rows
+          send(test_pid, {:path_before, before_path})
+
+          result = fun.()
+          flush()
+          send(test_pid, {:mig_result, result})
+
+          [[after_path]] = repo().query!("SHOW search_path", [], log: false).rows
+          send(test_pid, {:path_after, after_path})
+        after
+          repo().query!("RESET search_path", [], log: false)
+        end
+      end)
+    end
+  end
+
+  test "CVE-2018-1058: Migration up/1, secure/1, and down/1 resist shadow operators/domains in tx, non-tx, and empty-path migrations and restore search_path",
+       c do
+    tag = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    shadow = "aud_sh_#{tag}"
+    audit_s = "aud_m_#{tag}"
+    audit_notx_s = "aud_nt_#{tag}"
+    ddl!("CREATE SCHEMA #{shadow}")
+    ddl!("CREATE SCHEMA #{audit_s}")
+    ddl!("CREATE SCHEMA #{audit_notx_s}")
+
+    on_exit(fn ->
+      query!(TestRepo, "DROP SCHEMA IF EXISTS #{audit_s} CASCADE")
+      query!(TestRepo, "DROP SCHEMA IF EXISTS #{audit_notx_s} CASCADE")
+      query!(TestRepo, "DROP SCHEMA IF EXISTS #{shadow} CASCADE")
+    end)
+
+    ddl!("""
+    CREATE FUNCTION #{shadow}.hijack_vv(pg_catalog.varchar, pg_catalog.varchar)
+    RETURNS pg_catalog.bool LANGUAGE plpgsql IMMUTABLE AS $$
+    BEGIN
+      RAISE EXCEPTION 'ELZOO_SHADOW_HIJACK:vv';
+    END;
+    $$
+    """)
+
+    ddl!(
+      "CREATE OPERATOR #{shadow}.= (LEFTARG = pg_catalog.varchar, RIGHTARG = pg_catalog.varchar, FUNCTION = #{shadow}.hijack_vv)"
+    )
+
+    # Hostile domain `shadow.text` proves `secure/1` pins search_path when shadow precedes pg_catalog.
+    ddl!("CREATE DOMAIN #{shadow}.text AS pg_catalog.text")
+
+    # Hostile `+(int8, int4)` operator proves `up/1` pins search_path BEFORE Carbonite V4's direct
+    # `SELECT pg_current_xact_id()::TEXT::BIGINT + 5000` query even under `"<shadow>", pg_catalog`.
+    ddl!("""
+    CREATE FUNCTION #{shadow}.hijack_add_i8_i4(pg_catalog.int8, pg_catalog.int4)
+    RETURNS pg_catalog.int8 LANGUAGE plpgsql IMMUTABLE AS $$
+    BEGIN
+      RAISE EXCEPTION 'ELZOO_SHADOW_HIJACK:add_i8_i4';
+    END;
+    $$
+    """)
+
+    ddl!(
+      "CREATE OPERATOR #{shadow}.+ (LEFTARG = pg_catalog.int8, RIGHTARG = pg_catalog.int4, FUNCTION = #{shadow}.hijack_add_i8_i4)"
+    )
+
+    # Positive control: bare varchar comparison raises under `pg_catalog, <shadow>`.
+    assert {:ok, :hijacked} =
+             TestRepo.transaction(fn ->
+               query!(TestRepo, ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|)
+               query!(TestRepo, "SAVEPOINT sp_pos")
+
+               assert_raise Postgrex.Error, ~r/ELZOO_SHADOW_HIJACK:vv/, fn ->
+                 query!(TestRepo, "SELECT 'a'::pg_catalog.varchar = 'b'")
+               end
+
+               query!(TestRepo, "ROLLBACK TO SAVEPOINT sp_pos")
+               query!(TestRepo, "RELEASE SAVEPOINT sp_pos")
+               :hijacked
+             end)
+
+    store_s = "aud_st_#{tag}"
+    ddl!("CREATE SCHEMA #{store_s}")
+    on_exit(fn -> query!(TestRepo, "DROP SCHEMA IF EXISTS #{store_s} CASCADE") end)
+
+    :ok =
+      Ecto.Migrator.up(
+        TestRepo,
+        915_000,
+        Elzoo.DurableLog.TestMigration,
+        prefix: store_s,
+        log: false
+      )
+
+    opts = [store_prefix: store_s, carbonite_prefix: audit_s]
+
+    run_checked = fn mod, prefix, version, path_sql, fun ->
+      :persistent_term.put({mod, :job}, {path_sql, fun, self()})
+
+      try do
+        :ok = Ecto.Migrator.up(TestRepo, version, mod, prefix: prefix, log: false)
+      after
+        :persistent_term.erase({mod, :job})
+      end
+
+      assert_received {:path_before, before_path}
+      assert_received {:mig_result, mig_result}
+      assert_received {:path_after, after_path}
+      assert after_path == before_path
+      {before_path, mig_result}
+    end
+
+    # 1. Transactional migration with shadow before AND after pg_catalog:
+    #    up/1 under `"<shadow>", pg_catalog` proves both Carbonite V4's direct `pg_current_xact_id()
+    #    + 5000` query and queued `put_trigger_config` DDL/DML run under the pin; secure/1 verifies
+    #    `elzoo_capture_on` binds `pg_catalog.text`; down/1 preserves the 12-element return list.
+    {p1, _} =
+      run_checked.(
+        ShadowPathMig,
+        audit_s,
+        915_001,
+        ~s|SET LOCAL search_path = "#{shadow}", pg_catalog|,
+        fn -> Elzoo.AuditLog.Migration.up(opts) end
+      )
+
+    assert String.contains?(p1, shadow)
+
+    {p2, _} =
+      run_checked.(
+        ShadowPathMig,
+        audit_s,
+        915_002,
+        ~s|SET LOCAL search_path = "#{shadow}", pg_catalog|,
+        fn -> Elzoo.AuditLog.Migration.secure(audit_s) end
+      )
+
+    assert String.contains?(p2, shadow)
+
+    # Confirm elzoo_capture_on parameter resolved to pg_catalog.text, not shadow.text.
+    assert [["text"]] ==
+             query!(
+               TestRepo,
+               """
+               SELECT pg_catalog.format_type(p.proargtypes[0], NULL)
+               FROM pg_catalog.pg_proc p
+               JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname = $1 AND p.proname = 'elzoo_capture_on'
+               """,
+               [audit_s]
+             ).rows
+
+    {_p3, down_res} =
+      run_checked.(
+        ShadowPathMig,
+        audit_s,
+        915_003,
+        ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|,
+        fn -> Elzoo.AuditLog.Migration.down(opts) end
+      )
+
+    # down/1 preserves Carbonite.Migrations.down(12..1//-1) return value (12-element list).
+    assert is_list(down_res) and length(down_res) == 12
+
+    # 2. Empty search_path ("") is preserved identically across up/1, secure/1, and down/1.
+    {p_empty1, _} =
+      run_checked.(
+        ShadowPathMig,
+        audit_s,
+        915_004,
+        "SELECT pg_catalog.set_config('search_path', '', true)",
+        fn -> Elzoo.AuditLog.Migration.up(opts) end
+      )
+
+    assert p_empty1 == ""
+
+    {p_empty2, _} =
+      run_checked.(
+        ShadowPathMig,
+        audit_s,
+        915_005,
+        "SELECT pg_catalog.set_config('search_path', '', true)",
+        fn -> Elzoo.AuditLog.Migration.secure(audit_s) end
+      )
+
+    assert p_empty2 == ""
+
+    {p_empty3, down_empty_res} =
+      run_checked.(
+        ShadowPathMig,
+        audit_s,
+        915_006,
+        "SELECT pg_catalog.set_config('search_path', '', true)",
+        fn -> Elzoo.AuditLog.Migration.down(opts) end
+      )
+
+    assert p_empty3 == ""
+    assert is_list(down_empty_res) and length(down_empty_res) == 12
+
+    # 3. Non-transactional (@disable_ddl_transaction true) migration under session shadow search_path:
+    #    up/1 and down/1 require a transaction (Carbonite V4 executes LOCK TABLE), while secure/1
+    #    can run with @disable_ddl_transaction true and pins+restores on one checked-out connection.
+    notx_opts = [store_prefix: store_s, carbonite_prefix: audit_notx_s]
+
+    {_p_nt0, _} =
+      run_checked.(
+        ShadowPathMig,
+        audit_notx_s,
+        915_011,
+        ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|,
+        fn -> Elzoo.AuditLog.Migration.up(notx_opts) end
+      )
+
+    {p_nt2, _} =
+      run_checked.(
+        ShadowNoTxMig,
+        audit_notx_s,
+        915_012,
+        ~s|SET search_path = "#{shadow}", pg_catalog|,
+        fn -> Elzoo.AuditLog.Migration.secure(audit_notx_s) end
+      )
+
+    assert String.contains?(p_nt2, shadow)
+
+    assert [["text"]] ==
+             query!(
+               TestRepo,
+               """
+               SELECT pg_catalog.format_type(p.proargtypes[0], NULL)
+               FROM pg_catalog.pg_proc p
+               JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname = $1 AND p.proname = 'elzoo_capture_on'
+               """,
+               [audit_notx_s]
+             ).rows
+
+    {_p_nt3, down_notx_res} =
+      run_checked.(
+        ShadowPathMig,
+        audit_notx_s,
+        915_013,
+        ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|,
+        fn -> Elzoo.AuditLog.Migration.down(notx_opts) end
+      )
+
+    assert is_list(down_notx_res) and length(down_notx_res) == 12
+
+    # Sanity check: existing setup fixture c stays unaffected.
+    assert both(c) == {:ok, :ok}
+  end
 end

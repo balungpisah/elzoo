@@ -17,9 +17,15 @@ defmodule Elzoo.AuditLog.Migration do
   Grants to the application role are the consumer's (README). It also creates the stream index
   `elzoo_audit_changes_stream` on `changes ((table_pk[2])::text, transaction_id)` that
   `Elzoo.AuditLog.read/3` uses with `stream:`; `add_stream_index/1` adds it concurrently to an
-  audit schema installed by an earlier revision. `down/1` removes both triggers,
-  the attribution function and Carbonite's objects; the audit schema itself is retained because
-  it can contain the Ecto migrator's own `schema_migrations` table.
+  audit schema installed by an earlier revision. `up/1`, `secure/1` and `down/1` flush prior
+  queued migration commands, pin `search_path` to `pg_catalog, pg_temp` across both direct
+  queries (such as Carbonite V4's `pg_current_xact_id()` query) and queued DDL/DML
+  (transaction-locally inside a migration transaction — which `up/1` and `down/1` require
+  because Carbonite V4 executes `LOCK TABLE` — or via a single checked-out connection when
+  `secure/1` runs under `@disable_ddl_transaction true`), and restore the caller's `search_path`
+  before returning. `down/1` removes
+  both triggers, the attribution function and Carbonite's objects; the audit schema itself is
+  retained because it can contain the Ecto migrator's own `schema_migrations` table.
   """
   use Ecto.Migration
   alias Elzoo.AuditLog.Definitions
@@ -29,49 +35,52 @@ defmodule Elzoo.AuditLog.Migration do
 
   def up(opts \\ []) do
     {store, carbonite, excluded} = options!(opts)
-    Carbonite.Migrations.up(1..12, carbonite_prefix: carbonite)
 
-    Carbonite.Migrations.create_trigger(:elzoo_log_records,
-      table_prefix: store,
-      carbonite_prefix: carbonite
-    )
+    with_pinned_search_path(fn ->
+      Carbonite.Migrations.up(1..12, carbonite_prefix: carbonite)
 
-    trigger_options = [table_prefix: store, carbonite_prefix: carbonite]
+      Carbonite.Migrations.create_trigger(:elzoo_log_records,
+        table_prefix: store,
+        carbonite_prefix: carbonite
+      )
 
-    Carbonite.Migrations.put_trigger_config(
-      :elzoo_log_records,
-      :primary_key_columns,
-      ["stream", "sequence"],
-      trigger_options
-    )
+      trigger_options = [table_prefix: store, carbonite_prefix: carbonite]
 
-    Carbonite.Migrations.put_trigger_config(
-      :elzoo_log_records,
-      :excluded_columns,
-      excluded,
-      trigger_options
-    )
+      Carbonite.Migrations.put_trigger_config(
+        :elzoo_log_records,
+        :primary_key_columns,
+        ["stream", "sequence"],
+        trigger_options
+      )
 
-    # Replace Carbonite's DEFERRABLE CONSTRAINT TRIGGER with a non-deferrable AFTER trigger so
-    # SET CONSTRAINTS ALL DEFERRED can never defer or alter capture firing order.
-    execute(
-      ~s(DROP TRIGGER capture_changes_into_#{carbonite}_trigger ON "#{store}"."elzoo_log_records")
-    )
+      Carbonite.Migrations.put_trigger_config(
+        :elzoo_log_records,
+        :excluded_columns,
+        excluded,
+        trigger_options
+      )
 
-    execute("""
-    CREATE TRIGGER capture_changes_into_#{carbonite}_trigger AFTER INSERT OR UPDATE OR DELETE
-    ON "#{store}"."elzoo_log_records" FOR EACH ROW EXECUTE FUNCTION #{carbonite}.capture_changes()
-    """)
+      # Replace Carbonite's DEFERRABLE CONSTRAINT TRIGGER with a non-deferrable AFTER trigger so
+      # SET CONSTRAINTS ALL DEFERRED can never defer or alter capture firing order.
+      execute(
+        ~s(DROP TRIGGER capture_changes_into_#{carbonite}_trigger ON "#{store}"."elzoo_log_records")
+      )
 
-    execute(Definitions.ddl("elzoo_attribute", carbonite, "CREATE"))
-    execute(stream_index(carbonite, ""))
+      execute("""
+      CREATE TRIGGER capture_changes_into_#{carbonite}_trigger AFTER INSERT OR UPDATE OR DELETE
+      ON "#{store}"."elzoo_log_records" FOR EACH ROW EXECUTE FUNCTION #{carbonite}.capture_changes()
+      """)
 
-    execute("""
-    CREATE TRIGGER elzoo_audit_attribution BEFORE INSERT OR UPDATE OR DELETE
-    ON "#{store}"."elzoo_log_records" FOR EACH ROW EXECUTE FUNCTION #{carbonite}.elzoo_attribute()
-    """)
+      execute(Definitions.ddl("elzoo_attribute", carbonite, "CREATE"))
+      execute(stream_index(carbonite, ""))
 
-    secure(carbonite)
+      execute("""
+      CREATE TRIGGER elzoo_audit_attribution BEFORE INSERT OR UPDATE OR DELETE
+      ON "#{store}"."elzoo_log_records" FOR EACH ROW EXECUTE FUNCTION #{carbonite}.elzoo_attribute()
+      """)
+
+      secure_pinned(carbonite)
+    end)
   end
 
   @doc """
@@ -85,7 +94,10 @@ defmodule Elzoo.AuditLog.Migration do
   """
   def secure(carbonite) do
     :ok = Elzoo.AuditLog.identifier(carbonite) |> ok!("carbonite_prefix")
+    with_pinned_search_path(fn -> secure_pinned(carbonite) end)
+  end
 
+  defp secure_pinned(carbonite) do
     execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on()")
 
     for {name, _args} <- Definitions.functions(),
@@ -208,19 +220,67 @@ defmodule Elzoo.AuditLog.Migration do
 
   def down(opts \\ []) do
     {store, carbonite, _} = options!(opts)
-    execute(~s(DROP TRIGGER elzoo_audit_attribution ON "#{store}"."elzoo_log_records"))
-    execute("DROP FUNCTION #{carbonite}.elzoo_attribute()")
-    execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on(text)")
-    execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on()")
 
-    Carbonite.Migrations.drop_trigger(:elzoo_log_records,
-      table_prefix: store,
-      carbonite_prefix: carbonite
+    with_pinned_search_path(fn ->
+      execute(~s(DROP TRIGGER elzoo_audit_attribution ON "#{store}"."elzoo_log_records"))
+      execute("DROP FUNCTION #{carbonite}.elzoo_attribute()")
+      execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on(text)")
+      execute("DROP FUNCTION IF EXISTS #{carbonite}.elzoo_capture_on()")
+
+      Carbonite.Migrations.drop_trigger(:elzoo_log_records,
+        table_prefix: store,
+        carbonite_prefix: carbonite
+      )
+
+      # The audit schema is retained: it can contain the Ecto migrator's own schema_migrations
+      # table, which Carbonite's schema drop would remove under the migrator's lock.
+      Carbonite.Migrations.down(12..1//-1, carbonite_prefix: carbonite, drop_schema: false)
+    end)
+  end
+
+  # Flush prior queued commands, pin search_path to `pg_catalog, pg_temp` across both direct
+  # queries (including Carbonite V4's direct `pg_current_xact_id()` query) and queued DDL/DML
+  # (which compare varchar columns `triggers.table_prefix`/`table_name` with unqualified `=`),
+  # flush `fun.()`'s commands under the pin, and restore the caller's search_path while
+  # preserving `fun.()`'s return value.
+  defp with_pinned_search_path(fun) do
+    flush()
+
+    if repo().in_transaction?() do
+      pin_and_run(fun, true)
+    else
+      repo().checkout(fn -> pin_and_run(fun, false) end)
+    end
+  end
+
+  defp pin_and_run(fun, is_local) do
+    %{rows: [[saved]]} =
+      repo().query!("SELECT pg_catalog.current_setting('search_path')", [], log: false)
+
+    repo().query!(
+      "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', $1)",
+      [is_local],
+      log: false
     )
 
-    # The audit schema is retained: it can contain the Ecto migrator's own schema_migrations
-    # table, which Carbonite's schema drop would remove under the migrator's lock.
-    Carbonite.Migrations.down(12..1//-1, carbonite_prefix: carbonite, drop_schema: false)
+    try do
+      result = fun.()
+      flush()
+      result
+    after
+      try do
+        repo().query!(
+          "SELECT pg_catalog.set_config('search_path', $1, $2)",
+          [saved, is_local],
+          log: false
+        )
+      rescue
+        e in Postgrex.Error ->
+          if match?(%{code: :in_failed_sql_transaction}, e.postgres),
+            do: :ok,
+            else: reraise(e, __STACKTRACE__)
+      end
+    end
   end
 
   @doc false
