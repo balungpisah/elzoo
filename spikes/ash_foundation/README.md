@@ -87,9 +87,9 @@ execution results are recorded in `docs/work/ELZ-015.md` at the repository root.
   only, while `oban` is also pinned in the root `mix.exs`). They are
   comparisons, not shipped adapters.
 - `yamerl` (0.10.0) remains a transitive Hex dependency of `yaml_elixir`
-  (pulled via `ash_ai`) in this spike's lock rather than overriding it with
-  the root repository's `yamerl` fork pin, because this spike does not parse
-  untrusted YAML frontmatter.
+  (pulled via `ash` -> `reactor`) in this spike's lock rather than overriding
+  it with the root repository's `yamerl` fork pin, because this spike does not
+  parse untrusted YAML frontmatter.
 - Money/accounting, Cedar and live model routing are not exercised. A new Cure
   decision/bridge is not needed for this narrow experiment and is not claimed
   as tested.
