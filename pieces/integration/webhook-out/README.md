@@ -111,11 +111,17 @@ process-local seal.
 | `effect` | `%{binding: module, provider_account: account}`, which must match the Binding's account |
 
 The transport Need's options go into `Req.new/1`, and then the Piece merges `retry: false`,
-`redirect: false`, `receive_timeout: send_timeout_ms` and an `into` function that discards the
-response body. The Piece never sets `connect_options`: `Req.merge/2` would replace the host's
-`connect_options` as a whole, and Req refuses `connect_options` beside a host `finch` pool, so
-the host's pinning stays as given. The host connects only to the given `addresses`, with SNI and
-the `Host` header set to `host`. The POST runs through `runtime/bounded-call`, whose deadline
+`redirect: false`, `compressed: false`, `raw: true`, `receive_timeout: send_timeout_ms` and an
+`into` function that discards the response body. The Piece never sets `connect_options`:
+`Req.merge/2` would replace the host's `connect_options` as a whole, and Req refuses
+`connect_options` beside a host `finch` pool, so the host's pinning stays as given. If the
+transport Need returns an IP-pinned `url` (with a host) or `base_url` targeting one of
+`addresses`, the Piece preserves that scheme, host and port, attaches only the endpoint URL's
+path and query, and sets the `Host` header to `host` (or `host:port` for non-443 ports) when the
+transport did not already set it; setting `connect_options: [hostname: host]` alone without
+pinning `url`, `base_url`, or a custom adapter configures TLS SNI only while Finch still resolves
+the URL hostname via DNS. The host connects only to the given `addresses`, with SNI and the
+`Host` header set to `host`. The POST runs through `runtime/bounded-call`, whose deadline
 `send_timeout_ms` starts the stop; a stop without a reply is a timeout (`timed_out`), and the
 deadline also bounds the connect. The POST process is killed when bounded-call's guard acts on
 the stop, so the call normally returns just after the deadline, and at the latest
@@ -369,3 +375,9 @@ proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads a
 - **2026-12-10:** The POST transport's `into:` collector now returns `{:halt, acc}` on the first
   response body chunk instead of draining the full body, bounding receiver-body work after HTTP
   status headers arrive.
+- **2026-12-15:** `enqueue/3` now validates and encodes `payload` in a single byte-budgeted pass
+  that aborts as soon as canonical bytes exceed 65,536, preventing shared-subterm DAG and
+  oversized flat-term amplification before rejection. The POST request now explicitly sets
+  `compressed: false, raw: true` and preserves a transport-pinned `url` or `base_url` (attaching
+  the endpoint's path and query plus `Host` when unset) instead of overwriting `url` with the
+  endpoint hostname.

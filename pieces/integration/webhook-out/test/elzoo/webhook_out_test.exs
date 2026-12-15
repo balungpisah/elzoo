@@ -1444,4 +1444,344 @@ defmodule Elzoo.WebhookOutTest do
       assert WebhookOut.verify(stopped) == {:error, :unavailable}
     end
   end
+
+  describe "issue #1743: budgeted JSON walk/encode, raw Req, and IP-pinned transport" do
+    test "refuses 25-level shared-subterm list and map DAGs fast with bounded memory", %{
+      ctx: ctx,
+      b: b
+    } do
+      assert {:ok, :applied} = register(b, endpoint("e1"))
+
+      builders = [
+        {"list-dag", fn -> Enum.reduce(1..25, "a", fn _, acc -> [acc, acc] end) end},
+        {"map-dag", fn -> Enum.reduce(1..25, "a", fn _, acc -> %{"l" => acc, "r" => acc} end) end}
+      ]
+
+      for {label, build} <- builders do
+        test_pid = self()
+
+        {worker, ref} =
+          spawn_monitor(fn ->
+            payload = build.()
+            started = System.monotonic_time(:millisecond)
+            res = enqueue(b, "evt-#{label}", payload)
+            elapsed = System.monotonic_time(:millisecond) - started
+            {:total_heap_size, heap_words} = Process.info(self(), :total_heap_size)
+            send(test_pid, {:dag_result, label, res, elapsed, heap_words})
+          end)
+
+        assert_receive {:dag_result, ^label, {:error, :invalid}, elapsed, heap_words}, 5_000
+        assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 5_000
+        assert elapsed < 1_000, "#{label} took #{elapsed}ms"
+        # Heap stays bounded well under 2M words (~16 MB) instead of expanding 33.5M leaves.
+        assert heap_words < 2_000_000, "#{label} heap #{heap_words} words"
+      end
+
+      assert Harness.truth(ctx.prefix, "elzoo_webhook_events") == []
+    end
+
+    test "refuses oversized flat list, map, binary, bignum, and escape expansion fast", %{
+      ctx: ctx,
+      b: b
+    } do
+      assert {:ok, :applied} = register(b, endpoint("e1"))
+
+      big_int = Integer.pow(10, 10_000)
+
+      oversized = [
+        {"flat-list", List.duplicate(1, 100_000)},
+        {"flat-map", Map.new(1..20_000, &{Integer.to_string(&1), 1})},
+        {"flat-binary", String.duplicate("a", 1_000_000)},
+        {"flat-invalid-utf8", String.duplicate(<<255>>, 1_000_000)},
+        {"huge-bignum", Bitwise.bsl(1, 300_000)},
+        {"shared-bignum-list", List.duplicate(big_int, 1_000)},
+        {"escape-over", String.duplicate(<<0>>, 10_923)}
+      ]
+
+      for {label, payload} <- oversized do
+        started = System.monotonic_time(:millisecond)
+        assert {:error, :invalid} = enqueue(b, "evt-#{label}", payload)
+        elapsed = System.monotonic_time(:millisecond) - started
+        assert elapsed < 1_000, "#{label} took #{elapsed}ms"
+      end
+
+      assert Harness.truth(ctx.prefix, "elzoo_webhook_events") == []
+    end
+
+    test "enforces exact 65,536-byte and depth-32 bounds and matches canonical Jason", %{
+      ctx: ctx,
+      b: b
+    } do
+      assert {:ok, :applied} = register(b, endpoint("e1"))
+
+      # Exact 65,536-byte list: [10,1,1,...] -> 2 + 2 + 32,766 + 32,766 = 65,536 bytes.
+      exact_list = [10 | List.duplicate(1, 32_766)]
+      over_list = [100 | List.duplicate(1, 32_766)]
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-list-max", exact_list)
+      assert {:error, :invalid} = enqueue(b, "evt-list-over", over_list)
+
+      # Exact 65,536-byte map: {"k":"aaa..."} -> 2 + 3 + 1 + 2 + 65,528 = 65,536 bytes.
+      exact_map = %{"k" => String.duplicate("a", 65_528)}
+      over_map = %{"k" => String.duplicate("a", 65_529)}
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-map-max", exact_map)
+      assert {:error, :invalid} = enqueue(b, "evt-map-over", over_map)
+
+      # Exact 65,536-byte positive and negative integers.
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-int-max", Integer.pow(10, 65_535))
+      assert {:error, :invalid} = enqueue(b, "evt-int-over", Integer.pow(10, 65_536))
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-neg-max", -Integer.pow(10, 65_534))
+      assert {:error, :invalid} = enqueue(b, "evt-neg-over", -Integer.pow(10, 65_535))
+
+      # Exact escape-heavy string: 10,922 NULs -> 10,922 * 6 + 2 = 65,534 bytes.
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-esc-max", String.duplicate(<<0>>, 10_922))
+
+      # Empty-key maps at the 6*n minimum bound.
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-empty-key", %{"" => 0, "a" => 0})
+
+      # Depth 32 passes; depth 33 fails (lists and maps).
+      depth32_list = Enum.reduce(1..32, 1, fn _, acc -> [acc] end)
+      depth33_list = [depth32_list]
+      depth32_map = Enum.reduce(1..32, 1, fn _, acc -> %{"a" => acc} end)
+      depth33_map = %{"a" => depth32_map}
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-d32-l", depth32_list)
+      assert {:error, :invalid} = enqueue(b, "evt-d33-l", depth33_list)
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-d32-m", depth32_map)
+      assert {:error, :invalid} = enqueue(b, "evt-d33-m", depth33_map)
+
+      # Canonical parity against Jason ordered encoding across escapes, UTF-8, byte order, numbers.
+      tricky = %{
+        "é" => [nil, true, false, 0, -42, 1.5, 0.0, %{}, []],
+        "a" => "quote\"slash\\ctrl:\0\b\t\n\f\r\x1f/utf8:é€🚀",
+        "Z" => Integer.pow(10, 1025),
+        "" => "empty-key",
+        <<0>> => "nul-key"
+      }
+
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-parity", tricky)
+
+      [[stored]] =
+        Harness.truth(ctx.prefix, "elzoo_webhook_events", "event_id, payload")
+        |> Enum.filter(fn [id, _] -> id == "evt-parity" end)
+        |> Enum.map(fn [_, payload] -> [payload] end)
+
+      assert stored == WebhookOut.canonical(tricky)
+    end
+
+    test "enforces compressed: false and raw: true even when transport sets compressed: true, raw: false",
+         %{ctx: ctx} do
+      test_pid = self()
+
+      capture_adapter = fn req ->
+        send(test_pid, {:captured_req, req})
+
+        {req,
+         Req.Response.new(
+           status: 200,
+           headers: %{"content-encoding" => ["gzip"], "content-type" => ["application/json"]},
+           body: "not-valid-gzip-or-json"
+         )}
+      end
+
+      {:ok, b} =
+        hooks(ctx,
+          transport: fn _target ->
+            {:ok,
+             [
+               compressed: true,
+               raw: false,
+               retry: :transient,
+               redirect: true,
+               adapter: capture_adapter
+             ]}
+          end
+        )
+
+      assert {:ok, :applied} = register(b, endpoint("raw-ep"))
+      assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-raw", %{"ok" => true})
+      assert [{t, {:ok, :applied}}] = round!(ctx, b)
+      assert {:ok, %{state: :delivered}} = status(b, t)
+
+      assert_receive {:captured_req, req}
+      assert req.options[:compressed] == false
+      assert req.options[:raw] == true
+      assert req.options[:retry] == false
+      assert req.options[:redirect] == false
+      assert Req.Request.get_header(req, "accept-encoding") == []
+    end
+
+    test "preserves transport-pinned url and base_url with endpoint path, query, and Host", %{
+      ctx: ctx
+    } do
+      policy = EgressPolicy.policy(hosts: [@host], ports: [443, 8443])
+      test_pid = self()
+
+      plug = fn conn ->
+        send(
+          test_pid,
+          {:pinned_plug,
+           %{
+             host: conn.host,
+             port: conn.port,
+             path: conn.request_path,
+             query: conn.query_string,
+             headers: conn.req_headers
+           }}
+        )
+
+        Plug.Conn.send_resp(conn, 200, "ok")
+      end
+
+      for {mode, transport_opts} <- [
+            {"url", [url: "https://93.184.215.14:8443", plug: plug]},
+            {"base_url", [base_url: "https://93.184.215.14:8443", plug: plug]},
+            {"custom_host",
+             [
+               url: "https://93.184.215.14:8443",
+               headers: [{"host", "custom.example.com"}],
+               plug: plug
+             ]}
+          ] do
+        {:ok, b} =
+          hooks(ctx,
+            policy: fn _tenant -> {:ok, policy} end,
+            transport: fn _target -> {:ok, transport_opts} end
+          )
+
+        ep_id = "pin-#{mode}"
+        ev_name = "pin.#{mode}"
+
+        assert {:ok, :applied} =
+                 register(
+                   b,
+                   endpoint(ep_id, %{
+                     url: "https://#{@host}:8443/hooks/#{ep_id}?k=v&n=2",
+                     events: [ev_name]
+                   })
+                 )
+
+        assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-#{mode}", ev_name, %{"m" => mode})
+        assert [{t, {:ok, :applied}}] = round!(ctx, b)
+        assert {:ok, %{state: :delivered}} = status(b, t)
+
+        assert_receive {:pinned_plug, seen}
+        assert seen.host == "93.184.215.14"
+        assert seen.port == 8443
+        assert seen.path == "/hooks/#{ep_id}"
+        assert seen.query == "k=v&n=2"
+
+        expected_host = if mode == "custom_host", do: "custom.example.com", else: "#{@host}:8443"
+        assert Harness.header(seen.headers, "host") == expected_host
+      end
+    end
+
+    test "sends directly to transport-pinned url and base_url over live TCP via Req.Finch without re-resolving",
+         %{ctx: ctx} do
+      for mode <- [:base_url, :url] do
+        {:ok, listen} =
+          :gen_tcp.listen(0, [
+            :binary,
+            packet: :raw,
+            active: false,
+            reuseaddr: true,
+            ip: {127, 0, 0, 1}
+          ])
+
+        on_exit(fn -> :gen_tcp.close(listen) end)
+        {:ok, port} = :inet.port(listen)
+
+        server =
+          Task.async(fn ->
+            {:ok, sock} = :gen_tcp.accept(listen, 5_000)
+            raw_req = recv_http_request(sock, "")
+
+            :ok =
+              :gen_tcp.send(
+                sock,
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\nnot-a-gzip"
+              )
+
+            :gen_tcp.close(sock)
+            :gen_tcp.close(listen)
+            raw_req
+          end)
+
+        {:ok, b} =
+          hooks(ctx,
+            send_timeout_ms: 2_000,
+            transport: fn _target ->
+              {:ok,
+               [
+                 {mode, "http://127.0.0.1:#{port}"},
+                 connect_options: [timeout: 2_000],
+                 compressed: true,
+                 raw: false
+               ]}
+            end
+          )
+
+        ev_name = "tcp.#{mode}"
+
+        assert {:ok, :applied} =
+                 register(
+                   b,
+                   endpoint("tcp-#{mode}", %{
+                     url: "https://#{@host}/hooks/tcp-#{mode}?token=ok",
+                     events: [ev_name]
+                   })
+                 )
+
+        assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-tcp-#{mode}", ev_name, %{"pin" => true})
+        assert [{t, {:ok, :applied}}] = round!(ctx, b)
+        assert {:ok, %{state: :delivered}} = status(b, t)
+
+        raw_req = Task.await(server, 5_000)
+        [head, body] = String.split(raw_req, "\r\n\r\n", parts: 2)
+        [req_line | header_lines] = String.split(head, "\r\n")
+
+        assert req_line == "POST /hooks/tcp-#{mode}?token=ok HTTP/1.1"
+
+        headers =
+          Enum.map(header_lines, fn line ->
+            [k, v] = String.split(line, ":", parts: 2)
+            {String.downcase(k), String.trim(v)}
+          end)
+
+        assert Harness.header(headers, "host") == @host
+        assert Enum.all?(headers, fn {k, _} -> k != "accept-encoding" end)
+        assert body == ~s({"pin":true})
+        assert Harness.verify_signature(ctx.secret, headers, body)
+      end
+    end
+  end
+
+  defp recv_http_request(sock, buf) do
+    case String.split(buf, "\r\n\r\n", parts: 2) do
+      [head, body] ->
+        len =
+          head
+          |> String.split("\r\n")
+          |> Enum.drop(1)
+          |> Enum.find_value(0, fn line ->
+            case String.split(line, ":", parts: 2) do
+              [k, v] ->
+                if String.downcase(k) == "content-length",
+                  do: v |> String.trim() |> String.to_integer()
+
+              _ ->
+                nil
+            end
+          end)
+
+        if byte_size(body) >= len do
+          head <> "\r\n\r\n" <> binary_part(body, 0, len)
+        else
+          {:ok, chunk} = :gen_tcp.recv(sock, 0, 5_000)
+          recv_http_request(sock, buf <> chunk)
+        end
+
+      [_] ->
+        {:ok, chunk} = :gen_tcp.recv(sock, 0, 5_000)
+        recv_http_request(sock, buf <> chunk)
+    end
+  end
 end
