@@ -209,9 +209,13 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT 9223372036854775807 + 1.0" end|},
         {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT 1.0 + 2 * 3" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT vals[1]::numeric + 2 FROM t" end|},
         # Varchar / bpchar <op> incompatible string/text operand
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::varchar = 'a'" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE vals[1]::varchar = 'a'" end|},
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::varchar = $$a$$" end|},
         {:unqualified_varchar_text_op,
@@ -222,6 +226,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~S(defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar || 'a'::bpchar = 'aa'" end)},
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar ~ 'a'::bpchar" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar ~ 'a'" end|},
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE a::varchar = b::varchar" end|}
       ]

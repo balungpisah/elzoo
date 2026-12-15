@@ -1098,7 +1098,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp scan_sql_operators(sql) do
     sql
     |> tokenize_sql([])
-    |> group_tokens([])
+    |> group_tokens([], nil)
     |> elem(0)
     |> check_grouped_stream({false, false})
   end
@@ -1297,20 +1297,25 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp consume_ident(rest, acc), do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
 
-  defp group_tokens([], acc), do: {Enum.reverse(acc), []}
-  defp group_tokens([:rparen | rest], acc), do: {Enum.reverse(acc), rest}
+  defp group_tokens([], acc, _close), do: {Enum.reverse(acc), []}
+  defp group_tokens([close | rest], acc, close) when close != nil, do: {Enum.reverse(acc), rest}
 
-  defp group_tokens([{:ident, "operator"}, :lparen | rest], acc) do
-    {_inner, after_rparen} = group_tokens(rest, [])
-    group_tokens(after_rparen, [:qualified_op | acc])
+  defp group_tokens([{:ident, "operator"}, :lparen | rest], acc, close) do
+    {_inner, after_rparen} = group_tokens(rest, [], :rparen)
+    group_tokens(after_rparen, [:qualified_op | acc], close)
   end
 
-  defp group_tokens([:lparen | rest], acc) do
-    {inner, after_rparen} = group_tokens(rest, [])
-    group_tokens(after_rparen, [{:group, inner} | acc])
+  defp group_tokens([:lparen | rest], acc, close) do
+    {inner, after_rparen} = group_tokens(rest, [], :rparen)
+    group_tokens(after_rparen, [{:group, inner} | acc], close)
   end
 
-  defp group_tokens([tok | rest], acc), do: group_tokens(rest, [tok | acc])
+  defp group_tokens([:lbracket | rest], acc, close) do
+    {inner, after_rbracket} = group_tokens(rest, [], :rbracket)
+    group_tokens(after_rbracket, [{:brackets, inner} | acc], close)
+  end
+
+  defp group_tokens([tok | rest], acc, close), do: group_tokens(rest, [tok | acc], close)
 
   defp check_grouped_stream(tokens, flags) do
     {items, flags} = normalize_stream(tokens, [], flags)
@@ -1354,6 +1359,16 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp normalize_stream([{:group, inner} | rest], acc, flags) do
     {group_type, flags} = eval_group(inner, flags)
     normalize_stream(rest, [{:expr, group_type} | acc], flags)
+  end
+
+  defp normalize_stream([{:brackets, inner} | rest], [{:expr, _} | acc], flags) do
+    flags = check_grouped_stream(inner, flags)
+    normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+  end
+
+  defp normalize_stream([{:brackets, inner} | rest], acc, flags) do
+    flags = check_grouped_stream(inner, flags)
+    normalize_stream(rest, [{:expr, :unknown} | acc], flags)
   end
 
   defp normalize_stream([{:cast, "::"} | rest], acc, flags) do
@@ -1460,7 +1475,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp skip_type_mod([{:group, _} | rest]), do: rest
   defp skip_type_mod(rest), do: rest
 
-  defp skip_array_brackets([:lbracket, :rbracket | rest], _seen),
+  defp skip_array_brackets([{:brackets, _} | rest], _seen),
     do: skip_array_brackets(rest, true)
 
   defp skip_array_brackets(rest, seen), do: {seen, rest}
@@ -1607,16 +1622,18 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   # In PostgreSQL pg_catalog, `bpchar` has exact built-in operators for:
   # - `<, <=, =, <>, >, >=` with `(bpchar, bpchar)` (and `unknown` literals resolve to `bpchar`)
-  # - `~, ~*, !~, !~*` with `(bpchar, text)` (and `unknown` right-hand literals resolve to `text`)
-  # Every other bpchar/text/bpchar combination (including `||`, `bpchar = text`, `bpchar ~ bpchar`)
-  # has no exact built-in match and is hijackable under CVE-2018-1058.
+  # - `~, ~*, !~, !~*` with `(bpchar, text)` ONLY when the right operand is explicitly `text`
+  #   (an untyped `'...'` right operand lets PostgreSQL try same-type `(bpchar, bpchar)` first,
+  #   so a shadow `~(bpchar, bpchar)` hijacks `c::bpchar ~ 'a'`).
+  # Every other bpchar/text/bpchar combination (including `||`, `bpchar = text`, `bpchar ~ bpchar`,
+  # and `bpchar ~ 'a'`) has no exact built-in match and is hijackable under CVE-2018-1058.
   defp hijackable_bpchar_op?(left_t, op, right_t) do
     cond do
       MapSet.member?(@bpchar_cmp_ops, op) ->
         (left_t == :bpchar and right_t == :text) or (left_t == :text and right_t == :bpchar)
 
       MapSet.member?(@bpchar_regex_ops, op) ->
-        (left_t == :bpchar and right_t == :bpchar) or
+        (left_t == :bpchar and right_t in [:bpchar, :unknown_str]) or
           (left_t in [:text, :unknown_str] and right_t == :bpchar)
 
       op == "||" ->
