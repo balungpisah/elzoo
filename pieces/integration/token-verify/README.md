@@ -38,23 +38,25 @@ no option data. The config has a redacted `Inspect`.
 first failing step decides:
 
 1. `now_unix_s` in range, and the token a binary of at most 8,192 bytes with
-   three non-empty unpadded base64url segments; else `:malformed`.
+   three non-empty unpadded canonical base64url segments (re-encoding the
+   decoded bytes matches each segment); else `:malformed`.
 2. The protected header is a duplicate-free JSON object with `alg` `"EdDSA"`
-   or `"RS256"` and a string `kid`, and none of `jwk`, `jku`, `x5u`, `x5c`,
-   `x5t`, `x5t#S256`, `crit` or `b64`; else `:malformed`. A header key is
-   never used. `b64` is refused beyond the issue's list because jose
-   honours `"b64": false` without `crit`, which would change the signed input.
+   or `"RS256"` and a 1..1024-byte valid UTF-8 `kid`, and none of `jwk`,
+   `jku`, `x5u`, `x5c`, `x5t`, `x5t#S256`, `crit` or `b64`; else `:malformed`.
+   A header key is never used. `b64` is refused beyond the issue's list because
+   jose honours `"b64": false` without `crit`, which would change the signed
+   input.
 3. A `kid` that is not configured is `:unknown_kid`. A header `alg` different
    from that key's `alg` is `:invalid_signature`. Only that key verifies, with
    `JOSE.JWS.verify_strict(key, [key.alg], token)`; any other result is
    `:invalid_signature`.
 4. The verified payload, decoded with ordered objects, is a JSON object with
    no duplicate key at any depth, string `iss` and `sub` (1..1024 bytes), `aud`
-   a string or a list of 1..16 strings, integer `exp` and `iat` and optional
-   integer `nbf`, each `0..2^63-1`; else `:malformed`. Then `:bad_issuer`,
-   `:bad_audience` (`aud` does not contain `audience`), `:expired` when
-   `exp + leeway_s <= now_unix_s`, and `:not_yet_valid` when `iat` or `nbf` is
-   greater than `now_unix_s + leeway_s`.
+   a 1..1024-byte UTF-8 string or a list of 1..16 such strings, integer `exp`
+   and `iat` and optional integer `nbf`, each `0..2^63-1`; else `:malformed`.
+   Then `:bad_issuer`, `:bad_audience` (`aud` does not contain `audience`),
+   `:expired` when `exp + leeway_s <= now_unix_s`, and `:not_yet_valid` when
+   `iat` or `nbf` is greater than `now_unix_s + leeway_s`.
 5. Only then `subject` runs once. A raise, throw, exit or malformed result is
    `:unavailable`. The principal gets `auth_epoch` equal to `iat` (fields that
    `Elzoo.Principal.new/1` refuses are `:unavailable`), then
@@ -141,3 +143,7 @@ Control are not applicable; Config is the two construction-time configs.
 Dependencies: `domain/principal` and `integration/secrets`; providers jose,
 jason, Elixir and OTP `crypto`. Modules are application-owned under
 `Elzoo.TokenVerify`. Apache-2.0.
+
+## Changes
+
+- **2026-12-15:** Tightened input validation (Proposal #1737): JWT segments now require canonical unpadded base64url round-trip (rejecting non-zero trailing bits as `:malformed`), `kid` and `aud` elements now enforce 1..1024-byte UTF-8 bounds (`:malformed` instead of `:unknown_kid` / `:bad_audience` / unchecked lengths), and `verify_api_key/3` bounds `byte_size(key)` before splitting. Existing callers passing non-canonical JWTs or out-of-bound `kid`/`aud` now receive `{:error, :malformed}`.

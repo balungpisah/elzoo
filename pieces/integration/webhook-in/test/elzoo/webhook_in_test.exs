@@ -7,6 +7,12 @@ defmodule Elzoo.WebhookInTest.ReadAdapter do
         Process.sleep(milliseconds)
         answer(result, data, %{state | steps: rest})
 
+      {:throw, value} ->
+        throw(value)
+
+      {:exit, reason} ->
+        exit(reason)
+
       {result, data} ->
         answer(result, data, %{state | steps: rest})
 
@@ -158,9 +164,21 @@ defmodule Elzoo.WebhookInTest do
   end
 
   test "media, encoding, duplicate and coalesced content headers are rejected" do
+    for valid_ct <- ["application/json", " \tApplication/JSON\t "] do
+      assert_response(call_request(headers: [{"content-type", valid_ct}]), 202, "committed")
+    end
+
     for {headers, status, tag} <- [
           {[{"content-type", "text/plain"}], 415, "unsupported_media_type"},
           {[{"content-type", "application/json; charset=utf-8"}], 415, "unsupported_media_type"},
+          {[{"content-type", "\u00A0application/json"}], 415, "unsupported_media_type"},
+          {[{"content-type", "application/json\u00A0"}], 415, "unsupported_media_type"},
+          {[{"content-type", "\u2003application/json"}], 415, "unsupported_media_type"},
+          {[{"content-type", "\napplication/json"}], 415, "unsupported_media_type"},
+          {[{"content-type", "application/json\r"}], 415, "unsupported_media_type"},
+          {[{"content-type", "\vapplication/json"}], 415, "unsupported_media_type"},
+          {[{"content-type", "\fapplication/json"}], 415, "unsupported_media_type"},
+          {[{"content-type", <<255>>}], 400, "invalid"},
           {[{"content-type", "application/json"}, {"content-type", "application/json"}], 400,
            "invalid"},
           {[{"content-type", "application/json, application/json"}], 400, "invalid"},
@@ -704,6 +722,13 @@ defmodule Elzoo.WebhookInTest do
     response = WebhookIn.call(use_reader(conn, [:error_other]), WebhookIn.init(opts))
     assert_response(response, 400, "invalid")
     refute_received :principal
+
+    for step <- [{:throw, :adapter_throw}, {:exit, :adapter_exit}] do
+      {conn, _} = request()
+      response = WebhookIn.call(use_reader(conn, [step]), WebhookIn.init(opts))
+      assert_response(response, 400, "invalid")
+      refute_received :principal
+    end
   end
 
   test "a prior partial Plug read may remain observable only as a later authentication refusal" do

@@ -173,7 +173,7 @@ defmodule Elzoo.TokenVerify do
          true <- unique_keys?(object),
          header = Map.new(pairs),
          true <- header["alg"] in @algs,
-         true <- is_binary(header["kid"]),
+         true <- text?(header["kid"], 1024),
          false <- Enum.any?(@forbidden, &Map.has_key?(header, &1)) do
       {:ok, header["alg"], header["kid"]}
     else
@@ -220,8 +220,8 @@ defmodule Elzoo.TokenVerify do
     end
   end
 
-  defp audience?(aud) when is_binary(aud), do: true
-  defp audience?([_ | _] = list), do: bounded?(list, 16) and Enum.all?(list, &is_binary/1)
+  defp audience?(aud) when is_binary(aud), do: text?(aud, 1024)
+  defp audience?([_ | _] = list), do: bounded?(list, 16) and Enum.all?(list, &text?(&1, 1024))
   defp audience?(_), do: false
 
   defp registered(claims, config, now) do
@@ -251,7 +251,7 @@ defmodule Elzoo.TokenVerify do
   # API key steps.
 
   defp api_key(key, prefix, now) do
-    with true <- int?(now) and is_binary(key),
+    with true <- int?(now) and byte_size_in?(key, byte_size(prefix) + 53, byte_size(prefix) + 77),
          [^prefix, rest] <- :binary.split(key, "_"),
          [key_id, secret] <- :binary.split(rest, "_"),
          true <- byte_size_in?(key_id, 8, 32) and chars?(key_id, &alnum?/1),
@@ -342,11 +342,16 @@ defmodule Elzoo.TokenVerify do
   defp chars?(binary, allowed),
     do: for(<<c <- binary>>, reduce: true, do: (ok -> ok and allowed.(c)))
 
-  # The unpadded base64url alphabet; Base.url_decode64/2 alone would also take "=" padding.
-  defp base64url?(segment),
-    do:
-      chars?(segment, &(alnum?(&1) or &1 in [?-, ?_])) and
-        Base.url_decode64(segment, padding: false) != :error
+  # The unpadded canonical base64url alphabet; Base.url_decode64/2 alone accepts "=" padding
+  # and non-zero trailing bits in the final base64url character.
+  defp base64url?(segment) do
+    with true <- chars?(segment, &(alnum?(&1) or &1 in [?-, ?_])),
+         {:ok, decoded} <- Base.url_decode64(segment, padding: false) do
+      Base.url_encode64(decoded, padding: false) == segment
+    else
+      _ -> false
+    end
+  end
 
   defp alnum?(c), do: c in ?a..?z or c in ?A..?Z or c in ?0..?9
   defp lower_alnum?(c), do: c in ?a..?z or c in ?0..?9
