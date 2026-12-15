@@ -171,7 +171,8 @@ stamp (clock regression) refuses every operation except `seize`.
   `Elzoo.Lease.Postgres.schema_check/1` accepts a caller transaction. Its
   catalog statement restores the caller's `quote_all_identifiers` and
   `search_path` before returning, including transaction-local values.
-  Bounds: owner 1..200 bytes, `ttl_ms` 1..86_400_000, `limit`
+  Bounds: owner 1..200 bytes, `ttl_ms` 1..86_400_000, `timeout_ms`
+  1..2_147_483_647, `until <= 9_223_372_036_854_775_807`, `limit`
   1..1_000, at most 1_000 candidates, `max_record_bytes >= 1_024`,
   `max_batch_size >= 2`.
 - Non-goals: distributed lock service, consensus, cross-store agreement,
@@ -179,8 +180,8 @@ stamp (clock regression) refuses every operation except `seize`.
 
 ## Evidence and operations
 
-- `cure/elzoo/lease.cure`: 48 laws (C1–C9, R1–R5, G1–G9, D1–D19, S1–S6),
-  audit clean, seven negative controls rejected in the named law.
+- `cure/elzoo/lease.cure`: 51 laws (C1–C9, R1–R5, G1–G9, D1–D19, S1–S6),
+  audit clean, negative controls rejected in the named law.
 - `test/elzoo/lease_test.exs`: Memory scenarios LS1–LS21, LS25, LS27, the
   adapter-routed `confirm/2` owner seam, the law test and the OD-1a comparison
   over synthetic older and current PostgreSQL pg_constraint catalog rows (ELZ-416);
@@ -200,6 +201,23 @@ stamp (clock regression) refuses every operation except `seize`.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `Lease.new/1` (and adapter `new`) now enforces an
+  upper bound on `:timeout_ms` (`1..2_147_483_647` ms, within PostgreSQL
+  `lock_timeout` and OTP `GenServer.call/3` bounds), returning
+  `{:error, {:invalid, :timeout_ms}}` above `2_147_483_647`; lease writes whose
+  computed `until` (`now + ttl_ms * 1000`) exceeds `@max_stamp`
+  (`9_223_372_036_854_775_807`) are refused before appending with
+  `{:error, {:invalid, :until}}` (instead of writing a row that reads back as
+  `:ambiguous`); and `Elzoo.Lease.Clock` bounds manual timestamps (`manual/1`,
+  `set/2`, `advance/2`) to `0..9_223_372_036_854_775_807`. Also releases
+  `SAVEPOINT lease_probe` after `ROLLBACK TO SAVEPOINT lease_probe` on
+  `lock_not_available` in `Elzoo.Lease.Postgres.probe/2`, routes
+  `Elzoo.Lease.Record.reading/4` through `Cure.Elzoo.Lease.reading_of/1`, and
+  adds `@total true` to the recursive Cure specification helpers/proofs.
+  **To move:** keep `:timeout_ms` within `1..2_147_483_647` ms, ensure manual
+  clock timestamps plus `ttl_ms * 1000` stay within `0..9_223_372_036_854_775_807`,
+  and handle `{:error, {:invalid, :until}}` if operating near the int64
+  microsecond ceiling.
 - **2026-12-14 (breaking):** `Lease.new/1` now rejects invalid `:timeout_ms`
   values (must be a positive integer `>= 1`) with `{:error, {:invalid, :timeout_ms}}`
   instead of deferring to a `GenServer.call/3` or `Ecto` failure, and `write/4`

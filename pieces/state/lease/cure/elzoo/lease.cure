@@ -187,6 +187,7 @@ mod Elzoo.Lease
 
   # ── comparison specification mirror (structural, law-covered) ────────
 
+  @total true
   fn lt_nat_s(left: Nat, right: Nat) -> Bool =
     match right
       Z() -> False()
@@ -370,6 +371,7 @@ mod Elzoo.Lease
 
   # ── comparison specification laws (S1–S6) ────────────────────────────
 
+  @total true
   fn compare_nat_before(m: Nat, n: Nat, below: IsTrue(lt_nat_s(m, n))) -> Equivalent(StampOrder, compare_nat(m, n), StampBefore()) =
     match n
       Z() -> absurd(true_is_not_false(below))
@@ -378,6 +380,7 @@ mod Elzoo.Lease
           Z() -> reflexive(StampBefore())
           S(m_pred) -> compare_nat_before(m_pred, n_pred, below)
 
+  @total true
   fn compare_nat_after(m: Nat, n: Nat, above: IsTrue(lt_nat_s(n, m))) -> Equivalent(StampOrder, compare_nat(m, n), StampAfter()) =
     match m
       Z() -> absurd(true_is_not_false(above))
@@ -386,6 +389,7 @@ mod Elzoo.Lease
           Z() -> reflexive(StampAfter())
           S(n_pred) -> compare_nat_after(m_pred, n_pred, above)
 
+  @total true
   fn compare_nat_same(n: Nat) -> Equivalent(StampOrder, compare_nat(n, n), StampSame()) =
     match n
       Z() -> reflexive(StampSame())

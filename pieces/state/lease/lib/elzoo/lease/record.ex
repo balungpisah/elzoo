@@ -11,6 +11,7 @@ defmodule Elzoo.Lease.Record do
   alias Elzoo.DurableLog, as: Log
   alias Elzoo.DurableLog.Codec
 
+  @cure :"Cure.Elzoo.Lease"
   @version 1
   @holder_kinds %{
     "lease_claimed" => :EvClaim,
@@ -30,6 +31,7 @@ defmodule Elzoo.Lease.Record do
   def reasons, do: @reasons
   def lease_kind?(kind), do: kind in @kinds
   def max_ttl_ms, do: @max_ttl_ms
+  def max_stamp, do: @max_stamp
 
   def owner?(owner), do: Codec.text?(owner) and byte_size(owner) in 1..200
   def ttl?(ttl), do: is_integer(ttl) and ttl in 1..@max_ttl_ms
@@ -63,24 +65,26 @@ defmodule Elzoo.Lease.Record do
   @doc """
   Reading of a stream from its latest lease row (a `%Elzoo.DurableLog.Record{}`
   or nil) and its `low_water`. Returns `{reading, recorded_owner, reason}`:
-  the Cure reading, the owner named by the latest record (nil when none or
-  unreadable) and a reason tag for ambiguous readings.
+  the Cure reading (produced by `Cure.Elzoo.Lease.reading_of/1`), the owner
+  named by the latest record (nil when none or unreadable) and a reason tag for
+  ambiguous readings.
   """
   def reading(nil, low_water, _fold, _limits) when low_water > 0,
-    do: {:Unreadable, nil, :pruned_prefix}
+    do: {apply(@cure, :reading_of, [:EvUnreadable]), nil, :pruned_prefix}
 
-  def reading(nil, _low_water, _fold, _limits), do: {{:NoHolder, 0}, nil, nil}
+  def reading(nil, _low_water, _fold, _limits),
+    do: {apply(@cure, :reading_of, [{:EvRelease, 0}]), nil, nil}
 
   def reading(row, _low_water, fold, limits) do
     case event(row, fold, limits) do
       {:EvRelease, at, _prior} ->
-        {{:NoHolder, at}, nil, nil}
+        {apply(@cure, :reading_of, [{:EvRelease, at}]), nil, nil}
 
       {tag, at, until, owner} when tag in [:EvClaim, :EvRenew, :EvSeize] ->
-        {{:HolderStamp, at, until}, owner, nil}
+        {apply(@cure, :reading_of, [{tag, at, until}]), owner, nil}
 
       :unreadable ->
-        {:Unreadable, nil, :unreadable}
+        {apply(@cure, :reading_of, [:EvUnreadable]), nil, :unreadable}
     end
   end
 

@@ -30,24 +30,28 @@ defmodule Elzoo.Lease.Memory do
   def new({Memory, opts} = store, clock, lease_opts) when is_pid(clock) do
     timeout = Keyword.get(lease_opts, :timeout_ms, 30_000)
 
-    case Map.fetch(Map.new(opts), :pid) do
-      {:ok, memory_pid} when is_pid(memory_pid) or is_atom(memory_pid) ->
-        state = %{
-          store: store,
-          memory: memory_pid,
-          clock: clock,
-          hook: Keyword.get(lease_opts, :test_hook),
-          timeout: timeout
-        }
+    if not (is_integer(timeout) and timeout in 1..2_147_483_647) do
+      {:error, {:invalid, :timeout_ms}}
+    else
+      case Map.fetch(Map.new(opts), :pid) do
+        {:ok, memory_pid} when is_pid(memory_pid) or is_atom(memory_pid) ->
+          state = %{
+            store: store,
+            memory: memory_pid,
+            clock: clock,
+            hook: Keyword.get(lease_opts, :test_hook),
+            timeout: timeout
+          }
 
-        case GenServer.start_link(__MODULE__, state) do
-          {:ok, pid} -> {:ok, %__MODULE__{owner: pid, timeout: timeout}}
-          {:error, :duplicate_owner} -> {:error, {:invalid, :duplicate_owner}}
-          {:error, reason} -> {:error, {:invalid, {:owner, reason}}}
-        end
+          case GenServer.start_link(__MODULE__, state) do
+            {:ok, pid} -> {:ok, %__MODULE__{owner: pid, timeout: timeout}}
+            {:error, :duplicate_owner} -> {:error, {:invalid, :duplicate_owner}}
+            {:error, reason} -> {:error, {:invalid, {:owner, reason}}}
+          end
 
-      _ ->
-        {:error, {:invalid, :store}}
+        _ ->
+          {:error, {:invalid, :store}}
+      end
     end
   end
 

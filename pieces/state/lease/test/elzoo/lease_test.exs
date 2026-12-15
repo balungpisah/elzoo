@@ -1988,4 +1988,178 @@ defmodule Elzoo.LeaseTest do
                []
              )
   end
+
+  test "issue #1754: Record.reading/4 invokes Cure.Elzoo.Lease.reading_of/1 on every production event kind" do
+    %{lease: lease, clock: clock, memory: mem} = TestHelper.memory()
+    fold = TestHelper.fold()
+    limits = TestHelper.limits()
+    store = Elzoo.DurableLog.Memory.store(mem)
+
+    assert {:module, @cure} = Code.ensure_loaded(@cure)
+
+    # Trace calls to Cure.Elzoo.Lease.reading_of/1 via a dedicated tracer process.
+    self_pid = self()
+
+    tracer =
+      spawn_link(fn ->
+        Stream.repeatedly(fn ->
+          receive do
+            {:trace, ^self_pid, :call, mfa} ->
+              send(self_pid, {:traced_call, mfa})
+              :continue
+
+            :stop ->
+              :stop
+          end
+        end)
+        |> Enum.take_while(&(&1 == :continue))
+      end)
+
+    :erlang.trace(self_pid, true, [:call, {:tracer, tracer}])
+    :erlang.trace_pattern({@cure, :reading_of, 1}, true, [:local])
+
+    try do
+      assert {{:NoHolder, 0}, nil, nil} = Record.reading(nil, 0, fold, limits)
+      assert_receive {:traced_call, {@cure, :reading_of, [{:EvRelease, 0}]}}
+
+      assert {:Unreadable, nil, :pruned_prefix} = Record.reading(nil, 1, fold, limits)
+      assert_receive {:traced_call, {@cure, :reading_of, [:EvUnreadable]}}
+
+      # Produce real lease_claimed, lease_renewed, lease_released, and lease_seized rows.
+      assert {:held, _} = Lease.claim(lease, "read/1", "alice", @minute)
+
+      assert {:renewed, %{held: %{"read/1" => _}}} =
+               Lease.renew(lease, "alice", ["read/1"], @minute)
+
+      assert {:free, _} = Lease.release(lease, "read/1", "alice")
+      assert {:held, _} = Lease.seize(lease, "read/1", "bob", @minute, :operator_takeover)
+
+      {:ok, rows, _} = Log.read(store, "read/1", 1, 10)
+      by_kind = Map.new(rows, &{&1.kind, &1})
+
+      for {kind, tag, expected_owner} <- [
+            {"lease_claimed", :EvClaim, "alice"},
+            {"lease_renewed", :EvRenew, "alice"},
+            {"lease_seized", :EvSeize, "bob"}
+          ] do
+        row = Map.fetch!(by_kind, kind)
+
+        assert {{:HolderStamp, at, until}, ^expected_owner, nil} =
+                 Record.reading(row, 0, fold, limits)
+
+        assert_receive {:traced_call, {@cure, :reading_of, [{^tag, ^at, ^until}]}}
+      end
+
+      rel_row = Map.fetch!(by_kind, "lease_released")
+      assert {{:NoHolder, at}, nil, nil} = Record.reading(rel_row, 0, fold, limits)
+      assert_receive {:traced_call, {@cure, :reading_of, [{:EvRelease, ^at}]}}
+
+      corrupt_row = %{rel_row | payload: "{not-json"}
+      assert {:Unreadable, nil, :unreadable} = Record.reading(corrupt_row, 0, fold, limits)
+      assert_receive {:traced_call, {@cure, :reading_of, [:EvUnreadable]}}
+    after
+      :erlang.trace(self_pid, false, [:call])
+      :erlang.trace_pattern({@cure, :reading_of, 1}, false, [:local])
+      send(tracer, :stop)
+    end
+
+    # Ensure clock stays usable after test
+    assert {:ok, _} = Clock.sample(clock)
+  end
+
+  test "issue #1754: timeout_ms upper bound, until overflow refusal, and Clock stamp bounds" do
+    max_timeout = Lease.max_timeout_ms()
+    assert max_timeout == 2_147_483_647
+
+    {:ok, clock} = Clock.manual(@epoch)
+    on_exit(fn -> if Process.alive?(clock), do: Agent.stop(clock) end)
+
+    {:ok, mem_pid} =
+      Elzoo.DurableLog.Memory.start_link(fold: TestHelper.fold(), limits: TestHelper.limits())
+
+    on_exit(fn -> if Process.alive?(mem_pid), do: GenServer.stop(mem_pid) end)
+    fresh_store = Elzoo.DurableLog.Memory.store(mem_pid)
+
+    # Above 2_147_483_647 is rejected by Lease.new/1 and both adapter constructors.
+    for bad_timeout <- [max_timeout + 1, 4_294_967_296, 10_000_000_000] do
+      assert {:error, {:invalid, :timeout_ms}} =
+               Lease.new(
+                 store: fresh_store,
+                 fold: TestHelper.fold(),
+                 limits: TestHelper.limits(),
+                 clock: {:manual, clock},
+                 timeout_ms: bad_timeout
+               )
+
+      assert {:error, {:invalid, :timeout_ms}} =
+               Elzoo.Lease.Memory.new(fresh_store, clock, timeout_ms: bad_timeout)
+
+      assert {:error, {:invalid, :timeout_ms}} =
+               Elzoo.Lease.Postgres.new(
+                 {Elzoo.DurableLog.Postgres,
+                  %{repo: Elzoo.Repo, fold: TestHelper.fold(), limits: TestHelper.limits()}},
+                 timeout_ms: bad_timeout
+               )
+    end
+
+    # Exact upper bound 2_147_483_647 is accepted.
+    assert {:ok, lease} =
+             Lease.new(
+               store: fresh_store,
+               fold: TestHelper.fold(),
+               limits: TestHelper.limits(),
+               clock: {:manual, clock},
+               timeout_ms: max_timeout
+             )
+
+    on_exit(fn ->
+      if Process.alive?(lease.backend.owner), do: GenServer.stop(lease.backend.owner)
+    end)
+
+    max_stamp = Record.max_stamp()
+
+    # Clock.manual/1, Clock.set/2, and Clock.advance/2 enforce 0..@max_stamp.
+    assert_raise FunctionClauseError, fn -> Clock.manual(-1) end
+    assert_raise FunctionClauseError, fn -> Clock.manual(max_stamp + 1) end
+    assert_raise FunctionClauseError, fn -> Clock.set(clock, -1) end
+    assert_raise FunctionClauseError, fn -> Clock.set(clock, max_stamp + 1) end
+
+    :ok = Clock.set(clock, max_stamp)
+    assert_raise ArgumentError, fn -> Clock.advance(clock, 1) end
+    assert {:ok, ^max_stamp} = Clock.sample(clock)
+
+    # At max_stamp, claim/seize/renew/claim_expired refuse before writing rather than poisoning the stream.
+    assert {:error, {:invalid, :until}} = Lease.claim(lease, "overflow/claim", "alice", 1)
+    assert {:ok, %{status: :free, revision: 0}} = Lease.status(lease, "overflow/claim")
+
+    assert {:error, {:invalid, :until}} =
+             Lease.seize(lease, "overflow/seize", "ops", 1, :operator_takeover)
+
+    assert {:ok, %{status: :free, revision: 0}} = Lease.status(lease, "overflow/seize")
+
+    # Boundary: max_stamp - 1_000 with ttl_ms = 1 produces until == max_stamp and succeeds cleanly.
+    :ok = Clock.set(clock, max_stamp - 1_000)
+    assert {:held, h} = Lease.claim(lease, "overflow/edge", "alice", 1)
+    assert h.live.until == max_stamp
+    assert {:ok, %{status: :active}} = Lease.status(lease, "overflow/edge")
+
+    # Renewing at max_stamp - 500 with ttl_ms = 1 would overflow max_stamp -> refused, lease intact.
+    :ok = Clock.set(clock, max_stamp - 500)
+
+    assert {:renewed, %{held: %{}, errors: %{"overflow/edge" => {:error, {:invalid, :until}}}}} =
+             Lease.renew(lease, "alice", ["overflow/edge"], 1)
+
+    assert {:ok, %{status: :active}} = Lease.status(lease, "overflow/edge")
+
+    # Once expired at max_stamp, claim_expired refuses without writing an unreadable record.
+    :ok = Clock.set(clock, max_stamp)
+
+    assert {:claimed,
+            %{
+              held: [],
+              refused: %{"overflow/edge" => %{reason: :error, detail: {:error, {:invalid, :until}}}}
+            }} = Lease.claim_expired(lease, "sweeper", 1, 5, ["overflow/edge"])
+
+    assert {:ok, %{status: :stale}} = Lease.status(lease, "overflow/edge")
+  end
 end
