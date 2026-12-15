@@ -1044,12 +1044,18 @@ defmodule Elzoo.ExportTest do
         assert selection.dirs == dirs
         assert Elzoo.CheckSelection.ash_spike?(selection) == (index == 1)
 
+        args = Elzoo.CheckSelection.test_args(selection)
+
+        refute Enum.any?(args, fn arg ->
+                 arg in ["--slowest-modules", "--slowest", "--trace"] or
+                   String.starts_with?(arg, ["--slowest-modules=", "--slowest=", "--trace="])
+               end)
+
         {opts, [], []} =
-          OptionParser.parse(Elzoo.CheckSelection.test_args(selection),
-            strict: [exclude: :keep, warnings_as_errors: :boolean, slowest_modules: :integer]
+          OptionParser.parse(args,
+            strict: [exclude: :keep, warnings_as_errors: :boolean]
           )
 
-        assert opts[:slowest_modules] == 20
         excludes = opts |> Keyword.get_values(:exclude) |> ExUnit.Filters.parse()
 
         Enum.filter(tests, fn test ->

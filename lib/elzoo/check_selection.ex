@@ -805,7 +805,7 @@ defmodule Elzoo.CheckSelection do
       ["consumer_id" | @aggregate_tags] ++
         Enum.map(@root_b_tests ++ outside_shard, &"file:#{Path.expand(&1, root)}")
 
-    ["--warnings-as-errors", "--slowest-modules", "20"] ++
+    ["--warnings-as-errors"] ++
       Enum.flat_map(exclusions, &["--exclude", &1])
   end
 

@@ -512,6 +512,56 @@ defmodule Elzoo.CheckSelectionTest do
     assert_raise FunctionClauseError, fn -> Selection.part("everything") end
   end
 
+  test "no CI part or shard test_args includes --slowest-modules, --slowest or --trace" do
+    registry = Elzoo.Registry.load!()
+    root_count = length(Selection.root_a_shards())
+    aggregate_count = length(Selection.aggregate_shards(registry))
+    assert root_count > 0
+    assert aggregate_count > 0
+
+    root_shards =
+      for i <- 1..root_count do
+        {:ok, selection} = Selection.root_a_part("#{i}/#{root_count}")
+        selection
+      end
+
+    aggregate_shards =
+      for i <- 1..aggregate_count do
+        {:ok, selection} = Selection.aggregate_part(registry, "#{i}/#{aggregate_count}")
+        selection
+      end
+
+    selections =
+      [
+        Selection.full(registry),
+        Selection.piece(registry, %{pieces: ["core/port"]}),
+        Selection.for_changes(registry, {:ok, ["pieces/core/port/README.md"]})
+      ] ++
+        Enum.map(Selection.parts(), &Selection.part/1) ++
+        root_shards ++
+        aggregate_shards
+
+    for selection <- selections do
+      args = Selection.test_args(selection)
+
+      for forbidden <- ["--slowest-modules", "--slowest", "--trace"] do
+        refute Enum.any?(args, &(&1 == forbidden or String.starts_with?(&1, forbidden <> "="))),
+               "#{inspect(selection)} unexpectedly included #{forbidden}: #{inspect(args)}"
+      end
+
+      expected_paths = Map.get(selection, :test_paths, [])
+
+      {opts, paths, invalid} =
+        OptionParser.parse(args,
+          strict: [warnings_as_errors: :boolean, only: :keep, include: :keep, exclude: :keep]
+        )
+
+      assert invalid == [], "#{inspect(selection)} has unexpected flags: #{inspect(invalid)}"
+      assert paths == expected_paths
+      assert Keyword.get_values(opts, :warnings_as_errors) == [true]
+    end
+  end
+
   test "the serial database-free consumer keeps each existing gate selection exactly once" do
     id = "assembly/request-route-retry"
     assert Selection.serial_database_free_consumer_ids() == [id]
