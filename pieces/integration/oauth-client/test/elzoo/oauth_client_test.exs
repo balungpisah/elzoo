@@ -1547,11 +1547,25 @@ defmodule Elzoo.OauthClientTest do
     end
 
     test "the migration refuses a bad prefix before any DDL" do
-      for bad <- ["Bad", "", "a-b", String.duplicate("a", 64), :atom],
-          do:
-            assert_raise(ArgumentError, "invalid oauth client prefix", fn ->
-              Elzoo.OauthClient.Migration.install(bad)
-            end)
+      for bad <- [
+            "Bad",
+            "",
+            "a-b",
+            String.duplicate("a", 64),
+            :atom,
+            nil,
+            ~s(a"; DROP SCHEMA x; --)
+          ] do
+        assert_raise(ArgumentError, "invalid oauth client prefix", fn ->
+          Elzoo.OauthClient.Migration.install(bad)
+        end)
+
+        assert_raise(ArgumentError, "invalid oauth client prefix", fn ->
+          Elzoo.OauthClient.Migration.prefix!(bad)
+        end)
+      end
+
+      assert Elzoo.OauthClient.Migration.prefix!("valid_schema_1") == ~s("valid_schema_1")
     end
 
     test "R12-8: stopped/unstarted Repo returns {:error, :unavailable} while unrelated errors raise",
@@ -1593,6 +1607,403 @@ defmodule Elzoo.OauthClientTest do
 
       assert_raise UndefinedFunctionError, fn ->
         OC.get(%{ctx.b | repo: String}, "T1", %{connection_id: "c1"})
+      end
+    end
+  end
+
+  # ------------------------------------------------------------ #1744 hardening
+
+  describe "#1744 token, JSON, transport, and auth URL hardening" do
+    defmodule CaptureAdapter do
+      def run(req) do
+        handler = :persistent_term.get({__MODULE__, :handler})
+        handler.(req)
+      end
+    end
+
+    test "access_token enforces RFC 6750 b64token and refresh_token rejects control/NUL/non-UTF-8",
+         ctx do
+      # Valid edge cases: full b64token alphabet with trailing padding and opaque printable refresh.
+      valid_access = "Az09-._~+/=="
+      valid_refresh = "rt:opaque;with+symbols=and spaces/v1"
+      q_ok = begin!(ctx.b, "tok-ok")
+      respond(ctx, {200, body(access_token: valid_access, refresh_token: valid_refresh)})
+      assert {:ok, %{state: :active}} = complete(ctx.b, q_ok["state"])
+      assert token(ctx.b, "tok-ok") == {:ok, valid_access}
+
+      bad_access = [
+        "tok\r\nX-Injected: 1",
+        "tok\nnext",
+        "tok\rnext",
+        "tok\0rest",
+        "tok with space",
+        "tok\t1",
+        "tok\x1f",
+        "tok\x7f",
+        "tok\u0085",
+        "tok:val",
+        "tok\"val",
+        "tok;val",
+        "=",
+        "==",
+        "a=b",
+        "tok-é"
+      ]
+
+      for {bad, i} <- Enum.with_index(bad_access) do
+        id = "ba#{i}"
+        q = begin!(ctx.b, id)
+        respond(ctx, {200, body(access_token: bad)})
+        assert complete(ctx.b, q["state"]) == {:error, :malformed_response}, inspect(bad)
+        assert {:ok, %{state: :pending, revision: 1}} = get(ctx.b, id)
+      end
+
+      # Raw non-UTF-8 bytes in JSON body for access_token and refresh_token.
+      raw_non_utf8 = [
+        ~s({"access_token":"tok) <> <<0xFF>> <> ~s(","token_type":"Bearer","expires_in":3600}),
+        ~s({"access_token":"at-valid","token_type":"Bearer","expires_in":3600,"refresh_token":"rt) <>
+          <<0xFF>> <> ~s("})
+      ]
+
+      for {raw, i} <- Enum.with_index(raw_non_utf8) do
+        id = "utf#{i}"
+        q = begin!(ctx.b, id)
+        respond(ctx, {200, raw})
+        assert complete(ctx.b, q["state"]) == {:error, :malformed_response}
+        assert {:ok, %{state: :pending, revision: 1}} = get(ctx.b, id)
+      end
+
+      bad_refresh = [
+        "rt\r\nX-Injected: 1",
+        "rt\nnext",
+        "rt\rnext",
+        "rt\0rest",
+        "rt\t1",
+        "rt\x01",
+        "rt\x7f",
+        "rt\u0085"
+      ]
+
+      for {bad, i} <- Enum.with_index(bad_refresh) do
+        id = "br#{i}"
+        q = begin!(ctx.b, id)
+        respond(ctx, {200, body(refresh_token: bad)})
+        assert complete(ctx.b, q["state"]) == {:error, :malformed_response}, inspect(bad)
+        assert {:ok, %{state: :pending, revision: 1}} = get(ctx.b, id)
+      end
+
+      # Refresh path: non-rotating returns :malformed_response unchanged; rotating spends token once.
+      authorize!(ctx, "ref-keep")
+      authorize!(ctx, "ref-rot", provider: "rotating")
+      set_clock(ctx, @t0 + @hour)
+      {:ok, keep_before} = get(ctx.b, "ref-keep")
+
+      respond(ctx, {200, body(access_token: "tok\r\nX-Injected: 1")})
+      assert token(ctx.b, "ref-keep") == {:error, :malformed_response}
+      assert get(ctx.b, "ref-keep") == {:ok, keep_before}
+
+      respond(ctx, {200, body(refresh_token: "rt\r\nX-Injected: 1")})
+      assert token(ctx.b, "ref-keep") == {:error, :malformed_response}
+      assert get(ctx.b, "ref-keep") == {:ok, keep_before}
+
+      assert token(ctx.b, "ref-rot") == {:error, :reauthorization_required}
+      n = Server.count(ctx.server)
+      assert token(ctx.b, "ref-rot") == {:error, :reauthorization_required}
+      assert Server.count(ctx.server) == n
+    end
+
+    test "token and error JSON reject duplicate keys recursively", ctx do
+      valid_nested =
+        ~s({"access_token":"at-clean-1234567890","token_type":"Bearer","expires_in":3600,"meta":{"a":1,"b":[{"x":1,"y":2}]}})
+
+      q_clean = begin!(ctx.b, "dup-clean")
+      respond(ctx, {200, valid_nested})
+      assert {:ok, %{state: :active}} = complete(ctx.b, q_clean["state"])
+
+      duplicate_2xx = [
+        ~s({"access_token":"at-first","access_token":"at-second","token_type":"Bearer","expires_in":3600}),
+        ~s({"access_token":"at-valid","token_type":"mac","token_type":"Bearer","expires_in":3600}),
+        ~s({"access_token":"at-valid","token_type":"Bearer","expires_in":0,"expires_in":3600}),
+        ~s({"access_token":"at-valid","token_type":"Bearer","refresh_token":"rt-1","refresh_token":"rt-2"}),
+        ~s({"access_token":"at-valid","token_type":"Bearer","meta":{"a":1,"a":2}}),
+        ~s({"access_token":"at-valid","token_type":"Bearer","items":[{"k":1,"k":2}]}),
+        ~s({"access_token":"at-valid","token_type":"Bearer","items":[{"nested":[{"z":1,"z":2}]}]})
+      ]
+
+      for {raw, i} <- Enum.with_index(duplicate_2xx) do
+        id = "dup2xx-#{i}"
+        q = begin!(ctx.b, id)
+        respond(ctx, {200, raw})
+        assert complete(ctx.b, q["state"]) == {:error, :malformed_response}, raw
+        assert {:ok, %{state: :pending, revision: 1}} = get(ctx.b, id)
+      end
+
+      # 4xx error responses with duplicate keys must never trigger :invalid_grant reauthorization.
+      authorize!(ctx, "dup-err")
+      set_clock(ctx, @t0 + @hour)
+      {:ok, before} = get(ctx.b, "dup-err")
+
+      duplicate_4xx = [
+        ~s({"error":"invalid_request","error":"invalid_grant"}),
+        ~s({"error":"invalid_grant","error":"invalid_grant"}),
+        ~s({"error":"invalid_grant","meta":{"k":1,"k":2}}),
+        ~s({"error":"invalid_grant","details":[{"x":1,"x":2}]})
+      ]
+
+      for raw <- duplicate_4xx do
+        respond(ctx, {400, raw})
+        assert token(ctx.b, "dup-err") == {:error, :exchange_refused}, raw
+        assert get(ctx.b, "dup-err") == {:ok, before}
+      end
+
+      # Clean nested invalid_grant JSON still triggers :reauthorization_required.
+      respond(ctx, {400, ~s({"error":"invalid_grant","details":[{"x":1,"y":2}]})})
+      assert token(ctx.b, "dup-err") == {:error, :reauthorization_required}
+    end
+
+    test "non-plug exchanges pin resolved IPs without clobbering transport URLs and enforce Host/SNI",
+         ctx do
+      me = self()
+      ipv4_1 = {93, 184, 216, 34}
+      ipv4_2 = {93, 184, 216, 35}
+      ipv6 = {0x2606, 0x2800, 0x220, 1, 0x248, 0x1893, 0x25C8, 0x1946}
+      ipv6_str = ipv6 |> :inet.ntoa() |> to_string()
+
+      tokens = body()
+      raw_ok = Jason.encode!(tokens)
+
+      :persistent_term.put({CaptureAdapter, :handler}, fn req ->
+        send(me, {:captured_req, req})
+        {req, Req.Response.new(status: 200, body: raw_ok)}
+      end)
+
+      on_exit(fn -> :persistent_term.erase({CaptureAdapter, :handler}) end)
+
+      policy8443 = EgressPolicy.policy(hosts: ["auth.example.com"], ports: [443, 8443])
+
+      provider_q =
+        provider("acme", %{token_endpoint: "https://auth.example.com/oauth/token?tenant=acme"})
+
+      provider_8443 =
+        provider("altport", %{
+          token_endpoint: "https://auth.example.com:8443/oauth/token?tenant=acme"
+        })
+
+      base_opts = fn transport, resolver ->
+        [
+          providers: [provider_q, provider_8443],
+          policy: policy8443,
+          resolver: resolver,
+          transport: transport
+        ]
+      end
+
+      # 1. Consumer following connect_options-only pattern still gets IP-pinned URL + Host + SNI.
+      b_auto =
+        binding!(
+          ctx,
+          base_opts.(
+            fn %{host: h} ->
+              {:ok, [adapter: CaptureAdapter, connect_options: [hostname: h, timeout: 4_000]]}
+            end,
+            fn "auth.example.com" -> {:ok, [ipv4_1, ipv4_2]} end
+          )
+        )
+
+      assert connect(b_auto, "pin-auto", "acme") == {:ok, :applied}
+      assert token(b_auto, "pin-auto") == {:ok, tokens["access_token"]}
+      assert_received {:captured_req, req_auto}
+      assert req_auto.url.scheme == "https"
+      assert req_auto.url.host == "93.184.216.34"
+      assert req_auto.url.port == 443
+      assert req_auto.url.path == "/oauth/token"
+      assert req_auto.url.query == "tenant=acme"
+      assert Req.Request.get_header(req_auto, "host") == ["auth.example.com"]
+      assert req_auto.options[:connect_options][:hostname] == "auth.example.com"
+      assert req_auto.options[:connect_options][:timeout] == 4_000
+
+      # 2. Explicit transport base_url and url choosing the 2nd resolved IP are preserved (not clobbered),
+      #    and a forged Host header from transport is overwritten with target.host.
+      for supplied <- [
+            [base_url: "https://93.184.216.35:443"],
+            [url: "https://93.184.216.35:443"],
+            [url: %URI{scheme: "https", host: "93.184.216.35", port: 443}],
+            [url: "https://93.184.216.35/oauth/token?tenant=acme"]
+          ] do
+        b_pick =
+          binding!(
+            ctx,
+            base_opts.(
+              fn _target ->
+                {:ok,
+                 [adapter: CaptureAdapter, headers: [{"host", "evil.example.com"}]] ++ supplied}
+              end,
+              fn "auth.example.com" -> {:ok, [ipv4_1, ipv4_2]} end
+            )
+          )
+
+        id = "pin-pick-#{System.unique_integer([:positive])}"
+        assert connect(b_pick, id, "acme") == {:ok, :applied}
+        assert token(b_pick, id) == {:ok, tokens["access_token"]}
+        assert_received {:captured_req, req}
+        assert req.url.host == "93.184.216.35"
+        assert req.url.port == 443
+        assert req.url.path == "/oauth/token"
+        assert req.url.query == "tenant=acme"
+        refute Map.has_key?(req.options, :base_url)
+        assert Req.Request.get_header(req, "host") == ["auth.example.com"]
+        assert req.options[:connect_options] == [hostname: "auth.example.com"]
+      end
+
+      # 3. IPv6 pinned base_url on non-default port 8443 preserves IPv6 literal, sets Host: host:8443, and SNI.
+      b_v6 =
+        binding!(
+          ctx,
+          base_opts.(
+            fn %{port: port} ->
+              {:ok, [adapter: CaptureAdapter, base_url: "https://[#{ipv6_str}]:#{port}"]}
+            end,
+            fn "auth.example.com" -> {:ok, [ipv6]} end
+          )
+        )
+
+      assert connect(b_v6, "pin-v6", "altport") == {:ok, :applied}
+      assert token(b_v6, "pin-v6") == {:ok, tokens["access_token"]}
+      assert_received {:captured_req, req_v6}
+      assert req_v6.url.host == ipv6_str
+      assert req_v6.url.port == 8443
+      assert req_v6.url.path == "/oauth/token"
+      assert req_v6.url.query == "tenant=acme"
+      assert Req.Request.get_header(req_v6, "host") == ["auth.example.com:8443"]
+      assert req_v6.options[:connect_options] == [hostname: "auth.example.com"]
+
+      # 4. Custom :finch pool gets IP-pinned URL and Host header without setting :connect_options.
+      b_finch =
+        binding!(
+          ctx,
+          base_opts.(
+            fn _target -> {:ok, [adapter: CaptureAdapter, finch: [name: :custom_oauth_pool]]} end,
+            fn "auth.example.com" -> {:ok, [ipv4_1]} end
+          )
+        )
+
+      assert connect(b_finch, "pin-finch", "acme") == {:ok, :applied}
+      assert token(b_finch, "pin-finch") == {:ok, tokens["access_token"]}
+      assert_received {:captured_req, req_finch}
+      assert req_finch.url.host == "93.184.216.34"
+      assert Req.Request.get_header(req_finch, "host") == ["auth.example.com"]
+      assert req_finch.options[:finch] == [name: :custom_oauth_pool]
+      refute Map.has_key?(req_finch.options, :connect_options)
+
+      # 5. Plug transport with explicit pinned base_url preserves the pinned IP and Host header.
+      plug = Server.plug(ctx.server, me)
+      respond(ctx, {200, tokens})
+
+      b_plug_pin =
+        binding!(
+          ctx,
+          base_opts.(
+            fn _target -> {:ok, [plug: plug, base_url: "https://93.184.216.35:443"]} end,
+            fn "auth.example.com" -> {:ok, [ipv4_1, ipv4_2]} end
+          )
+        )
+
+      n_plug = Server.count(ctx.server)
+      assert connect(b_plug_pin, "pin-plug", "acme") == {:ok, :applied}
+      assert token(b_plug_pin, "pin-plug") == {:ok, tokens["access_token"]}
+      assert [plug_req] = since(ctx, n_plug)
+      assert plug_req.host == "93.184.216.35"
+      assert plug_req.path == "/oauth/token"
+      assert plug_req.headers["host"] == "auth.example.com"
+
+      # 6. Unpinned, non-resolved, mismatched, duplicate, or conflicting transport options are :egress.
+      bad_transports = [
+        [adapter: CaptureAdapter, url: "https://auth.example.com/oauth/token"],
+        [adapter: CaptureAdapter, base_url: "https://auth.example.com"],
+        [adapter: CaptureAdapter, base_url: "https://10.0.0.1:443"],
+        [adapter: CaptureAdapter, base_url: "https://1.1.1.1:443"],
+        [adapter: CaptureAdapter, base_url: "http://93.184.216.34:443"],
+        [adapter: CaptureAdapter, base_url: "https://93.184.216.34:8443"],
+        [adapter: CaptureAdapter, url: "https://93.184.216.34:443/wrong"],
+        [adapter: CaptureAdapter, url: "https://93.184.216.34:443/oauth/token?tenant=other"],
+        [adapter: CaptureAdapter, base_url: "https://user@93.184.216.34:443"],
+        [adapter: CaptureAdapter, base_url: "https://93.184.216.34:443#frag"],
+        [
+          adapter: CaptureAdapter,
+          url: "https://93.184.216.34:443",
+          base_url: "https://93.184.216.34:443"
+        ],
+        [
+          adapter: CaptureAdapter,
+          url: "https://93.184.216.34:443",
+          url: "https://93.184.216.35:443"
+        ],
+        [adapter: CaptureAdapter, url: %URI{scheme: "https", host: "93.184.216.34", port: false}],
+        [
+          adapter: CaptureAdapter,
+          finch: [name: :pool],
+          connect_options: [hostname: "auth.example.com"]
+        ],
+        [adapter: CaptureAdapter, finch: false],
+        [adapter: CaptureAdapter, finch: []],
+        [adapter: CaptureAdapter, connect_options: [hostname: "evil.example.com"]],
+        [
+          adapter: CaptureAdapter,
+          connect_options: [hostname: "auth.example.com", hostname: "evil.example.com"]
+        ],
+        [adapter: CaptureAdapter, connect_options: :not_a_keyword]
+      ]
+
+      q_unused = begin!(ctx.b, "pin-bad-state")
+
+      for {bad_opts, i} <- Enum.with_index(bad_transports) do
+        b_bad =
+          binding!(
+            ctx,
+            base_opts.(
+              fn _target -> {:ok, bad_opts} end,
+              fn "auth.example.com" -> {:ok, [ipv4_1, ipv4_2]} end
+            )
+          )
+
+        assert complete(b_bad, q_unused["state"]) == {:error, :egress}, "#{i}: #{inspect(bad_opts)}"
+        refute_received {:captured_req, _}
+      end
+    end
+
+    test "new/1 rejects reserved OAuth query parameters on authorization_endpoint", ctx do
+      reserved_urls = [
+        "https://auth.example.com/authorize?response_type=token",
+        "https://auth.example.com/authorize?client_id=other",
+        "https://auth.example.com/authorize?redirect_uri=https://evil.example.org/cb",
+        "https://auth.example.com/authorize?scope=admin",
+        "https://auth.example.com/authorize?state=fixed",
+        "https://auth.example.com/authorize?code_challenge=abc",
+        "https://auth.example.com/authorize?code_challenge_method=plain",
+        "https://auth.example.com/authorize?audience=tools&state=fixed",
+        "https://auth.example.com/authorize?STATE=fixed",
+        "https://auth.example.com/authorize?Redirect_Uri=https://evil.example.org/cb",
+        "https://auth.example.com/authorize?%73tate=fixed",
+        "https://auth.example.com/authorize?code%5fchallenge=abc",
+        "https://auth.example.com/authorize?state",
+        "https://auth.example.com/authorize?audience=tools;state=fixed",
+        "https://auth.example.com/authorize?%ZZ=1"
+      ]
+
+      for url <- reserved_urls do
+        p = provider("acme", %{authorization_endpoint: url})
+        assert OC.new(Keyword.put(opts(ctx), :providers, [p])) == {:error, :invalid}, url
+      end
+
+      allowed_urls = [
+        "https://auth.example.com/authorize",
+        "https://auth.example.com/authorize?",
+        "https://auth.example.com/authorize?audience=tools&prompt=consent"
+      ]
+
+      for url <- allowed_urls do
+        p = provider("acme", %{authorization_endpoint: url})
+        assert {:ok, %OC{}} = OC.new(Keyword.put(opts(ctx), :providers, [p])), url
       end
     end
   end

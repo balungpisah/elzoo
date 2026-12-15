@@ -21,11 +21,11 @@ defmodule Elzoo.OauthClient do
   alias Ecto.Adapters.SQL
   alias Elzoo.EgressPolicy
   alias Elzoo.Encryption
+  alias Elzoo.OauthClient.Migration
   alias Elzoo.Secrets
   alias Elzoo.Secrets.Credential
   alias Elzoo.TenantIsolation
 
-  @message "invalid oauth client prefix"
   @errors [
     :invalid,
     :in_transaction,
@@ -51,6 +51,15 @@ defmodule Elzoo.OauthClient do
   @provider_keys Enum.sort(~w(provider_id authorization_endpoint token_endpoint
                     revocation_endpoint redirect_uri client_id client_secret_ref client_auth
                     scopes_allowed refresh_rotation default_lifetime_s)a)
+  @reserved_auth_params ~w(
+    response_type
+    client_id
+    redirect_uri
+    scope
+    state
+    code_challenge
+    code_challenge_method
+  )
   @attempt_ms 600_000
   @max_body 65_536
   @max_token 4_096
@@ -145,11 +154,9 @@ defmodule Elzoo.OauthClient do
 
   @doc false
   # The quoted schema name, shared with Elzoo.OauthClient.Migration.install/1.
-  def prefix!(prefix) do
-    if identifier?(prefix), do: ~s("#{prefix}"), else: raise(ArgumentError, @message)
-  end
+  defdelegate prefix!(prefix), to: Migration
 
-  defp identifier?(name), do: is_binary(name) and name =~ ~r/\A[a-z_][a-z0-9_]{0,62}\z/
+  defp identifier?(name), do: Migration.identifier?(name)
 
   defp providers(list, policy) do
     with true <- list != [] and within?(list, 64),
@@ -164,7 +171,8 @@ defmodule Elzoo.OauthClient do
 
   defp provider?(p, policy) when is_map(p) and not is_struct(p) and map_size(p) == 11 do
     Enum.sort(Map.keys(p)) == @provider_keys and provider_id?(p.provider_id) and
-      endpoint?(p.authorization_endpoint, policy) and endpoint?(p.token_endpoint, policy) and
+      authorization_endpoint?(p.authorization_endpoint, policy) and
+      endpoint?(p.token_endpoint, policy) and
       (is_nil(p.revocation_endpoint) or endpoint?(p.revocation_endpoint, policy)) and
       redirect_uri?(p.redirect_uri) and text?(p.client_id, 256) and
       secret_ref?(p.client_secret_ref) and client_auth?(p.client_auth, p.client_secret_ref) and
@@ -179,6 +187,50 @@ defmodule Elzoo.OauthClient do
     do: is_binary(id) and byte_size(id) in 1..64 and id =~ ~r/\A[a-z0-9._-]+\z/
 
   defp endpoint?(url, policy), do: match?({:ok, _}, EgressPolicy.check(url, policy))
+
+  defp authorization_endpoint?(url, policy),
+    do: endpoint?(url, policy) and no_reserved_auth_params?(url)
+
+  defp no_reserved_auth_params?(url) do
+    case URI.new(url) do
+      {:ok, %URI{query: nil}} ->
+        true
+
+      {:ok, %URI{query: ""}} ->
+        true
+
+      {:ok, %URI{query: query}} ->
+        query
+        |> String.split(["&", ";"])
+        |> Enum.all?(fn pair ->
+          raw_key = pair |> String.split("=", parts: 2) |> hd()
+
+          if valid_percent_encoding?(raw_key) do
+            key = raw_key |> URI.decode_www_form() |> String.downcase(:ascii)
+            key not in @reserved_auth_params
+          else
+            false
+          end
+        end)
+
+      _ ->
+        false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
+  defp valid_percent_encoding?(<<>>), do: true
+
+  defp valid_percent_encoding?(<<"%", a, b, rest::binary>>)
+       when a in ?0..?9 or a in ?A..?F or a in ?a..?f do
+    if b in ?0..?9 or b in ?A..?F or b in ?a..?f,
+      do: valid_percent_encoding?(rest),
+      else: false
+  end
+
+  defp valid_percent_encoding?(<<"%", _::binary>>), do: false
+  defp valid_percent_encoding?(<<_, rest::binary>>), do: valid_percent_encoding?(rest)
 
   # An https URL that is only placed in requests, never fetched.
   defp redirect_uri?(uri) when is_binary(uri) and byte_size(uri) in 1..2_048 do
@@ -646,7 +698,7 @@ defmodule Elzoo.OauthClient do
     with {:ok, target} <- egress(b, url),
          {:ok, form, headers} <- client_auth(b, p, form),
          {:ok, opts} <- transport(b, target) do
-      request(b, opts, url, form, headers)
+      request(b, opts, target, url, form, headers)
     end
   end
 
@@ -696,25 +748,178 @@ defmodule Elzoo.OauthClient do
   end
 
   # The host's options first, then the Piece's, so retries, redirects and compression cannot be
-  # turned back on (the body bound counts the raw bytes).
-  defp request(b, opts, url, form, headers) do
-    {:ok,
-     opts
-     |> Req.new()
-     |> Req.merge(
-       method: :post,
-       url: url,
-       form: form,
-       headers: [{"accept", "application/json"} | headers],
-       compressed: false,
-       raw: true,
-       into: Elzoo.Http.BoundedBody.collector(@max_body),
-       retry: false,
-       redirect: false,
-       receive_timeout: b.exchange_timeout_ms
-     )}
+  # turned back on (the body bound counts the raw bytes). Non-plug requests connect to a resolved
+  # IP from `target.addresses` with the `Host` header (and TLS SNI `hostname` when `:finch` is
+  # not supplied), preserving a validated IP-pinned `:url` or `:base_url` from the transport Need
+  # instead of clobbering it back to the unpinned hostname.
+  defp request(b, opts, target, url, form, headers) do
+    with {:ok, endpoint_uri} <- URI.new(url),
+         {:ok, plug?} <- plug_option(opts),
+         {:ok, clean_opts, request_url, pinned?} <-
+           resolve_request_url(opts, target, endpoint_uri, plug?),
+         {:ok, connect_override} <- connect_options_override(clean_opts, target, plug?, pinned?) do
+      pin_headers = if pinned?, do: [{"host", host_header(target)}], else: []
+
+      {:ok,
+       clean_opts
+       |> Req.new()
+       |> Req.merge(
+         [
+           method: :post,
+           url: request_url,
+           form: form,
+           headers: [{"accept", "application/json"} | pin_headers ++ headers],
+           compressed: false,
+           raw: true,
+           into: Elzoo.Http.BoundedBody.collector(@max_body),
+           retry: false,
+           redirect: false,
+           receive_timeout: b.exchange_timeout_ms
+         ] ++ connect_override
+       )}
+    else
+      _ -> {:error, :egress}
+    end
   rescue
     _ -> {:error, :egress}
+  end
+
+  defp plug_option(opts) do
+    case Keyword.get_values(opts, :plug) do
+      [] -> {:ok, false}
+      [val] when val in [nil, false] -> {:ok, false}
+      [_plug] -> {:ok, true}
+      _dup -> :error
+    end
+  end
+
+  defp resolve_request_url(opts, target, endpoint_uri, plug?) do
+    case Keyword.get_values(opts, :url) ++ Keyword.get_values(opts, :base_url) do
+      [] when plug? ->
+        {:ok, opts, endpoint_uri, false}
+
+      [] ->
+        case target.addresses do
+          [ip | _] -> {:ok, opts, pinned_uri(ip, target.port, endpoint_uri), true}
+          _ -> :error
+        end
+
+      [supplied] ->
+        with {:ok, ip} <- validate_pinned_url(supplied, target, endpoint_uri) do
+          clean_opts = opts |> Keyword.delete(:url) |> Keyword.delete(:base_url)
+          {:ok, clean_opts, pinned_uri(ip, target.port, endpoint_uri), true}
+        end
+
+      _multiple ->
+        :error
+    end
+  end
+
+  defp validate_pinned_url(supplied, target, endpoint_uri) do
+    with {:ok, %URI{userinfo: nil, fragment: nil} = uri} <- parse_supplied_uri(supplied),
+         true <- is_binary(uri.scheme) and String.downcase(uri.scheme, :ascii) == "https",
+         port = if(is_nil(uri.port), do: 443, else: uri.port),
+         true <- port == target.port,
+         {:ok, ip} <- parse_ip(uri.host),
+         true <- ip in target.addresses,
+         true <- uri.path in [nil, "", "/", endpoint_uri.path],
+         true <- uri.query in [nil, endpoint_uri.query] do
+      {:ok, ip}
+    else
+      _ -> :error
+    end
+  end
+
+  defp parse_supplied_uri(url) when is_binary(url) and byte_size(url) in 1..2_048 do
+    if String.valid?(url), do: URI.new(url), else: :error
+  end
+
+  defp parse_supplied_uri(%URI{} = uri), do: {:ok, uri}
+  defp parse_supplied_uri(_other), do: :error
+
+  defp parse_ip(host) when is_binary(host) and byte_size(host) in 1..45 do
+    if ascii?(host) do
+      :inet.parse_strict_address(String.to_charlist(host))
+    else
+      :error
+    end
+  end
+
+  defp parse_ip(_host), do: :error
+
+  defp ascii?(<<>>), do: true
+  defp ascii?(<<c, rest::binary>>) when c in 0x21..0x7E, do: ascii?(rest)
+  defp ascii?(_), do: false
+
+  defp pinned_uri(ip, port, %URI{path: path, query: query}) do
+    %URI{
+      scheme: "https",
+      host: ip |> :inet.ntoa() |> to_string(),
+      port: port,
+      path: path,
+      query: query
+    }
+  end
+
+  defp host_header(%{host: host, port: 443}), do: host
+  defp host_header(%{host: host, port: port}), do: "#{host}:#{port}"
+
+  defp connect_options_override(opts, target, plug?, pinned?) do
+    with {:ok, finch?} <- finch_option(opts),
+         {:ok, connect_opts} <- connect_option(opts) do
+      cond do
+        finch? and connect_opts != nil ->
+          :error
+
+        connect_opts != nil ->
+          with {:ok, merged} <-
+                 pin_connect_hostname(connect_opts, target.host, pinned? and not plug?) do
+            {:ok, if(merged == connect_opts, do: [], else: [connect_options: merged])}
+          end
+
+        pinned? and not plug? and not finch? ->
+          {:ok, [connect_options: [hostname: target.host]]}
+
+        true ->
+          {:ok, []}
+      end
+    end
+  end
+
+  defp finch_option(opts) do
+    case Keyword.get_values(opts, :finch) do
+      [] ->
+        {:ok, false}
+
+      [nil] ->
+        {:ok, false}
+
+      [name] when is_atom(name) and name not in [true, false] ->
+        {:ok, true}
+
+      [list] when is_list(list) and list != [] ->
+        if Keyword.keyword?(list), do: {:ok, true}, else: :error
+
+      _other ->
+        :error
+    end
+  end
+
+  defp connect_option(opts) do
+    case Keyword.get_values(opts, :connect_options) do
+      [] -> {:ok, nil}
+      [co] when is_list(co) -> if Keyword.keyword?(co), do: {:ok, co}, else: :error
+      _other -> :error
+    end
+  end
+
+  defp pin_connect_hostname(connect_opts, host, require_hostname?) do
+    case Keyword.get_values(connect_opts, :hostname) do
+      [] when require_hostname? -> {:ok, Keyword.put(connect_opts, :hostname, host)}
+      [] -> {:ok, connect_opts}
+      [^host] -> {:ok, connect_opts}
+      _mismatch_or_dup -> :error
+    end
   end
 
   # integration/http's collector keeps at most @max_body bytes; past that it drops them and marks
@@ -767,7 +972,7 @@ defmodule Elzoo.OauthClient do
   defp error_code(r) do
     with false <- Elzoo.Http.BoundedBody.oversize?(r),
          body when is_binary(body) <- collected_body(r),
-         {:ok, %{"error" => "invalid_grant"}} <- Jason.decode(body) do
+         {:ok, %{"error" => "invalid_grant"}} <- decode_json_object(body) do
       :invalid_grant
     else
       _ -> :other
@@ -776,9 +981,9 @@ defmodule Elzoo.OauthClient do
 
   # The success shape of a token response; anything else from a 2xx is malformed.
   defp tokens({:ok, body}, now, p) when is_binary(body) do
-    with {:ok, %{} = m} <- Jason.decode(body),
-         access when is_binary(access) and byte_size(access) in 1..@max_token <-
-           m["access_token"],
+    with {:ok, m} <- decode_json_object(body),
+         access when is_binary(access) <- m["access_token"],
+         true <- b64token?(access),
          type when is_binary(type) <- m["token_type"],
          "bearer" <- String.downcase(type, :ascii),
          {:ok, lifetime} <- lifetime(m, p),
@@ -799,6 +1004,28 @@ defmodule Elzoo.OauthClient do
   defp tokens({:ok, :oversize}, _now, _p), do: :malformed
   defp tokens(other, _now, _p), do: other
 
+  defp decode_json_object(body) do
+    with {:ok, %Jason.OrderedObject{values: pairs} = object} <-
+           Jason.decode(body, objects: :ordered_objects),
+         true <- unique_keys?(object) do
+      {:ok, Map.new(pairs)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp unique_keys?(%Jason.OrderedObject{values: pairs}) do
+    keys = Enum.map(pairs, &elem(&1, 0))
+    Enum.uniq(keys) == keys and Enum.all?(pairs, fn {_key, value} -> unique_keys?(value) end)
+  end
+
+  defp unique_keys?(list) when is_list(list), do: Enum.all?(list, &unique_keys?/1)
+  defp unique_keys?(_value), do: true
+
+  # RFC 6750 section 2.1 b64token, 1..4,096 bytes.
+  defp b64token?(t),
+    do: is_binary(t) and byte_size(t) in 1..@max_token and t =~ ~r/\A[A-Za-z0-9\-._~+\/]+=*\z/
+
   defp lifetime(m, p) do
     case Map.fetch(m, "expires_in") do
       :error -> {:ok, p.default_lifetime_s || 0}
@@ -810,8 +1037,7 @@ defmodule Elzoo.OauthClient do
   defp refresh(m) do
     case Map.fetch(m, "refresh_token") do
       :error -> {:ok, nil}
-      {:ok, t} when is_binary(t) and byte_size(t) in 1..@max_token -> {:ok, t}
-      {:ok, _other} -> :error
+      {:ok, t} -> if text?(t, @max_token), do: {:ok, t}, else: :error
     end
   end
 
@@ -1031,8 +1257,8 @@ defmodule Elzoo.OauthClient do
     end
   end
 
-  defp table(b, :connections), do: ~s("#{b.prefix}".elzoo_oauth_connections)
-  defp table(b, :attempts), do: ~s("#{b.prefix}".elzoo_oauth_attempts)
+  defp table(b, :connections), do: "#{Migration.prefix!(b.prefix)}.elzoo_oauth_connections"
+  defp table(b, :attempts), do: "#{Migration.prefix!(b.prefix)}.elzoo_oauth_attempts"
 
   defp query(b, sql, params), do: SQL.query!(b.repo, sql, params, log: false)
   defp rows(b, sql, params), do: query(b, sql, params).rows
