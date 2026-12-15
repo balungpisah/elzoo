@@ -64,10 +64,11 @@ defmodule Elzoo.LuaSandbox.Child do
   defp own(caller, ref, executable, frame) do
     Process.flag(:trap_exit, true)
     caller_monitor = Process.monitor(caller)
-    env = for {name, _} <- System.get_env(), do: {String.to_charlist(name), false}
 
     result =
       try do
+        env = for {name, _} <- :os.env(), do: {name, false}
+
         port =
           Port.open({:spawn_executable, executable}, [
             :binary,
@@ -77,10 +78,13 @@ defmodule Elzoo.LuaSandbox.Child do
             env: env
           ])
 
-        {:os_pid, os_pid} = Port.info(port, :os_pid)
-        run(port, os_pid, {ref, caller_monitor}, frame)
+        case Port.info(port, :os_pid) do
+          {:os_pid, os_pid} -> run(port, os_pid, {ref, caller_monitor}, frame)
+          nil -> {:host_outcome, :process_exit}
+        end
       rescue
-        _ in [ErlangError, ArgumentError] -> {:host_outcome, :process_exit}
+        _ in [ErlangError, ArgumentError, UnicodeConversionError] ->
+          {:host_outcome, :process_exit}
       end
 
     if result, do: send(caller, {ref, result})

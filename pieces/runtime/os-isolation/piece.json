@@ -29,6 +29,7 @@
     "lib/elzoo/os_process/owner.ex",
     "lib/elzoo/os_process/owners_sup.ex",
     "lib/elzoo/os_process/provider.ex",
+    "lib/elzoo/os_process/queue_heir.ex",
     "lib/elzoo/os_process/result.ex",
     "test/elzoo/os_process_fixture.sh",
     "test/elzoo/os_process_mapping_test.exs",

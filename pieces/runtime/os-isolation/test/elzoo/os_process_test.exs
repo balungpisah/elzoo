@@ -2144,4 +2144,77 @@ defmodule Elzoo.OsProcessTest do
     assert OsProcess.adapter(sup) == adapter
     assert Process.alive?(adapter)
   end
+
+  test "#1763 guarded now_unix_ms clock, configured clock in run/3 await_bound, non-UTF-8 host env, and private queue_tid" do
+    # 1. Failing or non-integer now_unix_ms clock returns {:error, :invalid_clock} without crashing Adapter.
+    for bad_clock <- [
+          fn -> raise "boom" end,
+          fn -> throw(:clock_throw) end,
+          fn -> exit(:clock_exit) end,
+          fn -> :not_an_int end
+        ] do
+      sup_bad =
+        start(max_concurrent: 1, queue_limit: 1, queue_timeout_ms: 1_000, now_unix_ms: bad_clock)
+
+      adapter = OsProcess.adapter(sup_bad)
+
+      assert {:error, :invalid_clock} =
+               OsProcess.submit(sup_bad, spec("exit", ["0"]), max_run_ms: 1_000)
+
+      assert OsProcess.adapter(sup_bad) == adapter
+      assert Process.alive?(adapter)
+    end
+
+    # 2. run/3 derives await_bound using the configured now_unix_ms clock (not System.os_time).
+    fake_now = 1_000_000
+
+    sup_clock =
+      start(
+        max_concurrent: 1,
+        queue_limit: 1,
+        queue_timeout_ms: 200,
+        now_unix_ms: fn -> fake_now end
+      )
+
+    assert {:ok, %{status: :completed, exit_code: 0}} =
+             OsProcess.run(sup_clock, spec("exit", ["0"]), deadline_unix_ms: fake_now + 2_000)
+
+    # 3. Non-UTF-8 host env bytes in env.inherit do not crash Owner.env_list/1.
+    var_name = "ELZOO_NON_UTF8_TEST_#{System.unique_integer([:positive])}"
+    :os.putenv(String.to_charlist(var_name), [0xFF, 0xFE, ?A])
+
+    try do
+      sup_env = start(max_concurrent: 1, queue_limit: 1, queue_timeout_ms: 2_000)
+
+      assert {:ok, %{status: :completed, exit_code: 0}} =
+               OsProcess.run(
+                 sup_env,
+                 spec("exit", ["0"], %{env: %{inherit: [var_name]}}),
+                 max_run_ms: 5_000
+               )
+    after
+      :os.unsetenv(String.to_charlist(var_name))
+    end
+
+    # 4. queue_tid is :private (owned by Adapter) and deleting all rows in public runs_tid does not break dispatch.
+    sup_priv = start(max_concurrent: 1, queue_limit: 2, queue_timeout_ms: 5_000)
+    adapter = OsProcess.adapter(sup_priv)
+    runs_tid = GenServer.call(adapter, :tid)
+
+    # Confirm queue_tid in Adapter's ETS ownership is :private and unreadable from outside.
+    adapter_tables =
+      Enum.filter(:ets.all(), fn tab ->
+        :ets.info(tab, :owner) == adapter and :ets.info(tab, :name) == :elzoo_os_process_queue
+      end)
+
+    assert [queue_tid] = adapter_tables
+    assert :ets.info(queue_tid, :protection) == :private
+    assert_raise ArgumentError, fn -> :ets.tab2list(queue_tid) end
+
+    # Wipe public runs_tid completely; Adapter still dispatches cleanly without :__owners_sup__ in runs_tid.
+    :ets.delete_all_objects(runs_tid)
+
+    assert {:ok, %{status: :completed, exit_code: 0}} =
+             OsProcess.run(sup_priv, spec("exit", ["0"]), max_run_ms: 5_000)
+  end
 end

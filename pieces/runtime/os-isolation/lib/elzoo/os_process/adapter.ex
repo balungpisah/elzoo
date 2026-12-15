@@ -10,18 +10,20 @@ defmodule Elzoo.OsProcess.Adapter do
   """
   use GenServer
   alias Elzoo.Backpressure
-  alias Elzoo.OsProcess.{Config, Owner, Result}
+  alias Elzoo.OsProcess.{Config, Owner, QueueHeir, Result}
 
   def start_link(%Config{} = config), do: GenServer.start_link(__MODULE__, config)
 
   @impl true
   def init(%Config{} = config) do
     {:ok, capacity} = Backpressure.new(config.max_concurrent)
+    {:ok, queue_tid, owners_sup} = QueueHeir.claim(config.queue_heir)
 
     state = %{
-      config: config,
+      config: %{config | queue_tid: queue_tid},
       tid: config.tid,
-      queue_tid: config.queue_tid,
+      queue_tid: queue_tid,
+      owners_sup: owners_sup,
       capacity: capacity,
       queue: :queue.new(),
       queued: %{},
@@ -97,40 +99,41 @@ defmodule Elzoo.OsProcess.Adapter do
   def handle_call(:bounds, _from, state), do: {:reply, bounds(state), state}
 
   def handle_call({:submit, spec, opts, submitter}, _from, state) do
-    case Result.validate_request(spec, opts) do
+    with {:ok, request} <- Result.validate_request(spec, opts),
+         {:ok, now_unix} <- read_clock(state.config.now_unix_ms) do
+      ref = make_ref()
+      mono = System.monotonic_time(:millisecond)
+
+      target =
+        case request.deadline_unix_ms do
+          nil -> nil
+          deadline -> mono + (deadline - now_unix)
+        end
+
+      submit_bounds = Map.put(bounds(state), :now_unix_ms, now_unix)
+
+      cond do
+        target != nil and target <= mono ->
+          notify(submitter, ref, Result.expired(request))
+          {:reply, {:ok, ref, submit_bounds}, state}
+
+        target != nil and target - mono > Config.max_timer() ->
+          {:reply, {:error, {:invalid_spec, :deadline_too_far}}, state}
+
+        true ->
+          entry = %{ref: ref, submitter: submitter, request: request, target: target}
+
+          case admit(state, entry, mono) do
+            {:continue, state} ->
+              {:reply, {:ok, ref, submit_bounds}, state, {:continue, :drain}}
+
+            {:ok, state} ->
+              {:reply, {:ok, ref, submit_bounds}, state}
+          end
+      end
+    else
       {:error, _} = error ->
         {:reply, error, state}
-
-      {:ok, request} ->
-        ref = make_ref()
-        now_unix = state.config.now_unix_ms.()
-        mono = System.monotonic_time(:millisecond)
-
-        target =
-          case request.deadline_unix_ms do
-            nil -> nil
-            deadline -> mono + (deadline - now_unix)
-          end
-
-        cond do
-          target != nil and target <= mono ->
-            notify(submitter, ref, Result.expired(request))
-            {:reply, {:ok, ref, bounds(state)}, state}
-
-          target != nil and target - mono > Config.max_timer() ->
-            {:reply, {:error, {:invalid_spec, :deadline_too_far}}, state}
-
-          true ->
-            entry = %{ref: ref, submitter: submitter, request: request, target: target}
-
-            case admit(state, entry, mono) do
-              {:continue, state} ->
-                {:reply, {:ok, ref, bounds(state)}, state, {:continue, :drain}}
-
-              {:ok, state} ->
-                {:reply, {:ok, ref, bounds(state)}, state}
-            end
-        end
     end
   end
 
@@ -226,6 +229,17 @@ defmodule Elzoo.OsProcess.Adapter do
       grace_ms: config.grace_s * 1000,
       observe_timeout_ms: config.observe_timeout_ms
     }
+  end
+
+  defp read_clock(fun) do
+    case fun.() do
+      ms when is_integer(ms) -> {:ok, ms}
+      _ -> {:error, :invalid_clock}
+    end
+  rescue
+    _ -> {:error, :invalid_clock}
+  catch
+    _, _ -> {:error, :invalid_clock}
   end
 
   # Admission never calls DynamicSupervisor.start_child directly. When a slot is free, the
@@ -373,7 +387,7 @@ defmodule Elzoo.OsProcess.Adapter do
         run_hook(state, :after_starting_insert)
         :ets.delete(state.queue_tid, entry.ref)
 
-        [{:__owners_sup__, dsup}] = :ets.lookup(state.tid, :__owners_sup__)
+        dsup = state.owners_sup
         run_hook(state, :before_start_child)
 
         args = %{
@@ -385,7 +399,12 @@ defmodule Elzoo.OsProcess.Adapter do
           config: state.config
         }
 
-        case DynamicSupervisor.start_child(dsup, {Owner, args}) do
+        start_result =
+          if is_pid(dsup),
+            do: DynamicSupervisor.start_child(dsup, {Owner, args}),
+            else: {:error, :owners_sup_unavailable}
+
+        case start_result do
           {:ok, owner} ->
             mon = Process.monitor(owner)
 

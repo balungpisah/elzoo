@@ -16,6 +16,20 @@ defmodule Elzoo.OsProcess.Config do
   OTP limit 4_294_967_295 ms.
   """
   @max_timer 4_294_967_295
+  @allowed_keys ~w(
+    max_concurrent
+    queue_limit
+    queue_timeout_ms
+    grace_s
+    observe_timeout_ms
+    max_output_bytes
+    pgrep_path
+    now_unix_ms
+    name
+    provider_user
+    test_hooks
+  )a
+
   defstruct max_concurrent: nil,
             queue_limit: nil,
             queue_timeout_ms: nil,
@@ -28,12 +42,14 @@ defmodule Elzoo.OsProcess.Config do
             provider_user: "nobody",
             test_hooks: %{},
             tid: nil,
-            queue_tid: nil
+            queue_tid: nil,
+            queue_heir: nil
 
   def max_timer, do: @max_timer
 
   def validate(opts) do
     with true <- proper_keyword?(opts) || {:error, {:invalid_config, :options}},
+         true <- allowed_unique_keys?(opts, @allowed_keys) || {:error, {:invalid_config, :options}},
          {:ok, max} <- pos_int(opts, :max_concurrent, nil),
          {:ok, ql} <- non_neg_int(opts, :queue_limit, nil),
          {:ok, qt} <- pos_int(opts, :queue_timeout_ms, nil, @max_timer),
@@ -66,7 +82,7 @@ defmodule Elzoo.OsProcess.Config do
   defp server_name(opts) do
     case Keyword.get(opts, :name) do
       nil -> {:ok, nil}
-      name when is_atom(name) -> {:ok, name}
+      name when is_atom(name) and name not in [true, false] -> {:ok, name}
       {:global, _} = name -> {:ok, name}
       {:via, mod, _} = name when is_atom(mod) and mod not in [nil, true, false] -> {:ok, name}
       _ -> {:error, {:invalid_config, :name}}
@@ -90,12 +106,20 @@ defmodule Elzoo.OsProcess.Config do
   defp tool(opts, key, name) do
     case Keyword.get(opts, key, System.find_executable(name)) do
       path when is_binary(path) ->
-        if Path.type(path) == :absolute and File.regular?(path),
-          do: {:ok, path},
-          else: {:error, {:tool_unavailable, String.to_atom(name)}}
+        if String.valid?(path) and not String.contains?(path, "\0") and
+             Path.type(path) == :absolute and executable_file?(path),
+           do: {:ok, path},
+           else: {:error, {:tool_unavailable, String.to_atom(name)}}
 
       _ ->
         {:error, {:tool_unavailable, String.to_atom(name)}}
+    end
+  end
+
+  defp executable_file?(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, mode: mode}} -> Bitwise.band(mode, 0o111) != 0
+      _ -> false
     end
   end
 
@@ -120,10 +144,20 @@ defmodule Elzoo.OsProcess.Config do
 
   defp provider_user(opts) do
     case Keyword.get(opts, :provider_user, "nobody") do
-      user when is_binary(user) and user != "" -> {:ok, user}
-      _ -> {:error, {:invalid_config, :provider_user}}
+      user when is_binary(user) and user != "" ->
+        if String.valid?(user) and not String.contains?(user, "\0"),
+          do: {:ok, user},
+          else: {:error, {:invalid_config, :provider_user}}
+
+      _ ->
+        {:error, {:invalid_config, :provider_user}}
     end
   end
 
   defp proper_keyword?(opts), do: is_list(opts) and Keyword.keyword?(opts)
+
+  defp allowed_unique_keys?(opts, allowed) do
+    keys = Keyword.keys(opts)
+    Enum.uniq(keys) == keys and Enum.all?(keys, &(&1 in allowed))
+  end
 end

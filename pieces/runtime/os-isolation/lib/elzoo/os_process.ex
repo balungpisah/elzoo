@@ -13,7 +13,7 @@ defmodule Elzoo.OsProcess do
   `unknown`, because the provider masks the ending signal on those paths.
   """
   use Supervisor
-  alias Elzoo.OsProcess.{Adapter, Config, OwnersSup, Result}
+  alias Elzoo.OsProcess.{Adapter, Config, OwnersSup, QueueHeir, Result}
 
   @type result :: map()
 
@@ -30,11 +30,11 @@ defmodule Elzoo.OsProcess do
   @impl true
   def init(config) do
     tid = :ets.new(:elzoo_os_process_runs, [:set, :public, read_concurrency: true])
-    queue_tid = :ets.new(:elzoo_os_process_queue, [:set, :public])
-    config = %{config | tid: tid, queue_tid: queue_tid}
+    {:ok, queue_heir} = QueueHeir.start_link()
+    config = %{config | tid: tid, queue_heir: queue_heir}
 
     children = [
-      Supervisor.child_spec({OwnersSup, tid}, id: DynamicSupervisor),
+      Supervisor.child_spec({OwnersSup, queue_heir}, id: DynamicSupervisor),
       {Adapter, config}
     ]
 
@@ -123,10 +123,12 @@ defmodule Elzoo.OsProcess do
   end
 
   defp await_bound(bounds, opts) do
+    now_unix = Map.get_lazy(bounds, :now_unix_ms, fn -> System.os_time(:millisecond) end)
+
     run_limit =
       [
         opts[:max_run_ms],
-        opts[:deadline_unix_ms] && max(opts[:deadline_unix_ms] - System.os_time(:millisecond), 0)
+        opts[:deadline_unix_ms] && max(opts[:deadline_unix_ms] - now_unix, 0)
       ]
       |> Enum.reject(&is_nil/1)
       |> Enum.min(fn -> 0 end)

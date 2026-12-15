@@ -7,10 +7,20 @@ defmodule Elzoo.OsProcess.Result do
   """
   import Bitwise
 
+  @spec_keys ~w(executable args cwd env)a
+  @opt_keys ~w(deadline_unix_ms max_run_ms request await_ms)a
+  @max_args_count 256
+  @max_args_bytes 65_536
+  @max_env_inherit_count 128
+  @max_env_set_count 128
+  @max_env_bytes 65_536
+
   @doc "Validate spec and options; returns `{:ok, request}` or `{:error, {:invalid_spec, field}}`."
   def validate_request(spec, opts) do
     with true <- (is_map(spec) and not is_struct(spec)) || {:error, {:invalid_spec, :spec}},
+         true <- Map.keys(spec) -- @spec_keys == [] || {:error, {:invalid_spec, :spec}},
          true <- (is_list(opts) and Keyword.keyword?(opts)) || {:error, {:invalid_spec, :options}},
+         true <- allowed_unique_keys?(opts, @opt_keys) || {:error, {:invalid_spec, :options}},
          {:ok, exe} <- absolute(Map.get(spec, :executable), :executable),
          {:ok, args} <- binaries(Map.get(spec, :args, []), :args),
          {:ok, cwd} <- optional_absolute(Map.get(spec, :cwd), :cwd),
@@ -33,6 +43,11 @@ defmodule Elzoo.OsProcess.Result do
     end
   end
 
+  defp allowed_unique_keys?(opts, allowed) do
+    keys = Keyword.keys(opts)
+    Enum.uniq(keys) == keys and Enum.all?(keys, &(&1 in allowed))
+  end
+
   defp absolute(v, field) when is_binary(v) do
     if Path.type(v) == :absolute and String.valid?(v) and not String.contains?(v, "\0"),
       do: {:ok, v},
@@ -44,13 +59,25 @@ defmodule Elzoo.OsProcess.Result do
   defp optional_absolute(v, field), do: absolute(v, field)
 
   defp binaries(list, field) when is_list(list) do
-    if not List.improper?(list) and
-         Enum.all?(list, &(is_binary(&1) and String.valid?(&1) and not String.contains?(&1, "\0"))),
-       do: {:ok, list},
-       else: {:error, {:invalid_spec, field}}
+    if valid_args?(list, 0, 0),
+      do: {:ok, list},
+      else: {:error, {:invalid_spec, field}}
   end
 
   defp binaries(_, field), do: {:error, {:invalid_spec, field}}
+
+  defp valid_args?([], _count, _bytes), do: true
+
+  defp valid_args?([arg | rest], count, bytes)
+       when is_binary(arg) and count < @max_args_count do
+    next_bytes = bytes + byte_size(arg)
+
+    if next_bytes <= @max_args_bytes and String.valid?(arg) and not String.contains?(arg, "\0"),
+      do: valid_args?(rest, count + 1, next_bytes),
+      else: false
+  end
+
+  defp valid_args?(_other, _count, _bytes), do: false
 
   defp env(%{} = env) when not is_struct(env) do
     inherit = Map.get(env, :inherit, [])
@@ -58,17 +85,33 @@ defmodule Elzoo.OsProcess.Result do
     extra = Map.keys(env) -- [:inherit, :set]
 
     with true <- extra == [] || {:error, {:invalid_spec, :env}},
-         true <-
-           (is_list(inherit) and not List.improper?(inherit) and Enum.all?(inherit, &env_name?/1)) ||
-             {:error, {:invalid_spec, :env}},
-         true <-
-           (is_list(set) and not List.improper?(set) and Enum.all?(set, &name_value?/1)) ||
-             {:error, {:invalid_spec, :env}} do
+         {:ok, inherit_bytes} <- check_inherit(inherit, 0, 0),
+         :ok <- check_set(set, 0, inherit_bytes) do
       {:ok, %{inherit: inherit, set: set}}
     end
   end
 
   defp env(_), do: {:error, {:invalid_spec, :env}}
+
+  defp check_inherit([], _count, bytes), do: {:ok, bytes}
+
+  defp check_inherit([n | rest], count, bytes) when count < @max_env_inherit_count do
+    if env_name?(n) and bytes + byte_size(n) <= @max_env_bytes,
+      do: check_inherit(rest, count + 1, bytes + byte_size(n)),
+      else: {:error, {:invalid_spec, :env}}
+  end
+
+  defp check_inherit(_other, _count, _bytes), do: {:error, {:invalid_spec, :env}}
+
+  defp check_set([], _count, _bytes), do: :ok
+
+  defp check_set([{n, v} = pair | rest], count, bytes) when count < @max_env_set_count do
+    if name_value?(pair) and bytes + byte_size(n) + byte_size(v) <= @max_env_bytes,
+      do: check_set(rest, count + 1, bytes + byte_size(n) + byte_size(v)),
+      else: {:error, {:invalid_spec, :env}}
+  end
+
+  defp check_set(_other, _count, _bytes), do: {:error, {:invalid_spec, :env}}
 
   # One rule for the names of env.inherit and env.set: a non-empty UTF-8 name without "="
   # or NUL, so the Owner never asks the VM environment for a name it cannot hold.
