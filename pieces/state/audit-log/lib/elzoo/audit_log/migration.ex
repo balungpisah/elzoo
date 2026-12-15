@@ -17,13 +17,13 @@ defmodule Elzoo.AuditLog.Migration do
   Grants to the application role are the consumer's (README). It also creates the stream index
   `elzoo_audit_changes_stream` on `changes ((table_pk[2])::text, transaction_id)` that
   `Elzoo.AuditLog.read/3` uses with `stream:`; `add_stream_index/1` adds it concurrently to an
-  audit schema installed by an earlier revision. `up/1`, `secure/1` and `down/1` pin
-  `search_path` to `pg_catalog, pg_temp` during their queued DDL/DML execution (transaction-locally
-  inside a migration transaction — which `up/1` and `down/1` require because Carbonite V4
-  executes `LOCK TABLE` — or via a single checked-out connection when `secure/1` runs under
-  `@disable_ddl_transaction true`, protecting upstream Carbonite statements against
-  `search_path = pg_catalog, <untrusted>` operator hijacks) and restore the caller's
-  `search_path` once their queued statements finish. `down/1` removes
+  audit schema installed by an earlier revision. `up/1`, `secure/1` and `down/1` flush prior
+  queued migration commands, pin `search_path` to `pg_catalog, pg_temp` across both direct
+  queries (such as Carbonite V4's `pg_current_xact_id()` query) and queued DDL/DML
+  (transaction-locally inside a migration transaction — which `up/1` and `down/1` require
+  because Carbonite V4 executes `LOCK TABLE` — or via a single checked-out connection when
+  `secure/1` runs under `@disable_ddl_transaction true`), and restore the caller's `search_path`
+  before returning. `down/1` removes
   both triggers, the attribution function and Carbonite's objects; the audit schema itself is
   retained because it can contain the Ecto migrator's own `schema_migrations` table.
   """
@@ -238,76 +238,48 @@ defmodule Elzoo.AuditLog.Migration do
     end)
   end
 
-  # Pin search_path to `pg_catalog, pg_temp` around upstream Carbonite DDL/DML (which compares
-  # varchar columns `triggers.table_prefix`/`table_name` with unqualified `=`) and restore the
-  # caller's search_path once the queued statements finish, preserving `fun.()`'s return value.
-  #
-  # In a transactional migration, save/pin and restore run as sequential queued callbacks with a
-  # Runner-local stack (so nested pins compose and evaluation order never depends on a single
-  # SELECT target list). Under `@disable_ddl_transaction true`, flush prior commands and pin one
-  # checked-out DBConnection for the duration of `fun.()` + `flush()`, restoring in `after`.
+  # Flush prior queued commands, pin search_path to `pg_catalog, pg_temp` across both direct
+  # queries (including Carbonite V4's direct `pg_current_xact_id()` query) and queued DDL/DML
+  # (which compare varchar columns `triggers.table_prefix`/`table_name` with unqualified `=`),
+  # flush `fun.()`'s commands under the pin, and restore the caller's search_path while
+  # preserving `fun.()`'s return value.
   defp with_pinned_search_path(fun) do
+    flush()
+
     if repo().in_transaction?() do
-      execute(fn ->
-        %{rows: [[saved]]} =
-          repo().query!("SELECT pg_catalog.current_setting('search_path')", [], log: false)
-
-        stack = Process.get({__MODULE__, :saved_search_path}, [])
-        Process.put({__MODULE__, :saved_search_path}, [saved | stack])
-
-        repo().query!(
-          "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)",
-          [],
-          log: false
-        )
-      end)
-
-      result = fun.()
-
-      execute(fn ->
-        case Process.get({__MODULE__, :saved_search_path}, []) do
-          [saved | rest] ->
-            if rest == [],
-              do: Process.delete({__MODULE__, :saved_search_path}),
-              else: Process.put({__MODULE__, :saved_search_path}, rest)
-
-            repo().query!(
-              "SELECT pg_catalog.set_config('search_path', $1, true)",
-              [saved],
-              log: false
-            )
-
-          [] ->
-            :ok
-        end
-      end)
-
-      result
+      pin_and_run(fun, true)
     else
+      repo().checkout(fn -> pin_and_run(fun, false) end)
+    end
+  end
+
+  defp pin_and_run(fun, is_local) do
+    %{rows: [[saved]]} =
+      repo().query!("SELECT pg_catalog.current_setting('search_path')", [], log: false)
+
+    repo().query!(
+      "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', $1)",
+      [is_local],
+      log: false
+    )
+
+    try do
+      result = fun.()
       flush()
-
-      repo().checkout(fn ->
-        %{rows: [[saved]]} =
-          repo().query!("SELECT pg_catalog.current_setting('search_path')", [], log: false)
-
+      result
+    after
+      try do
         repo().query!(
-          "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', false)",
-          [],
+          "SELECT pg_catalog.set_config('search_path', $1, $2)",
+          [saved, is_local],
           log: false
         )
-
-        try do
-          result = fun.()
-          flush()
-          result
-        after
-          repo().query!(
-            "SELECT pg_catalog.set_config('search_path', $1, false)",
-            [saved],
-            log: false
-          )
-        end
-      end)
+      rescue
+        e in Postgrex.Error ->
+          if match?(%{code: :in_failed_sql_transaction}, e.postgres),
+            do: :ok,
+            else: reraise(e, __STACKTRACE__)
+      end
     end
   end
 

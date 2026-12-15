@@ -3261,11 +3261,10 @@ defmodule Elzoo.AuditLog.PostgresTest do
     def up do
       {search_path_sql, fun, test_pid} = :persistent_term.get({__MODULE__, :job})
       execute(search_path_sql)
+      flush()
 
-      execute(fn ->
-        [[before_path]] = repo().query!("SHOW search_path", [], log: false).rows
-        send(test_pid, {:path_before, before_path})
-      end)
+      [[before_path]] = repo().query!("SHOW search_path", [], log: false).rows
+      send(test_pid, {:path_before, before_path})
 
       result = fun.()
       send(test_pid, {:mig_result, result})
@@ -3337,6 +3336,21 @@ defmodule Elzoo.AuditLog.PostgresTest do
     # Hostile domain `shadow.text` proves `secure/1` pins search_path when shadow precedes pg_catalog.
     ddl!("CREATE DOMAIN #{shadow}.text AS pg_catalog.text")
 
+    # Hostile `+(int8, int4)` operator proves `up/1` pins search_path BEFORE Carbonite V4's direct
+    # `SELECT pg_current_xact_id()::TEXT::BIGINT + 1000` query even under `"<shadow>", pg_catalog`.
+    ddl!("""
+    CREATE FUNCTION #{shadow}.hijack_add_i8_i4(pg_catalog.int8, pg_catalog.int4)
+    RETURNS pg_catalog.int8 LANGUAGE plpgsql IMMUTABLE AS $$
+    BEGIN
+      RAISE EXCEPTION 'ELZOO_SHADOW_HIJACK:add_i8_i4';
+    END;
+    $$
+    """)
+
+    ddl!(
+      "CREATE OPERATOR #{shadow}.+ (LEFTARG = pg_catalog.int8, RIGHTARG = pg_catalog.int4, FUNCTION = #{shadow}.hijack_add_i8_i4)"
+    )
+
     # Positive control: bare varchar comparison raises under `pg_catalog, <shadow>`.
     assert {:ok, :hijacked} =
              TestRepo.transaction(fn ->
@@ -3383,14 +3397,16 @@ defmodule Elzoo.AuditLog.PostgresTest do
       {before_path, mig_result}
     end
 
-    # 1. Transactional migration with shadow after pg_catalog: up/1, secure/1 (with shadow BEFORE
-    #    pg_catalog to verify shadow.text is NOT bound on elzoo_capture_on), and down/1.
+    # 1. Transactional migration with shadow before AND after pg_catalog:
+    #    up/1 under `"<shadow>", pg_catalog` proves both Carbonite V4's direct `pg_current_xact_id()
+    #    + 1000` query and queued `put_trigger_config` DDL/DML run under the pin; secure/1 verifies
+    #    `elzoo_capture_on` binds `pg_catalog.text`; down/1 preserves the 12-element return list.
     {p1, _} =
       run_checked.(
         ShadowPathMig,
         audit_s,
         915_001,
-        ~s|SET LOCAL search_path = pg_catalog, "#{shadow}"|,
+        ~s|SET LOCAL search_path = "#{shadow}", pg_catalog|,
         fn -> Elzoo.AuditLog.Migration.up(opts) end
       )
 
