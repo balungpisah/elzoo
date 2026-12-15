@@ -251,7 +251,7 @@ defmodule Elzoo.AuditLog.Migration do
     if repo().in_transaction?() do
       pin_and_run(fun, true)
     else
-      repo().checkout(fn -> pin_and_run(fun, false) end)
+      repo().checkout(fn -> pin_and_run(fun, false) end, timeout: :infinity)
     end
   end
 

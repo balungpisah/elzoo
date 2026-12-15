@@ -3659,6 +3659,69 @@ defmodule Elzoo.AuditLog.PostgresTest do
     assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
   end
 
+  defmodule ShortTimeoutStreamIndexMig do
+    use Ecto.Migration
+    @disable_ddl_transaction true
+    @disable_migration_lock true
+
+    def up do
+      :ok = Elzoo.AuditLog.Migration.add_stream_index(carbonite_prefix: prefix())
+    end
+  end
+
+  test "R15 #1749: add_stream_index/1 under @disable_ddl_transaction true outlasts Repo default :timeout",
+       c do
+    [installed] = index_row(c)
+    query!(TestRepo, "DROP INDEX #{c.carbonite}.elzoo_audit_changes_stream")
+
+    :ok = Harness.start!(TransientTestRepo, 1, timeout: 200)
+
+    try do
+      parent = self()
+
+      blocker =
+        Task.async(fn ->
+          TestRepo.transaction(fn ->
+            TestRepo.query!(
+              "LOCK TABLE #{c.carbonite}.changes IN SHARE UPDATE EXCLUSIVE MODE",
+              [],
+              log: false
+            )
+
+            send(parent, :lock_acquired)
+            Process.sleep(450)
+          end)
+        end)
+
+      assert_receive :lock_acquired, 2_000
+
+      assert :ok =
+               Ecto.Migrator.up(
+                 TransientTestRepo,
+                 916_004,
+                 ShortTimeoutStreamIndexMig,
+                 prefix: c.carbonite,
+                 log: false
+               )
+
+      assert {:ok, _} = Task.await(blocker, 5_000)
+
+      assert Elzoo.AuditLog.Migration.stream_index_state(
+               &query!(TestRepo, &1, &2).rows,
+               c.carbonite
+             ) == :valid
+
+      assert index_row(c) == [installed]
+      assert :ok = AuditLog.verify(AppRepo, c.prefix, c.carbonite)
+    after
+      try do
+        TransientTestRepo.stop()
+      catch
+        _, _ -> :ok
+      end
+    end
+  end
+
   test "R15 #1749: verify/4 refusal probe releases savepoint after every ROLLBACK TO SAVEPOINT",
        c do
     test_pid = self()
