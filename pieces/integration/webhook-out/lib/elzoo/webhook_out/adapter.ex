@@ -132,16 +132,15 @@ defmodule Elzoo.WebhookOut.Adapter do
 
   # The host's Req options for the pinned addresses, then the Piece's own. connect_options is
   # never set here: Req.merge/2 would replace the host's as a whole. If the transport sets an
-  # IP-pinned url or base_url, keep its scheme/host/port and attach only the endpoint's path and
-  # query so the POST never clobbers the pinned address back to the unpinned hostname.
+  # IP-pinned url or base_url, keep only its scheme/host/port and attach the endpoint's path and
+  # query (dropping :base_url so Req.Steps.put_base_url cannot prefix or absorb the route) so the
+  # POST never clobbers the pinned address back to the unpinned hostname.
   defp transport(b, target, url) do
     with {:ok, opts} <- b.transport.(target),
-         true <- Keyword.keyword?(opts) do
+         true <- Keyword.keyword?(opts),
+         {:ok, req} <- opts |> Req.new() |> pin_url(url, target) do
       {:ok,
-       opts
-       |> Req.new()
-       |> pin_url(url, target)
-       |> Req.merge(
+       Req.merge(req,
          retry: false,
          redirect: false,
          compressed: false,
@@ -164,29 +163,67 @@ defmodule Elzoo.WebhookOut.Adapter do
 
     cond do
       is_binary(req.url.host) and req.url.host != "" ->
-        pinned = %{
-          req.url
-          | scheme: req.url.scheme || endpoint.scheme,
+        scheme = req.url.scheme || endpoint.scheme
+
+        pinned = %URI{
+          scheme: scheme,
+          host: req.url.host,
+          port: req.url.port || (scheme && URI.default_port(scheme)),
+          path: endpoint.path,
+          query: endpoint.query,
+          fragment: nil
+        }
+
+        {:ok,
+         %{req | options: Map.delete(req.options, :base_url)}
+         |> Req.Request.put_new_header("host", host_header(target))
+         |> Req.merge(url: pinned)}
+
+      Map.has_key?(req.options, :base_url) and not is_nil(req.options[:base_url]) ->
+        with {:ok, base_uri} <- resolve_base_url(req.options[:base_url]) do
+          scheme = base_uri.scheme || endpoint.scheme
+
+          pinned = %URI{
+            scheme: scheme,
+            host: base_uri.host,
+            port: base_uri.port || (scheme && URI.default_port(scheme)),
             path: endpoint.path,
             query: endpoint.query,
             fragment: nil
-        }
+          }
 
-        req
-        |> Req.Request.put_new_header("host", host_header(target))
-        |> Req.merge(url: pinned)
-
-      req.options[:base_url] not in [nil, ""] ->
-        relative = %URI{path: endpoint.path, query: endpoint.query}
-
-        req
-        |> Req.Request.put_new_header("host", host_header(target))
-        |> Req.merge(url: relative)
+          {:ok,
+           %{req | options: Map.delete(req.options, :base_url)}
+           |> Req.Request.put_new_header("host", host_header(target))
+           |> Req.merge(url: pinned)}
+        end
 
       true ->
-        Req.merge(req, url: url)
+        {:ok, Req.merge(req, url: url)}
     end
   end
+
+  defp resolve_base_url(base) do
+    with {:ok, uri} <- to_uri(base),
+         true <- is_binary(uri.host) and uri.host != "" do
+      {:ok, uri}
+    else
+      _ -> :error
+    end
+  end
+
+  defp to_uri(url) when is_binary(url) and url != "", do: {:ok, URI.parse(url)}
+  defp to_uri(%URI{} = uri), do: {:ok, uri}
+  defp to_uri(fun) when is_function(fun, 0), do: to_uri_value(fun.())
+
+  defp to_uri({mod, fun, args}) when is_atom(mod) and is_atom(fun) and is_list(args),
+    do: to_uri_value(apply(mod, fun, args))
+
+  defp to_uri(_), do: :error
+
+  defp to_uri_value(url) when is_binary(url) and url != "", do: {:ok, URI.parse(url)}
+  defp to_uri_value(%URI{} = uri), do: {:ok, uri}
+  defp to_uri_value(_), do: :error
 
   defp host_header(%{host: host, port: 443}), do: host
   defp host_header(%{host: host, port: port}), do: "#{host}:#{port}"

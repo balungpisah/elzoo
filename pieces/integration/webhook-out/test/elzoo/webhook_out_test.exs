@@ -3,7 +3,7 @@ Code.require_file("../support/webhook_out_test_helper.exs", __DIR__)
 
 defmodule Elzoo.WebhookOutTest.LocalTcpAdapter do
   def run(req) do
-    Req.Finch.run(%{req | url: URI.parse(req.options.base_url <> "/hook")})
+    Req.Finch.run(req)
   end
 end
 
@@ -1587,6 +1587,7 @@ defmodule Elzoo.WebhookOutTest do
           transport: fn _target ->
             {:ok,
              [
+               base_url: "https://93.184.215.14:8443/api?ignored=1#frag",
                compressed: true,
                raw: false,
                retry: :transient,
@@ -1606,6 +1607,12 @@ defmodule Elzoo.WebhookOutTest do
       assert req.options[:raw] == true
       assert req.options[:retry] == false
       assert req.options[:redirect] == false
+      refute Map.has_key?(req.options, :base_url)
+      assert req.url.host == "93.184.215.14"
+      assert req.url.port == 8443
+      assert req.url.path == "/hooks/raw-ep"
+      assert req.url.query == nil
+      assert req.url.fragment == nil
       assert Req.Request.get_header(req, "accept-encoding") == []
     end
 
@@ -1632,8 +1639,28 @@ defmodule Elzoo.WebhookOutTest do
       end
 
       for {mode, transport_opts} <- [
-            {"url", [url: "https://93.184.215.14:8443", plug: plug]},
+            {"url", [url: "https://93.184.215.14:8443/ignored?old=1#frag", plug: plug]},
             {"base_url", [base_url: "https://93.184.215.14:8443", plug: plug]},
+            {"base_url_pqf", [base_url: "https://93.184.215.14:8443/api/v1?x=1#frag", plug: plug]},
+            {"base_url_uri",
+             [
+               base_url: %URI{
+                 scheme: "https",
+                 host: "93.184.215.14",
+                 port: 8443,
+                 path: "/api",
+                 query: "q=1",
+                 fragment: "frag"
+               },
+               plug: plug
+             ]},
+            {"base_url_fun",
+             [base_url: fn -> "https://93.184.215.14:8443/api?x=1#frag" end, plug: plug]},
+            {"base_url_mfa",
+             [
+               base_url: {Function, :identity, ["https://93.184.215.14:8443/api?x=1#frag"]},
+               plug: plug
+             ]},
             {"custom_host",
              [
                url: "https://93.184.215.14:8443",
@@ -1674,6 +1701,35 @@ defmodule Elzoo.WebhookOutTest do
       end
     end
 
+    test "refuses malformed or hostless base_url as not_sent unavailable", %{ctx: ctx} do
+      test_pid = self()
+
+      plug = fn conn ->
+        send(test_pid, :unexpected_request)
+        Plug.Conn.send_resp(conn, 200, "ok")
+      end
+
+      for {bad_base, idx} <-
+            Enum.with_index(["", "/relative-only", fn -> "/no-host" end, :bad_base]) do
+        {:ok, b} =
+          hooks(ctx,
+            transport: fn _target -> {:ok, [base_url: bad_base, plug: plug]} end
+          )
+
+        ep_id = "bad-base-#{idx}"
+        ev_name = "bad.base.#{idx}"
+
+        assert {:ok, :applied} =
+                 register(b, endpoint(ep_id, %{events: [ev_name]}))
+
+        assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-bad-base-#{idx}", ev_name, %{"i" => idx})
+        assert [{t, {:ok, :applied}}] = round!(ctx, b)
+        assert {:ok, %{state: :pending, try: 1}} = status(b, t)
+        refute_received :unexpected_request
+        assert Enum.any?(observations(ctx), &(Enum.at(&1, 2) == "not_sent:unavailable"))
+      end
+    end
+
     test "sends directly to transport-pinned url and base_url over live TCP via Req.Finch without re-resolving",
          %{ctx: ctx} do
       for mode <- [:base_url, :url] do
@@ -1711,7 +1767,7 @@ defmodule Elzoo.WebhookOutTest do
             transport: fn _target ->
               {:ok,
                [
-                 {mode, "http://127.0.0.1:#{port}"},
+                 {mode, "http://127.0.0.1:#{port}/api/v1?ignored=1#frag"},
                  connect_options: [timeout: 2_000],
                  compressed: true,
                  raw: false
