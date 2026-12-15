@@ -47,8 +47,9 @@ the fixture detects that failure; it does not prove every failure is detected.
 
 Record exact versions and contracts for Cure, Elixir, OTP, PostgreSQL and
 maintained libraries. Exact provider versions and revisions are recorded once in
-`registry/providers.json` (and exported to `LEDGER.md` and consumer receipts,
-which carry the derived pinned documentation URLs); Piece manifests name the
+`registry/providers.json` (exported as provider versions in `LEDGER.md` and full
+provider records—including Git revisions and derived pinned documentation
+URLs—in consumer receipts); Piece manifests name the
 provider and optional relative `page`, and Piece READMEs state upstream
 contracts in prose without provider versions or provider documentation URLs.
 Test this repository's translation and failure handling at the

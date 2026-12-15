@@ -128,7 +128,13 @@ defmodule Elzoo.MixProject do
        override: true},
       # ELZ-330 provider prerequisite for integration/document-parse (MIT): the HTML parser,
       # already locked at 0.38.5 through cure's md dependency; declared directly and pinned.
-      {:floki, "== 0.38.5"}
+      {:floki, "== 0.38.5"},
+      # Directly-called primary providers pinned to match registry/providers.json and mix.lock.
+      {:jsv, "== 0.28.3"},
+      {:jose, "== 1.11.13"},
+      {:ex_json_schema, "== 0.11.5"},
+      {:plug_crypto, "== 2.2.1"},
+      {:idna, "== 8.0.0"}
     ]
   end
 
