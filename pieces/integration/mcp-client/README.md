@@ -295,6 +295,13 @@ code at the `ex_mcp` pin, held by drift tests.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `Elzoo.McpClient.configure/1` now rejects
+  duplicate keyword option keys with `{:error, :configuration}` instead of
+  silently accepting them. `Wire.origin/1` now brackets IPv6 hosts containing
+  `:` so `trusted_origins` / `Origin` values remain valid URLs, and
+  `Wire.local_addr?/1` now blocks RFC 2765 IPv4-translated loopback and
+  unspecified addresses (`::ffff:0:127.0.0.0/96` and `::ffff:0:0.0.0.0/96`).
+  **To move:** pass each option key at most once to `configure/1`.
 - **ELZ-447**: Replaced the 64-token hard refusal in `Elzoo.McpClient.Ledger` with a
   bounded 64-token LRU redaction window so long-lived rotating sessions survive beyond
   64 distinct tokens without returning `credentials_unavailable`. Behavioral change:

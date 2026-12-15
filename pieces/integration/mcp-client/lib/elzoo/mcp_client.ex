@@ -56,7 +56,9 @@ defmodule Elzoo.McpClient do
   """
   def configure(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts),
-         true <- Enum.all?(Keyword.keys(opts), &(&1 in @keys)),
+         keys = Keyword.keys(opts),
+         true <- length(Enum.uniq(keys)) == length(keys),
+         true <- Enum.all?(keys, &(&1 in @keys)),
          true <- Keyword.has_key?(opts, :runtime) == (opts[:binding] == RuntimeBinding),
          {:ok, _b, settings} <- Binding.load(opts[:binding], opts[:runtime]),
          true <- Wire.text?(opts[:tenant], 256),

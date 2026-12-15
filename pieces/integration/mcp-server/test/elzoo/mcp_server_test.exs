@@ -1416,4 +1416,110 @@ defmodule Elzoo.McpServerTest do
     {result, _} = Code.eval_file(Path.expand("../../examples/mcp_server.exs", __DIR__))
     assert result == :ok
   end
+
+  test "initialize validates protocolVersion against ex_mcp supported versions and rejects non-strings",
+       ctx do
+    alias Elzoo.McpServer.Handler
+
+    assert Handler.supported_protocol_versions() == ExMCP.Internal.RevisionCatalog.legacy_versions()
+
+    {:ok, server} = McpServer.new(opts(ctx))
+
+    state = %{
+      server: server,
+      principal: %Elzoo.Principal{tenant: "t1", kind: :human, id: "alice"}
+    }
+
+    for version <- Handler.supported_protocol_versions() do
+      assert {:ok, %{protocolVersion: ^version}, ^state} =
+               Handler.handle_initialize(%{"protocolVersion" => version}, state)
+    end
+
+    for fallback <- [
+          %{},
+          %{"protocolVersion" => "2024-01-01"},
+          %{"protocolVersion" => "2099-01-01"},
+          %{"protocolVersion" => ""},
+          %{"protocolVersion" => String.duplicate("x", 1_024)}
+        ] do
+      assert {:ok, %{protocolVersion: "2025-11-25"}, ^state} =
+               Handler.handle_initialize(fallback, state)
+    end
+
+    for malformed <- [nil, 123, true, %{}, ["2025-11-25"]] do
+      assert {:error, %ExMCP.Error.ProtocolError{code: -32_602}, ^state} =
+               Handler.handle_initialize(%{"protocolVersion" => malformed}, state)
+    end
+
+    assert {:error, %ExMCP.Error.ProtocolError{code: -32_602}, ^state} =
+             Handler.handle_initialize("not-a-map", state)
+
+    auth = [{"authorization", "Bearer " <> token(ctx, "alice")}]
+
+    unsupported_resp =
+      post(
+        ctx,
+        auth,
+        rpc(1, "initialize", %{
+          protocolVersion: "2099-01-01",
+          capabilities: %{},
+          clientInfo: %{name: "raw", version: "1"}
+        })
+      )
+
+    assert unsupported_resp.status == 200
+    assert Jason.decode!(unsupported_resp.body)["result"]["protocolVersion"] == "2025-11-25"
+
+    malformed_resp =
+      post(
+        ctx,
+        auth,
+        rpc(2, "initialize", %{
+          protocolVersion: 123,
+          capabilities: %{},
+          clientInfo: %{name: "raw", version: "1"}
+        })
+      )
+
+    assert malformed_resp.status == 200
+    assert Jason.decode!(malformed_resp.body)["error"]["code"] == -32_602
+
+    prev_version = Application.fetch_env(:ex_mcp, :protocol_version)
+
+    try do
+      Application.put_env(:ex_mcp, :protocol_version, "2025-06-18")
+
+      omitted_resp =
+        post(
+          ctx,
+          auth,
+          rpc(3, "initialize", %{
+            capabilities: %{},
+            clientInfo: %{name: "raw", version: "1"}
+          })
+        )
+
+      assert omitted_resp.status == 200
+      assert Jason.decode!(omitted_resp.body)["result"]["protocolVersion"] == "2025-06-18"
+
+      downgrade_resp =
+        post(
+          ctx,
+          auth,
+          rpc(4, "initialize", %{
+            protocolVersion: "2099-01-01",
+            capabilities: %{},
+            clientInfo: %{name: "raw", version: "1"}
+          })
+        )
+
+      assert downgrade_resp.status == 200
+      assert Jason.decode!(downgrade_resp.body)["result"]["protocolVersion"] == "2025-06-18"
+    after
+      case prev_version do
+        {:ok, value} -> Application.put_env(:ex_mcp, :protocol_version, value)
+        :error -> Application.delete_env(:ex_mcp, :protocol_version)
+      end
+    end
+  end
 end

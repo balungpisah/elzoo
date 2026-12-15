@@ -171,6 +171,10 @@ MIT, gen_smtp BSD-2-Clause, ranch ISC, idna MIT.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `Elzoo.Notification.configure/1` now rejects
+  duplicate keyword option keys with `{:error, :configuration}` instead of
+  silently accepting them. **To move:** pass each option key at most once to
+  `configure/1`.
 - **2026-12-14 (breaking):** `configure/1` now validates `transport_supervisor` as a valid OTP
   server reference (`pid`, non-nil/non-boolean atom, `{:global, term}`, `{:via, module, term}`, or
   `{atom, node}`), returning `{:error, :configuration}` at construction time instead of accepting

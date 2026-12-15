@@ -900,4 +900,20 @@ defmodule Elzoo.NotificationTest do
                Elzoo.Notification.configure([transport_supervisor: bad_sup] ++ base)
     end
   end
+
+  test "configure/1 rejects duplicate keyword keys", ctx do
+    base = [
+      binding: SmtpServer.binding("127.0.0.1", 2525),
+      tenant: "t1",
+      credentials: fn -> {:ok, {@user, @password}} end,
+      transport_supervisor: ctx.tasks,
+      tls: :plaintext_loopback
+    ]
+
+    assert {:ok, _} = Notification.configure(base)
+    assert {:error, :configuration} = Notification.configure(base ++ [tenant: "t2"])
+
+    assert {:error, :configuration} =
+             Notification.configure(base ++ [max_request_bytes: 1_024, max_request_bytes: 2_048])
+  end
 end
