@@ -1483,5 +1483,43 @@ defmodule Elzoo.McpServerTest do
 
     assert malformed_resp.status == 200
     assert Jason.decode!(malformed_resp.body)["error"]["code"] == -32_602
+
+    prev_version = Application.fetch_env(:ex_mcp, :protocol_version)
+
+    try do
+      Application.put_env(:ex_mcp, :protocol_version, "2025-06-18")
+
+      omitted_resp =
+        post(
+          ctx,
+          auth,
+          rpc(3, "initialize", %{
+            capabilities: %{},
+            clientInfo: %{name: "raw", version: "1"}
+          })
+        )
+
+      assert omitted_resp.status == 200
+      assert Jason.decode!(omitted_resp.body)["result"]["protocolVersion"] == "2025-06-18"
+
+      downgrade_resp =
+        post(
+          ctx,
+          auth,
+          rpc(4, "initialize", %{
+            protocolVersion: "2099-01-01",
+            capabilities: %{},
+            clientInfo: %{name: "raw", version: "1"}
+          })
+        )
+
+      assert downgrade_resp.status == 200
+      assert Jason.decode!(downgrade_resp.body)["result"]["protocolVersion"] == "2025-06-18"
+    after
+      case prev_version do
+        {:ok, value} -> Application.put_env(:ex_mcp, :protocol_version, value)
+        :error -> Application.delete_env(:ex_mcp, :protocol_version)
+      end
+    end
   end
 end

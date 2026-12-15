@@ -42,16 +42,23 @@ defmodule Elzoo.McpServer.Handler do
   defp negotiate_protocol_version(params) do
     case Map.fetch(params, "protocolVersion") do
       :error ->
-        {:ok, @default_protocol_version}
+        {:ok, preferred_protocol_version()}
 
       {:ok, version} when version in @supported_protocol_versions ->
         {:ok, version}
 
       {:ok, version} when is_binary(version) ->
-        {:ok, @default_protocol_version}
+        {:ok, preferred_protocol_version()}
 
       {:ok, _malformed} ->
         {:error, :invalid_protocol_version}
+    end
+  end
+
+  defp preferred_protocol_version do
+    case ExMCP.Internal.VersionRegistry.preferred_version() do
+      version when version in @supported_protocol_versions -> version
+      _ -> @default_protocol_version
     end
   end
 
