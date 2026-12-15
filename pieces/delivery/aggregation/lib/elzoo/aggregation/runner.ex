@@ -108,8 +108,11 @@ defmodule Elzoo.Aggregation.Runner do
     case Aggregation.decision(state.join, now) do
       {%{} = join, %{decision: decision} = outcome} ->
         state = %{state | join: join}
-        state = if join.closed, do: cancel_deadline(state), else: state
         state = if decision == :expired, do: terminate_remaining_tasks(state), else: state
+
+        state =
+          if join.closed and map_size(state.tasks) == 0, do: cancel_deadline(state), else: state
+
         {:reply, {join, outcome}, state}
 
       {:error, _} = error ->
@@ -175,14 +178,21 @@ defmodule Elzoo.Aggregation.Runner do
   end
 
   def handle_info(:aggregation_deadline, state) do
-    if state.join.closed do
+    if state.join.closed and map_size(state.tasks) == 0 do
       {:noreply, cancel_deadline(state)}
     else
       now = read_clock(state.join)
 
       if state.join.deadline_unix_ms != :unbounded and is_integer(now) and
            now >= state.join.deadline_unix_ms do
-        {:noreply, expire(cancel_deadline(state), now)}
+        state = cancel_deadline(state)
+
+        state =
+          if state.join.closed,
+            do: terminate_remaining_tasks(state),
+            else: expire(state, now)
+
+        {:noreply, state}
       else
         {:noreply, arm_deadline(state, now)}
       end
@@ -351,8 +361,9 @@ defmodule Elzoo.Aggregation.Runner do
 
     tasks = Map.delete(state.tasks, task_ref)
     branches = Map.put(state.branches, branch_id, nil)
+    state = %{state | tasks: tasks, branches: branches}
 
-    %{state | tasks: tasks, branches: branches}
+    if state.join.closed and map_size(tasks) == 0, do: cancel_deadline(state), else: state
   end
 
   # Tasks run with :brutal_kill, so a healthy supervisor removes the child with
@@ -374,7 +385,7 @@ defmodule Elzoo.Aggregation.Runner do
     state = cancel_deadline(state)
 
     cond do
-      state.join.closed ->
+      state.join.closed and map_size(state.tasks) == 0 ->
         state
 
       state.join.deadline_unix_ms == :unbounded ->

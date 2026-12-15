@@ -236,8 +236,11 @@ Evidence concerns these recorded bytes and named claims, not downstream edits.
 - **2026-12-15 (breaking):** `Runner.init/1` now rejects duplicate or unknown
   keyword keys and invalid `:task_supervisor` references (including booleans)
   with `:invalid_options`. Additionally, closing a join cancels `state.timer`
-  (never re-arming on clock errors after close), and `Runner.decision/2`
-  terminates remaining branch tasks when closing an `:expired` join.
+  once no active tasks remain (never re-arming on clock errors after close),
+  active tasks on a closed join remain bounded by the finite deadline timer
+  (stopping remaining tasks at deadline without mutating join evidence or
+  outcome), and `Runner.decision/2` terminates remaining branch tasks when
+  closing an `:expired` join.
   **To move:** pass unique allowlisted keyword options (`:join`, `:branches`,
   `:task_supervisor`) with a valid `pid`, non-boolean atom, `{:global, _}`, or
   `{:via, mod, _}` supervisor reference.
