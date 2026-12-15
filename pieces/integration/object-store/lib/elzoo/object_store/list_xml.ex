@@ -175,8 +175,12 @@ defmodule Elzoo.ObjectStore.ListXml do
     end
   end
 
+  @xml_ns "http://www.w3.org/XML/1998/namespace"
+  @xmlns_ns "http://www.w3.org/2000/xmlns/"
+  @initial_ns %{"" => "", "xml" => @xml_ns}
+
   defp parse_root(bin, max_keys) do
-    with {:ok, qname, local, kind, rest} <- parse_start_tag(bin) do
+    with {:ok, qname, ns_uri, local, ns_scope, kind, rest} <- parse_start_tag(bin, @initial_ns) do
       if local != "ListBucketResult" do
         {:error, :unexpected_root}
       else
@@ -188,7 +192,8 @@ defmodule Elzoo.ObjectStore.ListXml do
 
           :open ->
             state = %{
-              stack: [{qname, local}],
+              stack: [{qname, ns_uri, local, ns_scope}],
+              root_ns: ns_uri,
               depth: 1,
               keys_rev: [],
               key_count: 0,
@@ -264,9 +269,10 @@ defmodule Elzoo.ObjectStore.ListXml do
     end
   end
 
-  defp parse_content("<" <> rest, state) do
-    with {:ok, qname, local, kind, after_tag} <- parse_start_tag(rest),
-         {:ok, opened} <- open_element(qname, local, state) do
+  defp parse_content("<" <> rest, %{stack: [{_, _, _, parent_ns} | _]} = state) do
+    with {:ok, qname, ns_uri, local, ns_scope, kind, after_tag} <-
+           parse_start_tag(rest, parent_ns),
+         {:ok, opened} <- open_element(qname, ns_uri, local, ns_scope, state) do
       case kind do
         :open ->
           parse_content(after_tag, opened)
@@ -287,21 +293,23 @@ defmodule Elzoo.ObjectStore.ListXml do
 
   # ---- element state transitions
 
-  defp open_element(_qname, _local, %{capture: {:capture, _, _}}),
+  defp open_element(_qname, _ns_uri, _local, _ns_scope, %{capture: {:capture, _, _}}),
     do: {:error, :unexpected_child_element}
 
-  defp open_element(_qname, _local, %{depth: depth}) when depth >= @max_depth,
+  defp open_element(_qname, _ns_uri, _local, _ns_scope, %{depth: depth}) when depth >= @max_depth,
     do: {:error, :max_depth_exceeded}
 
-  defp open_element(qname, local, state) do
-    next_stack = [{qname, local} | state.stack]
+  defp open_element(qname, ns_uri, local, ns_scope, state) do
+    next_stack = [{qname, ns_uri, local, ns_scope} | state.stack]
     next_depth = state.depth + 1
+    root_ns = state.root_ns
 
     case state.stack do
-      [{_, "ListBucketResult"}] ->
+      [{_, ^root_ns, "ListBucketResult", _}] when ns_uri == root_ns ->
         open_root_child(local, %{state | stack: next_stack, depth: next_depth})
 
-      [{_, "Contents"}, {_, "ListBucketResult"}] ->
+      [{_, ^root_ns, "Contents", _}, {_, ^root_ns, "ListBucketResult", _}]
+      when ns_uri == root_ns ->
         open_contents_child(local, %{state | stack: next_stack, depth: next_depth})
 
       _ ->
@@ -333,10 +341,14 @@ defmodule Elzoo.ObjectStore.ListXml do
   defp open_contents_child("Key", _state), do: {:error, :duplicate_key}
   defp open_contents_child(_other, state), do: {:ok, state}
 
-  defp close_element(qname, %{stack: [{expected_qname, _} | _]}) when qname != expected_qname,
-    do: {:error, :mismatched_tag}
+  defp close_element(qname, %{stack: [{expected_qname, _, _, _} | _]})
+       when qname != expected_qname,
+       do: {:error, :mismatched_tag}
 
-  defp close_element(_qname, %{stack: [{_, local} | rest_stack], depth: depth} = state) do
+  defp close_element(
+         _qname,
+         %{stack: [{_, ns_uri, local, _} | rest_stack], depth: depth} = state
+       ) do
     next_depth = depth - 1
     state = %{state | stack: rest_stack, depth: next_depth}
 
@@ -360,7 +372,7 @@ defmodule Elzoo.ObjectStore.ListXml do
 
       :none ->
         cond do
-          next_depth == 1 and local == "Contents" ->
+          next_depth == 1 and ns_uri == state.root_ns and local == "Contents" ->
             case state.contents do
               {:has_key, key} ->
                 {:ok,
@@ -401,22 +413,54 @@ defmodule Elzoo.ObjectStore.ListXml do
 
   # ---- start and end tags
 
-  defp parse_start_tag(bin) do
-    with {:ok, qname, local, rest} <- parse_qname(bin),
-         {:ok, kind, after_tag} <- parse_attrs(rest, MapSet.new()) do
-      {:ok, qname, local, kind, after_tag}
+  defp parse_start_tag(bin, parent_ns) do
+    with {:ok, qname, prefix, local, rest} <- parse_qname(bin),
+         true <- prefix != "xmlns" or {:error, :invalid_namespace_prefix},
+         {:ok, kind, ns_updates, prefixed_attrs, after_tag} <-
+           parse_attrs(rest, MapSet.new(), %{}, []),
+         ns_scope = Map.merge(parent_ns, ns_updates),
+         {:ok, ns_uri} <- resolve_element_ns(prefix, ns_scope),
+         :ok <- validate_prefixed_attrs(prefixed_attrs, ns_scope, MapSet.new()) do
+      {:ok, qname, ns_uri, local, ns_scope, kind, after_tag}
     end
   end
 
-  defp parse_attrs(bin, seen) do
+  defp resolve_element_ns(nil, ns_scope), do: {:ok, Map.fetch!(ns_scope, "")}
+
+  defp resolve_element_ns(prefix, ns_scope) do
+    case Map.fetch(ns_scope, prefix) do
+      {:ok, uri} -> {:ok, uri}
+      :error -> {:error, :undeclared_namespace_prefix}
+    end
+  end
+
+  defp validate_prefixed_attrs([], _ns_scope, _seen), do: :ok
+
+  defp validate_prefixed_attrs([{prefix, local} | rest], ns_scope, seen) do
+    case Map.fetch(ns_scope, prefix) do
+      {:ok, uri} ->
+        expanded = {uri, local}
+
+        if MapSet.member?(seen, expanded) do
+          {:error, :duplicate_attribute}
+        else
+          validate_prefixed_attrs(rest, ns_scope, MapSet.put(seen, expanded))
+        end
+
+      :error ->
+        {:error, :undeclared_namespace_prefix}
+    end
+  end
+
+  defp parse_attrs(bin, seen, ns_updates, prefixed_attrs) do
     {rest, had_ws} = skip_ws_flag(bin)
 
     case rest do
       "/>" <> after_tag ->
-        {:ok, :self_closing, after_tag}
+        {:ok, :self_closing, ns_updates, prefixed_attrs, after_tag}
 
       ">" <> after_tag ->
-        {:ok, :open, after_tag}
+        {:ok, :open, ns_updates, prefixed_attrs, after_tag}
 
       "" ->
         {:error, :unterminated_tag}
@@ -425,12 +469,13 @@ defmodule Elzoo.ObjectStore.ListXml do
         {:error, :missing_attribute_whitespace}
 
       _ ->
-        with {:ok, attr_qname, _local, after_name} <- parse_qname(rest),
+        with {:ok, attr_qname, attr_prefix, attr_local, after_name} <- parse_qname(rest),
              false <- MapSet.member?(seen, attr_qname),
              "=" <> after_eq <- skip_ws(after_name),
              <<q, after_q::binary>> when q in [?", ?'] <- skip_ws(after_eq),
-             {:ok, after_val} <- skip_attr_value(after_q, q) do
-          parse_attrs(after_val, MapSet.put(seen, attr_qname))
+             {:ok, ns_updates, prefixed_attrs, after_val} <-
+               handle_attr(attr_prefix, attr_local, after_q, q, ns_updates, prefixed_attrs) do
+          parse_attrs(after_val, MapSet.put(seen, attr_qname), ns_updates, prefixed_attrs)
         else
           true -> {:error, :duplicate_attribute}
           {:error, _} = err -> err
@@ -438,6 +483,89 @@ defmodule Elzoo.ObjectStore.ListXml do
         end
     end
   end
+
+  defp handle_attr(nil, "xmlns", after_q, q, ns_updates, prefixed_attrs) do
+    with {:ok, uri, after_val} <- read_attr_value(after_q, q, after_q, 0, []) do
+      if uri in [@xml_ns, @xmlns_ns] do
+        {:error, :invalid_namespace_decl}
+      else
+        {:ok, Map.put(ns_updates, "", uri), prefixed_attrs, after_val}
+      end
+    end
+  end
+
+  defp handle_attr("xmlns", "xmlns", _after_q, _q, _ns_updates, _prefixed_attrs),
+    do: {:error, :invalid_namespace_decl}
+
+  defp handle_attr("xmlns", prefix, after_q, q, ns_updates, prefixed_attrs) do
+    with {:ok, uri, after_val} <- read_attr_value(after_q, q, after_q, 0, []) do
+      cond do
+        uri == "" or uri == @xmlns_ns ->
+          {:error, :invalid_namespace_decl}
+
+        prefix == "xml" and uri != @xml_ns ->
+          {:error, :invalid_namespace_decl}
+
+        prefix != "xml" and uri == @xml_ns ->
+          {:error, :invalid_namespace_decl}
+
+        true ->
+          {:ok, Map.put(ns_updates, prefix, uri), prefixed_attrs, after_val}
+      end
+    end
+  end
+
+  defp handle_attr(nil, _local, after_q, q, ns_updates, prefixed_attrs) do
+    with {:ok, after_val} <- skip_attr_value(after_q, q) do
+      {:ok, ns_updates, prefixed_attrs, after_val}
+    end
+  end
+
+  defp handle_attr(prefix, local, after_q, q, ns_updates, prefixed_attrs) do
+    with {:ok, after_val} <- skip_attr_value(after_q, q) do
+      {:ok, ns_updates, [{prefix, local} | prefixed_attrs], after_val}
+    end
+  end
+
+  defp read_attr_value(<<q, rest::binary>>, q, start, len, chunks) do
+    chunks = if len > 0, do: [binary_part(start, 0, len) | chunks], else: chunks
+    {:ok, finish_capture(chunks), rest}
+  end
+
+  defp read_attr_value(<<?<, _::binary>>, _q, _start, _len, _chunks),
+    do: {:error, :invalid_attr_char}
+
+  defp read_attr_value(<<?&, rest::binary>>, q, start, len, chunks) do
+    chunks = if len > 0, do: [binary_part(start, 0, len) | chunks], else: chunks
+
+    with {:ok, decoded, after_ent} <- parse_entity(rest) do
+      read_attr_value(after_ent, q, after_ent, 0, [decoded | chunks])
+    end
+  end
+
+  defp read_attr_value(<<?\r, ?\n, rest::binary>>, q, start, len, chunks) do
+    chunks = if len > 0, do: [binary_part(start, 0, len) | chunks], else: chunks
+    read_attr_value(rest, q, rest, 0, [" " | chunks])
+  end
+
+  defp read_attr_value(<<b, rest::binary>>, q, start, len, chunks) when b in [?\t, ?\n, ?\r] do
+    chunks = if len > 0, do: [binary_part(start, 0, len) | chunks], else: chunks
+    read_attr_value(rest, q, rest, 0, [" " | chunks])
+  end
+
+  defp read_attr_value(<<b, rest::binary>>, q, start, len, chunks) when b >= 0x20 and b <= 0x7F,
+    do: read_attr_value(rest, q, start, len + 1, chunks)
+
+  defp read_attr_value(<<cp::utf8, rest::binary>> = bin, q, start, len, chunks) when cp >= 0x80 do
+    if cp in [0xFFFE, 0xFFFF] do
+      {:error, :invalid_xml_char}
+    else
+      read_attr_value(rest, q, start, len + (byte_size(bin) - byte_size(rest)), chunks)
+    end
+  end
+
+  defp read_attr_value("", _q, _start, _len, _chunks), do: {:error, :unterminated_attribute}
+  defp read_attr_value(_, _q, _start, _len, _chunks), do: {:error, :invalid_xml_char}
 
   defp skip_attr_value(<<q, rest::binary>>, q), do: {:ok, rest}
   defp skip_attr_value(<<?<, _::binary>>, _q), do: {:error, :invalid_attr_char}
@@ -464,7 +592,7 @@ defmodule Elzoo.ObjectStore.ListXml do
   defp skip_attr_value(_, _q), do: {:error, :invalid_xml_char}
 
   defp parse_end_tag(bin) do
-    with {:ok, qname, _local, rest} <- parse_qname(bin),
+    with {:ok, qname, _prefix, _local, rest} <- parse_qname(bin),
          ">" <> after_tag <- skip_ws(rest) do
       {:ok, qname, after_tag}
     else
@@ -651,12 +779,12 @@ defmodule Elzoo.ObjectStore.ListXml do
           with {:ok, local, rest2} <- parse_ncname(after_colon) do
             case rest2 do
               <<?:, _::binary>> -> {:error, :invalid_name}
-              _ -> {:ok, first <> ":" <> local, local, rest2}
+              _ -> {:ok, first <> ":" <> local, first, local, rest2}
             end
           end
 
         _ ->
-          {:ok, first, first, rest}
+          {:ok, first, nil, first, rest}
       end
     end
   end

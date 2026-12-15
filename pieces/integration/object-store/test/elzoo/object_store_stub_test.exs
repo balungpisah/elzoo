@@ -1308,6 +1308,71 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
     end
   end
 
+  test "R15 #1745: ListXml enforces scoped XML namespaces and rejects undeclared prefixes" do
+    alias Elzoo.ObjectStore.ListXml
+
+    # Foreign-namespace elements (even with local names Key, IsTruncated, Contents,
+    # NextContinuationToken) neither substitute for S3 fields nor collide as duplicates.
+    foreign_ignored_xml =
+      ~s(<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/" xmlns:ext="urn:other" xml:space="preserve">) <>
+        ~s(<ext:IsTruncated>true</ext:IsTruncated>) <>
+        ~s(<ext:NextContinuationToken>bogus-tok</ext:NextContinuationToken>) <>
+        ~s(<ext:Contents><ext:Key>p/foreign-contents</ext:Key></ext:Contents>) <>
+        ~s(<Contents><ext:Key>p/foreign-key</ext:Key><Key>p/real-1</Key></Contents>) <>
+        ~s(<s3:Contents xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/"><Key>p/real-2</Key></s3:Contents>) <>
+        ~s(<Contents><Key xmlns="urn:other">p/rebound-default</Key><Key>p/real-3</Key></Contents>) <>
+        ~s(<IsTruncated>false</IsTruncated>) <>
+        ~s(</ListBucketResult>)
+
+    {c, _ref} = s3(reply(200, [{"content-type", "application/xml"}], foreign_ignored_xml))
+
+    assert %{
+             status: :listed,
+             keys: ["p/real-1", "p/real-2", "p/real-3"],
+             truncated: false,
+             continuation: nil
+           } = checked(OS.list(c, "p/", page_size: 10))
+
+    # Undeclared prefixes, out-of-scope prefixes, foreign-only required fields, undeclared
+    # default namespaces, and invalid xmlns declarations are rejected as unknown{unexpected}.
+    rejected_bodies = [
+      {~s(<ListBucketResult><IsTruncated>false</IsTruncated><Contents><bogus:Key>p/x</bogus:Key><Key>p/y</Key></Contents></ListBucketResult>),
+       {:error, :undeclared_namespace_prefix}},
+      {~s(<ListBucketResult><IsTruncated>false</IsTruncated><bogus:Other/></ListBucketResult>),
+       {:error, :undeclared_namespace_prefix}},
+      {~s(<ListBucketResult bogus:attr="1"><IsTruncated>false</IsTruncated></ListBucketResult>),
+       {:error, :undeclared_namespace_prefix}},
+      {~s(<ListBucketResult><ext:Other xmlns:ext="urn:other"/><ext:Other/><IsTruncated>false</IsTruncated></ListBucketResult>),
+       {:error, :undeclared_namespace_prefix}},
+      {~s(<ListBucketResult xmlns:ext="urn:other"><IsTruncated>false</IsTruncated><Contents><ext:Key>p/unrelated</ext:Key></Contents></ListBucketResult>),
+       {:error, :missing_key}},
+      {~s(<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/" xmlns:ext="urn:other"><ext:IsTruncated>false</ext:IsTruncated></ListBucketResult>),
+       {:ok, %{keys: [], is_truncated: nil, next_continuation_token: nil}}},
+      {~s(<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated><Contents><Key xmlns="">p/x</Key></Contents></ListBucketResult>),
+       {:error, :missing_key}},
+      {~s(<ListBucketResult xmlns:ext=""><IsTruncated>false</IsTruncated></ListBucketResult>),
+       {:error, :invalid_namespace_decl}},
+      {~s(<ListBucketResult xmlns:xmlns="urn:x"><IsTruncated>false</IsTruncated></ListBucketResult>),
+       {:error, :invalid_namespace_decl}},
+      {~s(<ListBucketResult xmlns:xml="urn:wrong"><IsTruncated>false</IsTruncated></ListBucketResult>),
+       {:error, :invalid_namespace_decl}},
+      {~s(<ListBucketResult xmlns="http://www.w3.org/2000/xmlns/"><IsTruncated>false</IsTruncated></ListBucketResult>),
+       {:error, :invalid_namespace_decl}},
+      {~s(<ListBucketResult xmlns:a="urn:1" xmlns:b="urn:1" a:x="1" b:x="2"><IsTruncated>false</IsTruncated></ListBucketResult>),
+       {:error, :duplicate_attribute}}
+    ]
+
+    for {body, expected_parse} <- rejected_bodies do
+      {c, _ref} = s3(reply(200, [{"content-type", "application/xml"}], body))
+
+      assert %{status: :unknown, reason: :unexpected} =
+               checked(OS.list(c, "p/", page_size: 10)),
+             "expected unknown{unexpected} for namespace-invalid body: #{inspect(body)}"
+
+      assert ListXml.parse(body, 10) == expected_parse
+    end
+  end
+
   test "R15 #1745: Binding.arguments/2 enforces key, content_type, bytes uint64, and frame bounds" do
     alias Elzoo.ObjectStore.Binding
 
@@ -1480,7 +1545,10 @@ defmodule Elzoo.ObjectStoreListXmlAtomTest do
 
     unique_nodes =
       for i <- 1..500, into: "" do
-        "<ElzooUniqueTag_#{nonce}_#{i} elzoo_unique_attr_#{nonce}_#{i}=\"v#{i}\">x</ElzooUniqueTag_#{nonce}_#{i}>"
+        "<elzoo_ns_#{nonce}_#{i}:ElzooUniqueTag_#{nonce}_#{i} " <>
+          "xmlns:elzoo_ns_#{nonce}_#{i}=\"urn:unique:#{nonce}:#{i}\" " <>
+          "elzoo_ns_#{nonce}_#{i}:elzoo_unique_attr_#{nonce}_#{i}=\"v#{i}\">x" <>
+          "</elzoo_ns_#{nonce}_#{i}:ElzooUniqueTag_#{nonce}_#{i}>"
       end
 
     synthetic_xml =
