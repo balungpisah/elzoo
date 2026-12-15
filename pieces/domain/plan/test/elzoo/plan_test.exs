@@ -6,6 +6,7 @@ defmodule Elzoo.PlanTest do
   use ExUnit.Case, async: false
   alias Elzoo.Entitlement
   alias Elzoo.Money
+  alias Elzoo.Money.{Codec, Registry}
   alias Elzoo.Plan
   alias Elzoo.PlanTest.{AppRepo, Harness, OwnerRepo, RepeatableRepo, ShadowRepo}
   alias Elzoo.TenantIsolation, as: TI
@@ -1036,5 +1037,80 @@ defmodule Elzoo.PlanTest do
     assert_raise UndefinedFunctionError, fn ->
       Elzoo.Plan.get(%{stopped | repo: String}, "T1", %{subscription_id: "sub-1"})
     end
+  end
+
+  defp extract(version) do
+    held = Registry.latest(Registry.default())
+    dir = Registry.module_info(:compile)[:source] |> to_string() |> Path.dirname()
+
+    Path.join([dir, "iso4217", held <> ".tsv"])
+    |> File.read!()
+    |> String.replace("# version\t#{held}", "# version\t#{version}")
+    |> String.replace("# current_published\t#{held}", "# current_published\t#{version}")
+  end
+
+  test "create/3 idempotency matches identical fees across an ISO 4217 registry version bump",
+       %{p: p, b: b} do
+    held = Registry.latest(Registry.default())
+    old = "2026-06-01"
+    registry = Registry.build!([extract(old), extract(held)])
+    assert registry.versions == [old, held]
+
+    {:ok, old_usd} = Money.parse("USD", registry: registry, version: old)
+    {:ok, old_fee} = Money.from_minor_units(old_usd, 1_000, registry: registry)
+    {:ok, old_fee_bytes} = Codec.encode(old_fee, registry: registry)
+    assert old_fee_bytes == "elzoo-money/1 #{old} USD 840 2 1000"
+
+    c = create!(b, "s-ver")
+    # Stored created_fee keeps full Codec.encode/2 bytes.
+    assert [%{"created_fee" => stored_fee}] = Harness.truth(p)
+    assert stored_fee == "elzoo-money/1 #{held} USD 840 2 1000"
+
+    # Renew and stage a change so mutable fee/pending_fee diverge from created_fee.
+    renew!(b, "s-ver", 1, c.subscription.period.end_ms)
+    {:ok, _} = change(b, "s-ver", 2, @team, usd(2_500))
+
+    # Simulate created_fee written under the earlier ISO 4217 snapshot before a registry bump.
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p)} SET created_fee = $1 WHERE tenant = 'T1' AND subscription_id = 's-ver'",
+           [old_fee_bytes]
+         )}
+      end)
+
+    before = Harness.truth(p)
+
+    assert {:ok, %{duplicate: true, subscription: s, fee_line: fl, grants: [g]}} =
+             create(b, "s-ver", fee: usd(1_000))
+
+    assert s == c.subscription
+    assert fl == c.fee_line
+    assert [g] == c.grants
+    assert Harness.truth(p) == before
+
+    # Different fee amount, currency, or other create fields remain :conflict.
+    {:ok, eur_currency} = Money.parse("EUR")
+    {:ok, eur_fee} = Money.from_minor_units(eur_currency, 1_000)
+    refused(p, :conflict, fn -> create(b, "s-ver", fee: usd(1_001)) end)
+    refused(p, :conflict, fn -> create(b, "s-ver", fee: eur_fee) end)
+    refused(p, :conflict, fn -> create(b, "s-ver", fee: usd(1_000), plan: @team) end)
+
+    # Malformed non-date version token in stored created_fee is refused as :conflict.
+    bad_fee_bytes = String.replace(old_fee_bytes, " #{old} ", " 2026-6-1 ")
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p)} SET created_fee = $1 WHERE tenant = 'T1' AND subscription_id = 's-ver'",
+           [bad_fee_bytes]
+         )}
+      end)
+
+    refused(p, :conflict, fn -> create(b, "s-ver", fee: usd(1_000)) end)
   end
 end

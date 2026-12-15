@@ -288,6 +288,10 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
 
 ## Changes
 
+- **2026-12-15:** `Elzoo.Plan.create/3` idempotency now compares `created_fee` using
+  version-free `Elzoo.Money.Codec.value_bytes/1` so identical retries across an ISO 4217
+  registry snapshot update remain `{:ok, %{..., duplicate: true}}`; stored fee columns retain
+  full `Elzoo.Money.Codec.encode/2` bytes. Not breaking; no migration required.
 - **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
   `{:error, :unavailable}` from `repo.in_transaction?()`, `TenantIsolation.transact/3`, and
   `verify/1` instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated

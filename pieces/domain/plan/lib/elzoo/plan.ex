@@ -28,6 +28,7 @@ defmodule Elzoo.Plan do
   ID. The Piece emits no telemetry and no log; its queries pass `log: false`.
   """
   alias Ecto.Adapters.SQL
+  alias Elzoo.Money
   alias Elzoo.Money.{Amount, Codec}
   alias Elzoo.TenantIsolation
 
@@ -51,10 +52,10 @@ defmodule Elzoo.Plan do
     :stale_period,
     :stale_revision
   ]
-  @columns ~w(subscription_id interval anchor_ms created_plan_id created_version created_fee
-    start_ms trial_end_ms plan_id version fee state period_index period_start_ms period_end_ms
-    cancel_at_period_end cancel_ms pending_plan_id pending_version pending_fee renewed_from
-    revision last_cancel_grant_ids last_cancel_revoked_at last_cancel_withdrawn)
+  @columns ~w(subscription_id interval anchor_ms trial_end_ms plan_id version fee state
+    period_index period_start_ms period_end_ms cancel_at_period_end cancel_ms pending_plan_id
+    pending_version pending_fee renewed_from revision last_cancel_grant_ids
+    last_cancel_revoked_at last_cancel_withdrawn)
 
   @enforce_keys [:repo, :prefix, :renew_ahead_ms]
   defstruct @enforce_keys
@@ -113,9 +114,19 @@ defmodule Elzoo.Plan do
     with true <- text?(tenant, 128) and text?(id, 100) and time?(s),
          true <- t == nil or (time?(t) and t > s),
          {:ok, plan} <- plan(plan),
-         {:ok, fee_bytes} <- fee(fee) do
+         {:ok, fee_bytes} <- fee(fee),
+         {:ok, fee_value_bytes} <- Codec.value_bytes(fee) do
       {:ok,
-       %{id: id, plan: plan, fee: fee, fee_bytes: fee_bytes, interval: i, start_ms: s, trial: t}}
+       %{
+         id: id,
+         plan: plan,
+         fee: fee,
+         fee_bytes: fee_bytes,
+         fee_value_bytes: fee_value_bytes,
+         interval: i,
+         start_ms: s,
+         trial: t
+       }}
     else
       _ -> {:error, :invalid}
     end
@@ -189,19 +200,28 @@ defmodule Elzoo.Plan do
          %{subscription: s, fee_line: fee_line(s), grants: [grant(tenant, s)], duplicate: false}}
       end
     else
-      case select(p, tenant, c.id, "") do
+      case select_created(p, tenant, c.id) do
         nil ->
           {:error, :subscription_exists}
 
-        row ->
-          stored = row.created
+        stored ->
+          with true <-
+                 {stored.plan, stored.interval, stored.start_ms, stored.trial} ==
+                   {c.plan, c.interval, c.start_ms, c.trial},
+               {:ok, stored_fee} <- matching_fee(stored.fee_bytes, c.fee, c.fee_value_bytes) do
+            {:ok, first} =
+              first_result(tenant, %{
+                id: stored.subscription_id,
+                plan: stored.plan,
+                fee: stored_fee,
+                interval: stored.interval,
+                start_ms: stored.start_ms,
+                trial: stored.trial
+              })
 
-          if {stored.plan, stored.fee_bytes, row.interval, stored.start_ms, stored.trial} ==
-               {c.plan, c.fee_bytes, c.interval, c.start_ms, c.trial} do
-            {:ok, first} = first_result(tenant, Map.put(stored, :id, row.subscription_id))
             {:ok, Map.put(first, :duplicate, true)}
           else
-            {:error, :conflict}
+            _ -> {:error, :conflict}
           end
       end
     end
@@ -586,6 +606,27 @@ defmodule Elzoo.Plan do
     end
   end
 
+  defp select_created(p, tenant, id) do
+    case rows(
+           p,
+           "SELECT subscription_id, interval, created_plan_id, created_version, created_fee, start_ms, trial_end_ms FROM #{table(p)} WHERE tenant = $1 AND subscription_id = $2",
+           [tenant, id]
+         ) do
+      [] ->
+        nil
+
+      [[subscription_id, interval, plan_id, version, fee_bytes, start_ms, trial_end_ms]] ->
+        %{
+          subscription_id: subscription_id,
+          interval: String.to_existing_atom(interval),
+          plan: %{plan_id: plan_id, version: version},
+          fee_bytes: fee_bytes,
+          start_ms: start_ms,
+          trial: trial_end_ms
+        }
+    end
+  end
+
   defp row(c) do
     s = %{
       subscription_id: c["subscription_id"],
@@ -622,14 +663,6 @@ defmodule Elzoo.Plan do
         }
 
     Map.merge(s, %{
-      created: %{
-        plan: %{plan_id: c["created_plan_id"], version: c["created_version"]},
-        fee: amount!(c["created_fee"]),
-        fee_bytes: c["created_fee"],
-        interval: s.interval,
-        start_ms: c["start_ms"],
-        trial: c["trial_end_ms"]
-      },
       renewed_from: c["renewed_from"],
       last_cancel: last_cancel
     })
@@ -716,6 +749,41 @@ defmodule Elzoo.Plan do
     {:ok, amount} = Codec.decode(bytes)
     amount
   end
+
+  defp matching_fee(stored_bytes, request_fee, request_value_bytes) do
+    case Codec.decode(stored_bytes) do
+      {:ok, stored_amount} ->
+        if Codec.value_bytes(stored_amount) == {:ok, request_value_bytes},
+          do: {:ok, stored_amount},
+          else: :mismatch
+
+      {:error, {:unknown_registry_version, _}} ->
+        if stored_value_bytes(stored_bytes) == {:ok, request_value_bytes},
+          do: {:ok, request_fee},
+          else: :mismatch
+
+      _ ->
+        :mismatch
+    end
+  end
+
+  # Parse a stored Codec.encode/2 string into its version-free value_bytes form when its
+  # snapshot version is not held in the active registry, enforcing the exact Codec grammar.
+  defp stored_value_bytes(bytes) when is_binary(bytes) and byte_size(bytes) <= 128 do
+    with ["elzoo-money/1", version, alpha, numeric, exponent, minor] <- String.split(bytes, " "),
+         true <- Regex.match?(~r/\A\d{4}-\d{2}-\d{2}\z/, version),
+         true <- Regex.match?(~r/\A[A-Z]{3}\z/, alpha),
+         true <- Regex.match?(~r/\A\d{3}\z/, numeric),
+         true <- Regex.match?(~r/\A(0|[1-9][0-9]?)\z/, exponent),
+         true <- Regex.match?(~r/\A(0|-?[1-9][0-9]*)\z/, minor),
+         true <- abs(String.to_integer(minor)) < Money.bound() do
+      {:ok, Enum.join(["elzoo-money-value/1", alpha, numeric, exponent, minor], " ")}
+    else
+      _ -> :error
+    end
+  end
+
+  defp stored_value_bytes(_), do: :error
 
   # ── plumbing ────────────────────────────────────────────────────────────
 

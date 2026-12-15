@@ -231,6 +231,14 @@ PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 
 ## Changes
 
+- **2026-12-15:** Runtime SQL array casts in `Elzoo.Invoice` now qualify `pg_catalog` types
+  (`::pg_catalog.text[]` and `::pg_catalog.int4[]`) so `pg_temp` domains on the default
+  `search_path` cannot shadow them. Request digests (`elzoo-invoice/create/2`,
+  `elzoo-invoice/credit-note/2`) and idempotency amount comparisons (`add_line/3`,
+  `apply_payment/3`, `reverse_payment/3`) now use version-free `Elzoo.Money.Codec.value_bytes/1`
+  so identical retries across an ISO 4217 registry snapshot update remain `{:ok, :duplicate}`;
+  stored amount columns retain full `Elzoo.Money.Codec.encode/2` bytes and pre-v2 stored rows
+  remain compatible on retry. Not breaking; no migration required.
 - **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
   `{:error, :unavailable}` from `repo.in_transaction?()`, `TenantIsolation.transact/3`, and
   `verify/1` instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated

@@ -20,6 +20,11 @@ defmodule Elzoo.QuotaTest.ShadowRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The application role on a single default-search_path connection poisoned with pg_temp domains.
+defmodule Elzoo.QuotaTest.PgTempRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.QuotaTest.Migration do
   @moduledoc false
   use Ecto.Migration

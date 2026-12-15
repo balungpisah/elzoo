@@ -5,8 +5,19 @@ defmodule Elzoo.InvoiceTest do
   # The cases share one database server and hold row locks across connections: not async.
   use ExUnit.Case, async: false
   alias Elzoo.Invoice
-  alias Elzoo.InvoiceTest.{AppRepo, FaultRepo, Harness, OwnerRepo, RepeatableRepo, ShadowRepo}
+
+  alias Elzoo.InvoiceTest.{
+    AppRepo,
+    FaultRepo,
+    Harness,
+    OwnerRepo,
+    PgTempRepo,
+    RepeatableRepo,
+    ShadowRepo
+  }
+
   alias Elzoo.Money
+  alias Elzoo.Money.{Codec, Registry}
   alias Elzoo.Pricing
   alias Elzoo.TenantIsolation, as: TI
 
@@ -839,5 +850,322 @@ defmodule Elzoo.InvoiceTest do
     assert_raise UndefinedFunctionError, fn ->
       Elzoo.Invoice.get(%{stopped | repo: String}, "T1", %{invoice_id: "inv-1"})
     end
+  end
+
+  defp extract(version) do
+    held = Registry.latest(Registry.default())
+    dir = Registry.module_info(:compile)[:source] |> to_string() |> Path.dirname()
+
+    Path.join([dir, "iso4217", held <> ".tsv"])
+    |> File.read!()
+    |> String.replace("# version\t#{held}", "# version\t#{version}")
+    |> String.replace("# current_published\t#{held}", "# current_published\t#{version}")
+  end
+
+  defp digest(fields),
+    do: :crypto.hash(:sha256, Enum.map(fields, &[<<byte_size(&1)::32>>, &1]))
+
+  defp start_pg_temp_repo!(role) do
+    {:ok, pid} =
+      PgTempRepo.start_link(
+        url: Harness.url!(),
+        log: false,
+        pool_size: 1,
+        after_connect: {Harness, :connect, [role, nil]}
+      )
+
+    Process.unlink(pid)
+    on_exit(fn -> Harness.stop!(PgTempRepo) end)
+
+    Harness.q!(PgTempRepo, "CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (false)")
+    Harness.q!(PgTempRepo, "CREATE DOMAIN pg_temp.int4 AS pg_catalog.int4 CHECK (false)")
+    :ok
+  end
+
+  test "pg_temp domain shadowing on default search_path does not break invoice writes", %{
+    p: p,
+    role: role
+  } do
+    start_pg_temp_repo!(role)
+
+    # Live control on default search_path: unqualified array casts hit pg_temp domains.
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT * FROM unnest($1::text[])", [["l1"]])
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT * FROM unnest($1::int4[])", [[1]])
+
+    {:ok, pt} = Invoice.new(repo: PgTempRepo, prefix: p)
+    assert create(pt, "i-pt") == {:ok, :applied}
+    assert add(pt, "i-pt", adj("l1", 100)) == {:ok, :applied}
+    assert {:ok, %{number: 1}} = finalize(pt, "i-pt")
+    assert pay(pt, "i-pt", "p1", 60) == {:ok, :applied}
+    assert reverse(pt, "i-pt", "r1", "p1", 20) == {:ok, :applied}
+    assert credit(pt, "cn-pt", "i-pt", [adj("c1", -30), adj("c2", -10)]) == {:ok, :applied}
+    assert {:ok, %{number: 2}} = finalize(pt, "cn-pt")
+    assert %{state: :open, paid: paid, credited: credited} = get!(pt, "i-pt")
+    assert paid == money(40) and credited == money(40)
+  end
+
+  test "cross-registry-version idempotency uses version-free value_bytes while retaining Codec.encode columns",
+       %{role: role} do
+    # Use an isolated schema so stored pre-bump snapshot rows are not decoded against the
+    # single-snapshot default registry by setup's on_exit Harness.assert_invariants!/1.
+    p2 = Harness.install!(role)
+    on_exit(fn -> Harness.drop!(p2) end)
+    {:ok, inv2} = Invoice.new(repo: AppRepo, prefix: p2)
+
+    held = Registry.latest(Registry.default())
+    old = "2026-06-01"
+    registry = Registry.build!([extract(old), extract(held)])
+    assert registry.versions == [old, held]
+
+    old_encode = fn minor, alpha ->
+      {:ok, c} = Money.parse(alpha, registry: registry, version: old)
+      {:ok, a} = Money.from_minor_units(c, minor, registry: registry)
+      {:ok, bytes} = Codec.encode(a, registry: registry)
+
+      assert bytes ==
+               "elzoo-money/1 #{old} #{c.alpha} #{String.pad_leading(Integer.to_string(c.numeric), 3, "0")} #{c.minor_unit} #{minor}"
+
+      {a, bytes}
+    end
+
+    # 1. create/3 stores a version-free v2 digest and retains Codec.encode bytes in currency.
+    {old_zero_eur, old_zero_eur_bytes} = old_encode.(0, "EUR")
+    {:ok, old_zero_value} = Codec.value_bytes(old_zero_eur, registry: registry)
+    assert old_zero_value == "elzoo-money-value/1 EUR 978 2 0"
+
+    assert create(inv2, "inv-v2") == {:ok, :applied}
+
+    {:ok, [[stored_currency, stored_digest]]} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "SELECT currency, request_digest FROM #{Harness.table(p2, "elzoo_invoices")} WHERE tenant = 'T1' AND invoice_id = 'inv-v2'"
+         )}
+      end)
+
+    assert stored_currency == "elzoo-money/1 #{held} EUR 978 2 0"
+
+    assert stored_digest ==
+             digest(["elzoo-invoice/create/2", "inv-v2", "acct-1", old_zero_value, "S"])
+
+    # Simulate an invoice written under the earlier snapshot with the v2 digest.
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p2, "elzoo_invoices")} SET currency = $1, total = $1, paid = $1, credited = $1 WHERE tenant = 'T1' AND invoice_id = 'inv-v2'",
+           [old_zero_eur_bytes]
+         )}
+      end)
+
+    assert create(inv2, "inv-v2") == {:ok, :duplicate}
+    assert create(inv2, "inv-v2", alpha: "USD") == {:error, :conflict}
+    assert create(inv2, "inv-v2", series: "OTHER") == {:error, :conflict}
+
+    # 2. Legacy v1 create/3 row written under an earlier snapshot still deduplicates across bump.
+    v1_create_digest =
+      digest(["elzoo-invoice/create/1", "inv-v1", "acct-1", old_zero_eur_bytes, "S"])
+
+    assert create(inv2, "inv-v1") == {:ok, :applied}
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p2, "elzoo_invoices")} SET currency = $1, total = $1, paid = $1, credited = $1, request_digest = $2 WHERE tenant = 'T1' AND invoice_id = 'inv-v1'",
+           [old_zero_eur_bytes, v1_create_digest]
+         )}
+      end)
+
+    assert create(inv2, "inv-v1") == {:ok, :duplicate}
+    assert create(inv2, "inv-v1", alpha: "USD") == {:error, :conflict}
+    assert create(inv2, "inv-v1", account: "acct-2") == {:error, :conflict}
+
+    # Malformed non-date version token in legacy create row is rejected as :conflict.
+    bad_zero = String.replace(old_zero_eur_bytes, " #{old} ", " 2026-6-1 ")
+    bad_v1_digest = digest(["elzoo-invoice/create/1", "inv-v1", "acct-1", bad_zero, "S"])
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p2, "elzoo_invoices")} SET currency = $1, request_digest = $2 WHERE tenant = 'T1' AND invoice_id = 'inv-v1'",
+           [bad_zero, bad_v1_digest]
+         )}
+      end)
+
+    assert create(inv2, "inv-v1") == {:error, :conflict}
+
+    # 3. add_line/3 deduplicates against earlier-snapshot stored line amount.
+    {_old_100, old_100_bytes} = old_encode.(100, "EUR")
+    assert create(inv2, "inv-line") == {:ok, :applied}
+    assert add(inv2, "inv-line", adj("l1", 100)) == {:ok, :applied}
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p2, "elzoo_invoice_lines")} SET amount = $1 WHERE tenant = 'T1' AND invoice_id = 'inv-line' AND line_id = 'l1'",
+           [old_100_bytes]
+         )}
+      end)
+
+    assert add(inv2, "inv-line", adj("l1", 100)) == {:ok, :duplicate}
+    assert add(inv2, "inv-line", adj("l1", 101)) == {:error, :conflict}
+    assert add(inv2, "inv-line", adj("l1", 100, "USD")) == {:error, :conflict}
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p2, "elzoo_invoice_lines")} SET amount = $1 WHERE tenant = 'T1' AND invoice_id = 'inv-line' AND line_id = 'l1'",
+           [String.replace(old_100_bytes, " #{old} ", " 2026-6-1 ")]
+         )}
+      end)
+
+    assert add(inv2, "inv-line", adj("l1", 100)) == {:error, :conflict}
+
+    # 4. apply_payment/3 and reverse_payment/3 deduplicate against earlier-snapshot rows.
+    {_old_60, old_60_bytes} = old_encode.(60, "EUR")
+    {_old_30, old_30_bytes} = old_encode.(30, "EUR")
+    open!(inv2, "inv-pay", 100)
+    assert pay(inv2, "inv-pay", "p1", 60) == {:ok, :applied}
+    assert reverse(inv2, "inv-pay", "r1", "p1", 30) == {:ok, :applied}
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        Harness.q!(
+          OwnerRepo,
+          "UPDATE #{Harness.table(p2, "elzoo_invoice_applications")} SET amount = $1 WHERE tenant = 'T1' AND invoice_id = 'inv-pay' AND payment_ref = 'p1'",
+          [old_60_bytes]
+        )
+
+        Harness.q!(
+          OwnerRepo,
+          "UPDATE #{Harness.table(p2, "elzoo_invoice_reversals")} SET requested = $1 WHERE tenant = 'T1' AND invoice_id = 'inv-pay' AND reversal_id = 'r1'",
+          [old_30_bytes]
+        )
+
+        {:ok, :updated}
+      end)
+
+    assert pay(inv2, "inv-pay", "p1", 60) == {:ok, :duplicate}
+    assert pay(inv2, "inv-pay", "p1", 61) == {:error, :conflict}
+    assert pay(inv2, "inv-pay", "p1", 60, "USD") == {:error, :conflict}
+
+    assert reverse(inv2, "inv-pay", "r1", "p1", 30) == {:ok, :duplicate}
+    assert reverse(inv2, "inv-pay", "r1", "p1", 31) == {:error, :conflict}
+    assert reverse(inv2, "inv-pay", "r1", "p1", :remaining) == {:error, :conflict}
+    assert reverse(inv2, "inv-pay", "r1", "p2", 30) == {:error, :conflict}
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        Harness.q!(
+          OwnerRepo,
+          "UPDATE #{Harness.table(p2, "elzoo_invoice_applications")} SET amount = $1 WHERE tenant = 'T1' AND invoice_id = 'inv-pay' AND payment_ref = 'p1'",
+          [String.replace(old_60_bytes, " #{old} ", " 2026-6-1 ")]
+        )
+
+        Harness.q!(
+          OwnerRepo,
+          "UPDATE #{Harness.table(p2, "elzoo_invoice_reversals")} SET requested = $1 WHERE tenant = 'T1' AND invoice_id = 'inv-pay' AND reversal_id = 'r1'",
+          [String.replace(old_30_bytes, " #{old} ", " 2026-6-1 ")]
+        )
+
+        {:ok, :updated}
+      end)
+
+    assert pay(inv2, "inv-pay", "p1", 60) == {:error, :conflict}
+    assert reverse(inv2, "inv-pay", "r1", "p1", 30) == {:error, :conflict}
+
+    # 5. credit_note/3 stores a version-free v2 digest and still matches legacy v1 rows.
+    {old_neg25, old_neg25_bytes} = old_encode.(-25, "EUR")
+    {old_neg15, old_neg15_bytes} = old_encode.(-15, "EUR")
+    {:ok, old_neg25_value} = Codec.value_bytes(old_neg25, registry: registry)
+    {:ok, old_neg15_value} = Codec.value_bytes(old_neg15, registry: registry)
+
+    cn_lines = [adj("c1", -25), adj("c2", -15)]
+    assert credit(inv2, "cn-v2", "inv-pay", cn_lines) == {:ok, :applied}
+
+    {:ok, [[stored_cn_digest]]} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "SELECT request_digest FROM #{Harness.table(p2, "elzoo_invoices")} WHERE tenant = 'T1' AND invoice_id = 'cn-v2'"
+         )}
+      end)
+
+    assert stored_cn_digest ==
+             digest([
+               "elzoo-invoice/credit-note/2",
+               "cn-v2",
+               "inv-pay",
+               "c1",
+               "adjustment c1",
+               old_neg25_value,
+               "ref/c1",
+               "c2",
+               "adjustment c2",
+               old_neg15_value,
+               "ref/c2"
+             ])
+
+    # Rewrite cn-v2 to simulate a legacy v1 credit note stored under the earlier snapshot.
+    v1_cn_digest =
+      digest([
+        "elzoo-invoice/credit-note/1",
+        "cn-v2",
+        "inv-pay",
+        "c1",
+        "adjustment c1",
+        old_neg25_bytes,
+        "ref/c1",
+        "c2",
+        "adjustment c2",
+        old_neg15_bytes,
+        "ref/c2"
+      ])
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        Harness.q!(
+          OwnerRepo,
+          "UPDATE #{Harness.table(p2, "elzoo_invoices")} SET request_digest = $1 WHERE tenant = 'T1' AND invoice_id = 'cn-v2'",
+          [v1_cn_digest]
+        )
+
+        Harness.q!(
+          OwnerRepo,
+          "UPDATE #{Harness.table(p2, "elzoo_invoice_lines")} SET amount = $1 WHERE tenant = 'T1' AND invoice_id = 'cn-v2' AND line_id = 'c1'",
+          [old_neg25_bytes]
+        )
+
+        Harness.q!(
+          OwnerRepo,
+          "UPDATE #{Harness.table(p2, "elzoo_invoice_lines")} SET amount = $1 WHERE tenant = 'T1' AND invoice_id = 'cn-v2' AND line_id = 'c2'",
+          [old_neg15_bytes]
+        )
+
+        {:ok, :updated}
+      end)
+
+    start_pg_temp_repo!(role)
+    {:ok, pt2} = Invoice.new(repo: PgTempRepo, prefix: p2)
+
+    # Legacy v1 credit note retry succeeds even under pg_temp.text domain shadowing.
+    assert credit(pt2, "cn-v2", "inv-pay", cn_lines) == {:ok, :duplicate}
+    assert credit(inv2, "cn-v2", "inv-pay", Enum.reverse(cn_lines)) == {:error, :conflict}
+    assert credit(inv2, "cn-v2", "inv-pay", [adj("c1", -25)]) == {:error, :conflict}
+    assert credit(inv2, "cn-v2", "inv-pay", [adj("c1", -26), adj("c2", -15)]) == {:error, :conflict}
   end
 end

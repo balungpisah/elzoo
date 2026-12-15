@@ -5,7 +5,7 @@ defmodule Elzoo.JournalTest do
   # The cases share one database server and hold row locks across connections: not async.
   use ExUnit.Case, async: false
   alias Elzoo.Journal
-  alias Elzoo.JournalTest.{AppRepo, Harness, OwnerRepo, RepeatableRepo}
+  alias Elzoo.JournalTest.{AppRepo, Harness, OwnerRepo, PgTempRepo, RepeatableRepo}
   alias Elzoo.Money
   alias Elzoo.Money.{Amount, Registry}
   alias Elzoo.TenantIsolation, as: TI
@@ -1258,5 +1258,50 @@ defmodule Elzoo.JournalTest do
 
     assert Enum.any?(defs, &(&1 =~ "minor_units"))
     refute Enum.any?(defs, &(&1 =~ shadow))
+  end
+
+  test "pg_temp domain shadowing on default search_path does not break journal reads or writes",
+       %{p: p, role: role} do
+    {:ok, pid} =
+      PgTempRepo.start_link(
+        url: Harness.url!(),
+        log: false,
+        pool_size: 1,
+        after_connect: {Harness, :connect, [role, nil]}
+      )
+
+    Process.unlink(pid)
+    on_exit(fn -> Harness.stop_repos!([pid]) end)
+
+    Harness.q!(PgTempRepo, "CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (false)")
+    Harness.q!(PgTempRepo, "CREATE DOMAIN pg_temp.int8 AS pg_catalog.int8 CHECK (false)")
+
+    Harness.q!(
+      PgTempRepo,
+      ~s|CREATE DOMAIN pg_temp."numeric" AS pg_catalog.numeric CHECK (false)|
+    )
+
+    # Live control on default search_path: unqualified array and scalar casts hit pg_temp domains.
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT * FROM unnest($1::text[])", [["a"]])
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT 1::pg_catalog.numeric::text")
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT * FROM unnest($1::int8[])", [[1]])
+
+    pt = Journal.new(repo: PgTempRepo, prefix: p)
+    open!(pt, "revenue", eur(), true)
+    open!(pt, "wallet", eur(), false)
+
+    assert post(pt, "op-pt", eur(), [{"revenue", -100}, {"wallet", 100}]) == {:ok, :applied}
+    assert units(pt, "wallet") == 100
+
+    assert {:ok, %{entries: [%{version: 1, operation_id: "op-pt", reverses: nil}], next: nil}} =
+             history(pt, "wallet")
+
+    assert reverse(pt, "undo-pt", "op-pt") == {:ok, :applied}
+    assert units(pt, "wallet") == 0
   end
 end

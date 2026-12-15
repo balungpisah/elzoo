@@ -20,6 +20,11 @@ defmodule Elzoo.InvoiceTest.ShadowRepo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end
 
+# The application role on a single default-search_path connection poisoned with pg_temp domains.
+defmodule Elzoo.InvoiceTest.PgTempRepo do
+  use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
+end
+
 defmodule Elzoo.InvoiceTest.FaultRepo do
   @moduledoc false
   # A test-only Repo wrapper: a second AppRepo pool registered under this module's name, so

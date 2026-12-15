@@ -226,6 +226,10 @@ only when present, so existing digests, and the duplicates they decide, stay equ
 
 ## Changes
 
+- **2026-12-15:** Runtime SQL array and scalar casts in `Elzoo.Journal` now qualify
+  `pg_catalog` types (`::pg_catalog.text[]`, `::pg_catalog.numeric[]`, `::pg_catalog.int8[]`,
+  and `::pg_catalog.text`) so `pg_temp` domains on the default `search_path` cannot shadow
+  them. Not breaking; no migration required.
 - **2026-12-13 (breaking):** every call checks the journal value's registry by the rule of
   `new/1`: the compiled default itself or a genuine checked value of
   `Elzoo.Money.Registry.check/1`. Before, any map with a `versions` list and a `snapshots`

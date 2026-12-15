@@ -325,7 +325,7 @@ defmodule Elzoo.Journal do
         rows =
           query!(
             j,
-            "SELECT account_id, minor_units::text FROM #{table(j, :postings)} WHERE tenant = $1 AND operation_id = $2",
+            "SELECT account_id, minor_units::pg_catalog.text FROM #{table(j, :postings)} WHERE tenant = $1 AND operation_id = $2",
             [tenant, target]
           )
 
@@ -397,7 +397,7 @@ defmodule Elzoo.Journal do
     found =
       query!(
         j,
-        "SELECT account_id, currency_alpha, currency_numeric, currency_minor_unit FROM #{table(j, :accounts)} WHERE tenant = $1 AND account_id = ANY($2::text[])",
+        "SELECT account_id, currency_alpha, currency_numeric, currency_minor_unit FROM #{table(j, :accounts)} WHERE tenant = $1 AND account_id = ANY($2::pg_catalog.text[])",
         [tenant, ids]
       )
       |> Map.new(fn [id, alpha, numeric, minor] -> {id, {alpha, numeric, minor}} end)
@@ -421,7 +421,7 @@ defmodule Elzoo.Journal do
         [[balance, version, allow]] =
           query!(
             j,
-            "SELECT balance::text, version, allow_negative FROM #{table(j, :accounts)} WHERE tenant = $1 AND account_id = $2 FOR UPDATE",
+            "SELECT balance::pg_catalog.text, version, allow_negative FROM #{table(j, :accounts)} WHERE tenant = $1 AND account_id = $2 FOR UPDATE",
             [tenant, id]
           )
 
@@ -459,13 +459,13 @@ defmodule Elzoo.Journal do
 
     query!(
       j,
-      "INSERT INTO #{table(j, :postings)} (tenant, operation_id, account_id, minor_units, version, balance) SELECT $1, $2, x.a, x.u, x.v, x.b FROM unnest($3::text[], $4::numeric[], $5::bigint[], $6::numeric[]) AS x(a, u, v, b)",
+      "INSERT INTO #{table(j, :postings)} (tenant, operation_id, account_id, minor_units, version, balance) SELECT $1, $2, x.a, x.u, x.v, x.b FROM unnest($3::pg_catalog.text[], $4::pg_catalog.numeric[], $5::pg_catalog.int8[], $6::pg_catalog.numeric[]) AS x(a, u, v, b)",
       [tenant, operation_id, ids, units, versions, balances]
     )
 
     query!(
       j,
-      "UPDATE #{table(j, :accounts)} AS t SET balance = x.b, version = x.v FROM unnest($2::text[], $3::numeric[], $4::bigint[]) AS x(a, b, v) WHERE t.tenant = $1 AND t.account_id = x.a",
+      "UPDATE #{table(j, :accounts)} AS t SET balance = x.b, version = x.v FROM unnest($2::pg_catalog.text[], $3::pg_catalog.numeric[], $4::pg_catalog.int8[]) AS x(a, b, v) WHERE t.tenant = $1 AND t.account_id = x.a",
       [tenant, ids, balances, versions]
     )
 
@@ -482,7 +482,7 @@ defmodule Elzoo.Journal do
       run(j, tenant, fn ->
         case query!(
                j,
-               "SELECT balance::text, currency_alpha, currency_numeric, currency_minor_unit FROM #{table(j, :accounts)} WHERE tenant = $1 AND account_id = $2",
+               "SELECT balance::pg_catalog.text, currency_alpha, currency_numeric, currency_minor_unit FROM #{table(j, :accounts)} WHERE tenant = $1 AND account_id = $2",
                [tenant, account_id]
              ) do
           [] ->
@@ -511,7 +511,7 @@ defmodule Elzoo.Journal do
         # cursor. No row is an unknown account; one row with a NULL version is an empty page.
         case query!(
                j,
-               "SELECT a.currency_alpha, a.currency_numeric, a.currency_minor_unit, h.version, h.operation_id, h.reverses, h.minor_units, h.balance FROM #{table(j, :accounts)} a LEFT JOIN LATERAL (SELECT p.version, p.operation_id, o.reverses, p.minor_units::text AS minor_units, p.balance::text AS balance FROM #{table(j, :postings)} p JOIN #{table(j, :operations)} o ON o.tenant = p.tenant AND o.operation_id = p.operation_id WHERE p.tenant = a.tenant AND p.account_id = a.account_id AND p.version > $3 ORDER BY p.version LIMIT $4) h ON true WHERE a.tenant = $1 AND a.account_id = $2 ORDER BY h.version",
+               "SELECT a.currency_alpha, a.currency_numeric, a.currency_minor_unit, h.version, h.operation_id, h.reverses, h.minor_units, h.balance FROM #{table(j, :accounts)} a LEFT JOIN LATERAL (SELECT p.version, p.operation_id, o.reverses, p.minor_units::pg_catalog.text AS minor_units, p.balance::pg_catalog.text AS balance FROM #{table(j, :postings)} p JOIN #{table(j, :operations)} o ON o.tenant = p.tenant AND o.operation_id = p.operation_id WHERE p.tenant = a.tenant AND p.account_id = a.account_id AND p.version > $3 ORDER BY p.version LIMIT $4) h ON true WHERE a.tenant = $1 AND a.account_id = $2 ORDER BY h.version",
                [tenant, id, after_version, limit + 1]
              ) do
           [] ->

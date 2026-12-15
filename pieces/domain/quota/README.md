@@ -234,6 +234,10 @@ decide, stay equal.
 
 ## Changes
 
+- **2026-12-15:** Runtime SQL array and scalar casts in `Elzoo.Quota` now qualify
+  `pg_catalog` types (`::pg_catalog.text[]`, `::pg_catalog.numeric[]`, `::pg_catalog.bool[]`,
+  and `::pg_catalog.text`) so `pg_temp` domains on the default `search_path` cannot shadow
+  them. Not breaking; no migration required.
 - **2026-12-14 (breaking):** An unstarted or stopped Ecto Repo now returns
   `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
   instead of raising Ecto's lookup `RuntimeError`. Non-Repo modules and unrelated exceptions
