@@ -138,4 +138,139 @@ defmodule Elzoo.OsProcessMappingTest do
     assert {:error, :invalid_result} = Result.to_delivery_result(%{status: :completed}, valid_req)
     assert {:error, :invalid_result} = Result.to_delivery_result(%{status: :rejected}, valid_req)
   end
+
+  test "#1763 Config.validate/1 rejects unknown/duplicate keys, boolean names, non-UTF-8/NUL provider_user, and non-executable pgrep_path" do
+    alias Elzoo.OsProcess.Config
+
+    base = [
+      max_concurrent: 1,
+      queue_limit: 1,
+      queue_timeout_ms: 1_000,
+      grace_s: 1,
+      observe_timeout_ms: 1_000
+    ]
+
+    assert {:error, {:invalid_config, :options}} = Config.validate(base ++ [unknown_opt: 1])
+    assert {:error, {:invalid_config, :options}} = Config.validate([max_concurrent: 2] ++ base)
+
+    for bad_name <- [true, false] do
+      assert {:error, {:invalid_config, :name}} = Config.validate(base ++ [name: bad_name])
+    end
+
+    for bad_user <- [<<0xFF, 0xFE>>, "nobody\0root"] do
+      assert {:error, {:invalid_config, :provider_user}} =
+               Config.validate(base ++ [provider_user: bad_user])
+    end
+
+    for bad_pgrep <- [<<0x2F, 0xFF>>, "/bin/pgrep\0evil"] do
+      assert {:error, {:tool_unavailable, :pgrep}} =
+               Config.validate(base ++ [pgrep_path: bad_pgrep])
+    end
+
+    tmp_dir = Path.join(System.tmp_dir!(), "elzoo_os_proc_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(tmp_dir)
+    non_exec = Path.join(tmp_dir, "fake_pgrep")
+
+    try do
+      File.write!(non_exec, "#!/bin/sh\nexit 1\n")
+      File.chmod!(non_exec, 0o644)
+
+      assert {:error, {:tool_unavailable, :pgrep}} =
+               Config.validate(base ++ [pgrep_path: non_exec])
+    after
+      File.rm_rf!(tmp_dir)
+    end
+  end
+
+  test "#1763 Result.validate_request/2 rejects unknown/duplicate keys and enforces args/env bounds" do
+    base_spec = %{executable: "/bin/sh"}
+    base_opts = [max_run_ms: 1_000]
+
+    assert {:error, {:invalid_spec, :spec}} =
+             Result.validate_request(Map.put(base_spec, :unknown_field, 1), base_opts)
+
+    assert {:error, {:invalid_spec, :options}} =
+             Result.validate_request(base_spec, max_run_ms: 1_000, unknown_opt: 1)
+
+    assert {:error, {:invalid_spec, :options}} =
+             Result.validate_request(base_spec, max_run_ms: 1_000, max_run_ms: 2_000)
+
+    # Args count and total byte bounds
+    assert {:ok, _} =
+             Result.validate_request(Map.put(base_spec, :args, List.duplicate("a", 256)), base_opts)
+
+    assert {:error, {:invalid_spec, :args}} =
+             Result.validate_request(Map.put(base_spec, :args, List.duplicate("a", 257)), base_opts)
+
+    assert {:error, {:invalid_spec, :args}} =
+             Result.validate_request(
+               Map.put(base_spec, :args, [String.duplicate("x", 65_537)]),
+               base_opts
+             )
+
+    # Env inherit/set counts and total byte bounds
+    assert {:error, {:invalid_spec, :env}} =
+             Result.validate_request(
+               Map.put(base_spec, :env, %{inherit: Enum.map(1..129, &"VAR_#{&1}")}),
+               base_opts
+             )
+
+    assert {:error, {:invalid_spec, :env}} =
+             Result.validate_request(
+               Map.put(base_spec, :env, %{set: Enum.map(1..129, &{"VAR_#{&1}", "1"})}),
+               base_opts
+             )
+
+    assert {:error, {:invalid_spec, :env}} =
+             Result.validate_request(
+               Map.put(base_spec, :env, %{set: [{"BIG", String.duplicate("v", 65_536)}]}),
+               base_opts
+             )
+  end
+
+  test "#1763 Provider.detect_root/1 reads /proc status, falls back to fixed id paths, and fails closed" do
+    alias Elzoo.OsProcess.Provider
+
+    tmp_dir = Path.join(System.tmp_dir!(), "elzoo_root_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(tmp_dir)
+
+    try do
+      root_status = Path.join(tmp_dir, "status_root")
+      euid_root_status = Path.join(tmp_dir, "status_euid_root")
+      user_status = Path.join(tmp_dir, "status_user")
+      fake_id_root = Path.join(tmp_dir, "id_root")
+      fake_id_user = Path.join(tmp_dir, "id_user")
+      missing = Path.join(tmp_dir, "missing")
+
+      File.write!(root_status, "Name:\tbeam.smp\nUid:\t0\t0\t0\t0\n")
+      File.write!(euid_root_status, "Name:\tbeam.smp\nUid:\t1000\t0\t0\t0\n")
+      File.write!(user_status, "Name:\tbeam.smp\nUid:\t1000\t1000\t1000\t1000\n")
+
+      File.write!(fake_id_root, "#!/bin/sh\necho 0\n")
+      File.chmod!(fake_id_root, 0o755)
+      File.write!(fake_id_user, "#!/bin/sh\necho 1000\n")
+      File.chmod!(fake_id_user, 0o755)
+
+      assert {:ok, true} == Provider.detect_root(proc_status_path: root_status, id_paths: [])
+      assert true == Provider.root?(proc_status_path: root_status, id_paths: [])
+
+      assert {:ok, true} == Provider.detect_root(proc_status_path: euid_root_status, id_paths: [])
+      assert {:ok, false} == Provider.detect_root(proc_status_path: user_status, id_paths: [])
+      assert false == Provider.root?(proc_status_path: user_status, id_paths: [])
+
+      assert {:ok, true} ==
+               Provider.detect_root(proc_status_path: missing, id_paths: [fake_id_root])
+
+      assert {:ok, false} ==
+               Provider.detect_root(proc_status_path: missing, id_paths: [fake_id_user])
+
+      # Fail closed when neither /proc/self/status nor fixed id paths work.
+      assert {:error, :root_detection_failed} ==
+               Provider.detect_root(proc_status_path: missing, id_paths: [missing])
+
+      assert true == Provider.root?(proc_status_path: missing, id_paths: [missing])
+    after
+      File.rm_rf!(tmp_dir)
+    end
+  end
 end

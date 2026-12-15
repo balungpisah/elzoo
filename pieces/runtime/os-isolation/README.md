@@ -256,6 +256,15 @@ macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
 
+- **2026-12-15 (breaking; proposal #1737, issue #1763):** Hardened `OsProcess` config/request validation, clock handling, root detection, host env inheritance, and ETS isolation:
+  - `Config.validate/1` now rejects unknown or duplicate option keys (`{:error, {:invalid_config, :options}}`), boolean `:name` values (`true`/`false`), non-UTF-8 or NUL-containing `provider_user`, and non-UTF-8, NUL-containing, or non-executable `pgrep_path`.
+  - `Result.validate_request/2` now rejects unknown keys in `spec` (`{:error, {:invalid_spec, :spec}}`), unknown or duplicate keys in `opts` (`{:error, {:invalid_spec, :options}}`), `args` above 256 items or 65,536 total bytes, and `env` above 128 `inherit` names, 128 `set` entries, or 65,536 total bytes.
+  - `Adapter` now guards `now_unix_ms.()` against raises, throws, exits, and non-integer return values (returning `{:error, :invalid_clock}` without crashing), and `OsProcess.run/3` derives its default `await_bound` using the configured `now_unix_ms` clock rather than `System.os_time(:millisecond)`.
+  - `Owner.env_list/1` now reads inherited host variables via `:os.getenv/1` so non-UTF-8 host env bytes do not crash child startup.
+  - `Provider.root?/0` now checks `/proc/self/status` (`Uid:`) first and falls back only to fixed `/usr/bin/id` and `/bin/id` paths (never ambient `PATH`), failing closed when root detection cannot run (`{:error, {:provider_start_failed, :root_detection_failed}}` on unconfigured startup).
+  - The pending-queue ETS table (`queue_tid`) is now `:private` and owned by `Adapter` (preserved across restarts via a supervised `QueueHeir` child acting as ETS `:heir`, and destroyed cleanly on `Supervisor.stop/1`), and `Adapter` resolves `QueueHeir` and `OwnersSup` from its supervisor during startup bootstrap rather than reading `:__owners_sup__` from public `runs_tid`.
+  - **To move:** remove unknown or duplicate keys from `OsProcess.start_link/1`, `submit/3`, and `run/3` calls; keep `args` within 256 items / 64 KiB and `env` within 128 inherit / 128 set / 64 KiB; ensure `provider_user` is valid UTF-8 without NUL and `pgrep_path` is an executable regular file; handle `{:error, :invalid_clock}` if a custom `now_unix_ms` clock can fail.
+
 - **2026-12-14 (breaking):** `OsProcess.Config.validate/1` (and `OsProcess.start_link/1`) now validates `:name` as `nil`, an atom, `{:global, term}`, or `{:via, module, term}` (with a non-boolean/non-nil module atom) before starting `Provider`, returning `{:error, {:invalid_config, :name}}` instead of raising `ArgumentError` inside `Supervisor.start_link/3`. **To move:** pass a valid OTP process registration name (or omit `:name`) and match `{:error, {:invalid_config, :name}}` instead of rescuing `ArgumentError`.
 - **2026-12-14 (breaking):** `OsProcess.Result.validate_request/2` now rejects structs for `spec`, `env`, and `request`, returning `{:error, {:invalid_spec, ...}}`. Previously, passing a struct for `spec` (without `:env` or `:request` keys) was accepted via `Map.get/3`. **To move:** pass plain maps for `spec`, `env`, and `request`.
 

@@ -1226,6 +1226,30 @@ defmodule Elzoo.LuaSandboxProtocolTest do
       end
     end
 
+    test "#1763 Child.exchange/3 handles non-UTF-8 host env and immediate-exit child without crashing" do
+      bad_key = [?E, ?L, ?Z, ?_, 0xFF, ?_, ?T, ?E, ?S, ?T]
+      :os.putenv(bad_key, ~c"1")
+
+      tmp_dir =
+        Path.join(System.tmp_dir!(), "elzoo_lua_child_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(tmp_dir)
+      fast_exit = Path.join(tmp_dir, "fast_exit")
+
+      try do
+        File.write!(fast_exit, "#!/bin/sh\nexit 0\n")
+        File.chmod!(fast_exit, 0o755)
+        deadline = System.monotonic_time(:millisecond) + 5_000
+
+        # Non-UTF-8 env var must not raise UnicodeConversionError; immediate exit must not raise MatchError.
+        assert {:host_outcome, :process_exit} =
+                 LuaSandbox.Child.exchange(fast_exit, <<4::unsigned-little-32, "test">>, deadline)
+      after
+        :os.unsetenv(bad_key)
+        File.rm_rf!(tmp_dir)
+      end
+    end
+
     defp owner_of(caller) do
       case Process.info(caller, :monitors) do
         {:monitors, [{:process, owner}]} -> owner

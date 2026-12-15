@@ -454,9 +454,11 @@ defmodule Elzoo.OsProcess.Owner do
   defp env_list(%{inherit: inherit, set: set}) do
     inherited =
       Enum.flat_map(inherit, fn name ->
-        case System.get_env(name) do
-          nil -> []
-          value -> [{String.to_charlist(name), String.to_charlist(value)}]
+        key = String.to_charlist(name)
+
+        case :os.getenv(key) do
+          false -> []
+          value -> [{key, value}]
         end
       end)
 
