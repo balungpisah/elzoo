@@ -2105,11 +2105,9 @@ defmodule Elzoo.RunEngineTest do
       assert view(engine).slots[{1, 0}].outcome == "unknown"
     end
 
-    # ELZ-242: an intent process is unlinked and has no supervisor, so it outlives
-    # the engine; a new start begins with no intent process and can start a second
-    # owner for the same identity. The host fences the old engine and its intent
-    # owners before a new start.
-    test "intent_owner_outlives_the_engine" do
+    # Proposal #1737 / #1751: RunEngine traps exits, keeps EffectIntent owners linked,
+    # stops live intents in terminate/2, and stops terminal intents on slot settlement.
+    test "intent_owner_stops_with_engine_and_on_settlement" do
       c =
         fixture(
           pattern: {TestPattern, :step, %{requests: [request([action("publish", "tool_call")])]}}
@@ -2124,23 +2122,21 @@ defmodule Elzoo.RunEngineTest do
 
       GenServer.stop(engine)
 
-      # The engine is gone; its intent owner is not.
-      assert Process.alive?(intent)
+      # Standalone shutdown stops live EffectIntent owners via terminate/2.
+      refute Process.alive?(intent)
 
       Agent.update(c.host_mode, fn _ -> :recover end)
       engine = start(c)
 
-      # The new start sees a second owner for the same identity: the old pid is
-      # still alive and the engine's map holds a different pid.
-      assert [intent2] = Map.values(:sys.get_state(engine).intents)
-      assert intent2 != intent
-      assert Process.alive?(intent)
-      assert Process.alive?(intent2)
-
-      # The engine behaves as the existing recovery records: the slot settles
-      # unknown and no second send happens.
+      # Recovery settles the tried slot as unknown without resending. Because the
+      # recovered intent is still non-terminal ({:Dispatched, :Fresh, 1}), it stays
+      # tracked until terminal or engine shutdown, and stops on GenServer.stop/1.
       assert view(engine).slots[{1, 0}].outcome == "unknown"
+      assert [intent2] = Map.values(:sys.get_state(engine).intents)
+      assert Process.alive?(intent2)
       refute_receive {:effect_started, _, _}
+      GenServer.stop(engine)
+      refute Process.alive?(intent2)
       send(task, {:result, %{}})
     end
   end
@@ -7741,13 +7737,14 @@ defmodule Elzoo.RunEngineTest do
     # last committed record; the Attempt changes while the engine is down; a new engine
     # folds the view record at its start.
     defp unsent_case(c, trap_opts, phase, reserved_before) do
-      engine = start(c, trap_opts)
+      {resume_run?, engine_opts} = Keyword.pop(trap_opts, :resume_run, false)
+      engine = start(c, engine_opts)
       send_async(engine)
       assert_receive {:trapped, _}, 5_000
       wait_unit(c, &(&1.slots[{1, 0}] != nil and &1.slots[{1, 0}].phase == phase))
       assert budget_status(c, "root") == %{committed: 0, reserved: reserved_before}
       halt_engine(c, engine)
-      if trap_opts[:resume_run], do: :sys.resume(c.run)
+      if resume_run?, do: :sys.resume(c.run)
       change_attempt_down(c)
       engine = start(c)
       assert view(engine).slots[{1, 0}].phase == :settled
@@ -8776,7 +8773,8 @@ defmodule Elzoo.RunEngineTest do
     # asks it).
     defp unsent_end(c, trap_opts, phase, reserved_before, check_gate? \\ false) do
       parent = self()
-      engine = bounded_start(c, trap_opts)
+      {resume_run?, engine_opts} = Keyword.pop(trap_opts, :resume_run, false)
+      engine = bounded_start(c, engine_opts)
       send_async(engine)
       assert_receive {:trapped, _}, 5_000
 
@@ -8788,7 +8786,7 @@ defmodule Elzoo.RunEngineTest do
 
       assert budget_status(c, "root") == %{committed: 0, reserved: reserved_before}
       halt_engine(c, engine)
-      if trap_opts[:resume_run], do: :sys.resume(c.run)
+      if resume_run?, do: :sys.resume(c.run)
       end_run(c)
 
       gate = %{

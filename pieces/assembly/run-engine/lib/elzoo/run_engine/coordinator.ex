@@ -33,6 +33,36 @@ defmodule Elzoo.RunEngine.Coordinator do
   @refusal_schema "elzoo.run-engine.refusal"
   @call_limit 60_000
 
+  @init_allowed_opts [
+    :name,
+    :identity,
+    :directory,
+    :store,
+    :run_owner,
+    :run_id,
+    :tenant,
+    :principal,
+    :pattern,
+    :schemas,
+    :gate,
+    :clock,
+    :bindings,
+    :context,
+    :async_work,
+    :resources,
+    :effect_intent,
+    :request_cap,
+    :budget,
+    :budget_rule,
+    :run_deadline,
+    :evidence,
+    :result_reader,
+    :protocol_version,
+    :event_source,
+    :expiry_reports,
+    :messages
+  ]
+
   def read_result(opts, scope, limits) do
     case cold_reader_state(opts) do
       {:ok, s} -> do_read_result(s, scope, limits)
@@ -48,44 +78,58 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   def init(opts) do
-    with true <- Keyword.keyword?(opts),
-         true <- valid_result_reader_options?(opts),
-         true <- length(Keyword.get_values(opts, :protocol_version)) <= 1,
-         true <- length(Keyword.get_values(opts, :event_source)) <= 1,
-         reports when reports in [[], [:owner]] <- Keyword.get_values(opts, :expiry_reports),
-         messages when messages in [[], [:while_active]] <- Keyword.get_values(opts, :messages),
-         protocol_version when protocol_version in [1, 2] <- Keyword.get(opts, :protocol_version, 1),
-         event_source = Keyword.get(opts, :event_source),
+    Process.flag(:trap_exit, true)
+
+    with {:ok, opts_map} <- parse_unique_opts(opts, @init_allowed_opts),
+         true <- valid_server_name_value?(Map.get(opts_map, :name)),
+         true <- valid_result_reader_map?(opts_map),
+         true <- valid_evidence_map?(opts_map),
+         true <- valid_expiry_reports_map?(opts_map),
+         true <- valid_messages_map?(opts_map),
+         protocol_version when protocol_version in [1, 2] <-
+           Map.get(opts_map, :protocol_version, 1),
+         event_source = Map.get(opts_map, :event_source),
          true <-
            (protocol_version == 1 and is_nil(event_source)) or
              (protocol_version == 2 and valid_event_source?(event_source)),
-         true <- text?(opts[:identity], 160) and text?(opts[:run_id], 200),
-         cap when is_integer(cap) and cap in 1..256 <- opts[:request_cap],
-         {module, function, initial} <- opts[:pattern],
+         true <- text?(opts_map[:identity], 160) and text?(opts_map[:run_id], 200),
+         cap when is_integer(cap) and cap in 1..256 <- opts_map[:request_cap],
+         {module, function, initial} <- opts_map[:pattern],
          true <-
-           is_atom(module) and is_atom(function) and bytes(initial) <= 65_536 and plain?(initial),
-         %{id: gate_id, version: version, call: call} <- opts[:gate],
+           is_atom(module) and module not in [nil, true, false] and is_atom(function) and
+             bytes(initial) <= 65_536 and plain?(initial),
+         %{id: gate_id, version: version, call: call} = gate
+         when is_map(gate) and not is_struct(gate) <- opts_map[:gate],
          true <- text?(gate_id, 128) and is_integer(version) and version in 1..2_147_483_647,
-         true <- is_function(call, 2) and is_function(opts[:clock], 0),
-         true <- is_function(opts[:context], 0) and is_map(opts[:bindings]),
-         true <- bindings?(opts[:bindings]),
-         true <-
-           is_map(opts[:schemas]) and is_map(opts[:resources]) and is_map(opts[:effect_intent]),
-         true <- text?(opts[:tenant], 200) and text?(opts[:principal], 200),
-         {:ok, view} <- Run.status(opts[:run_owner], opts[:run_id]),
+         true <- is_function(call, 2) and is_function(opts_map[:clock], 0),
+         true <- is_function(opts_map[:context], 0),
+         bindings when is_map(bindings) and not is_struct(bindings) <- opts_map[:bindings],
+         true <- bindings?(bindings),
+         schemas when is_map(schemas) and not is_struct(schemas) <- opts_map[:schemas],
+         true <- valid_schemas?(schemas),
+         resources when is_map(resources) and not is_struct(resources) <- opts_map[:resources],
+         effect_intent when is_map(effect_intent) and not is_struct(effect_intent) <-
+           opts_map[:effect_intent],
+         true <- text?(opts_map[:tenant], 200) and text?(opts_map[:principal], 200),
+         %{cap: budget_cap, unit: unit, id: budget_id, incarnation: incarnation} = budget_opt
+         when is_map(budget_opt) and not is_struct(budget_opt) <- opts_map[:budget],
+         {:ok, budget} <- Budget.initial(budget_id, incarnation, budget_cap, unit),
+         rule when rule in [:pause, :finish] <- opts_map[:budget_rule],
+         deadline when is_integer(deadline) and deadline > 0 and deadline <= @max_time <-
+           opts_map[:run_deadline],
+         schema_ids = schema_identities(schemas),
+         binding_ids = binding_identities(bindings),
+         {:ok, view} <- Run.status(opts_map[:run_owner], opts_map[:run_id]),
          true <-
            is_binary(view.current_attempt) and is_integer(view.revision) and
              view.revision <= @max_time,
-         %{cap: budget_cap, unit: unit, id: budget_id, incarnation: incarnation} <- opts[:budget],
-         {:ok, budget} <- Budget.initial(budget_id, incarnation, budget_cap, unit),
-         rule when rule in [:pause, :finish] <- opts[:budget_rule],
-         deadline when is_integer(deadline) and deadline > 0 and deadline <= @max_time <-
-           opts[:run_deadline],
-         {:ok, pid} <- start_unit(opts[:directory], opts[:identity]) do
+         {:ok, pid} <- start_unit(opts_map[:directory], opts_map[:identity]) do
+      reports? = Map.get(opts_map, :expiry_reports) == :owner
+      messages? = Map.get(opts_map, :messages) == :while_active
+
       identity =
-        {{module, function}, schema_identities(opts[:schemas]), binding_identities(opts[:bindings]),
-         %{id: gate_id, version: version}, opts[:tenant], opts[:principal], cap, budget_cap, unit,
-         rule, deadline}
+        {{module, function}, schema_ids, binding_ids, %{id: gate_id, version: version},
+         opts_map[:tenant], opts_map[:principal], cap, budget_cap, unit, rule, deadline}
 
       fingerprint =
         if protocol_version == 1,
@@ -95,19 +139,19 @@ defmodule Elzoo.RunEngine.Coordinator do
       # The option is recorded in control and in the fingerprint; absent, both are
       # unchanged.
       fingerprint =
-        if reports == [:owner],
+        if reports?,
           do: digest({:expiry_reports, :owner, fingerprint}),
           else: fingerprint
 
       # `messages` wraps after `expiry_reports`, in the same way.
       fingerprint =
-        if messages == [:while_active],
+        if messages?,
           do: digest({:messages, :while_active, fingerprint}),
           else: fingerprint
 
       control = %{
         fingerprint: fingerprint,
-        run_id: opts[:run_id],
+        run_id: opts_map[:run_id],
         operation_id: view.operation_id,
         attempt_id: view.current_attempt,
         run_revision: view.revision,
@@ -155,21 +199,21 @@ defmodule Elzoo.RunEngine.Coordinator do
             Map.merge(control, %{
               protocol_version: 2,
               event_source: Map.take(event_source, [:id, :version]),
-              tenant: opts[:tenant],
-              principal: opts[:principal]
+              tenant: opts_map[:tenant],
+              principal: opts_map[:principal]
             }),
           else: control
 
       control =
-        if reports == [:owner], do: Map.put(control, :expiry_reports, :owner), else: control
+        if reports?, do: Map.put(control, :expiry_reports, :owner), else: control
 
       control =
-        if messages == [:while_active],
+        if messages?,
           do: Map.put(control, :messages, :while_active),
           else: control
 
       s = %{
-        opts: Map.new(opts),
+        opts: opts_map,
         unit: pid,
         halted: nil,
         work: %{},
@@ -201,14 +245,14 @@ defmodule Elzoo.RunEngine.Coordinator do
         cond do
           snapshot == empty_state(protocol_version) or
               (snapshot.version == protocol_version and is_map(snapshot.control) and
-                 snapshot.control.run_id != opts[:run_id] and
+                 snapshot.control.run_id != opts_map[:run_id] and
                  snapshot.control.lifecycle.phase == :terminal and active_count(snapshot) == 0) ->
             if configure_admits?(snapshot, configure),
-              do: commit(s, stable_id("configure:", opts[:run_id]), configure),
+              do: commit(s, stable_id("configure:", opts_map[:run_id]), configure),
               else: {:error, :record_size, s}
 
           snapshot.version == protocol_version and snapshot.control.fingerprint == fingerprint and
-              snapshot.control.run_id == opts[:run_id] ->
+              snapshot.control.run_id == opts_map[:run_id] ->
             {:ok, :unchanged, %{s | state: snapshot}}
 
           true ->
@@ -225,13 +269,22 @@ defmodule Elzoo.RunEngine.Coordinator do
            {:ok, s} <- drain(s) do
         {:ok, advance_verified_prefix(%{s | prefix_ready: true})}
       else
-        {:error, reason, _} -> {:stop, reason}
+        {:error, reason, failed_s} ->
+          stop_all_intents(failed_s, force_kill?: true)
+          {:stop, reason}
       end
     else
       _ -> {:stop, :invalid_options_or_recovery}
     end
+  rescue
+    _ -> {:stop, :invalid_options_or_recovery}
   catch
     :exit, _ -> {:stop, :indeterminate_startup}
+  end
+
+  def terminate(_reason, s) do
+    stop_all_intents(s, force_kill?: true)
+    :ok
   end
 
   def handle_call(:status, _, s) do
@@ -397,6 +450,8 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   def handle_info({:DOWN, ref, :process, pid, _reason}, s) do
+    flush_exit(pid)
+
     case Map.pop(Map.get(s, :intent_monitors, %{}), ref) do
       {nil, _} ->
         {:noreply, s}
@@ -409,6 +464,10 @@ defmodule Elzoo.RunEngine.Coordinator do
 
         {:noreply, %{s | intents: intents, intent_monitors: monitors}}
     end
+  end
+
+  def handle_info({:EXIT, pid, _reason}, s) do
+    {:noreply, drop_intent_pid(s, pid)}
   end
 
   def handle_info(_, s), do: {:noreply, s}
@@ -744,9 +803,13 @@ defmodule Elzoo.RunEngine.Coordinator do
         _, _ -> {:error, :unavailable}
       end
 
-    if unit_stop == :ok and work_stop == :ok do
-      Enum.each(Map.keys(s.intent_monitors), &Process.demonitor(&1, [:flush]))
+    {intents_stop, s} =
+      case stop_all_intents(s, timeout: @call_limit) do
+        {:ok, cleared} -> {:ok, cleared}
+        {:error, :unavailable, remaining} -> {{:error, :unavailable}, remaining}
+      end
 
+    if unit_stop == :ok and work_stop == :ok and intents_stop == :ok do
       s = %{
         s
         | unit: nil,
@@ -754,9 +817,7 @@ defmodule Elzoo.RunEngine.Coordinator do
           state: nil,
           decoded: %{},
           work: %{},
-          lost: %{},
-          intents: %{},
-          intent_monitors: %{}
+          lost: %{}
       }
 
       {{:error, reply_reason}, Map.put(s, :fence_after_reply, true)}
@@ -1164,17 +1225,19 @@ defmodule Elzoo.RunEngine.Coordinator do
   # nothing. The cancel adds no record: the closing record is the slot's only record, a
   # late offer of the task is refused as for any settled slot, and the kill does not undo
   # an effect that the task had started (local work has none: AsyncWork's Need).
-  defp closed_work(s, held, _id) when map_size(held) == 0, do: s
+  defp closed_work(%{intents: intents} = s, held, _id)
+       when map_size(held) == 0 and map_size(intents) == 0,
+       do: s
 
   defp closed_work(s, held, id) do
     case read_state_safe(s) do
-      {:ok, _state, s} ->
+      {:ok, state, s} ->
         for {key, ref} <- held,
             not Map.has_key?(s.work, key),
             id != stable_id("local:", {1, s.opts.run_id, key}),
             do: cancel_task(s, ref)
 
-        s
+        stop_settled_intents(s, state)
 
       {:error, :unavailable, s} ->
         s
@@ -2903,7 +2966,15 @@ defmodule Elzoo.RunEngine.Coordinator do
           if Process.alive?(pid) do
             {:ok, s, pid}
           else
-            start_intent(%{s | intents: Map.delete(s.intents, key)}, key, startup, descriptor)
+            monitors = drop_intent_monitors(Map.get(s, :intent_monitors, %{}), key)
+            flush_exit(pid)
+
+            start_intent(
+              %{s | intents: Map.delete(s.intents, key), intent_monitors: monitors},
+              key,
+              startup,
+              descriptor
+            )
           end
 
         nil ->
@@ -2920,15 +2991,171 @@ defmodule Elzoo.RunEngine.Coordinator do
         deadline: descriptor.deadline_ms
       )
 
+    # Coordinator traps exits (init/1), so keeping the link avoids the
+    # start_link->unlink crash window and guarantees killed-engine teardown.
     case EffectIntent.start_link(opts) do
       {:ok, pid} ->
-        Process.unlink(pid)
         ref = Process.monitor(pid)
         monitors = Map.put(Map.get(s, :intent_monitors, %{}), ref, key)
         {:ok, %{s | intents: Map.put(s.intents, key, pid), intent_monitors: monitors}, pid}
 
       _ ->
         {:error, :intent_recovery, %{s | halted: :intent_recovery, state: nil, decoded: %{}}}
+    end
+  end
+
+  defp stop_settled_intents(%{intents: intents} = s, _state) when map_size(intents) == 0, do: s
+
+  defp stop_settled_intents(s, state) do
+    Enum.reduce(Map.to_list(s.intents), s, fn
+      {{req, idx} = key, pid}, acc when is_integer(req) and is_integer(idx) ->
+        case Map.get(state.slots, key) do
+          nil -> maybe_stop_terminal_intent(acc, key, pid)
+          %{phase: :settled} -> maybe_stop_terminal_intent(acc, key, pid)
+          _ -> acc
+        end
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp stop_resource_intents(%{intents: intents} = s, _name) when map_size(intents) == 0, do: s
+
+  defp stop_resource_intents(s, name) do
+    Enum.reduce(Map.to_list(s.intents), s, fn
+      {{:resource, ^name, _} = key, pid}, acc -> maybe_stop_terminal_intent(acc, key, pid)
+      _, acc -> acc
+    end)
+  end
+
+  defp maybe_stop_terminal_intent(s, key, pid) do
+    if intent_terminal?(pid), do: stop_intent_entry(s, key, pid), else: s
+  end
+
+  defp intent_terminal?(pid) when is_pid(pid) do
+    if Process.alive?(pid) do
+      try do
+        terminal_intent_status?(EffectIntent.status(pid))
+      rescue
+        _ -> false
+      catch
+        :exit, :noproc -> true
+        :exit, {:noproc, _} -> true
+        :exit, _ -> false
+      end
+    else
+      true
+    end
+  end
+
+  defp terminal_intent_status?(%{phase: phase, flags: flags}) do
+    match?({:Definite, _, _}, phase) or
+      match?({:Confirmed, _}, phase) or
+      match?({:Stranded, _}, phase) or
+      (is_map(flags) and Map.get(flags, :disarmed) == true)
+  end
+
+  defp terminal_intent_status?(_), do: false
+
+  defp stop_intent_entry(s, key, pid) do
+    case stop_intent_pid(pid, 5_000) do
+      :ok ->
+        monitors = drop_intent_monitors(Map.get(s, :intent_monitors, %{}), key)
+        %{s | intents: Map.delete(s.intents, key), intent_monitors: monitors}
+
+      {:error, :unavailable} ->
+        s
+    end
+  end
+
+  defp stop_all_intents(s, opts) do
+    force_kill? = Keyword.get(opts, :force_kill?, false)
+    timeout = Keyword.get(opts, :timeout, 5_000)
+
+    {remaining_intents, all_stopped?} =
+      Enum.reduce(Map.get(s, :intents, %{}), {%{}, true}, fn {key, pid}, {rem_acc, ok?} ->
+        case stop_intent_pid(pid, timeout) do
+          :ok ->
+            {rem_acc, ok?}
+
+          {:error, :unavailable} when force_kill? ->
+            Process.exit(pid, :kill)
+            flush_exit(pid)
+            {rem_acc, ok?}
+
+          {:error, :unavailable} ->
+            {Map.put(rem_acc, key, pid), false}
+        end
+      end)
+
+    remaining_monitors =
+      Enum.reduce(Map.get(s, :intent_monitors, %{}), %{}, fn {ref, key}, acc ->
+        if Map.has_key?(remaining_intents, key) do
+          Map.put(acc, ref, key)
+        else
+          Process.demonitor(ref, [:flush])
+          acc
+        end
+      end)
+
+    next = %{s | intents: remaining_intents, intent_monitors: remaining_monitors}
+    if all_stopped?, do: {:ok, next}, else: {:error, :unavailable, next}
+  end
+
+  defp stop_intent_pid(pid, timeout) when is_pid(pid) do
+    result =
+      try do
+        if Process.alive?(pid) do
+          GenServer.stop(pid, :normal, timeout)
+        else
+          :ok
+        end
+      rescue
+        _ -> if(Process.alive?(pid), do: {:error, :unavailable}, else: :ok)
+      catch
+        :exit, :noproc -> :ok
+        :exit, {:noproc, _} -> :ok
+        :exit, :normal -> :ok
+        :exit, {:normal, _} -> :ok
+        :exit, _ -> if(Process.alive?(pid), do: {:error, :unavailable}, else: :ok)
+      end
+
+    flush_exit(pid)
+    result
+  end
+
+  defp drop_intent_pid(s, pid) do
+    {removed_keys, intents} =
+      Enum.reduce(Map.get(s, :intents, %{}), {[], %{}}, fn
+        {key, ^pid}, {keys, acc} -> {[key | keys], acc}
+        {key, other_pid}, {keys, acc} -> {keys, Map.put(acc, key, other_pid)}
+      end)
+
+    monitors =
+      Enum.reduce(removed_keys, Map.get(s, :intent_monitors, %{}), fn key, acc ->
+        drop_intent_monitors(acc, key)
+      end)
+
+    %{s | intents: intents, intent_monitors: monitors}
+  end
+
+  defp drop_intent_monitors(monitors, key) do
+    Enum.reduce(monitors, %{}, fn
+      {ref, ^key}, acc ->
+        Process.demonitor(ref, [:flush])
+        acc
+
+      {ref, other_key}, acc ->
+        Map.put(acc, ref, other_key)
+    end)
+  end
+
+  defp flush_exit(pid) do
+    receive do
+      {:EXIT, ^pid, _} -> flush_exit(pid)
+    after
+      0 -> :ok
     end
   end
 
@@ -3145,6 +3372,9 @@ defmodule Elzoo.RunEngine.Coordinator do
       cursor = Map.get(state.control.cursors, name, 0)
 
       case RunResource.read(resource, cursor) do
+        {:ok, %{entries: entries, state: %{phase: :closed}}} ->
+          consume_resource_entries(stop_resource_intents(s, name), name, resource, entries)
+
         {:ok, %{entries: entries}} ->
           consume_resource_entries(s, name, resource, entries)
 
@@ -3378,10 +3608,10 @@ defmodule Elzoo.RunEngine.Coordinator do
   # :closed it needs none (a confirmed close ran it, or a release closed a Resource that
   # was never opened, which makes it obsolete; ELZ-494), so the entry is consumed with no
   # intent owner and no dispatch; any other answer halts :unknown_resource_intent.
-  defp cleanup(acc, owner, key, descriptor) do
+  defp cleanup(acc, owner, {:resource, name, _} = key, descriptor) do
     case RunResource.read(owner, 0) do
       {:ok, %{state: %{phase: :closed}}} ->
-        {:ok, acc}
+        {:ok, stop_resource_intents(acc, name)}
 
       {:ok, %{state: %{phase: :closing}}} ->
         closing_cleanup(acc, owner, key, descriptor)
@@ -3958,7 +4188,7 @@ defmodule Elzoo.RunEngine.Coordinator do
         {:ok, :applied, advance_verified_prefix(s)}
 
       {:ok, :duplicate} ->
-        {:ok, :unchanged, %{s | state: nil}}
+        {:ok, :unchanged, closed_work(%{s | state: nil}, %{}, id)}
 
       {:error, :input_id_conflict} ->
         # Internal logical IDs do not depend on sampled answer/time. Read the
@@ -4119,16 +4349,21 @@ defmodule Elzoo.RunEngine.Coordinator do
     do: Map.new(by_schema, fn {schema_id, b} -> {schema_id, {b.id, b.version}} end)
 
   # An entry of `bindings` is a binding or a schema map from schema_id to binding.
-  defp bindings?(bindings), do: Enum.all?(bindings, fn {_kind, entry} -> entry?(entry) end)
+  defp bindings?(bindings) when is_map(bindings) and not is_struct(bindings),
+    do: Enum.all?(bindings, fn {_kind, entry} -> entry?(entry) end)
+
+  defp bindings?(_), do: false
 
   defp entry?(entry),
     do:
       binding?(entry) or
-        (is_map(entry) and map_size(entry) > 0 and
+        (is_map(entry) and not is_struct(entry) and map_size(entry) > 0 and
            Enum.all?(entry, fn {schema_id, b} -> text?(schema_id, 200) and binding?(b) end))
 
   defp binding?(entry),
-    do: is_map(entry) and Map.has_key?(entry, :id) and not Enum.any?(Map.keys(entry), &is_binary/1)
+    do:
+      is_map(entry) and not is_struct(entry) and Map.has_key?(entry, :id) and
+        not Enum.any?(Map.keys(entry), &is_binary/1)
 
   # The binding of an action: the entry of its kind, or, for a schema map, the
   # binding of its schema_id. The action is read only for a schema map.
@@ -4250,7 +4485,8 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp snapshot_value(control), do: %{control: control}
 
-  defp valid_event_source?(%{id: id, version: version, head: head, read: read} = source) do
+  defp valid_event_source?(%{id: id, version: version, head: head, read: read} = source)
+       when not is_struct(source) do
     map_size(source) == 4 and text?(id, 200) and is_integer(version) and
       version > 0 and is_function(head, 1) and is_function(read, 2)
   end
@@ -4319,15 +4555,76 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp input_time(_s, _context, at), do: {:ok, at}
 
-  defp valid_result_reader_options?(opts) do
-    case Keyword.get_values(opts, :result_reader) do
-      [] ->
+  defp parse_unique_opts(opts, allowed) do
+    if Keyword.keyword?(opts) do
+      Enum.reduce_while(opts, {:ok, %{}}, fn {key, value}, {:ok, acc} ->
+        if key in allowed and not Map.has_key?(acc, key) do
+          {:cont, {:ok, Map.put(acc, key, value)}}
+        else
+          {:halt, :error}
+        end
+      end)
+    else
+      :error
+    end
+  end
+
+  defp valid_server_name_value?(nil), do: true
+  defp valid_server_name_value?(name) when is_atom(name) and name not in [true, false], do: true
+  defp valid_server_name_value?({:global, _}), do: true
+
+  defp valid_server_name_value?({:via, mod, _})
+       when is_atom(mod) and mod not in [nil, true, false],
+       do: true
+
+  defp valid_server_name_value?(_), do: false
+
+  defp valid_schemas?(schemas) when is_map(schemas) and not is_struct(schemas) do
+    Enum.all?(schemas, fn {_key, value} ->
+      is_map(value) and not is_struct(value) and Map.has_key?(value, :port) and
+        Map.has_key?(value, :digest)
+    end)
+  end
+
+  defp valid_schemas?(_), do: false
+
+  defp valid_expiry_reports_map?(opts_map) do
+    case Map.fetch(opts_map, :expiry_reports) do
+      :error -> true
+      {:ok, :owner} -> true
+      _ -> false
+    end
+  end
+
+  defp valid_messages_map?(opts_map) do
+    case Map.fetch(opts_map, :messages) do
+      :error -> true
+      {:ok, :while_active} -> true
+      _ -> false
+    end
+  end
+
+  defp valid_result_reader_map?(opts_map) do
+    case Map.fetch(opts_map, :result_reader) do
+      :error ->
         true
 
-      [%{evidence_store: store, retention_count: retention} = reader] ->
+      {:ok, %{evidence_store: store, retention_count: retention} = reader} ->
         not is_struct(reader) and map_size(reader) == 2 and
-          is_tuple(store) and tuple_size(store) == 2 and is_atom(elem(store, 0)) and
-          is_integer(retention) and retention > 0
+          valid_store_ref?(store) and is_integer(retention) and retention > 0
+
+      _ ->
+        false
+    end
+  end
+
+  defp valid_evidence_map?(opts_map) do
+    case Map.fetch(opts_map, :evidence) do
+      :error ->
+        true
+
+      {:ok, %{writer: _, stream: stream} = ev} when is_map(ev) and not is_struct(ev) ->
+        map_size(ev) == 2 and is_binary(stream)
 
       _ ->
         false
@@ -4350,26 +4647,25 @@ defmodule Elzoo.RunEngine.Coordinator do
   ]
 
   def cold_reader_state(opts) do
-    with true <- Keyword.keyword?(opts),
-         true <- Enum.all?(Keyword.keys(opts), &(&1 in @cold_unique_opts)),
-         true <- Enum.all?(@cold_unique_opts, &(length(Keyword.get_values(opts, &1)) <= 1)),
-         true <- valid_result_reader_options?(opts),
+    with {:ok, opts_map} <- parse_unique_opts(opts, @cold_unique_opts),
+         true <- valid_result_reader_map?(opts_map),
          protocol_version when protocol_version in [1, 2] <-
-           Keyword.get(opts, :protocol_version, 1),
-         event_source = Keyword.get(opts, :event_source),
+           Map.get(opts_map, :protocol_version, 1),
+         event_source = Map.get(opts_map, :event_source),
          true <-
            (protocol_version == 1 and is_nil(event_source)) or
              (protocol_version == 2 and valid_event_source?(event_source)),
-         true <- valid_store_ref?(opts[:store]) and text?(opts[:identity], 160),
+         true <- valid_store_ref?(opts_map[:store]) and text?(opts_map[:identity], 160),
          true <-
-           valid_store_ref?(opts[:run_store]) and
-             Elzoo.DurableLog.Codec.stream?(opts[:run_stream]),
-         true <- text?(opts[:run_id], 200),
-         true <- text?(opts[:tenant], 200) and text?(opts[:principal], 200),
-         true <- is_map(opts[:bindings]) and bindings?(opts[:bindings]),
-         true <- valid_cold_evidence_option?(opts),
+           valid_store_ref?(opts_map[:run_store]) and
+             Elzoo.DurableLog.Codec.stream?(opts_map[:run_stream]),
+         true <- text?(opts_map[:run_id], 200),
+         true <- text?(opts_map[:tenant], 200) and text?(opts_map[:principal], 200),
+         bindings when is_map(bindings) and not is_struct(bindings) <- opts_map[:bindings],
+         true <- bindings?(bindings),
+         true <- valid_cold_evidence_map?(opts_map),
          :ok <- ensure_runtime_modules_loaded() do
-      {:ok, %{opts: Map.new(opts), cold: true}}
+      {:ok, %{opts: opts_map, cold: true}}
     else
       _ -> {:error, :invalid_options}
     end
@@ -4380,8 +4676,8 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp valid_store_ref?(store),
     do: is_tuple(store) and tuple_size(store) == 2 and is_atom(elem(store, 0))
 
-  defp valid_cold_evidence_option?(opts) do
-    case Keyword.fetch(opts, :evidence) do
+  defp valid_cold_evidence_map?(opts_map) do
+    case Map.fetch(opts_map, :evidence) do
       :error ->
         true
 

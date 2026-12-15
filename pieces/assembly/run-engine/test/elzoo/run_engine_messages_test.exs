@@ -92,7 +92,7 @@ defmodule Elzoo.RunEngineMessagesTest do
             [messages: :while_active, messages: :while_active]
           ] do
         assert {:error, :invalid_options_or_recovery} =
-                 RunEngine.start_link(c.opts ++ [bindings: bindings] ++ options)
+                 RunEngine.start_link(Keyword.put(c.opts, :bindings, bindings) ++ options)
 
         assert DynamicUnits.find(c.directory, identity(c)) == :not_found
       end
