@@ -3,7 +3,7 @@
 Date: 2026-12-11. Cold-read red-team and systems-architect audit across all 14
 files under `docs/research/ai-orchestrated-org/`, cross-checked read-only
 against `docs/capability-model.md`, `registry/catalogue.json`, 14
-`pieces/**/README.md` Contracts, and `balungpisah/ratahq` (`f03127c`:
+`pieces/**/README.md` Contracts, and `RataHQ` (`f03127c`:
 `sdk/elixir`, `api/production-consumer-v1`,
 `knowledge/trust/evidence-flow-trust.md`). Preserved verbatim.
 

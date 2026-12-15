@@ -470,8 +470,8 @@ Status values:
 
 ### INS-041 — Integrate `RataHQ` via Elzoo Adapter Piece (Do Not Port)
 - **Status:** `active` *(architectural boundary for Track 2; OFF in v1 pilot)*
-- **Origin:** Session 1 — Track 1 & `balungpisah/ratahq` Review (2026-12-11)
-- **Idea:** Keep `balungpisah/ratahq` as an independent exact-rational Rust
+- **Origin:** Track 1 & `RataHQ` architecture review (2026-12-11)
+- **Idea:** Keep `RataHQ` as an independent exact-rational Rust
   trust-authority service rather than porting its 16 crates into Elzoo. Doing
   so honors Elzoo's reuse check (`docs/capability-model.md`), preserves
   `RataHQ`'s certified interval arithmetic and conformance gates, and preserves

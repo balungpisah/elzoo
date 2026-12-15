@@ -9,7 +9,7 @@ Kept per [docs/development/08-upstream-and-forks.md](../../development/08-upstre
 - Failing scenario: `Cure.Elab.Program.user_source_path/1` at upstream `a004c335` globs, lexes and
   parses every `.cure` file under the source roots on every `use` import lookup. A 40-ID copied
   consumer did 474 lookups and 13,533 lexer calls in 82 s. Compiling the 25 owned Elzoo sources took
-  82.3 s / 79.8 s without the fix and 13.2 s / 13.4 s with it (same laptop, upstream `main`, two
+  82.3 s / 79.8 s without the fix and 13.2 s / 13.4 s with it (same host, upstream `main`, two
   samples each). Every copied consumer repeats this compile, 27 times per full CI run.
 - Why no extension point: the scan is a private function with no option or hook; the existing
   `ModuleIndex` is not consulted on this path.
@@ -65,7 +65,7 @@ Kept per [docs/development/08-upstream-and-forks.md](../../development/08-upstre
   test/cure/elab/imported_module_dup_test.exs test/cure/elab/canonical_module_loader_test.exs`
   (12 tests) pass at `da3c9379e` on upstream `main` and at `208248063` (recorded on #84). Full
   upstream suite at `da3c9379e`: 6940 tests, 0 failures, 8 excluded. Benchmark compiling the 25
-  Elzoo sources at `208248063` on the same laptop: 17.6 s, 14.6 s (13.2 s, 13.4 s at `da3c9379e`;
+  Elzoo sources at `208248063` on the same host: 17.6 s, 14.6 s (13.2 s, 13.4 s at `da3c9379e`;
   82.3 s, 79.8 s without the fix).
   `mix format --check-formatted` and `mix credo --strict` pass on the changed files.
 - Elzoo: full `mix check` on the new pin (recorded on the ELZ-047 PR); selected Cure proofs are

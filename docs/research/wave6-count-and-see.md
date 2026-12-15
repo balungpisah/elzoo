@@ -198,7 +198,7 @@ bounded fixture
 
 ## Environment and checks
 
-Toolchain: Elixir 1.20.4 / Erlang-OTP 29.1.2. The orb's disposable PostgreSQL 16.16 with
+Toolchain: Elixir 1.20.4 / Erlang-OTP 29.1.2. The host's disposable PostgreSQL 16.16 with
 pgvector 0.8.7, in a database of this worker's own. The roles are those of ELZ-285, read from
 `pg_roles`: `elzoo_app` `NOSUPERUSER NOINHERIT NOBYPASSRLS NOLOGIN`; `elzoo_test` `NOSUPERUSER
 NOBYPASSRLS LOGIN`, granted `elzoo_app` with `SET TRUE` and without `USAGE` (inheritance). The

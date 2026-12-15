@@ -137,7 +137,7 @@ Files: [test/wave5_tenancy_test.exs](../../test/wave5_tenancy_test.exs) and the 
 
 ## Environment and checks
 
-Toolchain: Elixir 1.20.4 / Erlang-OTP 29.1.2. The orb's disposable PostgreSQL 16.16 with
+Toolchain: Elixir 1.20.4 / Erlang-OTP 29.1.2. The host's disposable PostgreSQL 16.16 with
 pgvector 0.8.7, in a database of this worker's own; the application role `elzoo_app` of
 ELZ-285 (`NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT`, granted to `elzoo_test` with
 `INHERIT FALSE, SET TRUE`).

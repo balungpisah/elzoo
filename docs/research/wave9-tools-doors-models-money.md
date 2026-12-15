@@ -40,7 +40,7 @@ for the construction that it copies, and it changes no Piece's test helper.
 - PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1), one disposable database per run through
   `ELZOO_TEST_DATABASE_URL`.
 - MinIO `RELEASE.2025-09-07T16-13-09Z` as the disposable S3 test server.
-- Elixir 1.20.4 and OTP 29.1.2 (the `.tool-versions` pins), on an orb with 4 vCPUs and 7 GiB of
+- Elixir 1.20.4 and OTP 29.1.2 (the `.tool-versions` pins), on a host with 4 vCPUs and 7 GiB of
   memory.
 
 ## Fixture
@@ -52,11 +52,11 @@ for the construction that it copies, and it changes no Piece's test helper.
   application Repo. Every engine, Run-owner, Effect-intent, recipe-store and artifact Store is a
   `Postgres` Store on it.
 - **Fail, never skip.** `setup_all` flunks when `ELZOO_TEST_APP_ROLE` is unset or is not
-  `elzoo_app`. It also flunks when the application connection's `current_user` is not that role,
+  `<app_role>`. It also flunks when the application connection's `current_user` is not that role,
   equals the session role, is a member of the session role, or is a superuser, `BYPASSRLS`,
-  `LOGIN`, `INHERIT`, `CREATEROLE` or `CREATEDB` role. The role reached: `current` `elzoo_app`,
+  `LOGIN`, `INHERIT`, `CREATEROLE` or `CREATEDB` role. The role reached: `current` `<app_role>`,
   `super`, `bypass`, `login`, `inherit`, `createrole`, `createdb` and `member_of_owner` all
-  false. The setup test shows that the guard fails for an unset variable, `elzoo_test` and
+  false. The setup test shows that the guard fails for an unset variable, `<owner_role>` and
   `postgres`. `engine_on_app!/2` and `store_on_app!/2` check every Store of each engine and
   intent owner when it starts.
 - **Installs.** Each install runs from a consumer Ecto migration's `up/0` as the owner, one
@@ -65,7 +65,7 @@ for the construction that it copies, and it changes no Piece's test helper.
   Effect-intent Stores are in `wave9_<hex>_intents`, each tenant's engine Stores in
   `wave9_<hex>_t1` and `_t2`, and the recipe store in `_rs`. One install of each Piece serves both
   tenants, so only the floor keeps a T1 read from T2's rows.
-- **Grants.** The setup test reads, as the owner, that `elzoo_app` owns no table of any test
+- **Grants.** The setup test reads, as the owner, that `<app_role>` owns no table of any test
   schema and holds exactly these grants, with no column grant:
 
   | Tables | Grant | Source |
@@ -317,7 +317,7 @@ Each control was one temporary edit in the worktree, run, recorded and reverted 
     python3 scripts/check-roadmap.py --live
 
 One local run of the module (`mix test test/wave9_tools_doors_models_money_test.exs --slowest
-11`, exit 0) on this orb: 11 tests, 21.3 s in total, of which these are the tests (ms):
+11`, exit 0) on this host: 11 tests, 21.3 s in total, of which these are the tests (ms):
 
 | Test | ms |
 | --- | --- |

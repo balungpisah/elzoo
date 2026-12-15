@@ -46,8 +46,8 @@ trust declared types; a Gleam type is not automatically an Elixir/Cure proof.
 We did not implement or verify such an FFI bridge. The BEAM test does not invoke
 browser registration (Lustre reports `NotABrowser` outside a browser).
 
-The experiment pins Gleam 1.19.2, stdlib 1.0.5, gleam_json 3.1.0, gleeunit 1.11.0,
-Node 24.16.0 and Playwright 1.64.1, plus transitive packages in `manifest.toml`
+The experiment pins Gleam 1.19.2, gleam_stdlib 1.3.1, gleam_json 3.1.0, gleeunit 1.11.0,
+Node 26.13.1 and Playwright 1.65.2, plus transitive packages in `manifest.toml`
 and `package-lock.json`. The verified compiler installer and separate CI job
 make the additional build cost visible. Root Mix checks remain unchanged.
 The [work report](../work/ELZ-017.md) records commands and bounded results.

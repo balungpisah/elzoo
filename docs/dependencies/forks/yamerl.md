@@ -20,7 +20,7 @@
   [LICENSE](https://github.com/balungpisah/yamerl/blob/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f/LICENSE).
   The original application, module, package identity and 0.10.0 version
   in `src/yamerl.app.src` are unchanged.
-- Consumer: `workflow/skill`, through the unchanged `yaml_elixir` 2.12.2
+- Consumer: `workflow/skill`, through the unchanged `yaml_elixir` 2.13.0
   call. `mix.exs` and `mix.lock` pin the same Git revision; only the yamerl
   lock entry changes. `registry/providers.json` identifies the Git source,
   base version, license, revision-specific reference and `override: true`.
@@ -65,7 +65,7 @@ To reproduce the comparison, create two clean Mix projects using:
 
 ```elixir
 # Stock
-[{:yamerl, "== 0.10.0"}, {:yaml_elixir, "== 2.12.2"}]
+[{:yamerl, "== 0.10.0"}, {:yaml_elixir, "== 2.13.0"}]
 # Fork: use the actual yamerl and yaml_elixir lines emitted by
 # mix elzoo.take workflow/skill --to PATH (the receipt names the revision).
 ```

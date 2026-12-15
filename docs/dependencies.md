@@ -64,40 +64,40 @@ package's API or behavior as a contract.
 One row for each entry of the `deps` list of `mix.exs`, in its order.
 "Requirement in `mix.exs`" is the text that `mix.exs` writes; a Git source gives
 its full ref (for `cure` the value of `@cure_revision`). License is the one of
-`registry/providers.json`. "Used by" lists the Pieces whose `piece.json` names
-the dependency in `providers`, and a root test only where a comment in `mix.exs`
-names it. "Use" is a short phrase taken from the `mix.exs` comment or the
+`registry/providers.json`. For which Pieces use each provider, see
+[LEDGER.md](../LEDGER.md) (the single source of truth generated from
+`piece.json`). "Use" is a short phrase taken from the `mix.exs` comment or the
 `piece.json` of the Piece. A transitive dependency has no row.
 
-| Dependency | Requirement in `mix.exs` | License | Used by | Use |
-| --- | --- | --- | --- | --- |
-| `cure` | `git`, ref `23592b0e6c6b00f60e219424c80b72b70d4cb5e5` | MIT | `assembly/http-job`, `assembly/ingest-dedup-accumulate`, `assembly/ingest-json-unit`, `assembly/request-route-retry`, `core/assembly`, `core/edge`, `core/effect`, `core/envelope`, `core/operator`, `core/port`, `core/selection`, `core/wiring`, `delivery/aggregation`, `delivery/backpressure`, `delivery/circuit-breaker`, `delivery/dead-letter`, `delivery/effect-intent`, `delivery/idempotency`, `delivery/request-reply`, `delivery/retry-timeout`, `delivery/routing`, `delivery/trigger`, `delivery/windowed-idempotency`, `domain/authorization`, `domain/money`, `integration/ai-batch`, `integration/ai-embedding`, `integration/ai-text`, `integration/cure-json`, `integration/mcp-client`, `integration/notification`, `state/artifact`, `state/event-log`, `state/lease`, `state/recipe-store`, `workflow/agent-loop`, `workflow/approval`, `workflow/bot-run-lifecycle`, `workflow/budget`, `workflow/context-selection`, `workflow/dependency-graph`, `workflow/graph-run`, `workflow/mid-run-input`, `workflow/node-outcome`, `workflow/output-repair`, `workflow/pattern-step`, `workflow/state-machine`, `workflow/tool-registry`, `workflow/tool-result-limit`, `workflow/untrusted-content`, `workflow/version-pin`, `workflow/wait-for-person` | Cure compiler and runtime, pinned to official upstream `v0.40.0` (retired fork record in [forks/cure.md](dependencies/forks/cure.md)) |
-| `lua_source` | `git`, ref `7579fc9d7ed90240487251dfb69168f8e64e9294` | MIT | `runtime/lua-sandbox`, `runtime/recipe-test` | Outside-VM Lua provider, source only (`compile: false`, `app: false`) |
-| `jason` | `== 1.4.5` | Apache-2.0 | `assembly/durable-job`, `assembly/http-job`, `assembly/ingest-json-unit`, `assembly/run-engine`, `core/payload-schema`, `delivery/data-stream`, `delivery/provider-stream`, `domain/recipe-config`, `domain/recipe-graph`, `domain/recipe-package`, `integration/ai-batch-anthropic`, `integration/ai-batch`, `integration/ai-embedding-openai`, `integration/ai-embedding`, `integration/ai-text-anthropic`, `integration/ai-text-openai`, `integration/ai-text`, `integration/ai-token-count`, `integration/json`, `integration/mcp-client`, `integration/notification`, `runtime/lua-binding`, `runtime/lua-sandbox`, `runtime/recipe-test`, `state/artifact`, `state/audit-log`, `state/lease`, `state/recipe-store`, `state/scheduler`, `workflow/output-repair`, `workflow/prompt-assembly`, `workflow/run-resource`, `workflow/runtime-graph`, `workflow/tool-registry`, `workflow/tool-result-limit`, `workflow/untrusted-content` | External JSON implementation at the adapter edge |
-| `req` | `== 0.7.5` | Apache-2.0 | `assembly/http-job`, `delivery/data-stream`, `delivery/provider-stream`, `integration/ai-batch-anthropic`, `integration/ai-embedding-openai`, `integration/ai-text-anthropic`, `integration/ai-text-openai`, `integration/http`, `integration/object-store`, `state/artifact`, `state/recipe-store` | HTTP client requests (`integration/http`: Req is used directly) |
-| `req_s3` | `== 0.2.5` | Apache-2.0 | `integration/object-store`, `state/artifact`, `state/recipe-store` | S3 URL handling and SigV4 presign on the pinned Req |
-| `ecto_sql` | `== 3.15.0` | Apache-2.0 | `assembly/durable-job`, `integration/jobs`, `integration/search-data`, `integration/sql`, `state/artifact`, `state/audit-log`, `state/lease`, `state/recipe-store`, `state/scheduler` | PostgreSQL Store translation (`integration/sql`) |
-| `postgrex` | `== 0.23.0` | Apache-2.0 | `assembly/durable-job`, `integration/jobs`, `integration/search-data`, `integration/sql`, `state/artifact`, `state/audit-log`, `state/lease`, `state/recipe-store`, `state/scheduler` | PostgreSQL Store translation (`integration/sql`) |
-| `oban` | `== 2.24.2` | Apache-2.0 | `assembly/durable-job`, `assembly/http-job`, `integration/jobs`, `state/scheduler` | Jobs (`integration/jobs`); also used by the `test/elz010_*` probes |
-| `decimal` | `== 3.2.1` | Apache-2.0 | `domain/money` | Exact currency amounts (`domain/money`) |
-| `erlexec` | `== 2.6.8` | BSD-2-Clause | `runtime/os-isolation` | OS-process spawn, group, deadline and reaping through its port program; `runtime: false` |
-| `swoosh` | `== 1.31.0` | MIT | `integration/notification` | Email through its SMTP adapter; `runtime: false` |
-| `gen_smtp` | `== 1.3.0` | BSD-2-Clause | `integration/notification` | SMTP transport that Swoosh's SMTP adapter requires |
-| `telemetry` | `== 1.4.3` | Apache-2.0 | `assembly/durable-job`, `assembly/http-job`, `core/payload-schema`, `delivery/circuit-breaker`, `domain/recipe-config`, `domain/recipe-graph`, `domain/recipe-package`, `integration/observability`, `integration/search-data`, `runtime/telemetry`, `state/artifact`, `state/recipe-store`, `state/scheduler` | Direct and pinned; the provider of `runtime/telemetry` |
-| `prometheus` | `== 6.1.3` | MIT | `integration/observability` | Public Prometheus counters and formatter; the provider of `integration/observability` |
-| `carbonite` | `== 0.17.0` | Apache-2.0 | `state/audit-log` | Trigger-based change capture for the audit log |
-| `req_llm` | `== 1.32.0` | Apache-2.0 | `integration/ai-batch-anthropic`, `integration/ai-embedding-openai`, `integration/ai-text-anthropic`, `integration/ai-text-openai` | Used through its documented provider-callback API |
-| `plug` | `== 1.20.5` | Apache-2.0 | `integration/ai-batch-anthropic`, `integration/ai-embedding-openai`, `integration/ai-text-anthropic`, `integration/ai-text-openai`, `integration/ai-token-count`, `integration/mcp-client` | `Req.Test` stubs for the provider tests of the Anthropic Pieces; the `ex_mcp` closure needs it at runtime |
-| `text_chunker` | `== 1.0.1` | MIT | `integration/text-chunking` | Recursive splitter and its byte ranges |
-| `ex_mcp` | `== 1.8.2` | MIT | `integration/mcp-client`, `integration/mcp-multi` | MCP protocol, era negotiation and Streamable HTTP client transport |
-| `pgvector` | `== 0.4.2` | MIT | `integration/search-data` | Vector encoding and consumer Postgrex/Ecto types |
-| `fuse` | `== 2.5.0` | MIT | `delivery/circuit-breaker` | Trip and reset only; the provider of `delivery/circuit-breaker` |
-| `server_sent_events` | `== 1.1.0` | MIT | `delivery/data-stream`, `delivery/provider-stream`, `integration/ai-batch-anthropic`, `integration/ai-embedding-openai`, `integration/ai-text-anthropic`, `integration/ai-text-openai` | Server-sent-events parser, declared directly; no transport or streaming policy |
-| `crontab` | `== 1.2.1` | MIT | `state/scheduler` | Public five-field cron evaluator |
-| `tz` | `== 0.28.4` | Apache-2.0 | `state/scheduler` | IANA timezone database Need for non-UTC schedules |
-| `yaml_elixir` | `== 2.13.0` | MIT | `workflow/skill` | YAML call surface of the skill frontmatter reader |
-| `yamerl` | [`4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f`](https://github.com/balungpisah/yamerl/tree/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f) (v0.10.0 base) | BSD-2-Clause | `workflow/skill` | YAML parser behind `yaml_elixir`; see [maintained fork](dependencies/forks/yamerl.md) |
-| `floki` | `== 0.38.5` | MIT | `integration/document-parse` | HTML parser; already locked through `cure`'s `md` dependency, declared directly by ELZ-330; adopted by ELZ-333 through `Floki.parse_document/2` with the bundled `Floki.HTMLParser.Mochiweb`, which the Piece's tests exercise; no claim is made that it is safe for hostile HTML beyond the listed cases |
+| Dependency | Requirement in `mix.exs` | License | Use |
+| --- | --- | --- | --- |
+| `cure` | `git`, ref `23592b0e6c6b00f60e219424c80b72b70d4cb5e5` | MIT | Cure compiler and runtime, pinned to official upstream `v0.40.0` (retired fork record in [forks/cure.md](dependencies/forks/cure.md)) |
+| `lua_source` | `git`, ref `7579fc9d7ed90240487251dfb69168f8e64e9294` | MIT | Outside-VM Lua provider, source only (`compile: false`, `app: false`) |
+| `jason` | `== 1.4.5` | Apache-2.0 | External JSON implementation at the adapter edge |
+| `req` | `== 0.7.5` | Apache-2.0 | HTTP client requests (`integration/http`: Req is used directly) |
+| `req_s3` | `== 0.2.5` | Apache-2.0 | S3 URL handling and SigV4 presign on the pinned Req |
+| `ecto_sql` | `== 3.15.0` | Apache-2.0 | PostgreSQL Store translation (`integration/sql`) |
+| `postgrex` | `== 0.23.0` | Apache-2.0 | PostgreSQL Store translation (`integration/sql`) |
+| `oban` | `== 2.24.2` | Apache-2.0 | Jobs (`integration/jobs`); also used by the `test/elz010_*` probes |
+| `decimal` | `== 3.2.1` | Apache-2.0 | Exact currency amounts (`domain/money`) |
+| `erlexec` | `== 2.6.8` | BSD-2-Clause | OS-process spawn, group, deadline and reaping through its port program; `runtime: false` |
+| `swoosh` | `== 1.31.0` | MIT | Email through its SMTP adapter; `runtime: false` |
+| `gen_smtp` | `== 1.3.0` | BSD-2-Clause | SMTP transport that Swoosh's SMTP adapter requires |
+| `telemetry` | `== 1.4.3` | Apache-2.0 | Direct and pinned; the provider of `runtime/telemetry` |
+| `prometheus` | `== 6.1.3` | MIT | Public Prometheus counters and formatter; the provider of `integration/observability` |
+| `carbonite` | `== 0.17.0` | Apache-2.0 | Trigger-based change capture for the audit log |
+| `req_llm` | `== 1.32.0` | Apache-2.0 | Used through its documented provider-callback API |
+| `plug` | `== 1.20.5` | Apache-2.0 | `Req.Test` stubs for the provider tests of the Anthropic Pieces; the `ex_mcp` closure needs it at runtime |
+| `text_chunker` | `== 1.0.1` | MIT | Recursive splitter and its byte ranges |
+| `ex_mcp` | `== 1.8.2` | MIT | MCP protocol, era negotiation and Streamable HTTP client transport |
+| `pgvector` | `== 0.4.2` | MIT | Vector encoding and consumer Postgrex/Ecto types |
+| `fuse` | `== 2.5.0` | MIT | Trip and reset only; the provider of `delivery/circuit-breaker` |
+| `server_sent_events` | `== 1.1.0` | MIT | Server-sent-events parser, declared directly; no transport or streaming policy |
+| `crontab` | `== 1.2.1` | MIT | Public five-field cron evaluator |
+| `tz` | `== 0.28.4` | Apache-2.0 | IANA timezone database Need for non-UTC schedules |
+| `yaml_elixir` | `== 2.13.0` | MIT | YAML call surface of the skill frontmatter reader |
+| `yamerl` | [`4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f`](https://github.com/balungpisah/yamerl/tree/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f) (v0.10.0 base) | BSD-2-Clause | YAML parser behind `yaml_elixir`; see [maintained fork](dependencies/forks/yamerl.md) |
+| `floki` | `== 0.38.5` | MIT | HTML parser; already locked through `cure`'s `md` dependency, declared directly by ELZ-330; adopted by ELZ-333 through `Floki.parse_document/2` with the bundled `Floki.HTMLParser.Mochiweb`, which the Piece's tests exercise; no claim is made that it is safe for hostile HTML beyond the listed cases |
 
 ## Source distribution and authoritative pins
 
@@ -127,7 +127,7 @@ not proved by those tests. See [the recipe](../pieces/integration/http/README.md
 
 ## YAML reader for skill frontmatter (ELZ-176)
 
-ELZ-176 adopts `yaml_elixir` 2.12.2 (MIT) and `yamerl` 0.10.0 (BSD-2-Clause;
+ELZ-176 adopts `yaml_elixir` 2.13.0 (MIT) and `yamerl` 0.10.0 (BSD-2-Clause;
 the notice is retained in the package's `LICENSE` as distributed by Hex) as
 the provider of the later RC-67 `workflow/skill` Piece, which reads the YAML
 frontmatter of a `SKILL.md` file. Both were pinned exactly in `mix.exs`.
@@ -145,7 +145,7 @@ and `:yamerl_app.get_param/1` and `:yamerl_app.set_param/2` in group 5 only,
 to observe the global `node_mods` default and, in the control, to turn the
 code-evaluating node module on and back off.
 
-**Upstream contract, quoted.** `yaml_elixir` 2.12.2 has no `@doc` text; its
+**Upstream contract, quoted.** `yaml_elixir` 2.13.0 has no `@doc` text; its
 README is the whole documented contract. It says: "This is a wrapper for
 yamerl - a native Erlang `YAML` parser"; "By default, all map keys are
 processed as strings, as are all bareword or quoted values"; `atoms: true`
@@ -170,7 +170,7 @@ and `keep_duplicate_keys` itself; `merge_anchors`, `atoms` and
 `:yamerl_app.set_param(:node_mods, [:yamerl_node_erlang_atom])` ("Support for
 atoms") and `:yamerl_app.set_param(:node_mods, [YamlElixir.Node.KeywordList])`
 ("Support for keyword lists"). `read_all_from_string/2` is public but has no
-documented text in 2.12.2: no `@doc` and no README mention. `yamerl_app` is
+documented text in 2.13.0: no `@doc` and no README mention. `yamerl_app` is
 marked `@private` upstream, and `get_param/1` has no documented contract in
 either package; the test uses it only to observe a setting, and RC-67 must not
 call `yamerl_app` at all.
