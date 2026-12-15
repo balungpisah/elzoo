@@ -37,8 +37,9 @@ principal Need must separately return a host-vouched scope.
 ## Request and admission
 
 Only POST /elzoo/v1/messages without a query is admitted. There must be
-exactly one application/json content type, no content encoding, and canonical
-single security headers:
+exactly one application/json content type (trimmed only for ASCII SP/HTAB
+optional whitespace and matched ASCII case-insensitively), no content encoding,
+and canonical single security headers:
 
 - x-elzoo-timestamp: unsigned decimal Unix seconds, 0–2^63-1, within ±300
   seconds of the clock Need
@@ -145,3 +146,4 @@ admission, server ordering or listener lifetime.
 - ELZ-416 (2026-11-26): the provider closure is Plug 1.20.4 (before 1.20.3). A
   consumer moves its lock to plug 1.20.4 with this revision. No code or API
   change.
+- **2026-12-15:** `content_type/1` now trims only ASCII `SP`/`HTAB` optional whitespace and matches `application/json` using `:ascii` downcasing (Proposal #1737; requests with non-ASCII or control whitespace in `Content-Type` now return `415 unsupported_media_type` instead of passing). `read_raw_body/4` now catches `:throw`/`:exit` alongside exceptions and returns `408 timeout` when expired or `400 invalid` otherwise.

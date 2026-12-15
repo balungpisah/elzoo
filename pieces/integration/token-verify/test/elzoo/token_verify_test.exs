@@ -324,12 +324,25 @@ defmodule Elzoo.TokenVerifyTest do
       assert jwt(forged, jwt_config(ctx)) == {:error, :invalid_signature}
     end
 
-    test "missing, non-string and unknown kid; a key removed from the set", ctx do
+    test "missing, non-string, empty/oversized and unknown kid; a key removed from the set", ctx do
       config = jwt_config(ctx)
       assert jwt(token(ctx.ed_a, %{"alg" => "EdDSA"}, claims()), config) == {:error, :malformed}
 
       assert jwt(token(ctx.ed_a, %{"alg" => "EdDSA", "kid" => 1}, claims()), config) ==
                {:error, :malformed}
+
+      assert jwt(token(ctx.ed_a, %{"alg" => "EdDSA", "kid" => ""}, claims()), config) ==
+               {:error, :malformed}
+
+      assert jwt(
+               token(ctx.ed_a, %{"alg" => "EdDSA", "kid" => String.duplicate("k", 1025)}, claims()),
+               config
+             ) == {:error, :malformed}
+
+      assert jwt(
+               token(ctx.ed_a, %{"alg" => "EdDSA", "kid" => String.duplicate("k", 1024)}, claims()),
+               config
+             ) == {:error, :unknown_kid}
 
       assert jwt(ed(ctx, claims(), "ed-z"), config) == {:error, :unknown_kid}
 
@@ -398,6 +411,39 @@ defmodule Elzoo.TokenVerifyTest do
           ] do
         assert jwt(bad, config) == {:error, :malformed}, inspect(bad)
       end
+
+      refute_subject_called()
+    end
+
+    test "non-canonical base64url trailing bits in JWT segments are malformed", ctx do
+      config = jwt_config(ctx)
+      valid = ed(ctx)
+      [h, p, s] = String.split(valid, ".")
+
+      # Ed25519 signatures are 64 bytes (86 base64url chars, 4 unused trailing bits), so
+      # malleating the final character keeps the exact decoded bytes and valid signature.
+      noncanonical_s = malleate_b64(s)
+      assert is_binary(noncanonical_s)
+
+      assert Base.url_decode64(noncanonical_s, padding: false) ==
+               Base.url_decode64(s, padding: false)
+
+      malleated_sig = Enum.join([h, p, noncanonical_s], ".")
+
+      assert {true, _, _} =
+               JOSE.JWS.verify_strict(JOSE.JWK.from_map(public(ctx.ed_a)), ["EdDSA"], malleated_sig)
+
+      assert jwt(malleated_sig, config) == {:error, :malformed}
+
+      # Header (29 bytes -> 39 chars) and payload with trailing bits also fail as malformed.
+      noncanonical_h = malleate_b64(h)
+      assert is_binary(noncanonical_h)
+      assert jwt(Enum.join([noncanonical_h, p, s], "."), config) == {:error, :malformed}
+
+      p_with_bits = if malleate_b64(p), do: p, else: b64(Jason.encode!(claims(%{"sub" => "u"})))
+      noncanonical_p = malleate_b64(p_with_bits)
+      assert is_binary(noncanonical_p)
+      assert jwt(Enum.join([h, noncanonical_p, s], "."), config) == {:error, :malformed}
 
       refute_subject_called()
     end
@@ -473,7 +519,12 @@ defmodule Elzoo.TokenVerifyTest do
             %{"sub" => ""},
             %{"sub" => long},
             %{"sub" => ["user-1"]},
+            %{"aud" => ""},
+            %{"aud" => long},
             %{"aud" => []},
+            %{"aud" => [""]},
+            %{"aud" => [@audience, ""]},
+            %{"aud" => [@audience, long]},
             %{"aud" => List.duplicate(@audience, 17)},
             %{"aud" => [@audience, 1]},
             %{"aud" => 1},
@@ -488,7 +539,29 @@ defmodule Elzoo.TokenVerifyTest do
 
       assert {:ok, _} = jwt(ed(ctx, claims(%{"sub" => String.duplicate("a", 1024)})), config)
       assert {:ok, _} = jwt(ed(ctx, claims(%{"aud" => List.duplicate(@audience, 16)})), config)
+
+      assert {:ok, _} =
+               jwt(ed(ctx, claims(%{"aud" => [String.duplicate("é", 512), @audience]})), config)
+
+      assert jwt(ed(ctx, claims(%{"aud" => String.duplicate("a", 1024)})), config) ==
+               {:error, :bad_audience}
     end
+  end
+
+  defp malleate_b64(seg) do
+    {:ok, decoded} = Base.url_decode64(seg, padding: false)
+    prefix = binary_part(seg, 0, byte_size(seg) - 1)
+    last = :binary.at(seg, byte_size(seg) - 1)
+
+    Enum.find_value(
+      Enum.concat([?A..?Z, ?a..?z, ?0..?9, [?-, ?_]]),
+      fn c ->
+        candidate = prefix <> <<c>>
+
+        if c != last and Base.url_decode64(candidate, padding: false) == {:ok, decoded},
+          do: candidate
+      end
+    )
   end
 
   # A validly signed EdDSA token of exactly `size` bytes, padded with a filler claim.
@@ -792,6 +865,15 @@ defmodule Elzoo.TokenVerifyTest do
 
       for now <- [-1, @max + 1, 1.0, nil] do
         assert api(@api_key, config, now) == {:error, :malformed}
+      end
+
+      for huge <- [
+            "ek_" <> @key_id <> "_" <> String.duplicate("A", 1_000_000),
+            String.duplicate("a", 1_000_000)
+          ] do
+        started = System.monotonic_time(:millisecond)
+        assert TokenVerify.verify_api_key(huge, config, @now) == {:error, :malformed}
+        assert System.monotonic_time(:millisecond) - started < 100
       end
 
       refute_received :digest_key

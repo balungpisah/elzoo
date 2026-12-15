@@ -30,7 +30,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/webhook_in_test.exs",
-      "claim": "Finite Plug.Conn/Test and controlled-adapter scenarios cover configuration, request framing, body limits and budget, authentication, ordered JSON, scope, once-only admission, normalized outcomes, response bounds and the required negative controls; fixtures are not production authentication or durability evidence."
+      "claim": "Finite Plug.Conn/Test and controlled-adapter scenarios cover configuration, request framing (including ASCII SP/HTAB OWS content_type and non-ASCII whitespace refusal), body limits, budget and adapter error/throw/exit handling, authentication, ordered JSON, scope, once-only admission, normalized outcomes, response bounds and the required negative controls; fixtures are not production authentication or durability evidence."
     },
     {
       "kind": "upstream",

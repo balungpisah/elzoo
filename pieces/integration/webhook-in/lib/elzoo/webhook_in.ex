@@ -207,6 +207,9 @@ defmodule Elzoo.WebhookIn do
   rescue
     _ ->
       if expired?(started), do: {:error, 408, "timeout", conn}, else: {:error, 400, "invalid", conn}
+  catch
+    _, _ ->
+      if expired?(started), do: {:error, 408, "timeout", conn}, else: {:error, 400, "invalid", conn}
   end
 
   defp finish_read(conn, started, chunks, total, chunk, more?) do
@@ -400,7 +403,7 @@ defmodule Elzoo.WebhookIn do
     case single_header(conn, "content-type") do
       {:ok, value} ->
         if String.valid?(value) do
-          if String.downcase(String.trim(value)) == "application/json",
+          if value |> trim_ows() |> String.downcase(:ascii) == "application/json",
             do: :ok,
             else: {:error, 415, "unsupported_media_type"}
         else
@@ -413,6 +416,20 @@ defmodule Elzoo.WebhookIn do
       {:error, _} ->
         {:error, 400, "invalid"}
     end
+  end
+
+  # RFC 9110 OWS = *( SP / HTAB ).
+  defp trim_ows(value), do: value |> trim_leading_ows() |> trim_trailing_ows()
+
+  defp trim_leading_ows(<<c, rest::binary>>) when c in [?\s, ?\t], do: trim_leading_ows(rest)
+  defp trim_leading_ows(rest), do: rest
+
+  defp trim_trailing_ows(<<>>), do: <<>>
+
+  defp trim_trailing_ows(bin) do
+    if :binary.last(bin) in [?\s, ?\t],
+      do: bin |> binary_part(0, byte_size(bin) - 1) |> trim_trailing_ows(),
+      else: bin
   end
 
   defp content_encoding(conn) do
