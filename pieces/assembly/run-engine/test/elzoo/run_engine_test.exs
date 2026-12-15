@@ -2128,12 +2128,15 @@ defmodule Elzoo.RunEngineTest do
       Agent.update(c.host_mode, fn _ -> :recover end)
       engine = start(c)
 
-      # Recovery settles the tried slot as unknown without resending, and stops the
-      # settled intent owner immediately.
+      # Recovery settles the tried slot as unknown without resending. Because the
+      # recovered intent is still non-terminal ({:Dispatched, :Fresh, 1}), it stays
+      # tracked until terminal or engine shutdown, and stops on GenServer.stop/1.
       assert view(engine).slots[{1, 0}].outcome == "unknown"
-      assert :sys.get_state(engine).intents == %{}
-      assert :sys.get_state(engine).intent_monitors == %{}
+      assert [intent2] = Map.values(:sys.get_state(engine).intents)
+      assert Process.alive?(intent2)
       refute_receive {:effect_started, _, _}
+      GenServer.stop(engine)
+      refute Process.alive?(intent2)
       send(task, {:result, %{}})
     end
   end

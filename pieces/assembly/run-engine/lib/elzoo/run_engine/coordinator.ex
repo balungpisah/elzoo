@@ -283,7 +283,7 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   def terminate(_reason, s) do
-    stop_all_intents(s, force_kill?: true)
+    stop_all_intents(s, force_kill?: true, timeout: 1_000)
     :ok
   end
 
@@ -3010,8 +3010,8 @@ defmodule Elzoo.RunEngine.Coordinator do
     Enum.reduce(Map.to_list(s.intents), s, fn
       {{req, idx} = key, pid}, acc when is_integer(req) and is_integer(idx) ->
         case Map.get(state.slots, key) do
-          nil -> stop_intent_entry(acc, key, pid)
-          %{phase: :settled} -> stop_intent_entry(acc, key, pid)
+          nil -> maybe_stop_terminal_intent(acc, key, pid)
+          %{phase: :settled} -> maybe_stop_terminal_intent(acc, key, pid)
           _ -> acc
         end
 
@@ -3024,15 +3024,49 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp stop_resource_intents(s, name) do
     Enum.reduce(Map.to_list(s.intents), s, fn
-      {{:resource, ^name, _} = key, pid}, acc -> stop_intent_entry(acc, key, pid)
+      {{:resource, ^name, _} = key, pid}, acc -> maybe_stop_terminal_intent(acc, key, pid)
       _, acc -> acc
     end)
   end
 
+  defp maybe_stop_terminal_intent(s, key, pid) do
+    if intent_terminal?(pid), do: stop_intent_entry(s, key, pid), else: s
+  end
+
+  defp intent_terminal?(pid) when is_pid(pid) do
+    if Process.alive?(pid) do
+      try do
+        terminal_intent_status?(EffectIntent.status(pid))
+      rescue
+        _ -> false
+      catch
+        :exit, :noproc -> true
+        :exit, {:noproc, _} -> true
+        :exit, _ -> false
+      end
+    else
+      true
+    end
+  end
+
+  defp terminal_intent_status?(%{phase: phase, flags: flags}) do
+    match?({:Definite, _, _}, phase) or
+      match?({:Confirmed, _}, phase) or
+      match?({:Stranded, _}, phase) or
+      (is_map(flags) and Map.get(flags, :disarmed) == true)
+  end
+
+  defp terminal_intent_status?(_), do: false
+
   defp stop_intent_entry(s, key, pid) do
-    _ = stop_intent_pid(pid, 5_000)
-    monitors = drop_intent_monitors(Map.get(s, :intent_monitors, %{}), key)
-    %{s | intents: Map.delete(s.intents, key), intent_monitors: monitors}
+    case stop_intent_pid(pid, 5_000) do
+      :ok ->
+        monitors = drop_intent_monitors(Map.get(s, :intent_monitors, %{}), key)
+        %{s | intents: Map.delete(s.intents, key), intent_monitors: monitors}
+
+      {:error, :unavailable} ->
+        s
+    end
   end
 
   defp stop_all_intents(s, opts) do
@@ -3078,13 +3112,13 @@ defmodule Elzoo.RunEngine.Coordinator do
           :ok
         end
       rescue
-        _ -> {:error, :unavailable}
+        _ -> if(Process.alive?(pid), do: {:error, :unavailable}, else: :ok)
       catch
         :exit, :noproc -> :ok
         :exit, {:noproc, _} -> :ok
         :exit, :normal -> :ok
         :exit, {:normal, _} -> :ok
-        :exit, _ -> {:error, :unavailable}
+        :exit, _ -> if(Process.alive?(pid), do: {:error, :unavailable}, else: :ok)
       end
 
     flush_exit(pid)
@@ -3338,8 +3372,8 @@ defmodule Elzoo.RunEngine.Coordinator do
       cursor = Map.get(state.control.cursors, name, 0)
 
       case RunResource.read(resource, cursor) do
-        {:ok, %{entries: [], state: %{phase: :closed}}} ->
-          {:ok, stop_resource_intents(s, name)}
+        {:ok, %{entries: entries, state: %{phase: :closed}}} ->
+          consume_resource_entries(stop_resource_intents(s, name), name, resource, entries)
 
         {:ok, %{entries: entries}} ->
           consume_resource_entries(s, name, resource, entries)

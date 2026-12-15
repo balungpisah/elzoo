@@ -170,10 +170,13 @@ The engine traps exits (`Process.flag(:trap_exit, true)`) and keeps each
 started `EffectIntent` process linked and monitored so an early or abnormal
 intent exit cleans up tracking without crashing the engine, while an engine
 shutdown (`terminate/2`), kill, or unpaired-retry fence stops live intents.
-When a slot reaches `:settled` (or a Resource reports `:closed`), the engine
-stops that intent process and clears its monitor. The host still owns fencing
-of any external provider tasks, stores, and predecessor owners before a new
-start.
+When a slot reaches `:settled` (or a Resource reports `:closed`) and its
+`EffectIntent.status/1` is terminal (`{:Definite, _, _}`, `{:Confirmed, _}`,
+`{:Stranded, _}`, or `flags.disarmed == true`), the engine stops that intent
+process and clears its monitor; non-terminal or unconfirmed-stop intents remain
+tracked for later sweeps, `fence_unpaired/2`, and `terminate/2`. The host still
+owns fencing of any external provider tasks, stores, and predecessor owners
+before a new start.
 
 ## Input and controls
 
@@ -3311,16 +3314,20 @@ fail). Listed finite scenarios, not a proof.
     and `{:via, mod, _}` with a non-nil/non-boolean atom module.
   - `RunEngine` now traps exits (`Process.flag(:trap_exit, true)`), keeps started
     `EffectIntent` processes linked and monitored (closing the `start_link` ->
-    `unlink` crash window), stops terminal intents when their slot settles (or a
-    Resource closes), stops live intents during `fence_unpaired/2` (returning
-    `:stop_unknown` if any stop is unconfirmed), and defines `terminate/2` to
-    stop all live intents on standalone shutdown or startup failure.
+    `unlink` crash window), stops terminal intents (whose `EffectIntent.status/1`
+    reports `{:Definite, _, _}`, `{:Confirmed, _}`, `{:Stranded, _}`, or
+    `flags.disarmed == true`) when their slot settles or a Resource reports
+    `:closed` (keeping non-terminal or unconfirmed-stop intents tracked for later
+    sweeps, `fence_unpaired/2`, and `terminate/2`), stops all live intents during
+    `fence_unpaired/2` (returning `:stop_unknown` if any stop is unconfirmed),
+    and defines `terminate/2` to stop all live intents on standalone shutdown or
+    startup failure.
   - **What breaks:** callers passing unknown or duplicate keyword keys, boolean
     `:name` values, or struct maps to `RunEngine.start_link/1` now receive
     `{:error, :invalid_options_or_recovery}`; callers relying on `EffectIntent`
     processes outliving `GenServer.stop(engine)`, `Process.exit(engine, :kill)`,
-    slot settlement, or unpaired-retry fencing will observe those intent
-    processes stopped. **How to move:** pass deduplicated allowlisted keyword
-    options with plain maps and non-boolean `:name` (or omit/`nil`), and do not
-    rely on stopped engines or settled slots keeping `EffectIntent` processes
-    alive.
+    unpaired-retry fencing, or terminal slot/Resource retirement will observe
+    those intent processes stopped. **How to move:** pass deduplicated allowlisted
+    keyword options with plain maps and non-boolean `:name` (or omit/`nil`), and
+    do not rely on stopped engines or retired terminal slots keeping `EffectIntent`
+    processes alive.

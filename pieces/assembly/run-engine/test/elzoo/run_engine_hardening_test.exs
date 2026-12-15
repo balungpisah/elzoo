@@ -80,12 +80,36 @@ defmodule Elzoo.RunEngineHardeningTest.CountingStore do
   end
 end
 
+defmodule Elzoo.RunEngineHardeningTest.BlockingIntent do
+  use GenServer
+
+  def start_link, do: GenServer.start_link(__MODULE__, :ok)
+
+  @impl true
+  def init(:ok) do
+    Process.flag(:trap_exit, true)
+    {:ok, %{}}
+  end
+
+  @impl true
+  def handle_call(:status, _from, s) do
+    {:reply, %{phase: {:Confirmed, 1}, flags: %{disarmed: true}}, s}
+  end
+
+  @impl true
+  def terminate(_reason, _s) do
+    receive do
+      :never -> :ok
+    end
+  end
+end
+
 defmodule Elzoo.RunEngineHardeningTest do
   use ExUnit.Case, async: false
   import Elzoo.RunEngine.TestHelper
-  alias Elzoo.{DurableLog, DurableUnit, DynamicUnits, RunEngine}
+  alias Elzoo.{DurableLog, DurableUnit, DynamicUnits, EffectIntent, RunEngine}
   alias Elzoo.RunEngine.{TestPattern}
-  alias Elzoo.RunEngineHardeningTest.{CountingStore, CrashPattern, ResourceProxy}
+  alias Elzoo.RunEngineHardeningTest.{BlockingIntent, CountingStore, CrashPattern, ResourceProxy}
 
   setup_all do
     repo = database()
@@ -650,7 +674,9 @@ defmodule Elzoo.RunEngineHardeningTest do
     end
 
     test "EffectIntent stops on slot settlement, standalone stop, and engine kill; intent exit never crashes engine" do
-      # 1. Settlement via action_outcome immediately stops the slot's EffectIntent.
+      # 1a. Non-terminal {:Dispatched, _, _} intent is NOT killed when the slot settles before
+      #     the adapter returns its envelope; once the intent records {:Confirmed, 1}, the next
+      #     commit sweep stops it cleanly.
       c1 =
         fixture(
           pattern: {TestPattern, :step, %{requests: [request([action("publish", "tool_call")])]}}
@@ -661,7 +687,8 @@ defmodule Elzoo.RunEngineHardeningTest do
       assert_receive {:effect_started, provider1, _}, 5_000
       assert [intent1] = Map.values(:sys.get_state(engine1).intents)
       intent1_ref = Process.monitor(intent1)
-      assert Process.alive?(intent1)
+      provider1_ref = Process.monitor(provider1)
+      assert %{phase: {:Dispatched, :Fresh, 1}} = EffectIntent.status(intent1)
 
       outcome = %{
         "type" => "input",
@@ -682,12 +709,52 @@ defmodule Elzoo.RunEngineHardeningTest do
                  verified(%{occurrence: {1, 0}, actual: 1, dispatch: "dispatched"})
                )
 
+      # Still non-terminal -> remains alive & tracked so the adapter can persist its observation.
+      assert Process.alive?(intent1)
+      assert :sys.get_state(engine1).intents == %{{1, 0} => intent1}
+
+      send(provider1, {:result, %{"ok" => true}})
+      assert_receive {:DOWN, ^provider1_ref, :process, ^provider1, _}, 5_000
+      assert %{phase: {:Confirmed, 1}} = EffectIntent.status(intent1)
+
+      # Next committed input sweeps and stops the now-terminal settled intent.
+      assert {:ok, :applied} = RunEngine.input(engine1, "sweep-terminal", wake(), verified())
       assert_receive {:DOWN, ^intent1_ref, :process, ^intent1, :normal}, 5_000
       refute Process.alive?(intent1)
       assert :sys.get_state(engine1).intents == %{}
       assert :sys.get_state(engine1).intent_monitors == %{}
-      send(provider1, {:result, %{"ok" => true}})
       GenServer.stop(engine1)
+
+      # 1b. An already-terminal {:Confirmed, 1} intent stops immediately when its slot settles.
+      c1b =
+        fixture(
+          pattern: {TestPattern, :step, %{requests: [request([action("publish", "tool_call")])]}}
+        )
+
+      engine1b = start(c1b)
+      assert {:ok, :applied} = send_input(engine1b)
+      assert_receive {:effect_started, provider1b, _}, 5_000
+      assert [intent1b] = Map.values(:sys.get_state(engine1b).intents)
+      intent1b_ref = Process.monitor(intent1b)
+      provider1b_ref = Process.monitor(provider1b)
+
+      send(provider1b, {:result, %{"ok" => true}})
+      assert_receive {:DOWN, ^provider1b_ref, :process, ^provider1b, _}, 5_000
+      assert %{phase: {:Confirmed, 1}} = EffectIntent.status(intent1b)
+
+      assert {:ok, :applied} =
+               RunEngine.input(
+                 engine1b,
+                 "settle-publish-terminal",
+                 outcome,
+                 verified(%{occurrence: {1, 0}, actual: 1, dispatch: "dispatched"})
+               )
+
+      assert_receive {:DOWN, ^intent1b_ref, :process, ^intent1b, :normal}, 5_000
+      refute Process.alive?(intent1b)
+      assert :sys.get_state(engine1b).intents == %{}
+      assert :sys.get_state(engine1b).intent_monitors == %{}
+      GenServer.stop(engine1b)
 
       # 2. Standalone GenServer.stop stops live EffectIntent via terminate/2.
       c2 =
@@ -854,6 +921,148 @@ defmodule Elzoo.RunEngineHardeningTest do
       assert_receive {:DOWN, ^engine_ref, :process, ^engine, :normal}, 5_000
       refute Process.alive?(intent)
       send(provider, {:result, %{}})
+    end
+
+    test "timed-out intent stop stays tracked across settlement until terminate/2 force-kills it" do
+      c =
+        fixture(
+          pattern: {TestPattern, :step, %{requests: [request([action("publish", "tool_call")])]}}
+        )
+
+      {:ok, engine} = RunEngine.start_link(Keyword.delete(c.opts, :name))
+      assert {:ok, :applied} = send_input(engine)
+      assert_receive {:effect_started, provider, _}, 5_000
+      assert [real_intent] = Map.values(:sys.get_state(engine).intents)
+      send(provider, {:result, %{"ok" => true}})
+      GenServer.stop(real_intent)
+
+      {:ok, blocking} = BlockingIntent.start_link()
+      Process.unlink(blocking)
+      blocking_ref = Process.monitor(blocking)
+
+      :sys.replace_state(engine, fn s ->
+        ref = Process.monitor(blocking)
+
+        %{
+          s
+          | intents: %{{1, 0} => blocking},
+            intent_monitors: %{ref => {1, 0}}
+        }
+      end)
+
+      outcome = %{
+        "type" => "input",
+        "version" => 1,
+        "kind" => "action_outcome",
+        "action_id" => "publish",
+        "outcome" => "completed",
+        "schema_id" => "result",
+        "schema_version" => 1,
+        "payload" => %{"ok" => true}
+      }
+
+      # BlockingIntent reports terminal status {:Confirmed, 1}, so stop_intent_entry/3 attempts
+      # GenServer.stop(blocking, :normal, 5_000) and times out. The entry and monitor must stay
+      # tracked in state rather than being dropped.
+      assert {:ok, :applied} =
+               RunEngine.input(
+                 engine,
+                 "settle-blocking",
+                 outcome,
+                 verified(%{occurrence: {1, 0}, actual: 1, dispatch: "dispatched"})
+               )
+
+      assert Process.alive?(blocking)
+      state_after = :sys.get_state(engine)
+      assert state_after.intents == %{{1, 0} => blocking}
+      assert map_size(state_after.intent_monitors) == 1
+
+      # Standalone shutdown invokes terminate/2, which sees the still-tracked intent and force-kills it.
+      assert :ok = GenServer.stop(engine)
+      assert_receive {:DOWN, ^blocking_ref, :process, ^blocking, :killed}, 5_000
+      refute Process.alive?(blocking)
+    end
+
+    test "consume_resource/3 retires terminal cleanup intent when closed Resource returns final non-empty entries" do
+      open_action = %{
+        "id" => "open",
+        "kind" => "resource_open",
+        "schema_id" => "elzoo.run-resource.action",
+        "schema_version" => 1,
+        "payload" => %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+      }
+
+      c = fixture(pattern: {TestPattern, :step, %{requests: [request([open_action])]}})
+      {owner, bindings} = resource(c)
+      engine = start(c, bindings: bindings, resources: %{"document" => owner})
+
+      assert {:ok, :applied} = send_input(engine)
+      assert_receive {:effect_started, opener, _}, 5_000
+      opener_ref = Process.monitor(opener)
+
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "open-evidence",
+                 at_ms: 2_000,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "open"],
+                    {:completed, %{opened_at_ms: 2_000}}}
+               })
+
+      send(opener, {:result, %{}})
+      assert_receive {:DOWN, ^opener_ref, :process, ^opener, _}, 5_000
+      assert {:ok, :applied} = RunEngine.input(engine, "consume-open", wake(), verified())
+
+      # End the Run on the owner so observing the terminal view triggers Resource cleanup dispatch.
+      {:ok, run_view} = Elzoo.RunApprovalRelease.status(c.run, "run")
+
+      assert {:ok, _, _} =
+               Elzoo.RunApprovalRelease.command(c.run, %{
+                 kind: :complete,
+                 run_id: "run",
+                 attempt_id: "attempt",
+                 expected_revision: run_view.revision,
+                 outcome: :failed,
+                 reason: "close_cleanup_test",
+                 evidence_ref: nil
+               })
+
+      assert {:ok, :applied} = RunEngine.input(engine, "observe-ending", wake(), verified())
+      assert_receive {:effect_started, closing, close_req}, 5_000
+      assert Jason.decode!(close_req.arguments)["operation"] == "resource_close"
+      closing_ref = Process.monitor(closing)
+
+      cleanup_key = {:resource, "document", ["tenant", "account", "effect", "publish", "cleanup"]}
+      assert %{^cleanup_key => cleanup_intent} = :sys.get_state(engine).intents
+      cleanup_ref = Process.monitor(cleanup_intent)
+
+      # Close the Resource (creating final non-empty entries alongside phase: :closed) and let
+      # the cleanup EffectIntent persist its {:Confirmed, 1} observation.
+      assert {:ok, _} =
+               Elzoo.RunResource.command(owner, %{
+                 id: "close-evidence",
+                 at_ms: 3_000,
+                 body:
+                   {:observed, ["tenant", "account", "effect", "publish", "cleanup"],
+                    {:completed, %{opened_at_ms: 2_000, closed_at_ms: 3_000}}}
+               })
+
+      send(closing, {:result, %{}})
+      assert_receive {:DOWN, ^closing_ref, :process, ^closing, _}, 5_000
+      assert %{phase: {:Confirmed, 1}} = EffectIntent.status(cleanup_intent)
+
+      # Verify the Resource read returns non-empty final entries with phase: :closed right before consume.
+      cursor = unit_state(c).control.cursors["document"]
+
+      assert {:ok, %{entries: [_ | _], state: %{phase: :closed}}} =
+               Elzoo.RunResource.read(owner, cursor)
+
+      # One wake consumes the final entries AND immediately stops the terminal cleanup intent.
+      assert {:ok, :applied} = RunEngine.input(engine, "consume-close", wake(), verified())
+      assert_receive {:DOWN, ^cleanup_ref, :process, ^cleanup_intent, :normal}, 5_000
+      refute Process.alive?(cleanup_intent)
+      refute Map.has_key?(:sys.get_state(engine).intents, cleanup_key)
+      GenServer.stop(engine)
     end
   end
 
