@@ -28,6 +28,7 @@ defmodule Elzoo.AiText.Anthropic do
   @max_raw_bytes 4_194_304
 
   def api_version, do: @version
+  def max_raw_bytes, do: @max_raw_bytes
 
   @impl true
   def capabilities do
@@ -364,19 +365,23 @@ defmodule Elzoo.AiText.Anthropic do
     end
   end
 
-  def decode(%{status: status} = raw, _request) do
+  def decode(%{status: status} = raw, _request) when is_integer(status) do
     # "Errors": timeout_error can also arrive with other statuses, such as 500.
     tag =
-      if error_type(raw.body) == "timeout_error", do: :provider_timeout, else: classify_failure(raw)
+      if error_type(Map.get(raw, :body)) == "timeout_error",
+        do: :provider_timeout,
+        else: classify_failure(raw)
 
-    case {tag, retry_after(raw.retry_after)} do
+    case {tag, retry_after(Map.get(raw, :retry_after))} do
       {t, n} when t in [:throttled, :overloaded] and is_integer(n) ->
         {:failure, t, %{retry_after: n}}
 
-      _ when is_integer(status) ->
+      _ ->
         {:failure, tag}
     end
   end
+
+  def decode(_, _), do: {:failure, :malformed_response}
 
   defp error_type(body) when is_binary(body) and byte_size(body) <= @max_raw_bytes do
     case Jason.decode(body) do
@@ -392,8 +397,9 @@ defmodule Elzoo.AiText.Anthropic do
            %{"type" => "text", "text" => t}, {:ok, acc} when is_binary(t) ->
              {:cont, {:ok, [{:text, t} | acc]}}
 
-           %{"type" => "tool_use", "id" => id, "name" => name, "input" => input}, {:ok, acc} ->
-             args = if is_binary(input), do: input, else: Jason.encode!(input)
+           %{"type" => "tool_use", "id" => id, "name" => name, "input" => input}, {:ok, acc}
+           when is_binary(id) and is_binary(name) ->
+             args = Jason.encode!(input)
              {:cont, {:ok, [{:tool, %{id: id, name: name, arguments_json: args}} | acc]}}
 
            %{"type" => t}, {:ok, acc} when t in ["thinking", "redacted_thinking"] ->

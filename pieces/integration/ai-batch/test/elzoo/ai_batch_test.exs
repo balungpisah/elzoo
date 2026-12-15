@@ -1210,4 +1210,70 @@ defmodule Elzoo.AiBatchTest do
              %{orphans: [%{kind: "unreported", provider_ref: "invalid-orphan-list"}]}}} =
              delivery
   end
+
+  test "R15-#1757: Completion marks tool proposals with missing or invalid id as malformed: :invalid_id" do
+    caps = %{provider: "test", wire_surface: "batch", piece: "integration/ai-batch-test"}
+
+    request = %{
+      model: @model,
+      tools: [
+        %{
+          name: "lookup",
+          description: "look up",
+          input_schema: %{"type" => "object", "properties" => %{"q" => %{"type" => "string"}}}
+        }
+      ],
+      output_schema: nil
+    }
+
+    bad_calls = [
+      %{name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: nil, name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: "", name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: 42, name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: String.duplicate("a", 257), name: "lookup", arguments_json: ~s({"q":"x"})}
+    ]
+
+    raw = %{
+      response_id: "resp_1757",
+      request_id: :absent,
+      provider_model: @model,
+      content: "",
+      tool_calls: bad_calls,
+      structured_json: nil,
+      finish: :tool_calls,
+      usage: Elzoo.AiModel.Usage.unknown(%{input_includes_cached: false})
+    }
+
+    assert {:completed, %{tool_proposals: proposals}} =
+             Elzoo.AiBatch.Completion.complete(caps, request, raw)
+
+    assert length(proposals) == length(bad_calls)
+
+    for proposal <- proposals do
+      assert proposal.id == nil
+      assert proposal.name == "lookup"
+      assert proposal.arguments == nil
+      assert proposal.malformed == :invalid_id
+    end
+  end
+
+  test "R15-#1757: configure/1 rejects duplicate keyword keys", ctx do
+    base = [
+      submit_binding: Elzoo.AiBatch.TestSubmitBinding,
+      cancel_binding: Elzoo.AiBatch.TestCancelBinding,
+      tenant: "tenant-a",
+      provider: Elzoo.AiBatch.TestProvider,
+      provider_config: %{parent: self(), respond: fn _, _ -> {:ok, %{}} end},
+      credentials: fn -> {:ok, @secret} end,
+      submissions: {Staging, ctx.staging},
+      models: [@model],
+      max_output_tokens: 1000,
+      sink: Sink.to_pid(self())
+    ]
+
+    assert {:ok, _} = AiBatch.configure(base)
+    assert {:error, :configuration} = AiBatch.configure(base ++ [tenant: "tenant-b"])
+    assert {:error, :configuration} = AiBatch.configure(base ++ [max_output_tokens: 500])
+  end
 end

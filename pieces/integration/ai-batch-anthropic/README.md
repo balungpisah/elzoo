@@ -155,6 +155,8 @@ invariant holds regardless: only the injected key is sent.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `capabilities/0` now declares `max_line_bytes: 4_194_304` (aligned with `Elzoo.AiText.Anthropic.max_raw_bytes/0`) so `Elzoo.AiBatch.configure/1` refuses `max_line_bytes` values above 4 MiB instead of accepting lines that `Elzoo.AiText.Anthropic.decode/2` would later reject as `:malformed_response`. `piece.json` now also declares `install_configuration` directly (`config :req_llm, load_dotenv: false`) (#1737, #1757). **To move:** configure `max_line_bytes` at or below `4_194_304`.
+
 - 2026-12-10: upgraded the pinned `req_llm` lock to `== 1.32.0` (matching
   `mix.lock`, keeping `llm_db 2026.11.6`). The drift test over the fixed corpus
   passes on `1.32.0`; item params and headers remain unchanged.

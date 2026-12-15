@@ -847,4 +847,39 @@ defmodule Elzoo.AiBatch.AnthropicTest do
              inspect({id, observed, requests, elapsed, stopped})
     end
   end
+
+  test "R15-#1757: max_line_bytes ceiling aligns with AiText.Anthropic.max_raw_bytes/0 and piece.json declares install_configuration",
+       ctx do
+    cap = Elzoo.AiText.Anthropic.max_raw_bytes()
+    assert cap == 4_194_304
+    assert Anthropic.capabilities().max_line_bytes == cap
+
+    base = [
+      submit_binding: Elzoo.AiBatch.AnthropicTest.SubmitBinding,
+      cancel_binding: Elzoo.AiBatch.AnthropicTest.CancelBinding,
+      tenant: "tenant-a",
+      provider: Anthropic,
+      provider_config: %{plug: fn conn -> conn end},
+      credentials: fn -> {:ok, @key} end,
+      submissions: {Staging, ctx.staging},
+      models: [@model],
+      max_output_tokens: 4096,
+      receive_timeout_ms: 5000,
+      sink: Elzoo.AiBatch.Sink.to_pid(self())
+    ]
+
+    assert {:ok, %{max_line_bytes: ^cap}} = AiBatch.configure(base ++ [max_line_bytes: cap])
+    assert {:error, :configuration} = AiBatch.configure(base ++ [max_line_bytes: cap + 1])
+
+    piece_json = Path.expand("../../piece.json", __DIR__)
+
+    if File.exists?(piece_json) do
+      manifest = Jason.decode!(File.read!(piece_json))
+
+      assert Enum.any?(
+               manifest["install_configuration"] || [],
+               &(&1["line"] == "config :req_llm, load_dotenv: false")
+             )
+    end
+  end
 end

@@ -290,10 +290,12 @@ defmodule Elzoo.AiText.Prepare do
     _, _ -> {:error, :input_unavailable}
   end
 
-  # One staged_texts Need call; bounds are checked before computing the keyed
-  # HMAC so oversized payloads are never hashed. Constant-time MAC verification
-  # runs before emptiness/UTF-8 checks so tampered empty or corrupted bytes stay
-  # :input_unavailable. Raw bytes and hmac_key never escape this function.
+  # One staged_texts Need call; only the fixed @max_text_ref_bytes ceiling is
+  # checked before computing the keyed HMAC so oversized payloads are never
+  # hashed without leaking exact byte lengths via caller-controlled max_bytes.
+  # Constant-time MAC verification runs before per-part max_bytes, emptiness and
+  # UTF-8 checks so unauthenticated or tampered records stay :input_unavailable.
+  # Raw bytes and hmac_key never escape this function.
   defp read_text_ref(c, part) do
     limit = min(part.max_bytes, @max_text_ref_bytes)
 
@@ -301,12 +303,13 @@ defmodule Elzoo.AiText.Prepare do
          when is_binary(raw) and is_binary(key) and byte_size(key) == 32 and is_binary(src) <-
            {:staged, c.staged_texts.(%{id: part.id, tenant: c.tenant}, c.host_scope)},
          true <- id == part.id,
-         {:bounds, true} <- {:bounds, byte_size(raw) <= limit},
+         {:bounds, true} <- {:bounds, byte_size(raw) <= @max_text_ref_bytes},
          {:ok, expected_mac} <- Base.decode16(part.hmac_sha256, case: :lower),
          true <- byte_size(expected_mac) == 32,
          computed_mac = :crypto.mac(:hmac, :sha256, key, raw),
          true <-
            byte_size(computed_mac) == 32 and :crypto.hash_equals(computed_mac, expected_mac),
+         {:bounds, true} <- {:bounds, byte_size(raw) <= part.max_bytes},
          {:valid_text, true} <- {:valid_text, byte_size(raw) >= 1 and String.valid?(raw)},
          {:ok, marked} <-
            Elzoo.UntrustedContent.decode(%{

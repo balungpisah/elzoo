@@ -1150,4 +1150,17 @@ defmodule Elzoo.AiText.CompatibleTest do
 
     assert_received {:checkout, ^pool, ^pool_pid}
   end
+
+  test "R15-#1757: decode/2 returns {:failure, :malformed_response} on non-integer status" do
+    for bad_raw <- [
+          %{status: nil, body: "", request_id: nil, retry_after: nil},
+          %{status: "500", body: "", request_id: nil, retry_after: nil},
+          %{status: :error, body: "", request_id: nil, retry_after: nil},
+          %{},
+          :not_a_map
+        ] do
+      assert {:failure, :malformed_response} =
+               Elzoo.AiText.Compatible.decode(bad_raw, %{output_schema: nil})
+    end
+  end
 end

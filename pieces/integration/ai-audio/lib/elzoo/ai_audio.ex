@@ -7,10 +7,12 @@ defmodule Elzoo.AiAudio do
   """
   alias Elzoo.AiAudio.{Binding, Config, Outcome, Prepare, Provider, Request}
 
-  def configure(opts) do
-    c = struct!(Config, Keyword.put(opts, :seal_key, :crypto.strong_rand_bytes(32)))
-
-    with {:ok, _} <- Binding.load(c.binding),
+  def configure(opts) when is_list(opts) do
+    with true <- Keyword.keyword?(opts),
+         keys = Keyword.keys(opts),
+         true <- length(Enum.uniq(keys)) == length(keys) and :seal_key not in keys,
+         c = struct!(Config, Keyword.put(opts, :seal_key, :crypto.strong_rand_bytes(32))),
+         {:ok, _} <- Binding.load(c.binding),
          true <- Outcome.verify(),
          true <- Elzoo.AiModel.text?(c.tenant, 256) and not is_nil(c.host_scope),
          true <-
@@ -31,6 +33,8 @@ defmodule Elzoo.AiAudio do
   catch
     _, _ -> {:error, :config}
   end
+
+  def configure(_), do: {:error, :config}
 
   def admission(%Config{} = c, declaration) do
     with {:ok, _} <- Elzoo.Effect.validate(declaration),

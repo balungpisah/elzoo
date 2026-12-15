@@ -48,3 +48,7 @@ Cure type-checks the finite outcome table. Tests exercise the binding
 and host boundary with synthetic data. No proof or runtime monitor is claimed.
 Upstream contracts include OTP crypto MAC and constant-time comparison,
 Elixir bit syntax and Jason ordered JSON decoding.
+
+## Changes
+
+- **2026-12-15 (breaking):** `Elzoo.AiAudio.configure/1` now rejects non-keyword lists, duplicate keyword keys, and caller-supplied `:seal_key` with `{:error, :config}` (#1737, #1757). **To move:** pass a keyword list with unique keys (omitting `:seal_key`) to `configure/1`.

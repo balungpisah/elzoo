@@ -88,7 +88,9 @@ defmodule Elzoo.AiText do
   with `text_ref` parts is refused `:unsupported_feature`.
   """
   def configure(opts) when is_list(opts) do
-    with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),
+    with true <- Keyword.keyword?(opts),
+         keys = Keyword.keys(opts),
+         true <- length(Enum.uniq(keys)) == length(keys) and Enum.all?(keys, &(&1 in @options)),
          {:ok, b} <- Binding.load(opts[:binding]),
          true <- Outcome.verify(),
          true <- Elzoo.AiModel.text?(opts[:tenant], 256),

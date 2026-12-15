@@ -1462,4 +1462,65 @@ defmodule Elzoo.AiTextTest do
                tool_choice: :auto
              })
   end
+
+  test "R15-#1757: tool proposals with missing or invalid id are marked malformed: :invalid_id",
+       ctx do
+    req =
+      request(%{
+        "tools" => [
+          %{
+            "name" => "lookup",
+            "description" => "look up",
+            "input_schema" => %{
+              "type" => "object",
+              "properties" => %{"q" => %{"type" => "string"}}
+            }
+          }
+        ]
+      })
+
+    bad_calls = [
+      %{name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: nil, name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: "", name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: 42, name: "lookup", arguments_json: ~s({"q":"x"})},
+      %{id: String.duplicate("a", 257), name: "lookup", arguments_json: ~s({"q":"x"})}
+    ]
+
+    c =
+      config(
+        respond: fn _ ->
+          {:ok, {:raw, TestHelper.raw("", %{finish: :tool_calls, tool_calls: bad_calls})}}
+        end
+      )
+
+    {_pid, _a, _status, {:outcome, _, {:completed, body}}} =
+      dispatch(c, req, ctx, "r15-1757-invalid-tool-id")
+
+    assert length(body.tool_proposals) == length(bad_calls)
+
+    for proposal <- body.tool_proposals do
+      assert proposal.id == nil
+      assert proposal.name == "lookup"
+      assert proposal.arguments == nil
+      assert proposal.malformed == :invalid_id
+    end
+  end
+
+  test "R15-#1757: configure/1 rejects duplicate keyword keys" do
+    base = [
+      binding: Elzoo.AiText.TestBinding,
+      tenant: "tenant-a",
+      provider: Elzoo.AiText.TestProvider,
+      provider_config: %{parent: self(), respond: fn _ -> {:ok, {:raw, TestHelper.raw()}} end},
+      credentials: fn -> {:ok, @secret} end,
+      models: ["test-model"],
+      max_output_tokens: 1000,
+      sink: Sink.to_pid(self())
+    ]
+
+    assert {:ok, _} = AiText.configure(base)
+    assert {:error, :configuration} = AiText.configure(base ++ [tenant: "tenant-b"])
+    assert {:error, :configuration} = AiText.configure(base ++ [max_output_tokens: 500])
+  end
 end

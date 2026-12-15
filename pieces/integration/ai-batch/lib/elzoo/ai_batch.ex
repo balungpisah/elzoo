@@ -116,7 +116,9 @@ defmodule Elzoo.AiBatch do
   Fixed for the Config's lifetime; no hot update.
   """
   def configure(opts) when is_list(opts) do
-    with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),
+    with true <- Keyword.keyword?(opts),
+         keys = Keyword.keys(opts),
+         true <- length(Enum.uniq(keys)) == length(keys) and Enum.all?(keys, &(&1 in @options)),
          {:ok, _} <- Binding.load(opts[:submit_binding], :submit),
          {:ok, _} <- Binding.load(opts[:cancel_binding], :cancel),
          true <- Outcome.verify(),
@@ -143,7 +145,8 @@ defmodule Elzoo.AiBatch do
          {:ok, sub} <- bound(opts, :max_submission_bytes, 1024 * @mib, 256 * @mib),
          {:ok, item} <- bound(opts, :max_item_bytes, 65_536, 65_536),
          {:ok, page} <- bound(opts, :page_size, 1_000, 100),
-         {:ok, line} <- bound(opts, :max_line_bytes, 16 * @mib, @mib),
+         line_cap = min(16 * @mib, Map.get(caps, :max_line_bytes, 16 * @mib)),
+         {:ok, line} <- bound(opts, :max_line_bytes, line_cap, min(@mib, line_cap)),
          {:ok, scan} <- bound(opts, :max_scan_bytes, 1024 * @mib, 64 * @mib),
          {:ok, timeout} <- bound(opts, :receive_timeout_ms, 600_000, 120_000),
          {:ok, store_timeout} <- bound(opts, :store_timeout_ms, 60_000, 5_000),

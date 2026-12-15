@@ -312,4 +312,19 @@ defmodule Elzoo.AiAudioTest do
       assert {:error, :declaration} = Elzoo.AiAudio.admission(bad, %{})
     end
   end
+
+  test "R15-#1757: configure/1 rejects duplicate keyword keys, non-keyword lists, and :seal_key",
+       ctx do
+    assert {:ok, _} = AiAudio.configure(ctx.settings)
+    assert {:error, :config} = AiAudio.configure(ctx.settings ++ [tenant: "tenant-other"])
+
+    assert {:error, :config} =
+             AiAudio.configure(ctx.settings ++ [billing_unit_s: 1, billing_unit_s: 2])
+
+    assert {:error, :config} =
+             AiAudio.configure(ctx.settings ++ [seal_key: :crypto.strong_rand_bytes(32)])
+
+    assert {:error, :config} = AiAudio.configure(%{})
+    assert {:error, :config} = AiAudio.configure([{:tenant, "t"} | :improper])
+  end
 end

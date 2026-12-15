@@ -85,13 +85,15 @@ defmodule Elzoo.AiBatch.Completion do
       malformed: nil
     }
 
-    with json when is_binary(json) <- call[:arguments_json],
+    with {:id, id} when is_binary(id) <- {:id, base.id},
+         json when is_binary(json) <- call[:arguments_json],
          {:ok, args} when is_map(args) <- decode_json(json),
          {:declared, {:ok, compiled}} <- {:declared, Map.fetch(compiled_tools, call[:name])},
          {:ok, root} <- compiled,
          :ok <- Schema.validate(args, root) do
       %{base | arguments: args}
     else
+      {:id, nil} -> %{base | malformed: :invalid_id}
       {:declared, :error} -> %{base | malformed: :undeclared_tool}
       {:error, :budget_exceeded} -> %{base | malformed: :budget_exceeded}
       {:error, :schema_mismatch} -> %{base | malformed: :schema_mismatch}

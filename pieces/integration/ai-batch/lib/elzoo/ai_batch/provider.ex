@@ -63,6 +63,8 @@ defmodule Elzoo.AiBatch.Provider do
     is_binary(c[:piece]) and is_binary(c[:provider]) and is_binary(c[:wire_surface]) and
       is_atom(c[:item_provider]) and is_integer(c[:max_items]) and c.max_items > 0 and
       is_integer(c[:max_create_wire_bytes]) and c.max_create_wire_bytes > 0 and
+      (not Map.has_key?(c, :max_line_bytes) or
+         (is_integer(c.max_line_bytes) and c.max_line_bytes > 0)) and
       is_map(c[:options]) and
       Enum.all?(c.options, fn {k, v} -> is_binary(k) and is_function(v, 1) end)
   end

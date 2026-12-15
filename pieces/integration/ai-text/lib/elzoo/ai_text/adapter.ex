@@ -218,9 +218,9 @@ defmodule Elzoo.AiText.Adapter do
   defp valid_finish?({:other, raw}), do: Elzoo.AiModel.text?(raw, 64)
   defp valid_finish?(_), do: false
 
-  # A proposal is data. Invalid JSON, a non-object, an undeclared tool, a
-  # schema mismatch or checker budget exhaustion is returned marked malformed,
-  # never dropped or repaired.
+  # A proposal is data. A missing or invalid call id, invalid JSON, a
+  # non-object, an undeclared tool, a schema mismatch or checker budget
+  # exhaustion is returned marked malformed, never dropped or repaired.
   defp proposal(call, compiled_tools) do
     base = %{
       id: text_or_nil(call[:id]),
@@ -230,13 +230,15 @@ defmodule Elzoo.AiText.Adapter do
       malformed: nil
     }
 
-    with json when is_binary(json) <- call[:arguments_json],
+    with {:id, id} when is_binary(id) <- {:id, base.id},
+         json when is_binary(json) <- call[:arguments_json],
          {:ok, args} when is_map(args) <- decode_json(json),
          {:declared, {:ok, compiled}} <- {:declared, Map.fetch(compiled_tools, call[:name])},
          {:ok, root} <- compiled,
          :ok <- Schema.validate(args, root) do
       %{base | arguments: args}
     else
+      {:id, nil} -> %{base | malformed: :invalid_id}
       {:declared, :error} -> %{base | malformed: :undeclared_tool}
       {:error, :budget_exceeded} -> %{base | malformed: :budget_exceeded}
       {:error, :schema_mismatch} -> %{base | malformed: :schema_mismatch}
