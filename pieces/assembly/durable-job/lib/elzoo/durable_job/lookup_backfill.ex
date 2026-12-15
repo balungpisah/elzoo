@@ -34,12 +34,12 @@ defmodule Elzoo.DurableJob.LookupBackfill do
       SELECT stream, sequence,
              CASE WHEN jsonb_typeof(j -> 'job_key') = 'string'
                    AND octet_length(j ->> 'job_key') BETWEEN 1 AND 160
-                   AND strpos(j ->> 'job_key', '/') = 0
+                   AND pg_catalog.strpos(j ->> 'job_key', '/') = 0
                   THEN j ->> 'job_key' END AS key
       FROM (
         SELECT stream, sequence, pg_catalog.convert_from(payload, 'UTF8'::pg_catalog.name)::pg_catalog.jsonb AS j
         FROM #{records}
-        WHERE lookup_key IS NULL AND kind = 'requested' AND starts_with(stream, 'jobs/')
+        WHERE lookup_key IS NULL AND kind = 'requested' AND pg_catalog.starts_with(stream, 'jobs/')
       ) p
     ) k
     WHERE r.stream = k.stream AND r.sequence = k.sequence

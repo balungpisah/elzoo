@@ -13,15 +13,23 @@ defmodule Elzoo.SqlSearchPathGuard do
   parameters), propagates reachability from every SQL-emitting function or attribute (excluding
   docs and declared runtime-pinned helpers), and flags:
 
-  - unqualified single-argument `unnest(...)` (multi-arg `UNNEST(a, b, ...)` SQL grammar is allowed),
-  - unqualified calls to listed polymorphic/implicit-cast functions,
-  - bare `<=>` extension operators outside `OPERATOR(... <=>)`,
-  - bare `EXTRACT(EPOCH FROM ...) <op> <int>` and explicit `::numeric`/`::decimal` `<op> <int>`
-    comparisons or arithmetic without `OPERATOR(pg_catalog.<op>)` and numeric operands, and
-  - bare explicit `::varchar`/`::character varying` operators against string/text/character
-    operands, and bare `::bpchar`/`::character` operators that lack an exact `pg_catalog` match
-    (such as `bpchar = text`, `bpchar || ...`, or `bpchar ~ bpchar`, while allowing PG19 exact
-    `pg_catalog` built-ins such as `bpchar = bpchar`, `bpchar = 'a'`, and `bpchar ~ text`).
+  - unqualified single-argument `unnest(...)` (including `unnest(ARRAY[...])`; multi-arg
+    `UNNEST(a, b, ...)` SQL grammar is allowed),
+  - unqualified calls to listed polymorphic/implicit-cast functions (including `length`, `strpos`,
+    and `starts_with`),
+  - bare `<=>` and unqualified `OPERATOR(<=>)` extension operators outside `OPERATOR(<schema>.<=>)`,
+  - bare `EXTRACT(... FROM ...) <op> <int>`, explicit `::numeric`/`::decimal`/`::dec` or typed
+    literal `NUMERIC '...'` `<op> <int>` comparisons or arithmetic (including `%` and `^`) without
+    schema-qualified `OPERATOR(<schema>.<op>)` and numeric operands, and
+  - bare explicit `::varchar`/`::character varying`/`::char varying` or typed `VARCHAR '...'`
+    operators against string/text/character operands, and bare `::bpchar`/`::character`/`::char`
+    operators that lack an exact `pg_catalog` match (such as `bpchar = text`, `bpchar || ...`, or
+    `bpchar ~ bpchar`, while allowing PG19 exact `pg_catalog` built-ins such as `bpchar = bpchar`,
+    `bpchar = 'a'`, and `bpchar ~ text`).
+
+  Inspects both dollar-quoted and single-quoted executable routine / `DO` bodies, `Ecto.Query`
+  `fragment/1+` templates, `Ecto.Migration.execute/1,2` (both up and down statements),
+  `Ecto.Adapters.SQL.stream/4`, and `Postgrex.query/stream/prepare/prepare_execute`.
 
   Limits: this static AST pass cannot infer PostgreSQL column types for untyped column
   expressions (for example, `WHERE minor_units <> 0` where `minor_units` is a `numeric`
@@ -37,11 +45,15 @@ defmodule Elzoo.SqlSearchPathGuard do
   Only the specific functions that execute strictly inside an enforced
   `SET LOCAL search_path = pg_catalog, pg_temp` boundary (`audit_log.ex`: `catalog/3`,
   `trigger_sql/1`, `probe/3`; `tenant_isolation.ex`: `reader_facts/2`, `tree_facts/4`) and
-  `audit_log/definitions.ex` (whose installed function bodies are pinned in `pg_proc.proconfig`
-  by `AuditLog.Migration.secure/1`) are exempted; unpinned functions in those same files
-  (such as `AuditLog.read/3`, `read_sql/2`, `read_transaction/4`, and `TenantIsolation.transact/3`)
-  remain checked.
+  the specific DDL routine-definition functions in `audit_log/definitions.ex` (`attribution/1`,
+  `capture_on/1`, `capture_changes/1`, `jsonb_redact_keys/1`, `set_transaction_id/1`, whose
+  installed function bodies are pinned in `pg_proc.proconfig` by `AuditLog.Migration.secure/1`)
+  are exempted; unpinned functions in those same files (such as `AuditLog.read/3`, `read_sql/2`,
+  `read_transaction/4`, `TenantIsolation.transact/3`, and any other function in
+  `audit_log/definitions.ex`) remain checked.
   """
+
+  @search_path_pin "SET LOCAL search_path = pg_catalog, pg_temp"
 
   # Function-level (not whole-file) exemptions for catalog-inspection helpers that execute
   # strictly after `SET LOCAL search_path = pg_catalog, pg_temp`.
@@ -52,9 +64,18 @@ defmodule Elzoo.SqlSearchPathGuard do
       MapSet.new([{:reader_facts, 2}, {:tree_facts, 4}])
   }
 
-  @ddl_pinned_files MapSet.new([
-                      "pieces/state/audit-log/lib/elzoo/audit_log/definitions.ex"
-                    ])
+  # Function-level (not whole-file) exemptions for installed DDL routine definitions whose
+  # functions are pinned in `pg_proc.proconfig` by `AuditLog.Migration.secure/1`.
+  @ddl_pinned_functions %{
+    "pieces/state/audit-log/lib/elzoo/audit_log/definitions.ex" =>
+      MapSet.new([
+        {:attribution, 1},
+        {:capture_on, 1},
+        {:capture_changes, 1},
+        {:jsonb_redact_keys, 1},
+        {:set_transaction_id, 1}
+      ])
+  }
 
   @non_code_attrs MapSet.new([
                     :doc,
@@ -85,6 +106,9 @@ defmodule Elzoo.SqlSearchPathGuard do
     btrim
     ltrim
     rtrim
+    length
+    strpos
+    starts_with
     regexp_replace
     to_tsvector
     websearch_to_tsquery
@@ -116,12 +140,12 @@ defmodule Elzoo.SqlSearchPathGuard do
     pg_operator_is_visible
   ))
 
-  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|DO\s+(?:LANGUAGE\s+(?:'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\s+)?\$(?:\$|[a-z_\x{0080}-\x{10FFFF}][a-z0-9_\x{0080}-\x{10FFFF}]*\$)|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/iu
+  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|PROCEDURE|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION|PROCEDURE)\b|DO\s+(?:LANGUAGE\s+(?:'[^']*'|"[^"]*"|[a-z_][a-z0-9_]*)\s+)?(?:\$(?:\$|[a-z_\x{0080}-\x{10FFFF}][a-z0-9_\x{0080}-\x{10FFFF}]*\$)|(?:E)?')|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/iu
 
   @func_call_re ~r/(?<![.\w])([a-z_][a-z0-9_]*)\s*\(/i
-  @bare_vector_op_re ~r/(?<!\.)<=>/
+  @bare_vector_op_re ~r/<=>/
 
-  @numeric_binary_ops MapSet.new(~w(<> != >= <= = > < * + - /))
+  @numeric_binary_ops MapSet.new(~w(<> != >= <= = > < * + - / % ^))
   @char_binary_ops MapSet.new(~w(<> != >= <= = > < || !~* !~ ~* ~))
   @bpchar_cmp_ops MapSet.new(~w(<> != >= <= = > <))
   @bpchar_regex_ops MapSet.new(~w(!~* !~ ~* ~))
@@ -130,7 +154,6 @@ defmodule Elzoo.SqlSearchPathGuard do
                          ~w(select where and or not in values set then else when case return from using check distinct on having limit offset by as is between like ilike exists any all some array row filter over into join left right inner outer full cross union intersect except order group)
                        )
 
-  @query_runner_names MapSet.new([:execute, :query, :query!, :sql!, :q!, :q, :scoped_q!, :marks!])
   @string_join_calls MapSet.new([
                        {[:Enum], :join},
                        {[:Enum], :map_join},
@@ -147,6 +170,9 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   @doc "Per-file function-level exemptions for helpers running inside `SET LOCAL search_path = pg_catalog, pg_temp`."
   def runtime_pinned_functions, do: @runtime_pinned_functions
+
+  @doc "Per-file function-level exemptions for installed DDL routine definitions pinned in `pg_proc.proconfig`."
+  def ddl_pinned_functions, do: @ddl_pinned_functions
 
   @doc "Functions checked for explicit `pg_catalog.` qualification."
   def hijackable_functions, do: @hijackable_functions
@@ -179,9 +205,9 @@ defmodule Elzoo.SqlSearchPathGuard do
   @doc """
   Returns a list of violations across all `pieces/*/*/lib/**/*.ex` files under `root`.
 
-  Builds one repo-wide module call graph across all non-DDL-pinned Piece library files so
-  cross-function and cross-module SQL fragment helpers are checked transitively from every
-  SQL-emitting function or module attribute.
+  Builds one repo-wide module call graph across all Piece library files (exempting only the
+  declared runtime-pinned and DDL-pinned functions) so cross-function and cross-module SQL
+  fragment helpers are checked transitively from every SQL-emitting function or module attribute.
   """
   @spec scan_root(String.t()) :: [violation()]
   def scan_root(root \\ File.cwd!()) do
@@ -190,41 +216,69 @@ defmodule Elzoo.SqlSearchPathGuard do
       |> Enum.reduce({[], []}, fn abs_path, {pins_acc, units_acc} ->
         rel = Path.relative_to(abs_path, root)
         source = File.read!(abs_path)
+        ast = Code.string_to_quoted!(source, file: rel, columns: true)
 
-        cond do
-          MapSet.member?(@ddl_pinned_files, rel) ->
-            {pins_acc, units_acc}
+        new_pins =
+          if Map.has_key?(@runtime_pinned_functions, rel) and
+               not has_executable_search_path_pin?(ast) do
+            [
+              %{
+                file: rel,
+                line: 1,
+                rule: :missing_search_path_pin,
+                detail:
+                  "declared runtime-pinned file no longer pins SET LOCAL search_path = pg_catalog, pg_temp"
+              }
+              | pins_acc
+            ]
+          else
+            pins_acc
+          end
 
-          Map.has_key?(@runtime_pinned_functions, rel) ->
-            new_pins =
-              if String.contains?(source, "SET LOCAL search_path = pg_catalog, pg_temp") do
-                pins_acc
-              else
-                [
-                  %{
-                    file: rel,
-                    line: 1,
-                    rule: :missing_search_path_pin,
-                    detail:
-                      "declared runtime-pinned file no longer pins SET LOCAL search_path = pg_catalog, pg_temp"
-                  }
-                  | pins_acc
-                ]
-              end
+        exempt_funs =
+          MapSet.union(
+            Map.get(@runtime_pinned_functions, rel, MapSet.new()),
+            Map.get(@ddl_pinned_functions, rel, MapSet.new())
+          )
 
-            exempt_funs = Map.fetch!(@runtime_pinned_functions, rel)
-            ast = Code.string_to_quoted!(source, file: rel, columns: true)
-            units = extract_units(ast, rel, exempt_funs)
-            {new_pins, Enum.reverse(units, units_acc)}
-
-          true ->
-            ast = Code.string_to_quoted!(source, file: rel, columns: true)
-            units = extract_units(ast, rel, MapSet.new())
-            {pins_acc, Enum.reverse(units, units_acc)}
-        end
+        units = extract_units(ast, rel, exempt_funs)
+        {new_pins, Enum.reverse(units, units_acc)}
       end)
 
     Enum.reverse(pin_violations) ++ scan_units(Enum.reverse(parsed_units))
+  end
+
+  defp has_executable_search_path_pin?(ast) do
+    {_, found?} =
+      Macro.prewalk(ast, false, fn
+        _node, true ->
+          {nil, true}
+
+        {:@, _, [{attr, _, _}]} = node, false ->
+          if MapSet.member?(@non_code_attrs, attr), do: {nil, false}, else: {node, false}
+
+        {:<>, _, _} = node, false ->
+          if String.contains?(flatten_concat(node), @search_path_pin),
+            do: {nil, true},
+            else: {node, false}
+
+        {:<<>>, _, parts} = node, false when is_list(parts) ->
+          found =
+            case flatten_interpolated(parts) do
+              {:ok, text} -> String.contains?(text, @search_path_pin)
+              :skip -> false
+            end
+
+          if found, do: {nil, true}, else: {node, false}
+
+        str, false when is_binary(str) ->
+          {str, String.contains?(str, @search_path_pin)}
+
+        node, false ->
+          {node, false}
+      end)
+
+    found?
   end
 
   @doc "Scans Elixir source text and returns any CVE-2018-1058 SQL qualification violations."
@@ -973,28 +1027,30 @@ defmodule Elzoo.SqlSearchPathGuard do
 
           {{:., _, [target, fun]}, _, args} when is_atom(fun) and is_list(args) ->
             resolved = resolve_target_mod(target, mod, aliases)
+            target_kind = call_target_kind(target, resolved)
 
-            cond do
-              MapSet.member?(@string_join_calls, {resolved, fun}) ->
-                {_c, v} = extract_calls_and_vars(args, mod, aliases)
-                {node, {MapSet.union(acc, v), has_runner}}
+            if MapSet.member?(@string_join_calls, {resolved, fun}) do
+              {_c, v} = extract_calls_and_vars(args, mod, aliases)
+              {node, {MapSet.union(acc, v), has_runner}}
+            else
+              case query_runner_sql_args(target_kind, fun, args) do
+                [] ->
+                  {node, {acc, has_runner}}
 
-              MapSet.member?(@query_runner_names, fun) ->
-                sql_arg = query_runner_sql_arg(resolved, fun, args)
-                {_c, v} = extract_calls_and_vars(sql_arg, mod, aliases)
-                {node, {MapSet.union(acc, v), has_runner or sql_arg != nil}}
-
-              true ->
-                {node, {acc, has_runner}}
+                sql_args ->
+                  {_c, v} = extract_calls_and_vars(sql_args, mod, aliases)
+                  {node, {MapSet.union(acc, v), true}}
+              end
             end
 
           {fun, _, args} when is_atom(fun) and is_list(args) ->
-            if MapSet.member?(@query_runner_names, fun) do
-              sql_arg = query_runner_sql_arg(nil, fun, args)
-              {_c, v} = extract_calls_and_vars(sql_arg, mod, aliases)
-              {node, {MapSet.union(acc, v), has_runner or sql_arg != nil}}
-            else
-              {node, {acc, has_runner}}
+            case query_runner_sql_args(:local, fun, args) do
+              [] ->
+                {node, {acc, has_runner}}
+
+              sql_args ->
+                {_c, v} = extract_calls_and_vars(sql_args, mod, aliases)
+                {node, {MapSet.union(acc, v), true}}
             end
 
           _ ->
@@ -1005,16 +1061,69 @@ defmodule Elzoo.SqlSearchPathGuard do
     result
   end
 
-  defp query_runner_sql_arg(_resolved, :execute, [sql | _]), do: sql
+  defp call_target_kind(target, nil), do: if(is_atom(target), do: :erlang_mod, else: :dynamic)
+  defp call_target_kind(_target, resolved), do: {:remote, resolved}
 
-  defp query_runner_sql_arg(resolved, fun, [_repo, sql | _])
-       when resolved in [[:Ecto, :Adapters, :SQL], [:Postgrex], [:Oban, :Repo]] and
-              fun in [:query, :query!],
-       do: sql
+  # Returns the list of SQL statement / fragment argument ASTs for a recognized query runner call,
+  # or `[]` when the call is not a SQL query runner.
+  defp query_runner_sql_args(target_kind, :fragment, [sql | _])
+       when target_kind in [:local, {:remote, [:Ecto, :Query, :API]}] do
+    [sql]
+  end
 
-  defp query_runner_sql_arg(_resolved, fun, [sql | _]) when fun in [:query, :query!], do: sql
-  defp query_runner_sql_arg(_resolved, _fun, [_repo, sql | _]), do: sql
-  defp query_runner_sql_arg(_resolved, _fun, _args), do: nil
+  defp query_runner_sql_args(target_kind, :execute, [sql])
+       when target_kind in [:local, {:remote, [:Ecto, :Migration]}] do
+    [sql]
+  end
+
+  defp query_runner_sql_args(target_kind, :execute, [up_sql, down_sql])
+       when target_kind in [:local, {:remote, [:Ecto, :Migration]}] do
+    [up_sql, down_sql]
+  end
+
+  defp query_runner_sql_args({:remote, resolved}, fun, [_conn, sql | _])
+       when resolved in [[:Ecto, :Adapters, :SQL], [:Postgrex]] and
+              fun in [:query, :query!, :stream] do
+    [sql]
+  end
+
+  defp query_runner_sql_args({:remote, [:Oban, :Repo]}, fun, [_conf, sql | _])
+       when fun in [:query, :query!] do
+    [sql]
+  end
+
+  defp query_runner_sql_args({:remote, [:Postgrex]}, fun, [_conn, _name, sql | _])
+       when fun in [:prepare, :prepare!, :prepare_execute, :prepare_execute!] do
+    [sql]
+  end
+
+  # Local `query` / `query!` helpers:
+  # - `query(sql)` -> arg 0 is SQL
+  # - `query(sql, [params], ...)` -> arg 0 is SQL when arg 1 is a literal bind list
+  # - `query(repo, sql, ...)` -> arg 1 is SQL (the standard repo-first helper convention)
+  defp query_runner_sql_args(:local, fun, [sql]) when fun in [:query, :query!], do: [sql]
+
+  defp query_runner_sql_args(:local, fun, [sql, params | _])
+       when fun in [:query, :query!] and is_list(params) do
+    [sql]
+  end
+
+  defp query_runner_sql_args(:local, fun, [_repo, sql | _]) when fun in [:query, :query!],
+    do: [sql]
+
+  # Repo method calls: `repo.query(sql, ...)`, `repo().query!(sql, ...)`, `MyApp.Repo.query!(sql, ...)`.
+  defp query_runner_sql_args(target_kind, fun, [sql | _])
+       when target_kind not in [:local, :erlang_mod] and fun in [:query, :query!] do
+    [sql]
+  end
+
+  # Piece-local SQL runner helpers (`sql!`, `q!`, `q`, `scoped_q!`, `marks!`).
+  defp query_runner_sql_args(target_kind, fun, [_repo, sql | _])
+       when target_kind != :erlang_mod and fun in [:sql!, :q!, :q, :scoped_q!, :marks!] do
+    [sql]
+  end
+
+  defp query_runner_sql_args(_target_kind, _fun, _args), do: []
 
   defp collect_call_sites(
          ast,
@@ -1245,6 +1354,7 @@ defmodule Elzoo.SqlSearchPathGuard do
       MapSet.size(sub.param_specs) == 0
   end
 
+  # Pipes have already been normalized by `normalize_pipes/1`.
   defp collect_string_context_refs(ast, mod, aliases) do
     {_, acc} =
       Macro.prewalk(ast, {MapSet.new(), MapSet.new()}, fn node, {calls, vars} ->
@@ -1261,43 +1371,32 @@ defmodule Elzoo.SqlSearchPathGuard do
             {c, v} = extract_calls_and_vars(non_lit, mod, aliases)
             {node, {MapSet.union(calls, c), MapSet.union(vars, v)}}
 
-          {:|>, _, [lhs, {{:., _, [target, fun]}, _, args}]}
-          when is_atom(fun) and is_list(args) ->
-            resolved = resolve_target_mod(target, mod, aliases)
-
-            if MapSet.member?(@string_join_calls, {resolved, fun}) or
-                 MapSet.member?(@query_runner_names, fun) do
-              {c, v} = extract_calls_and_vars([lhs | args], mod, aliases)
-              {node, {MapSet.union(calls, c), MapSet.union(vars, v)}}
-            else
-              {node, {calls, vars}}
-            end
-
-          {:|>, _, [lhs, {fun, _, args}]} when is_atom(fun) and is_list(args) ->
-            if MapSet.member?(@query_runner_names, fun) do
-              {c, v} = extract_calls_and_vars([lhs | args], mod, aliases)
-              {node, {MapSet.union(calls, c), MapSet.union(vars, v)}}
-            else
-              {node, {calls, vars}}
-            end
-
           {{:., _, [target, fun]}, _, args} when is_atom(fun) and is_list(args) ->
             resolved = resolve_target_mod(target, mod, aliases)
+            target_kind = call_target_kind(target, resolved)
 
-            if MapSet.member?(@string_join_calls, {resolved, fun}) or
-                 MapSet.member?(@query_runner_names, fun) do
+            if MapSet.member?(@string_join_calls, {resolved, fun}) do
               {c, v} = extract_calls_and_vars(args, mod, aliases)
               {node, {MapSet.union(calls, c), MapSet.union(vars, v)}}
             else
-              {node, {calls, vars}}
+              case query_runner_sql_args(target_kind, fun, args) do
+                [] ->
+                  {node, {calls, vars}}
+
+                sql_args ->
+                  {c, v} = extract_calls_and_vars(sql_args, mod, aliases)
+                  {node, {MapSet.union(calls, c), MapSet.union(vars, v)}}
+              end
             end
 
           {fun, _, args} when is_atom(fun) and is_list(args) ->
-            if MapSet.member?(@query_runner_names, fun) do
-              {c, v} = extract_calls_and_vars(args, mod, aliases)
-              {node, {MapSet.union(calls, c), MapSet.union(vars, v)}}
-            else
-              {node, {calls, vars}}
+            case query_runner_sql_args(:local, fun, args) do
+              [] ->
+                {node, {calls, vars}}
+
+              sql_args ->
+                {c, v} = extract_calls_and_vars(sql_args, mod, aliases)
+                {node, {MapSet.union(calls, c), MapSet.union(vars, v)}}
             end
 
           _ ->
@@ -1824,7 +1923,13 @@ defmodule Elzoo.SqlSearchPathGuard do
         end
       end)
 
-    stripped_vector_ops = Regex.replace(~r/OPERATOR\s*\([^)]*<=>\s*\)/i, regex_sql, " ")
+    # Only strip schema-qualified OPERATOR(<schema>.<=>); unqualified OPERATOR(<=>) resolves via search_path.
+    stripped_vector_ops =
+      Regex.replace(
+        ~r/\bOPERATOR\s*\(\s*(?:"[^"]+"|[a-z_\x{0080}-\x{10FFFF}][a-z0-9_$\x{0080}-\x{10FFFF}]*)\s*\.\s*<=>\s*\)/iu,
+        regex_sql,
+        " "
+      )
 
     op_violations =
       if Regex.match?(@bare_vector_op_re, stripped_vector_ops) do
@@ -1833,7 +1938,7 @@ defmodule Elzoo.SqlSearchPathGuard do
             file: file,
             line: line,
             rule: :unqualified_extension_operator,
-            detail: "bare `<=>` operator — qualify as OPERATOR(<schema>.<=>)"
+            detail: "bare or unqualified `<=>` operator — qualify as OPERATOR(<schema>.<=>)"
           }
         ]
       else
@@ -1850,7 +1955,7 @@ defmodule Elzoo.SqlSearchPathGuard do
             line: line,
             rule: :unqualified_numeric_int_op,
             detail:
-              "bare `numeric <op> integer` / `EXTRACT(EPOCH FROM ...) <op> <int>` — use OPERATOR(pg_catalog.<op>) with ::pg_catalog.numeric"
+              "bare `numeric <op> integer` / `EXTRACT(... FROM ...) <op> <int>` — use OPERATOR(pg_catalog.<op>) with ::pg_catalog.numeric"
           }
         ]
       else
@@ -1886,15 +1991,17 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   # Single-pass PostgreSQL lexical stripper: replaces SQL comments (`-- ...`, nested `/* ... */`)
-  # with spaces and replaces single-quoted (`'...'`, `E'...'`) and ordinary dollar-quoted
+  # with spaces and replaces ordinary single-quoted (`'...'`, `E'...'`) and dollar-quoted
   # (`$$...$$`, `$tag$...$tag$` including UTF-8/non-ASCII identifier bytes per PostgreSQL lexical
   # rules) string literals with same-byte-length `'   '` placeholders so identifiers, functions, or
   # operators inside comments or string values never cause false positives while preserving
   # string length, character offsets, and untyped string-literal tokens.
   #
-  # Dollar-quoted executable routine / anonymous block bodies (`CREATE FUNCTION/PROCEDURE ... AS $$...$$`
-  # and `DO [LANGUAGE ...] $$...$$`) have only their opening/closing delimiters spaced out and their
-  # interior recursively stripped so SQL/PLpgSQL inside routine bodies remains checked.
+  # Dollar-quoted and single-quoted executable routine / anonymous block bodies
+  # (`CREATE FUNCTION/PROCEDURE ... AS $$...$$`, `AS '...'`, `AS E'...'`,
+  # `DO [LANGUAGE ...] $$...$$`, `DO [LANGUAGE ...] '...'`, `DO [LANGUAGE ...] E'...'`) have
+  # their delimiters spaced out and their unescaped interior recursively stripped so SQL/PLpgSQL
+  # inside routine bodies remains checked.
   defp strip_sql_comments_and_quotes(sql) do
     strip_sql_lex(sql, [], nil, nil)
     |> Enum.reverse()
@@ -1913,14 +2020,38 @@ defmodule Elzoo.SqlSearchPathGuard do
     strip_sql_lex(after_comment, [String.duplicate(" ", len) | acc], prev1, prev2)
   end
 
-  defp strip_sql_lex(<<e, ?', rest::binary>>, acc, prev1, _prev2) when e in [?e, ?E] do
-    {len, after_str} = skip_escape_single_quoted(rest, 2)
-    strip_sql_lex(after_str, [" " <> blank_quoted(len - 1) | acc], :lit, prev1)
+  defp strip_sql_lex(<<e, ?', rest::binary>>, acc, prev1, prev2) when e in [?e, ?E] do
+    if routine_body_context?(prev1, prev2) do
+      case read_escape_single_quoted_body(rest, []) do
+        {:ok, body, after_str} ->
+          stripped_body = strip_sql_lex(body, [], nil, nil) |> Enum.reverse()
+          strip_sql_lex(after_str, [" ", stripped_body, "  " | acc], :body, prev1)
+
+        :unterminated ->
+          {len, after_str} = skip_escape_single_quoted(rest, 2)
+          strip_sql_lex(after_str, [" " <> blank_quoted(len - 1) | acc], :lit, prev1)
+      end
+    else
+      {len, after_str} = skip_escape_single_quoted(rest, 2)
+      strip_sql_lex(after_str, [" " <> blank_quoted(len - 1) | acc], :lit, prev1)
+    end
   end
 
-  defp strip_sql_lex(<<?', rest::binary>>, acc, prev1, _prev2) do
-    {len, after_str} = skip_single_quoted(rest, 1)
-    strip_sql_lex(after_str, [blank_quoted(len) | acc], :lit, prev1)
+  defp strip_sql_lex(<<?', rest::binary>>, acc, prev1, prev2) do
+    if routine_body_context?(prev1, prev2) do
+      case read_single_quoted_body(rest, []) do
+        {:ok, body, after_str} ->
+          stripped_body = strip_sql_lex(body, [], nil, nil) |> Enum.reverse()
+          strip_sql_lex(after_str, [" ", stripped_body, " " | acc], :body, prev1)
+
+        :unterminated ->
+          {len, after_str} = skip_single_quoted(rest, 1)
+          strip_sql_lex(after_str, [blank_quoted(len) | acc], :lit, prev1)
+      end
+    else
+      {len, after_str} = skip_single_quoted(rest, 1)
+      strip_sql_lex(after_str, [blank_quoted(len) | acc], :lit, prev1)
+    end
   end
 
   defp strip_sql_lex(<<?", rest::binary>>, acc, prev1, _prev2) do
@@ -2000,6 +2131,17 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp skip_single_quoted(<<>>, len), do: {len, <<>>}
   defp skip_single_quoted(<<_, rest::binary>>, len), do: skip_single_quoted(rest, len + 1)
 
+  defp read_single_quoted_body(<<?', ?', rest::binary>>, acc),
+    do: read_single_quoted_body(rest, [?' | acc])
+
+  defp read_single_quoted_body(<<?', rest::binary>>, acc),
+    do: {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
+
+  defp read_single_quoted_body(<<c, rest::binary>>, acc),
+    do: read_single_quoted_body(rest, [c | acc])
+
+  defp read_single_quoted_body(<<>>, _acc), do: :unterminated
+
   defp read_double_quoted_raw(<<?", ?", rest::binary>>, acc),
     do: read_double_quoted_raw(rest, [?", ?" | acc])
 
@@ -2023,6 +2165,35 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp skip_escape_single_quoted(<<_, rest::binary>>, len),
     do: skip_escape_single_quoted(rest, len + 1)
+
+  defp read_escape_single_quoted_body(<<?\\, ?', rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [?' | acc])
+
+  defp read_escape_single_quoted_body(<<?\\, ?\\, rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [?\\ | acc])
+
+  defp read_escape_single_quoted_body(<<?\\, ?n, rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [?\n | acc])
+
+  defp read_escape_single_quoted_body(<<?\\, ?r, rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [?\r | acc])
+
+  defp read_escape_single_quoted_body(<<?\\, ?t, rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [?\t | acc])
+
+  defp read_escape_single_quoted_body(<<?\\, c, rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [c | acc])
+
+  defp read_escape_single_quoted_body(<<?', ?', rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [?' | acc])
+
+  defp read_escape_single_quoted_body(<<?', rest::binary>>, acc),
+    do: {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
+
+  defp read_escape_single_quoted_body(<<c, rest::binary>>, acc),
+    do: read_escape_single_quoted_body(rest, [c | acc])
+
+  defp read_escape_single_quoted_body(<<>>, _acc), do: :unterminated
 
   # PostgreSQL dollar-quote tags: empty (`$$`) or ident_start followed by ident_cont*,
   # where ident_start is `[A-Za-z_]` or any UTF-8 non-ASCII byte (>= 0x80) and ident_cont
@@ -2048,36 +2219,45 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp read_dollar_tag_bytes(_, _acc), do: :error
 
-  # Count top-level comma-separated arguments starting at the `(` index.
+  # Count top-level comma-separated arguments starting at the `(` index, tracking both
+  # `(` / `)` and `[` / `]` nesting depth so `unnest(ARRAY[a, b])` counts as 1 argument.
   defp count_call_args(sql, open_idx) do
     rest = binary_part(sql, open_idx + 1, byte_size(sql) - open_idx - 1)
-    do_count_args(rest, 0, 1, false)
+    do_count_args(rest, 0, 0, 1, false)
   end
 
-  defp do_count_args(<<>>, _depth, count, true), do: count
-  defp do_count_args(<<>>, _depth, _count, false), do: 0
-  defp do_count_args(<<?), _::binary>>, 0, count, true), do: count
-  defp do_count_args(<<?), _::binary>>, 0, _count, false), do: 0
+  defp do_count_args(<<>>, _pdepth, _bdepth, count, true), do: count
+  defp do_count_args(<<>>, _pdepth, _bdepth, _count, false), do: 0
+  defp do_count_args(<<?), _::binary>>, 0, 0, count, true), do: count
+  defp do_count_args(<<?), _::binary>>, 0, 0, _count, false), do: 0
 
-  defp do_count_args(<<?(, rest::binary>>, depth, count, _seen),
-    do: do_count_args(rest, depth + 1, count, true)
+  defp do_count_args(<<?(, rest::binary>>, pdepth, bdepth, count, _seen),
+    do: do_count_args(rest, pdepth + 1, bdepth, count, true)
 
-  defp do_count_args(<<?), rest::binary>>, depth, count, seen) when depth > 0,
-    do: do_count_args(rest, depth - 1, count, seen)
+  defp do_count_args(<<?), rest::binary>>, pdepth, bdepth, count, seen) when pdepth > 0,
+    do: do_count_args(rest, pdepth - 1, bdepth, count, seen)
 
-  defp do_count_args(<<?,, rest::binary>>, 0, count, _seen),
-    do: do_count_args(rest, 0, count + 1, true)
+  defp do_count_args(<<?[, rest::binary>>, pdepth, bdepth, count, _seen),
+    do: do_count_args(rest, pdepth, bdepth + 1, count, true)
 
-  defp do_count_args(<<c, rest::binary>>, depth, count, seen) when c in [?\s, ?\t, ?\n, ?\r],
-    do: do_count_args(rest, depth, count, seen)
+  defp do_count_args(<<?], rest::binary>>, pdepth, bdepth, count, seen) when bdepth > 0,
+    do: do_count_args(rest, pdepth, bdepth - 1, count, seen)
 
-  defp do_count_args(<<_, rest::binary>>, depth, count, _seen),
-    do: do_count_args(rest, depth, count, true)
+  defp do_count_args(<<?,, rest::binary>>, 0, 0, count, _seen),
+    do: do_count_args(rest, 0, 0, count + 1, true)
+
+  defp do_count_args(<<c, rest::binary>>, pdepth, bdepth, count, seen)
+       when c in [?\s, ?\t, ?\n, ?\r],
+       do: do_count_args(rest, pdepth, bdepth, count, seen)
+
+  defp do_count_args(<<_, rest::binary>>, pdepth, bdepth, count, _seen),
+    do: do_count_args(rest, pdepth, bdepth, count, true)
 
   # Linear-time SQL tokenizer and typed-operand binary-operator scanner.
   # Classifies complete PostgreSQL numeric tokens (integers vs decimals/exponents),
-  # explicit ::type / CAST(... AS type) casts, EXTRACT(EPOCH FROM ...), and parenthesized
-  # operands without regex backtracking or cross-token lookbehind ambiguity.
+  # explicit ::type / CAST(... AS type) casts, typed literals (`NUMERIC '1'`, `VARCHAR 'a'`),
+  # general `EXTRACT(... FROM ...)`, and parenthesized operands without regex backtracking or
+  # cross-token lookbehind ambiguity.
   defp scan_sql_operators(sql) do
     sql
     |> tokenize_sql([])
@@ -2132,13 +2312,10 @@ defmodule Elzoo.SqlSearchPathGuard do
        do: tokenize_sql(rest, [{:op, <<a, b>>} | acc])
 
   defp tokenize_sql(<<c, rest::binary>>, acc)
-       when c in [?=, ?>, ?<, ?+, ?-, ?*, ?/, ?~],
+       when c in [?=, ?>, ?<, ?+, ?-, ?*, ?/, ?%, ?^, ?~],
        do: tokenize_sql(rest, [{:op, <<c>>} | acc])
 
-  defp tokenize_sql(<<c, rest::binary>>, acc)
-       when c in [?%, ?^],
-       do: tokenize_sql(rest, [{:other_op, <<c>>} | acc])
-
+  defp tokenize_sql(<<??, rest::binary>>, acc), do: tokenize_sql(rest, [:qmark | acc])
   defp tokenize_sql(<<?(, rest::binary>>, acc), do: tokenize_sql(rest, [:lparen | acc])
   defp tokenize_sql(<<?), rest::binary>>, acc), do: tokenize_sql(rest, [:rparen | acc])
   defp tokenize_sql(<<?[, rest::binary>>, acc), do: tokenize_sql(rest, [:lbracket | acc])
@@ -2248,8 +2425,25 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp group_tokens([close | rest], acc, close) when close != nil, do: {Enum.reverse(acc), rest}
 
   defp group_tokens([{:ident, "operator"}, :lparen | rest], acc, close) do
-    {_inner, after_rparen} = group_tokens(rest, [], :rparen)
-    group_tokens(after_rparen, [:qualified_op | acc], close)
+    {inner, after_rparen} = group_tokens(rest, [], :rparen)
+
+    next_acc =
+      case inner do
+        [{:ident, _schema}, :dot | op_tokens] when op_tokens != [] ->
+          if Enum.all?(op_tokens, &operator_token?/1) do
+            [:qualified_op | acc]
+          else
+            Enum.reverse(inner, acc)
+          end
+
+        [op_tok] when is_tuple(op_tok) and elem(op_tok, 0) in [:op, :other_op] ->
+          [op_tok | acc]
+
+        _ ->
+          Enum.reverse(inner, acc)
+      end
+
+    group_tokens(after_rparen, next_acc, close)
   end
 
   defp group_tokens([:lparen | rest], acc, close) do
@@ -2263,6 +2457,12 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   defp group_tokens([tok | rest], acc, close), do: group_tokens(rest, [tok | acc], close)
+
+  defp operator_token?({:op, _}), do: true
+  defp operator_token?({:other_op, _}), do: true
+  defp operator_token?(:qmark), do: true
+  defp operator_token?(:other), do: true
+  defp operator_token?(_), do: false
 
   defp check_grouped_stream(tokens, flags) do
     {items, flags} = normalize_stream(tokens, [], flags)
@@ -2279,10 +2479,12 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp normalize_stream([], acc, flags), do: {Enum.reverse(acc), flags}
 
   defp normalize_stream(
-         [{:ident, "extract"}, {:group, [{:ident, "epoch"}, {:ident, "from"} | inner]} | rest],
+         [{:ident, "extract"}, {:group, [field_tok, {:ident, "from"} | inner]} | rest],
          acc,
          flags
-       ) do
+       )
+       when (is_tuple(field_tok) and elem(field_tok, 0) == :ident) or
+              field_tok == {:expr, :unknown_str} do
     flags = check_grouped_stream(inner, flags)
     normalize_stream(rest, [{:expr, :numeric} | acc], flags)
   end
@@ -2293,13 +2495,13 @@ defmodule Elzoo.SqlSearchPathGuard do
     normalize_stream(rest, [{:expr, cast_type} | acc], flags)
   end
 
-  defp normalize_stream([{:ident, word}, {:group, inner} | rest], acc, flags) do
-    if MapSet.member?(@sql_clause_keywords, word) do
-      {group_type, flags} = eval_group(inner, flags)
-      normalize_stream(rest, [{:expr, group_type}, {:kw, word} | acc], flags)
-    else
-      flags = check_grouped_stream(inner, flags)
-      normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+  defp normalize_stream([{:ident, _} | _] = tokens, acc, flags) do
+    case parse_typed_literal(tokens) do
+      {:ok, lit_type, remaining} ->
+        normalize_stream(remaining, [{:expr, lit_type} | acc], flags)
+
+      :error ->
+        normalize_ident_stream(tokens, acc, flags)
     end
   end
 
@@ -2328,17 +2530,13 @@ defmodule Elzoo.SqlSearchPathGuard do
     end
   end
 
-  defp normalize_stream([{:ident, word} | rest], acc, flags) do
-    cond do
-      MapSet.member?(@sql_clause_keywords, word) ->
-        normalize_stream(rest, [{:kw, word} | acc], flags)
+  defp normalize_stream([:qmark | rest], [{kind, _} | _] = acc, flags)
+       when kind in [:expr, :cast_type] do
+    normalize_stream(rest, [{:other_op, "?"} | acc], flags)
+  end
 
-      match?([:dot, {:ident, _} | _], rest) ->
-        normalize_stream(rest, [{:expr, :unknown} | acc], flags)
-
-      true ->
-        normalize_stream(rest, [{:expr, :unknown} | acc], flags)
-    end
+  defp normalize_stream([:qmark | rest], acc, flags) do
+    normalize_stream(rest, [{:expr, :unknown} | acc], flags)
   end
 
   defp normalize_stream([:dot, {:ident, _}, {:group, inner} | rest], [{:expr, _} | acc], flags) do
@@ -2352,6 +2550,40 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp normalize_stream([tok | rest], acc, flags) do
     normalize_stream(rest, [tok | acc], flags)
+  end
+
+  defp normalize_ident_stream([{:ident, word}, {:group, inner} | rest], acc, flags) do
+    if MapSet.member?(@sql_clause_keywords, word) do
+      {group_type, flags} = eval_group(inner, flags)
+      normalize_stream(rest, [{:expr, group_type}, {:kw, word} | acc], flags)
+    else
+      flags = check_grouped_stream(inner, flags)
+      normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+    end
+  end
+
+  defp normalize_ident_stream([{:ident, word} | rest], acc, flags) do
+    cond do
+      MapSet.member?(@sql_clause_keywords, word) ->
+        normalize_stream(rest, [{:kw, word} | acc], flags)
+
+      match?([:dot, {:ident, _} | _], rest) ->
+        normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+
+      true ->
+        normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+    end
+  end
+
+  defp parse_typed_literal(tokens) do
+    case parse_type_spec(tokens) do
+      {:ok, type, [{:expr, :unknown_str} | rest]}
+      when type in [:numeric, :int, :varchar, :bpchar, :text] ->
+        {:ok, type, rest}
+
+      _ ->
+        :error
+    end
   end
 
   defp eval_group(inner, flags) do
@@ -2399,6 +2631,10 @@ defmodule Elzoo.SqlSearchPathGuard do
     finish_type_spec(:varchar, skip_type_mod(rest))
   end
 
+  defp parse_type_name([{:ident, "char"}, {:ident, "varying"} | rest]) do
+    finish_type_spec(:varchar, skip_type_mod(rest))
+  end
+
   defp parse_type_name([{:ident, "double"}, {:ident, "precision"} | rest]) do
     finish_type_spec(:other, rest)
   end
@@ -2406,7 +2642,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp parse_type_name([{:ident, name} | rest]) do
     base =
       cond do
-        name in ["numeric", "decimal"] -> :numeric
+        name in ["numeric", "decimal", "dec"] -> :numeric
         name in ["int2", "int4", "int8", "int", "integer", "smallint", "bigint"] -> :int
         name == "varchar" -> :varchar
         name in ["bpchar", "character", "char"] -> :bpchar
@@ -2457,18 +2693,10 @@ defmodule Elzoo.SqlSearchPathGuard do
   # 4. `||`, `~`, `~*`, `!~`, `!~*`, and other native/extension binary operators
   # 5. `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`
   defp reduce_precedence(tokens, flags) do
-    {tokens, flags} = reduce_level(tokens, &(&1 == {:other_op, "^"}), flags)
+    {tokens, flags} = reduce_level(tokens, &(&1 == {:op, "^"}), flags)
 
     {tokens, flags} =
-      reduce_level(
-        tokens,
-        fn
-          {:op, op} -> op in ["*", "/"]
-          {:other_op, "%"} -> true
-          _ -> false
-        end,
-        flags
-      )
+      reduce_level(tokens, &match?({:op, op} when op in ["*", "/", "%"], &1), flags)
 
     {tokens, flags} = reduce_level(tokens, &match?({:op, op} when op in ["+", "-"], &1), flags)
 
@@ -2529,7 +2757,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp do_reduce_level([], _pred, acc, flags),
     do: {Enum.reverse(acc), flags}
 
-  defp combine_expr_type(left_t, op, right_t) when op in ["+", "-", "*", "/"] do
+  defp combine_expr_type(left_t, op, right_t) when op in ["+", "-", "*", "/", "%"] do
     cond do
       left_t == :other or right_t == :other -> :other
       left_t == :unknown or right_t == :unknown -> :unknown
@@ -2539,11 +2767,18 @@ defmodule Elzoo.SqlSearchPathGuard do
     end
   end
 
+  defp combine_expr_type(left_t, "^", right_t) do
+    cond do
+      left_t == :other or right_t == :other -> :other
+      left_t == :unknown or right_t == :unknown -> :unknown
+      left_t == :numeric or right_t == :numeric -> :numeric
+      true -> :other
+    end
+  end
+
   defp combine_expr_type(_left_t, "||", _right_t), do: :text
   defp combine_expr_type(_left_t, _cmp_or_regex_op, _right_t), do: :other
 
-  defp combine_other_op_type(:int, "%", :int), do: :int
-  defp combine_other_op_type(:numeric, "%", :numeric), do: :numeric
   defp combine_other_op_type(_left_t, op, _right_t) when op in ["->>", "#>>"], do: :text
   defp combine_other_op_type(_left_t, _op, _right_t), do: :other
 
