@@ -113,7 +113,7 @@ defmodule Elzoo.SqlSearchPathGuard do
     pg_operator_is_visible
   ))
 
-  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/i
+  @sql_statement_re ~r/\b(?:SELECT\b|INSERT\s+INTO\b|UPDATE\s+\S+(?:\s+(?:AS\s+)?[a-z_][a-z0-9_]*)?\s+SET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|UNIQUE\s+INDEX|INDEX|FUNCTION|POLICY|TRIGGER)\b|ALTER\s+(?:TABLE|FUNCTION)\b|DO\s+(?:LANGUAGE\s+\S+\s+)?\$|CHECK\s*\(|USING\s*\(|WITH\s+CHECK\s*\()/i
 
   @func_call_re ~r/(?<![.\w])([a-z_][a-z0-9_]*)\s*\(/i
   @bare_vector_op_re ~r/(?<!\.)<=>/
@@ -1089,6 +1089,11 @@ defmodule Elzoo.SqlSearchPathGuard do
     strip_sql_lex(after_str, [blank_quoted(len) | acc], :lit, prev1)
   end
 
+  defp strip_sql_lex(<<?", rest::binary>>, acc, prev1, _prev2) do
+    {ident, after_ident} = read_double_quoted_raw(rest, [?"])
+    strip_sql_lex(after_ident, [ident | acc], :ident, prev1)
+  end
+
   defp strip_sql_lex(<<?$, rest::binary>>, acc, prev1, prev2) do
     case parse_dollar_delim(rest) do
       {:ok, delim, after_open} ->
@@ -1122,7 +1127,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   defp strip_sql_lex(<<c, rest::binary>>, acc, prev1, _prev2)
-       when c in ?a..?z or c in ?A..?Z or c == ?_ do
+       when c in ?a..?z or c in ?A..?Z or c == ?_ or c >= 0x80 do
     {word, after_word} = consume_ident(rest, [c])
     strip_sql_lex(after_word, [word | acc], String.downcase(word), prev1)
   end
@@ -1132,7 +1137,7 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp routine_body_context?("as", _prev2), do: true
   defp routine_body_context?("do", _prev2), do: true
-  defp routine_body_context?(lang, "language") when lang in ["plpgsql", "sql"], do: true
+  defp routine_body_context?(prev1, "language") when prev1 not in [nil, :other], do: true
   defp routine_body_context?(_prev1, _prev2), do: false
 
   defp blank_quoted(len) when len >= 2, do: "'" <> String.duplicate(" ", len - 2) <> "'"
@@ -1160,6 +1165,18 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp skip_single_quoted(<<?', rest::binary>>, len), do: {len + 1, rest}
   defp skip_single_quoted(<<>>, len), do: {len, <<>>}
   defp skip_single_quoted(<<_, rest::binary>>, len), do: skip_single_quoted(rest, len + 1)
+
+  defp read_double_quoted_raw(<<?", ?", rest::binary>>, acc),
+    do: read_double_quoted_raw(rest, [?", ?" | acc])
+
+  defp read_double_quoted_raw(<<?", rest::binary>>, acc),
+    do: {Enum.reverse([?" | acc]) |> IO.iodata_to_binary(), rest}
+
+  defp read_double_quoted_raw(<<c, rest::binary>>, acc),
+    do: read_double_quoted_raw(rest, [c | acc])
+
+  defp read_double_quoted_raw(<<>>, acc),
+    do: {Enum.reverse(acc) |> IO.iodata_to_binary(), <<>>}
 
   defp skip_escape_single_quoted(<<?\\, _, rest::binary>>, len),
     do: skip_escape_single_quoted(rest, len + 2)
@@ -1332,7 +1349,8 @@ defmodule Elzoo.SqlSearchPathGuard do
     tokenize_sql(rest, [{:expr, kind} | acc])
   end
 
-  defp tokenize_sql(<<c, rest::binary>>, acc) when c in ?a..?z or c in ?A..?Z or c == ?_ do
+  defp tokenize_sql(<<c, rest::binary>>, acc)
+       when c in ?a..?z or c in ?A..?Z or c == ?_ or c >= 0x80 do
     {word, rest} = consume_ident(rest, [c])
     tokenize_sql(rest, [{:ident, String.downcase(word)} | acc])
   end
@@ -1387,7 +1405,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp consume_exponent(rest), do: {false, rest}
 
   defp consume_ident(<<c, rest::binary>>, acc)
-       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_,
+       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c in [?_, ?$] or c >= 0x80,
        do: consume_ident(rest, [c | acc])
 
   defp consume_ident(rest, acc), do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
