@@ -218,6 +218,12 @@ can be established, not permission to admit a probe.
 
 ## Changes
 
+- **2026-12-15:** `Elzoo.CircuitBreaker.init/1` now traps exits (`Process.flag(:trap_exit, true)`)
+  so supervised shutdown (`Supervisor.terminate_child/2`, `Supervisor.stop/1`) runs
+  `terminate/2` and removes `{:elzoo_circuit_breaker, name}` from `:fuse_server`, ignores
+  non-parent `:EXIT` messages, and cleans up an installed fuse on partial-init failure before
+  returning `{:stop, :provider_unavailable}`. Not breaking; no API or Contract change.
+
 - **2026-12-13 (breaking):** Removed unused `delivery/retry-timeout` from
   `dependencies` (which also removes `core/envelope`, `delivery/dead-letter`,
   and `delivery/request-reply` from this Piece's exported closure). No code or
