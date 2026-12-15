@@ -148,6 +148,21 @@ commands.
 
 ## Changes
 
+- **2026-12-15 (breaking):** Enforced valid UTF-8 (`String.valid?/1`) on
+  `schedule_id`, `payload`, and `decode_id/1` inputs across all
+  `Elzoo.ScheduleOccurrence` entry points (`identify/3`, `new/2`, `restore/3`,
+  `admit_delivery/3`, `encode_id/1`, `decode_id/1`, `settle/2`,
+  `consumer_dedup/3`, `forget_schedule/2`, and `redefine/2`), and aligned the
+  internal Cure `Schedule` / `OccurrenceId` / `Occurrence` / `ScheduleState`
+  records with Cure's `{:String, codepoints}` ABI (translating to/from Elixir
+  UTF-8 binaries at the `Elzoo.ScheduleOccurrence` boundary). The Elixir
+  public API (`inspect_state/1`, `identify/3`, `encode_id/1`, `decode_id/1`,
+  decisions, and settlements) keeps UTF-8 binaries, while raw-binary
+  `ScheduleState` tuples from earlier versions are now refused as
+  `:invalid_state`. **To move:** persist the plain map/id output of
+  `inspect_state/1` and rebuild `ScheduleState` through `restore/3` after
+  upgrading, and ensure all `schedule_id` and `payload` strings are valid UTF-8.
+
 - **2026-12-14 (breaking):** `consumer_dedup/3` and `forget_schedule/2` now
   refuse Elixir structs for `histories` (`{:error, :invalid_delivery}` /
   `{:error, :invalid_schedule_id}`), and `consumer_dedup/3` validates that the

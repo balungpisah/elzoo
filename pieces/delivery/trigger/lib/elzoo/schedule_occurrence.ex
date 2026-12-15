@@ -40,14 +40,16 @@ defmodule Elzoo.ScheduleOccurrence do
   def restore(schedule, last_recorded_unix_ms, unsettled_ids) do
     with {:ok, record} <- schedule_record(schedule),
          :ok <- instant(last_recorded_unix_ms),
-         true <- proper_list?(unsettled_ids) || {:error, :invalid_unsettled} do
+         true <-
+           (proper_list?(unsettled_ids) and Enum.all?(unsettled_ids, &valid_id?/1)) ||
+             {:error, :invalid_unsettled} do
       payload = elem(record, 4)
 
       state =
         apply(@cure, :restored, [
           record,
           last_recorded_unix_ms,
-          Enum.map(unsettled_ids, &{:Occurrence, &1, payload})
+          Enum.map(unsettled_ids, &{:Occurrence, to_cure_id(&1), payload})
         ])
 
       if valid_state?(state), do: {:ok, state}, else: {:error, :invalid_unsettled}
@@ -57,8 +59,14 @@ defmodule Elzoo.ScheduleOccurrence do
   @doc "Occurrence identity: schedule id, generation and scheduled instant only."
   def identify(schedule_id, generation, scheduled_unix_ms)
       when is_binary(schedule_id) and schedule_id != "" and is_integer(generation) and
-             generation >= 0 and is_integer(scheduled_unix_ms),
-      do: apply(@cure, :identify, [schedule_id, generation, scheduled_unix_ms])
+             generation >= 0 and is_integer(scheduled_unix_ms) do
+    if String.valid?(schedule_id) do
+      apply(@cure, :identify, [to_cure_string(schedule_id), generation, scheduled_unix_ms])
+      |> from_cure_id!()
+    else
+      {:error, :invalid_id}
+    end
+  end
 
   def identify(_, _, _), do: {:error, :invalid_id}
 
@@ -76,7 +84,8 @@ defmodule Elzoo.ScheduleOccurrence do
   leading zero, a plus sign or `-0` is refused, so two texts never name one id.
   """
   def decode_id(text) when is_binary(text) do
-    with [generation, instant, schedule_id] <- String.split(text, ":", parts: 3),
+    with true <- String.valid?(text),
+         [generation, instant, schedule_id] <- String.split(text, ":", parts: 3),
          {generation, ""} <- Integer.parse(generation),
          {instant, ""} <- Integer.parse(instant),
          id = {:OccurrenceId, schedule_id, generation, instant},
@@ -96,7 +105,7 @@ defmodule Elzoo.ScheduleOccurrence do
        %{
          schedule: schedule_map(record),
          last_recorded_unix_ms: last,
-         unsettled: Enum.map(unsettled, &elem(&1, 1))
+         unsettled: Enum.map(unsettled, &from_cure_id!(elem(&1, 1)))
        }}
     else
       {:error, :invalid_state}
@@ -148,12 +157,16 @@ defmodule Elzoo.ScheduleOccurrence do
   defp late(nil, _), do: nil
   defp late(slot, _now), do: {:error, {:not_due, slot}}
 
-  defp slot_decision({:Admitted, id, origin}, _), do: {:occurrence, id, origin(origin)}
+  defp slot_decision({:Admitted, id, origin}, _),
+    do: {:occurrence, from_cure_id!(id), origin(origin)}
+
   defp slot_decision({:AlreadyRecorded, slot}, _), do: {:already_recorded, slot}
   defp slot_decision(:SkippedOffline, slot), do: {:skipped, slot, :offline_catch_up}
   defp slot_decision(:SkippedOverlap, slot), do: {:skipped, slot, :overlap}
   defp slot_decision({:SkippedQueueFull, _origin}, slot), do: {:skipped, slot, :queue_full}
-  defp slot_decision({:Replaced, old, new}, _), do: {:replaced, old, new}
+
+  defp slot_decision({:Replaced, old, new}, _),
+    do: {:replaced, from_cure_id!(old), from_cure_id!(new)}
 
   defp origin(:Live), do: :live
   defp origin(:CatchUp), do: :offline_catch_up
@@ -166,7 +179,9 @@ defmodule Elzoo.ScheduleOccurrence do
     with true <- valid_state?(state) || {:error, :invalid_state},
          true <- valid_id?(id) || {:error, :invalid_id} do
       cure_kind = if kind == :acknowledged, do: :Acknowledged, else: :Released
-      {:SettlementResult, next, decision} = apply(@cure, :settle, [state, id, cure_kind])
+
+      {:SettlementResult, next, decision} =
+        apply(@cure, :settle, [state, to_cure_id(id), cure_kind])
 
       result =
         case decision do
@@ -208,8 +223,9 @@ defmodule Elzoo.ScheduleOccurrence do
   @doc "Admit a presented delivery when its id is unsettled and its payload matches; the state never changes."
   def admit_delivery(state, {:OccurrenceId, _, _, _} = id, payload) when is_binary(payload) do
     with true <- valid_state?(state) || {:error, :invalid_state},
-         true <- valid_id?(id) || {:error, :invalid_id} do
-      case apply(@cure, :admit_delivery, [state, id, payload]) do
+         true <- valid_id?(id) || {:error, :invalid_id},
+         true <- String.valid?(payload) || {:error, :invalid_delivery} do
+      case apply(@cure, :admit_delivery, [state, to_cure_id(id), to_cure_string(payload)]) do
         :AdmittedDelivery -> {:ok, :admitted}
         {:RejectedDelivery, :DeliveryStaleGeneration} -> {:ok, {:rejected, :stale_generation}}
         {:RejectedDelivery, :DeliveryUnknownOccurrence} -> {:ok, {:rejected, :unknown_occurrence}}
@@ -252,8 +268,11 @@ defmodule Elzoo.ScheduleOccurrence do
 
   @doc "Retire a schedule's idempotency history; later presentations emit again."
   def forget_schedule(histories, schedule_id)
-      when is_map(histories) and not is_struct(histories) and is_binary(schedule_id),
-      do: {:ok, Map.delete(histories, schedule_id)}
+      when is_map(histories) and not is_struct(histories) and is_binary(schedule_id) do
+    if String.valid?(schedule_id),
+      do: {:ok, Map.delete(histories, schedule_id)},
+      else: {:error, :invalid_schedule_id}
+  end
 
   def forget_schedule(_, _), do: {:error, :invalid_schedule_id}
 
@@ -268,10 +287,17 @@ defmodule Elzoo.ScheduleOccurrence do
 
       result =
         case decision do
-          {:Redefined, superseded} -> {:redefined, old_generation, superseded}
-          {:RejectedRedefinition, :RedefinitionStaleGeneration} -> {:rejected, :stale_generation}
-          {:RejectedRedefinition, :ScheduleMismatch} -> {:rejected, :schedule_mismatch}
-          {:RejectedRedefinition, :RedefinitionInvalid} -> {:rejected, :invalid_schedule}
+          {:Redefined, superseded} ->
+            {:redefined, old_generation, Enum.map(superseded, &from_cure_id!/1)}
+
+          {:RejectedRedefinition, :RedefinitionStaleGeneration} ->
+            {:rejected, :stale_generation}
+
+          {:RejectedRedefinition, :ScheduleMismatch} ->
+            {:rejected, :schedule_mismatch}
+
+          {:RejectedRedefinition, :RedefinitionInvalid} ->
+            {:rejected, :invalid_schedule}
         end
 
       {:ok, next, result}
@@ -282,25 +308,28 @@ defmodule Elzoo.ScheduleOccurrence do
 
   defp schedule_record(%{schedule_id: sid, generation: gen, policy: policy, payload: payload}) do
     cond do
-      not (is_binary(sid) and sid != "") ->
+      not (is_binary(sid) and sid != "" and String.valid?(sid)) ->
         {:error, :invalid_schedule_id}
 
       not (is_integer(gen) and gen >= 0) ->
         {:error, :invalid_generation}
 
-      not is_binary(payload) ->
+      not (is_binary(payload) and String.valid?(payload)) ->
         {:error, :invalid_payload}
 
       true ->
+        cure_sid = to_cure_string(sid)
+        cure_payload = to_cure_string(payload)
+
         case policy do
           :skip ->
-            {:ok, {:Schedule, sid, gen, :Skip, payload}}
+            {:ok, {:Schedule, cure_sid, gen, :Skip, cure_payload}}
 
           :replace ->
-            {:ok, {:Schedule, sid, gen, :Replace, payload}}
+            {:ok, {:Schedule, cure_sid, gen, :Replace, cure_payload}}
 
           {:queue, n} when is_integer(n) and n >= 1 and n <= @max_queue_bound ->
-            {:ok, {:Schedule, sid, gen, {:Queue, peano(n)}, payload}}
+            {:ok, {:Schedule, cure_sid, gen, {:Queue, peano(n)}, cure_payload}}
 
           _ ->
             {:error, :invalid_policy}
@@ -332,21 +361,33 @@ defmodule Elzoo.ScheduleOccurrence do
   defp unpeano(:Z), do: 0
   defp unpeano({:S, n}), do: 1 + unpeano(n)
 
-  defp schedule_map({:Schedule, sid, gen, policy, payload}),
-    do: %{schedule_id: sid, generation: gen, policy: policy_map(policy), payload: payload}
+  defp schedule_map({:Schedule, sid_term, gen, policy, payload_term}) do
+    {:ok, sid} = from_cure_string(sid_term)
+    {:ok, payload} = from_cure_string(payload_term)
+    %{schedule_id: sid, generation: gen, policy: policy_map(policy), payload: payload}
+  end
 
   defp policy_map(:Skip), do: :skip
   defp policy_map(:Replace), do: :replace
   defp policy_map({:Queue, n}), do: {:queue, unpeano(n)}
 
   defp valid_state?(
-         {:ScheduleState, {:Schedule, sid, gen, policy, payload} = record, last, unsettled}
+         {:ScheduleState, {:Schedule, sid_term, gen, policy, payload_term} = record, last,
+          unsettled}
        )
        when is_integer(last) do
     with true <- valid_policy_term?(policy),
-         {:ok, ^record} <- schedule_record(schedule_map(record)) do
+         {:ok, sid} <- from_cure_string(sid_term),
+         {:ok, payload} <- from_cure_string(payload_term),
+         {:ok, ^record} <-
+           schedule_record(%{
+             schedule_id: sid,
+             generation: gen,
+             policy: policy_map(policy),
+             payload: payload
+           }) do
       proper_list?(unsettled) and
-        Enum.all?(unsettled, &valid_occurrence?(&1, sid, gen, payload, last)) and
+        Enum.all?(unsettled, &valid_occurrence?(&1, sid_term, gen, payload_term, last)) and
         length(Enum.uniq_by(unsettled, &elem(&1, 1))) == length(unsettled) and
         length(unsettled) <= bound(policy)
     else
@@ -381,7 +422,42 @@ defmodule Elzoo.ScheduleOccurrence do
   defp valid_occurrence?(_, _, _, _, _), do: false
 
   defp valid_id?({:OccurrenceId, sid, gen, slot}),
-    do: is_binary(sid) and sid != "" and is_integer(gen) and gen >= 0 and is_integer(slot)
+    do:
+      is_binary(sid) and sid != "" and String.valid?(sid) and is_integer(gen) and gen >= 0 and
+        is_integer(slot)
+
+  defp valid_id?(_), do: false
+
+  defp to_cure_id({:OccurrenceId, sid, gen, slot}),
+    do: {:OccurrenceId, to_cure_string(sid), gen, slot}
+
+  defp from_cure_id!({:OccurrenceId, sid_term, gen, slot}) do
+    {:ok, sid} = from_cure_string(sid_term)
+    {:OccurrenceId, sid, gen, slot}
+  end
+
+  defp to_cure_string(value), do: {:String, String.to_charlist(value)}
+
+  defp from_cure_string({:String, chars}) do
+    if valid_charlist?(chars) do
+      case :unicode.characters_to_binary(chars) do
+        bin when is_binary(bin) -> {:ok, bin}
+        _ -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  defp from_cure_string(_), do: :error
+
+  defp valid_charlist?([]), do: true
+
+  defp valid_charlist?([cp | rest])
+       when is_integer(cp) and ((cp >= 0 and cp <= 0xD7FF) or (cp >= 0xE000 and cp <= 0x10FFFF)),
+       do: valid_charlist?(rest)
+
+  defp valid_charlist?(_), do: false
 
   defp valid_dedup_history?([]), do: true
 
