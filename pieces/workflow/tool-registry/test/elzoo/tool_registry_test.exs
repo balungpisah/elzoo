@@ -551,4 +551,141 @@ defmodule Elzoo.ToolRegistryTest do
     {:ok, snap} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("t0")])])
     assert ToolRegistry.refresh(snap, "mcp", improper_65) == {:error, :too_many_tools}
   end
+
+  test "issue #1746: descriptor description is bounded at 65,536 bytes and fails fast" do
+    max_ascii = :binary.copy("a", 65_536)
+    max_utf8 = :binary.copy("a", 65_534) <> "é"
+    assert byte_size(max_utf8) == 65_536
+
+    {:ok, base} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("ok")])])
+
+    # Exact 65,536-byte descriptions (ASCII and multi-byte UTF-8) are accepted.
+    assert {:ok, snap_a} =
+             ToolRegistry.snapshot([
+               source("mcp", "host_listing", [tool("max_a", %{"description" => max_ascii})])
+             ])
+
+    assert {:ok, snap_b} =
+             ToolRegistry.snapshot([
+               source("mcp", "host_listing", [
+                 tool("max_a", %{"description" => :binary.copy("a", 65_535) <> "b"})
+               ])
+             ])
+
+    assert {:ok, _} =
+             ToolRegistry.snapshot([
+               source("mcp", "host_listing", [tool("max_u", %{"description" => max_utf8})])
+             ])
+
+    assert {:ok, _} =
+             ToolRegistry.refresh(base, "mcp", [tool("max_a", %{"description" => max_ascii})])
+
+    # Version still covers the full accepted 65,536-byte description, while tools/1 truncates.
+    {:resolved, %{version: ver_a}} = ToolRegistry.resolve(snap_a, "mcp_max_a")
+    {:resolved, %{version: ver_b}} = ToolRegistry.resolve(snap_b, "mcp_max_a")
+    assert ver_a != ver_b
+    assert ToolRegistry.tools(snap_a) == ToolRegistry.tools(snap_b)
+
+    # 65,537 bytes (ASCII or UTF-8), invalid UTF-8 at 65,536, and non-binary descriptions fail.
+    for bad_desc <- [
+          :binary.copy("a", 65_537),
+          :binary.copy("a", 65_535) <> "é",
+          :binary.copy("a", 65_535) <> <<255>>,
+          <<1::3>>,
+          123
+        ] do
+      assert ToolRegistry.snapshot([
+               source("mcp", "host_listing", [tool("bad", %{"description" => bad_desc})])
+             ]) == {:error, :invalid_descriptor}
+
+      assert ToolRegistry.refresh(base, "mcp", [tool("bad", %{"description" => bad_desc})]) ==
+               {:error, :invalid_descriptor}
+    end
+
+    # Refusal precedence: :invalid_descriptor precedes :invalid_trust, and :too_many_tools precedes both.
+    assert ToolRegistry.snapshot([
+             source("mcp", "host_listing", [
+               tool("both", %{"trust" => "trusted", "description" => :binary.copy("a", 65_537)})
+             ])
+           ]) == {:error, :invalid_descriptor}
+
+    oversized_65 =
+      for i <- 1..65, do: tool("t#{i}", %{"description" => :binary.copy("a", 65_537)})
+
+    assert ToolRegistry.snapshot([source("mcp", "host_listing", oversized_65)]) ==
+             {:error, :too_many_tools}
+
+    # Multi-megabyte descriptions (both valid UTF-8 with a valid schema and invalid UTF-8 tail
+    # with cyclic/cast schemas) fail fast in O(1) before UTF-8 scanning, Untrusted.build/1, or
+    # version/1 SHA-256 hashing.
+    huge_valid = :binary.copy("x", 10_000_000)
+    huge_invalid = huge_valid <> <<255>>
+    :persistent_term.erase({CastRecorder, :called})
+
+    {valid_micros, valid_res} =
+      :timer.tc(fn ->
+        ToolRegistry.snapshot([
+          source("mcp", "host_listing", [tool("huge_valid", %{"description" => huge_valid})])
+        ])
+      end)
+
+    assert valid_res == {:error, :invalid_descriptor}
+    assert valid_micros < 50_000
+
+    hostile =
+      tool("huge", %{
+        "description" => huge_invalid,
+        "input_schema" => %{"$ref" => "#", "x-jsv-cast" => Atom.to_string(CastRecorder)}
+      })
+
+    {snap_micros, snap_res} =
+      :timer.tc(fn ->
+        ToolRegistry.snapshot([
+          source("mcp", "host_listing", [
+            tool("first", %{"input_schema" => %{"$ref" => "#"}}),
+            hostile
+          ])
+        ])
+      end)
+
+    assert snap_res == {:error, :invalid_descriptor}
+    assert snap_micros < 50_000
+    assert :persistent_term.get({CastRecorder, :called}, nil) == nil
+
+    {ref_micros, ref_res} = :timer.tc(fn -> ToolRegistry.refresh(base, "mcp", [hostile]) end)
+    assert ref_res == {:error, :invalid_descriptor}
+    assert ref_micros < 50_000
+    assert :persistent_term.get({CastRecorder, :called}, nil) == nil
+  end
+
+  test "issue #1746: truncated descriptions in tools/1 copy prefixes and retain no parent binary" do
+    cases = [
+      {:binary.copy("a", 65_536), :binary.copy("a", 4096)},
+      {:binary.copy("a", 4095) <> "é" <> :binary.copy("b", 65_536 - 4097), :binary.copy("a", 4095)},
+      {:binary.copy("a", 4094) <> "€" <> :binary.copy("b", 65_536 - 4097), :binary.copy("a", 4094)},
+      {:binary.copy("a", 4093) <> "😀" <> :binary.copy("b", 65_536 - 4097), :binary.copy("a", 4093)}
+    ]
+
+    {:ok, base} = ToolRegistry.snapshot([source("mcp", "host_listing", [tool("ok")])])
+
+    for {full, expected} <- cases do
+      assert byte_size(full) == 65_536
+
+      {:ok, snap} =
+        ToolRegistry.snapshot([
+          source("mcp", "host_listing", [tool("cut", %{"description" => full})])
+        ])
+
+      [%{"description" => cut_snap}] = ToolRegistry.tools(snap)
+      assert cut_snap == expected
+      assert :binary.referenced_byte_size(cut_snap) == byte_size(cut_snap)
+
+      {:ok, refreshed} =
+        ToolRegistry.refresh(base, "mcp", [tool("cut", %{"description" => full})])
+
+      [%{"description" => cut_ref}] = ToolRegistry.tools(refreshed)
+      assert cut_ref == expected
+      assert :binary.referenced_byte_size(cut_ref) == byte_size(cut_ref)
+    end
+  end
 end
