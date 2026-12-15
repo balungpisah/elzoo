@@ -1701,7 +1701,8 @@ defmodule Elzoo.WebhookOutTest do
       end
     end
 
-    test "refuses malformed or hostless base_url as not_sent unavailable", %{ctx: ctx} do
+    test "refuses malformed, hostless, or invalid-port pinned url and base_url as not_sent unavailable",
+         %{ctx: ctx} do
       test_pid = self()
 
       plug = fn conn ->
@@ -1709,20 +1710,36 @@ defmodule Elzoo.WebhookOutTest do
         Plug.Conn.send_resp(conn, 200, "ok")
       end
 
-      for {bad_base, idx} <-
-            Enum.with_index(["", "/relative-only", fn -> "/no-host" end, :bad_base]) do
+      bad_transports = [
+        [base_url: ""],
+        [base_url: "/relative-only"],
+        [base_url: fn -> "/no-host" end],
+        [base_url: :bad_base],
+        [base_url: "https://93.184.215.14:65536"],
+        [base_url: "https://93.184.215.14:0"],
+        [base_url: "https://93.184.215.14:abc"],
+        [base_url: %URI{scheme: "https", host: "93.184.215.14", port: 65_536}],
+        [base_url: fn -> "https://93.184.215.14:65536" end],
+        [url: "https://93.184.215.14:65536"],
+        [url: "https://93.184.215.14:0"],
+        [url: "https://93.184.215.14:abc"],
+        [url: %URI{scheme: "https", host: "93.184.215.14", port: 65_536}],
+        [url: "/relative-only"]
+      ]
+
+      for {opts, idx} <- Enum.with_index(bad_transports) do
         {:ok, b} =
           hooks(ctx,
-            transport: fn _target -> {:ok, [base_url: bad_base, plug: plug]} end
+            transport: fn _target -> {:ok, opts ++ [plug: plug]} end
           )
 
-        ep_id = "bad-base-#{idx}"
-        ev_name = "bad.base.#{idx}"
+        ep_id = "bad-pin-#{idx}"
+        ev_name = "bad.pin.#{idx}"
 
         assert {:ok, :applied} =
                  register(b, endpoint(ep_id, %{events: [ev_name]}))
 
-        assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-bad-base-#{idx}", ev_name, %{"i" => idx})
+        assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-bad-pin-#{idx}", ev_name, %{"i" => idx})
         assert [{t, {:ok, :applied}}] = round!(ctx, b)
         assert {:ok, %{state: :pending, try: 1}} = status(b, t)
         refute_received :unexpected_request

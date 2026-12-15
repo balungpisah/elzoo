@@ -138,6 +138,7 @@ defmodule Elzoo.WebhookOut.Adapter do
   defp transport(b, target, url) do
     with {:ok, opts} <- b.transport.(target),
          true <- Keyword.keyword?(opts),
+         :ok <- validate_pinned_url_opt(opts),
          {:ok, req} <- opts |> Req.new() |> pin_url(url, target) do
       {:ok,
        Req.merge(req,
@@ -158,26 +159,38 @@ defmodule Elzoo.WebhookOut.Adapter do
     _, _ -> {:not_sent, :unavailable}
   end
 
+  # Req.new/1 parses binary :url with URI.parse/1, which drops out-of-range or non-numeric ports
+  # back to nil/default. Validate an explicit :url strictly before Req.new/1 runs.
+  defp validate_pinned_url_opt(opts) do
+    case Keyword.fetch(opts, :url) do
+      :error -> :ok
+      {:ok, nil} -> :ok
+      {:ok, raw} -> with {:ok, _} <- parse_pinned_uri(raw), do: :ok
+    end
+  end
+
   defp pin_url(req, url, target) do
     endpoint = URI.parse(url)
 
     cond do
       is_binary(req.url.host) and req.url.host != "" ->
-        scheme = req.url.scheme || endpoint.scheme
+        with :ok <- validate_port(req.url.port) do
+          scheme = req.url.scheme || endpoint.scheme
 
-        pinned = %URI{
-          scheme: scheme,
-          host: req.url.host,
-          port: req.url.port || (scheme && URI.default_port(scheme)),
-          path: endpoint.path,
-          query: endpoint.query,
-          fragment: nil
-        }
+          pinned = %URI{
+            scheme: scheme,
+            host: req.url.host,
+            port: req.url.port || (scheme && URI.default_port(scheme)),
+            path: endpoint.path,
+            query: endpoint.query,
+            fragment: nil
+          }
 
-        {:ok,
-         %{req | options: Map.delete(req.options, :base_url)}
-         |> Req.Request.put_new_header("host", host_header(target))
-         |> Req.merge(url: pinned)}
+          {:ok,
+           %{req | options: Map.delete(req.options, :base_url)}
+           |> Req.Request.put_new_header("host", host_header(target))
+           |> Req.merge(url: pinned)}
+        end
 
       Map.has_key?(req.options, :base_url) and not is_nil(req.options[:base_url]) ->
         with {:ok, base_uri} <- resolve_base_url(req.options[:base_url]) do
@@ -203,27 +216,34 @@ defmodule Elzoo.WebhookOut.Adapter do
     end
   end
 
-  defp resolve_base_url(base) do
-    with {:ok, uri} <- to_uri(base),
-         true <- is_binary(uri.host) and uri.host != "" do
-      {:ok, uri}
-    else
-      _ -> :error
+  defp resolve_base_url(fun) when is_function(fun, 0), do: parse_pinned_uri(fun.())
+
+  defp resolve_base_url({mod, fun, args}) when is_atom(mod) and is_atom(fun) and is_list(args),
+    do: parse_pinned_uri(apply(mod, fun, args))
+
+  defp resolve_base_url(other), do: parse_pinned_uri(other)
+
+  defp parse_pinned_uri(raw) when is_binary(raw) and raw != "" do
+    with {:ok, uri} <- URI.new(raw) do
+      validate_pinned_uri(uri)
     end
   end
 
-  defp to_uri(url) when is_binary(url) and url != "", do: {:ok, URI.parse(url)}
-  defp to_uri(%URI{} = uri), do: {:ok, uri}
-  defp to_uri(fun) when is_function(fun, 0), do: to_uri_value(fun.())
+  defp parse_pinned_uri(%URI{} = uri), do: validate_pinned_uri(uri)
+  defp parse_pinned_uri(_), do: :error
 
-  defp to_uri({mod, fun, args}) when is_atom(mod) and is_atom(fun) and is_list(args),
-    do: to_uri_value(apply(mod, fun, args))
+  defp validate_pinned_uri(%URI{host: host, port: port} = uri)
+       when is_binary(host) and host != "" do
+    with :ok <- validate_port(port) do
+      {:ok, uri}
+    end
+  end
 
-  defp to_uri(_), do: :error
+  defp validate_pinned_uri(_), do: :error
 
-  defp to_uri_value(url) when is_binary(url) and url != "", do: {:ok, URI.parse(url)}
-  defp to_uri_value(%URI{} = uri), do: {:ok, uri}
-  defp to_uri_value(_), do: :error
+  defp validate_port(nil), do: :ok
+  defp validate_port(port) when is_integer(port) and port in 1..65_535, do: :ok
+  defp validate_port(_), do: :error
 
   defp host_header(%{host: host, port: 443}), do: host
   defp host_header(%{host: host, port: port}), do: "#{host}:#{port}"
