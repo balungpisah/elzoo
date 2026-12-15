@@ -19,7 +19,8 @@ defmodule Elzoo.AuditLog.Migration do
   `Elzoo.AuditLog.read/3` uses with `stream:`; `add_stream_index/1` adds it concurrently to an
   audit schema installed by an earlier revision. `up/1`, `secure/1` and `down/1` pin
   `search_path` to `pg_catalog, pg_temp` during their queued DDL/DML execution (transaction-locally
-  inside a migration transaction, or via a single checked-out connection when
+  inside a migration transaction — which `up/1` and `down/1` require because Carbonite V4
+  executes `LOCK TABLE` — or via a single checked-out connection when `secure/1` runs under
   `@disable_ddl_transaction true`, protecting upstream Carbonite statements against
   `search_path = pg_catalog, <untrusted>` operator hijacks) and restore the caller's
   `search_path` once their queued statements finish. `down/1` removes

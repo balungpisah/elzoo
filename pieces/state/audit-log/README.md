@@ -44,7 +44,8 @@ No Cure source; nothing here needs the Cure compiler.
   consumer-owned Ecto migration, run by the audit owner role, without a migrator `prefix:` or
   with `prefix:` equal to `carbonite_prefix`. `up/1`, `secure/1` and `down/1` pin `search_path`
   to `pg_catalog, pg_temp` during their queued DDL/DML execution (transaction-locally inside a
-  migration transaction, or on a single checked-out connection under
+  migration transaction — which `up/1` and `down/1` require because Carbonite V4 executes
+  `LOCK TABLE` — or on a single checked-out connection when `secure/1` runs under
   `@disable_ddl_transaction true`, preventing `varchar =` operator hijacks in upstream Carbonite
   trigger setup/teardown under `search_path = pg_catalog, <untrusted>`) and restore the caller's
   `search_path` once their queued statements finish. `Elzoo.AuditLog.Migration.secure(carbonite_prefix)`
