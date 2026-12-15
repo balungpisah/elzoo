@@ -618,6 +618,7 @@ defmodule Elzoo.RunApprovalRelease do
          true <- Binding.uint?(intent.deadline) and id?(intent.binding_ref),
          opts when is_list(opts) <- s.bindings[intent.binding_ref],
          true <- Keyword.keyword?(opts),
+         true <- is_function(opts[:clock], 0),
          {:ok, binding} <- Binding.load(opts[:binding]),
          [_, account, adapter, operation, _] <- intent.identity,
          true <-
@@ -732,45 +733,58 @@ defmodule Elzoo.RunApprovalRelease do
   end
 
   defp first_dispatch(pid, intent, opts) do
-    now = opts[:clock].()
+    case read_clock(opts[:clock]) do
+      :error ->
+        {:unknown, :not_dispatchable}
 
-    if Binding.uint?(now) and now >= intent.deadline do
-      {:not_sent, :expired}
-    else
-      case intent_advance(pid, :dispatch) do
-        {:ok, :dispatched} ->
-          {:dispatched, nil}
+      {:ok, now} when now >= intent.deadline ->
+        {:not_sent, :expired}
 
-        :exit ->
-          {:unknown, :intent_write}
+      {:ok, _now} ->
+        case intent_advance(pid, :dispatch) do
+          {:ok, :dispatched} ->
+            {:dispatched, nil}
 
-        {:error, reason} ->
-          case intent_status(pid) do
-            {:ok, status} ->
-              cond do
-                not status.active ->
-                  {:unknown, :intent_write}
+          :exit ->
+            {:unknown, :intent_write}
 
-                status.attempts > 0 ->
-                  {:unknown, :reserved}
+          {:error, reason} ->
+            case intent_status(pid) do
+              {:ok, status} ->
+                cond do
+                  not status.active ->
+                    {:unknown, :intent_write}
 
-                reason == :schema ->
-                  {:not_sent, :schema}
+                  status.attempts > 0 ->
+                    {:unknown, :reserved}
 
-                true ->
-                  time = opts[:clock].()
+                  reason == :schema ->
+                    {:not_sent, :schema}
 
-                  if Binding.uint?(time) and time >= intent.deadline,
-                    do: {:not_sent, :expired},
-                    else: {:unknown, :not_dispatchable}
-              end
+                  true ->
+                    case read_clock(opts[:clock]) do
+                      {:ok, time} when time >= intent.deadline -> {:not_sent, :expired}
+                      _ -> {:unknown, :not_dispatchable}
+                    end
+                end
 
-            :exit ->
-              {:unknown, :intent_write}
-          end
-      end
+              :exit ->
+                {:unknown, :intent_write}
+            end
+        end
     end
   end
+
+  defp read_clock(clock) when is_function(clock, 0) do
+    now = clock.()
+    if Binding.uint?(now), do: {:ok, now}, else: :error
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
+  end
+
+  defp read_clock(_), do: :error
 
   defp request_for(s, run, key, attempt) do
     if is_tuple(key) and tuple_size(key) == 5 and elem(key, 0) == run.id and

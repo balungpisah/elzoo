@@ -20,9 +20,9 @@ file system, starts no process and stores nothing.
 
 `rest` is `files` without the key `"SKILL.md"`. `read/4` checks nothing of
 `name`, `version`, `tools` or the fields of the frontmatter: `name` and `version`
-must be binaries and `tools` a list, no more. `Elzoo.RecipePackage.decode/1` of a
-package that holds the entry checks the rest, and it gives the reasons of that
-check.
+must be binaries, `tools` a proper list, and `files` a non-struct map, no more.
+`Elzoo.RecipePackage.decode/1` of a package that holds the entry checks the rest,
+and it gives the reasons of that check.
 
 ## Checks of `read/4`
 
@@ -30,7 +30,7 @@ The first check that holds is the result, in this order.
 
 | # | Reason | Holds when |
 | --- | --- | --- |
-| 1 | `invalid_input` | `name` or `version` is not a binary, `tools` is not a list, `files` is not a map, or a key or value of `files` is not a binary |
+| 1 | `invalid_input` | `name` or `version` is not a binary, `tools` is not a proper list, `files` is not a non-struct map, or a key or value of `files` is not a binary |
 | 2 | `invalid_path` | a path is not valid UTF-8, is not 1 to 1,024 bytes, holds NUL or `\`, or has an empty segment, `.` or `..` when split at `/` |
 | 3 | `folder_too_large` | more than 256 files, a file over 1,048,576 bytes, or more than 8,388,608 bytes in all (`SKILL.md` included) |
 | 4 | `missing_skill_md` | no key that is exactly `"SKILL.md"` |
@@ -201,7 +201,7 @@ that skill.
 the `files` value of `read/4` for that skill; `arguments` is a map with exactly
 `"skill"` and `"path"` (binaries). Refusals in order: `invalid_arguments`,
 `unknown_skill`, `unknown_file` (the path `SKILL.md`), `invalid_input` (`files`
-is not a map, `files[skill]` is not a map, or the file is not a binary),
+is not a non-struct map, `files[skill]` is not a non-struct map, or the file is not a binary),
 `unknown_file` (no such skill in `files` or no such path, exact bytes),
 `file_too_large` (over 1,048,576 bytes, as in `read/4`). Otherwise the result of
 `workflow/tool-result-limit`:
@@ -337,3 +337,9 @@ universal proof; no Cure law is selected.
     wall-clock bound now returns `{:error, :frontmatter_too_complex}` instead of
     growing the caller's heap. Consumers matching on `Elzoo.Skill.reason()` should
     handle `:frontmatter_too_complex`.
+- **2026-12-15 (breaking):** `read/4` now refuses improper `tools` lists with
+  `{:error, :invalid_input}`, and `read_file/3` now refuses structs passed as
+  `files` or `files[skill]` with `{:error, :invalid_input}` instead of
+  `{:error, :unknown_file}`. **To move:** pass proper lists for `tools` in
+  `read/4` and plain non-struct maps for `files` and per-skill folders in
+  `read_file/3`.

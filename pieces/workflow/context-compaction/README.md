@@ -67,10 +67,11 @@ engine settles an action once and sends none.
 ## `check(entries, compacted)`
 
 `:ok`, or `{:error, {:keep_items_lost, ids}}` with the IDs of the `:record`
-entries of `entries` that are not in `compacted.entries`. `accept/2` runs it on
-its own result. A host that reads a compacted value from a record runs it again
-before the value replaces history. In each error case there is no compacted
-value and the caller keeps the original history.
+entries of `entries` that are not in `compacted.entries` unchanged (compared by
+exact equality `===`). `accept/2` runs it on its own result. A host that reads
+a compacted value from a record runs it again before the value replaces
+history. In each error case there is no compacted value and the caller keeps
+the original history.
 
 ## Grounding
 
@@ -97,3 +98,12 @@ input; no default, stored setting or hot change. `summary` describes the summary
 entry and is data, not Config.
 Module `Elzoo.ContextCompaction` is application-owned after copying.
 Apache-2.0; no new dependency or pin.
+
+## Changes
+
+- **2026-12-15 (breaking):** `Elzoo.ContextCompaction.check/2` now compares full
+  `:record` entries by exact equality (`===`) rather than matching only `:id`,
+  so a compacted value whose `:record` payload, `:keep` tag, numeric type, or
+  keys were altered is refused with `{:error, {:keep_items_lost, ids}}`.
+  **To move:** preserve `:record` entries byte- and term-for-term when carrying
+  or reloading compacted history.

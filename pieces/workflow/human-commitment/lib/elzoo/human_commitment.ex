@@ -94,7 +94,8 @@ defmodule Elzoo.HumanCommitment do
          } = state
        )
        when map_size(state) == 9 and p in @phases and is_boolean(q) and cut in @cutoffs and
-              s in @slots and b in @slots and is_boolean(d) and f in @fallbacks and
+              s in @slots and b in @slots and (p != :backup_active or b == :unoccupied) and
+              is_boolean(d) and f in @fallbacks and
               is_integer(m) and m >= 1 and is_integer(c) and c >= 0 do
     {:ok, {:HcState, {:HcCore, @tags[p], q, @tags[cut], @tags[s], @tags[b], @tags[f]}, m, c, d}}
   end

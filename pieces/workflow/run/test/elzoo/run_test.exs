@@ -1008,6 +1008,124 @@ defmodule Elzoo.RunTest do
     assert {:ok, %{id: "run"}} = Run.status(p, "run")
   end
 
+  test "dispatch_approved refuses missing or non-0-arity clock before committing intent or consuming approval",
+       c do
+    base = c.opts[:effect_intent]["binding"]
+
+    bindings =
+      Map.merge(c.opts[:effect_intent], %{
+        "no-clock" => Keyword.delete(base, :clock),
+        "bad-clock" => Keyword.put(base, :clock, :not_a_fun),
+        "arity1-clock" => Keyword.put(base, :clock, fn _ -> 2000 end)
+      })
+
+    p = owner(c, Keyword.put(c.opts, :effect_intent, bindings))
+    create(p, c)
+    {key, ctx} = request(p)
+    approve(p, key)
+    rev_before = snapshot(p).revision
+
+    for ref <- ["no-clock", "bad-clock", "arity1-clock"] do
+      assert {:refused, :intent_binding} =
+               dispatch(p, key, ctx, %{intent() | binding_ref: ref})
+
+      assert Process.alive?(p)
+      assert snapshot(p).revision == rev_before
+      assert snapshot(p).effects == %{}
+      assert Approval.inspect_state(approval_state(c)).releases == []
+    end
+
+    assert {:ok, _, %{classification: :dispatched}} = dispatch(p, key, ctx)
+    assert_receive {:send_started, _, _}
+  end
+
+  test "dispatch_approved guards failing clocks in first_dispatch without crashing owner", c do
+    base = c.opts[:effect_intent]["binding"]
+    calls = start_supervised!({Agent, fn -> %{} end}, id: :clock_script_calls)
+
+    scripted_clock = fn key, responses ->
+      fn ->
+        idx =
+          Agent.get_and_update(calls, fn map ->
+            n = Map.get(map, key, 0)
+            {n, Map.put(map, key, n + 1)}
+          end)
+
+        case Enum.at(responses, idx, List.last(responses)) do
+          {:raise, msg} -> raise msg
+          {:throw, val} -> throw(val)
+          {:exit, val} -> exit(val)
+          value -> value
+        end
+      end
+    end
+
+    # Call 1 runs inside EffectIntent.init/1 admission; call 2 hits first_dispatch/3's
+    # pre-dispatch clock read; call 3 runs inside EffectIntent.advance/2; call 4 hits
+    # first_dispatch/3's post-error clock read.
+    bindings =
+      Map.merge(c.opts[:effect_intent], %{
+        "raise-clock" =>
+          Keyword.put(base, :clock, scripted_clock.("raise-clock", [2000, {:raise, "clock boom"}])),
+        "throw-clock" =>
+          Keyword.put(base, :clock, scripted_clock.("throw-clock", [2000, {:throw, :clock_throw}])),
+        "exit-clock" =>
+          Keyword.put(base, :clock, scripted_clock.("exit-clock", [2000, {:exit, :clock_exit}])),
+        "non-uint-clock" =>
+          Keyword.put(base, :clock, scripted_clock.("non-uint-clock", [2000, -1])),
+        "post-error-clock" =>
+          Keyword.put(
+            base,
+            :clock,
+            scripted_clock.("post-error-clock", [
+              2000,
+              2000,
+              :bad_clock,
+              {:raise, "post-error clock boom"}
+            ])
+          )
+      })
+
+    p = owner(c, Keyword.put(c.opts, :effect_intent, bindings))
+    create(p, c)
+
+    for {ref, action_id, expected_calls} <- [
+          {"raise-clock", "act-raise", 2},
+          {"throw-clock", "act-throw", 2},
+          {"exit-clock", "act-exit", 2},
+          {"non-uint-clock", "act-non-uint", 2},
+          {"post-error-clock", "act-post-error", 4}
+        ] do
+      ctx = put_in(context().proposal.action_id, action_id)
+      {:ok, decision} = Elzoo.Authorization.decide(ctx.policy, ctx.proposal, ctx.authority)
+
+      assert {:ok, _, key} =
+               command(p, :approval_request, %{attempt_id: "attempt-1", decision: decision})
+
+      assert {:ok, _, ^key} =
+               command(p, :approval_evidence, %{
+                 attempt_id: "attempt-1",
+                 request_key: key,
+                 evidence: %{evidence(key) | evidence_id: "evidence-#{action_id}"}
+               })
+
+      bad_intent = %{
+        intent()
+        | identity: ["tenant", "account", "adapter", "send", action_id],
+          binding_ref: ref
+      }
+
+      assert {:ok, _, %{classification: :unknown, reason: :not_dispatchable}} =
+               dispatch(p, key, ctx, bad_intent)
+
+      assert Process.alive?(p)
+      assert Agent.get(calls, &Map.get(&1, ref)) == expected_calls
+      refute_receive {:send_started, _, _}, 10
+    end
+
+    assert {:ok, %{id: "run"}} = Run.status(p, "run")
+  end
+
   # A write that fails with `{:error, _}`: the Store seam only yields
   # `:indeterminate`, so the shape check of the log tables fails instead.
   defp stop_repo(c) do

@@ -53,3 +53,15 @@ written transition table. It checks both counter deltas before discarding
 absolute counters, which never influence guards. Host truthfulness and
 ordering remain assumptions. Upstream contracts are Cure, Elixir
 and OTP. There is no runtime monitor.
+
+## Changes
+
+- **2026-12-15 (breaking):** `Elzoo.HumanCommitment.step/3` now rejects state
+  maps where `phase == :backup_active` and `backup != :unoccupied` with
+  `{:error, :invalid_state}`, and the Cure transition
+  `HcReportActiveBackupNoShow` now scales down directly to `HcScaledDown`
+  (`HcEventNightUnfilled`) instead of delegating to `absent/3`. All states
+  reachable from `initial/0` already satisfy `phase == :backup_active =>
+  backup == :unoccupied`. **To move:** supply only states produced by
+  `initial/0` and accepted `step/3` transitions (or ensure `:backup_active`
+  states have `backup: :unoccupied`).

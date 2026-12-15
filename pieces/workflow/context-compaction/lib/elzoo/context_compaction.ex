@@ -65,17 +65,23 @@ defmodule Elzoo.ContextCompaction do
     end
   end
 
-  @doc "`:ok` when each keep-rule record of `entries` is in `compacted.entries`."
+  @doc "`:ok` when each keep-rule record of `entries` is unchanged (`===`) in `compacted.entries`."
   def check(entries, compacted) do
-    kept = record_ids(compacted.entries)
+    kept =
+      for %{kind: :record, id: id} = entry <- compacted.entries, reduce: %{} do
+        acc -> Map.update(acc, id, [entry], &[entry | &1])
+      end
 
-    case Enum.reject(record_ids(entries), &(&1 in kept)) do
+    missing =
+      for %{kind: :record, id: id} = entry <- entries,
+          not Enum.any?(Map.get(kept, id, []), &(&1 === entry)),
+          do: id
+
+    case missing do
       [] -> :ok
       ids -> {:error, {:keep_items_lost, ids}}
     end
   end
-
-  defp record_ids(entries), do: for(%{kind: :record, id: id} <- entries, do: id)
 
   defp check_input(%{} = input) do
     ok =

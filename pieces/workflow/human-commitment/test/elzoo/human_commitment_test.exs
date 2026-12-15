@@ -74,6 +74,53 @@ defmodule Elzoo.HumanCommitmentTest do
              H.step(%{H.initial() | card_rev: -1}, :raise_dispute, %{rev_matches: true})
   end
 
+  test "rejects backup_active state with occupied backup and scales down directly in Cure on active backup no-show" do
+    for slot <- [:direct_held, :witnessed_held] do
+      malformed = %{H.initial() | phase: :backup_active, steward: :direct_held, backup: slot}
+
+      assert {:error, :invalid_state} =
+               H.step(malformed, :report_active_backup_no_show, %{
+                 rev_matches: true,
+                 actor_is_steward_or_scribe: true,
+                 event_window_open: true
+               })
+
+      assert {:error, :invalid_state} =
+               H.step(malformed, :raise_dispute, %{rev_matches: true})
+    end
+
+    # Even if Cure is called directly with an unvalidated HcCore where phase == HcBackupActive
+    # and backup != HcUnoccupied, HcReportActiveBackupNoShow scales down directly instead of
+    # staying in HcBackupActive.
+    unvalidated =
+      {:HcState,
+       {:HcCore, :HcBackupActive, false, :HcCutoffClaimed, :HcDirectHeld, :HcWitnessedHeld,
+        :HcNoFallback}, 1, 1, false}
+
+    assert {:HcAccepted,
+            {:HcCore, :HcScaledDown, false, :HcCutoffClaimed, :HcUnoccupied, :HcWitnessedHeld,
+             :HcEventNightUnfilled}, :HcFallbackAlert} =
+             apply(:"Cure.Elzoo.HumanCommitment", :decide, [
+               unvalidated,
+               {:HcReportActiveBackupNoShow, true, true},
+               true
+             ])
+
+    assert {:HcRefused, :HcUnauthorized} =
+             apply(:"Cure.Elzoo.HumanCommitment", :decide, [
+               unvalidated,
+               {:HcReportActiveBackupNoShow, false, true},
+               true
+             ])
+
+    assert {:HcRefused, :HcEventWindowClosed} =
+             apply(:"Cure.Elzoo.HumanCommitment", :decide, [
+               unvalidated,
+               {:HcReportActiveBackupNoShow, true, false},
+               true
+             ])
+  end
+
   @path Path.expand("../../cure/elzoo/human_commitment.cure", __DIR__)
   @source File.read!(@path)
   @roots Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)
