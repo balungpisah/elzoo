@@ -54,6 +54,7 @@ defmodule Elzoo.KnowledgeIngest do
   @media_types ["text/plain", "text/markdown", "text/html"]
   @chunking_keys [:chunk_size, :chunk_overlap, :max_chunks]
   @max_version 2_147_483_647
+  @max_artifact_version 9_223_372_036_854_775_807
   @live_jobs ~w(available scheduled executing retryable)
   @states %{
     "requested" => :requested,
@@ -125,7 +126,7 @@ defmodule Elzoo.KnowledgeIngest do
          true <- Enum.all?(keys, &(&1 in @keys)) and Enum.all?(@required, &(&1 in keys)),
          o = Map.new(opts),
          true <- repo?(o.repo) and Migration.prefix?(o.prefix),
-         true <- oban_matches_repo?(o.oban, o.repo),
+         true <- oban_name?(o.oban) and check_oban(o.oban, o.repo) == :ok,
          true <- is_binary(o.queue) and byte_size(o.queue) in 1..64,
          true <- search?(o.search),
          true <- match?(%Elzoo.Artifact{}, o.artifact),
@@ -227,7 +228,8 @@ defmodule Elzoo.KnowledgeIngest do
   the first `{:error, reason}`.
   """
   def verify(%__MODULE__{} = c) do
-    if config?(c) do
+    with true <- config?(c) || {:error, :invalid},
+         :ok <- check_oban(c.oban, c.repo) do
       Enum.reduce_while(Migration.tables(), :ok, fn table, :ok ->
         case TenantIsolation.verify(c.repo, {c.prefix, table},
                prefix: c.prefix,
@@ -238,8 +240,6 @@ defmodule Elzoo.KnowledgeIngest do
           error -> {:halt, error}
         end
       end)
-    else
-      {:error, :invalid}
     end
   rescue
     _ -> {:error, :unavailable}
@@ -530,12 +530,18 @@ defmodule Elzoo.KnowledgeIngest do
         _, _ -> {:error, :invalid}
       end
 
-    with {:ok, value} <- checked do
-      case repo_in_transaction?(c.repo) do
-        {:ok, true} -> {:error, :in_transaction}
-        {:ok, false} -> {:ok, value}
-        {:error, :unavailable} -> {:error, :unavailable}
-      end
+    with {:ok, value} <- checked,
+         :ok <- check_repo_outside(c.repo),
+         :ok <- check_oban(c.oban, c.repo) do
+      {:ok, value}
+    end
+  end
+
+  defp check_repo_outside(repo) do
+    case repo_in_transaction?(repo) do
+      {:ok, true} -> {:error, :in_transaction}
+      {:ok, false} -> :ok
+      {:error, :unavailable} -> {:error, :unavailable}
     end
   end
 
@@ -572,8 +578,9 @@ defmodule Elzoo.KnowledgeIngest do
 
   defp stopped_repo?(_, _, _), do: false
 
-  # All struct fields from new/1, checked again on every call: a forged or mutated struct
-  # is :invalid before ingest_id/4 or any database query.
+  # All struct fields from new/1, checked statically on every call: a forged or mutated struct
+  # is :invalid before ingest_id/4 or any database query. Live Oban availability and repo match
+  # are checked separately by check_oban/2 after repo_in_transaction?/1.
   defp config?(%__MODULE__{
          repo: repo,
          prefix: prefix,
@@ -589,7 +596,7 @@ defmodule Elzoo.KnowledgeIngest do
          limits: limits,
          seam: seam
        }) do
-    repo?(repo) and Migration.prefix?(prefix) and oban_matches_repo?(oban, repo) and
+    repo?(repo) and Migration.prefix?(prefix) and oban_name?(oban) and
       is_binary(queue) and byte_size(queue) in 1..64 and
       search?(search) and scopes?(scopes) and intent?(intent) and
       is_integer(max) and max in 1..5 and
@@ -606,12 +613,21 @@ defmodule Elzoo.KnowledgeIngest do
 
   defp config?(_), do: false
 
-  defp oban_matches_repo?(oban, repo) do
-    not is_nil(oban) and Oban.config(oban).repo == repo
+  defp oban_name?(oban),
+    do:
+      (is_atom(oban) and oban not in [nil, true, false]) or
+        match?({:via, m, _} when is_atom(m), oban) or
+        match?({:global, _}, oban)
+
+  defp check_oban(oban, repo) do
+    case Oban.config(oban) do
+      %Oban.Config{repo: ^repo} -> :ok
+      _ -> {:error, :invalid}
+    end
   rescue
-    _ -> false
+    _ -> {:error, :unavailable}
   catch
-    _, _ -> false
+    _, _ -> {:error, :unavailable}
   end
 
   defp probe_limits(probe),
@@ -655,7 +671,7 @@ defmodule Elzoo.KnowledgeIngest do
        when map_size(r) == 5 and map_size(artifact) == 2 do
     with true <- source?(s, v),
          true <- segment?(artifact_id),
-         true <- is_integer(artifact_version) and artifact_version >= 1,
+         true <- is_integer(artifact_version) and artifact_version in 1..@max_artifact_version,
          true <- media_type in @media_types,
          {:ok, size, overlap, max} <- chunking(c, chunking) do
       {:ok,
