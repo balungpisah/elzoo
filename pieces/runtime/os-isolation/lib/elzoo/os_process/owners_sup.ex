@@ -3,13 +3,10 @@ defmodule Elzoo.OsProcess.OwnersSup do
   @moduledoc false
   use DynamicSupervisor
 
-  alias Elzoo.OsProcess.QueueHeir
-
-  def start_link(queue_heir), do: DynamicSupervisor.start_link(__MODULE__, queue_heir)
+  def start_link(_opts \\ []), do: DynamicSupervisor.start_link(__MODULE__, :ok)
 
   @impl true
-  def init(queue_heir) do
-    :ok = QueueHeir.set_owners_sup(queue_heir, self())
+  def init(:ok) do
     DynamicSupervisor.init(strategy: :one_for_one, max_restarts: 1000, max_seconds: 1)
   end
 end

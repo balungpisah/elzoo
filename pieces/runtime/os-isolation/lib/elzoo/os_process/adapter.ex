@@ -17,13 +17,13 @@ defmodule Elzoo.OsProcess.Adapter do
   @impl true
   def init(%Config{} = config) do
     {:ok, capacity} = Backpressure.new(config.max_concurrent)
-    {:ok, queue_tid, owners_sup} = QueueHeir.claim(config.queue_heir)
 
     state = %{
-      config: %{config | queue_tid: queue_tid},
+      config: config,
+      sup: config.sup,
       tid: config.tid,
-      queue_tid: queue_tid,
-      owners_sup: owners_sup,
+      queue_tid: nil,
+      owners_sup: nil,
       capacity: capacity,
       queue: :queue.new(),
       queued: %{},
@@ -33,10 +33,39 @@ defmodule Elzoo.OsProcess.Adapter do
       generation: 0
     }
 
-    {:ok, recover(state), {:continue, :drain}}
+    {:ok, state, {:continue, :bootstrap}}
   end
 
   @impl true
+  def handle_continue(:bootstrap, state) do
+    children = Supervisor.which_children(state.sup)
+
+    queue_heir =
+      Enum.find_value(children, fn
+        {QueueHeir, pid, _, _} when is_pid(pid) -> pid
+        _ -> nil
+      end)
+
+    owners_sup =
+      Enum.find_value(children, fn
+        {DynamicSupervisor, pid, _, _} when is_pid(pid) -> pid
+        _ -> nil
+      end)
+
+    {:ok, queue_tid} = QueueHeir.claim(queue_heir)
+
+    state =
+      %{
+        state
+        | config: %{state.config | queue_tid: queue_tid},
+          queue_tid: queue_tid,
+          owners_sup: owners_sup
+      }
+      |> recover()
+
+    {:noreply, state, {:continue, :drain}}
+  end
+
   def handle_continue(:drain, state) do
     if map_size(state.queued) > 0, do: run_hook(state, :before_drain)
     {:noreply, drain(state)}

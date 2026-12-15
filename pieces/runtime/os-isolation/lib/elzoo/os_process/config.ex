@@ -43,7 +43,7 @@ defmodule Elzoo.OsProcess.Config do
             test_hooks: %{},
             tid: nil,
             queue_tid: nil,
-            queue_heir: nil
+            sup: nil
 
   def max_timer, do: @max_timer
 

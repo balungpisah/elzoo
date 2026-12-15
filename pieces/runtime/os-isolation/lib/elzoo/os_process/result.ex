@@ -121,8 +121,6 @@ defmodule Elzoo.OsProcess.Result do
   defp name_value?({n, v}),
     do: env_name?(n) and is_binary(v) and String.valid?(v) and not String.contains?(v, "\0")
 
-  defp name_value?(_), do: false
-
   defp optional_non_neg(nil, _), do: {:ok, nil}
   defp optional_non_neg(v, _) when is_integer(v) and v >= 0, do: {:ok, v}
   defp optional_non_neg(_, field), do: {:error, {:invalid_spec, field}}

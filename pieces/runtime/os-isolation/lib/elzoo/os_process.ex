@@ -30,11 +30,11 @@ defmodule Elzoo.OsProcess do
   @impl true
   def init(config) do
     tid = :ets.new(:elzoo_os_process_runs, [:set, :public, read_concurrency: true])
-    {:ok, queue_heir} = QueueHeir.start_link()
-    config = %{config | tid: tid, queue_heir: queue_heir}
+    config = %{config | tid: tid, sup: self()}
 
     children = [
-      Supervisor.child_spec({OwnersSup, queue_heir}, id: DynamicSupervisor),
+      {QueueHeir, []},
+      Supervisor.child_spec({OwnersSup, []}, id: DynamicSupervisor),
       {Adapter, config}
     ]
 

@@ -2216,5 +2216,41 @@ defmodule Elzoo.OsProcessTest do
 
     assert {:ok, %{status: :completed, exit_code: 0}} =
              OsProcess.run(sup_priv, spec("exit", ["0"]), max_run_ms: 5_000)
+
+    # 5. Stopping the instance supervisor terminates QueueHeir and destroys :private queue_tid (no leak).
+    {:ok, sup_stop} =
+      OsProcess.start_link(
+        max_concurrent: 1,
+        queue_limit: 2,
+        queue_timeout_ms: 5_000,
+        grace_s: 1,
+        observe_timeout_ms: 2_000
+      )
+
+    adapter_stop = OsProcess.adapter(sup_stop)
+    # Ensure Adapter has completed :bootstrap before inspecting QueueHeir and queue_tid.
+    assert %{capacity: 1} = OsProcess.snapshot(sup_stop)
+
+    queue_heir =
+      sup_stop
+      |> Supervisor.which_children()
+      |> Enum.find_value(fn
+        {Elzoo.OsProcess.QueueHeir, pid, _, _} when is_pid(pid) -> pid
+        _ -> nil
+      end)
+
+    assert is_pid(queue_heir)
+    heir_mon = Process.monitor(queue_heir)
+
+    [stop_queue_tid] =
+      Enum.filter(:ets.all(), fn tab ->
+        :ets.info(tab, :owner) == adapter_stop and :ets.info(tab, :name) == :elzoo_os_process_queue
+      end)
+
+    assert :ets.info(stop_queue_tid, :heir) == queue_heir
+
+    :ok = Supervisor.stop(sup_stop)
+    assert_receive {:DOWN, ^heir_mon, :process, ^queue_heir, _reason}, 2_000
+    assert :ets.info(stop_queue_tid) == :undefined
   end
 end
