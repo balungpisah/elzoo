@@ -1663,14 +1663,18 @@ defmodule Elzoo.DurableJobTest do
     assert {:ok, %{phase: :succeeded, attempts_made: 506, result: 42, stalled: false}} =
              DurableJob.status(f.queue, key)
 
-    # 4. Once the original Supervisor exits, starting the same queue again succeeds.
+    # 4. Once the original Supervisor exits, :global registration is cleaned up and restart succeeds.
     stop_supervised!({DurableJob, f.queue})
     refute Process.alive?(sup)
     assert DurableJob.process(f.queue, :supervisor) == nil
+    assert :global.whereis_name({DurableJob, node(), f.queue}) == :undefined
 
     start_job(f.queue, f.store, f.oban, [])
     new_sup = DurableJob.process(f.queue, :supervisor)
     assert is_pid(new_sup) and new_sup != sup
     assert {:ok, %{phase: :succeeded, result: 42}} = DurableJob.status(f.queue, key)
+
+    stop_supervised!({DurableJob, f.queue})
+    assert :global.whereis_name({DurableJob, node(), f.queue}) == :undefined
   end
 end

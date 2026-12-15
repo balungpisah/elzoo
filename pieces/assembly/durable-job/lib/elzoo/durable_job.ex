@@ -64,12 +64,7 @@ defmodule Elzoo.DurableJob do
     _ = Keyword.fetch!(opts, :repo)
     _ = Keyword.fetch!(opts, :oban)
 
-    :global.trans({{__MODULE__, queue}, self()}, fn ->
-      case supervisor_pid(queue) do
-        pid when is_pid(pid) -> {:error, {:already_started, pid}}
-        nil -> Supervisor.start_link(__MODULE__, opts)
-      end
-    end)
+    Supervisor.start_link(__MODULE__, opts, name: {:global, {__MODULE__, node(), queue}})
   end
 
   def child_spec(opts),
@@ -82,11 +77,9 @@ defmodule Elzoo.DurableJob do
   @impl true
   def init(opts) do
     queue = Keyword.fetch!(opts, :queue)
-    sup = self()
-    :persistent_term.put({__MODULE__, :supervisor, queue}, sup)
 
     config = %{
-      sup: sup,
+      sup: self(),
       queue: queue,
       store: Keyword.fetch!(opts, :store),
       repo: Keyword.fetch!(opts, :repo),
@@ -154,9 +147,9 @@ defmodule Elzoo.DurableJob do
   end
 
   defp supervisor_pid(queue) do
-    case :persistent_term.get({__MODULE__, :supervisor, queue}, nil) do
+    case :global.whereis_name({__MODULE__, node(), queue}) do
       sup when is_pid(sup) -> if Process.alive?(sup), do: sup
-      _ -> nil
+      :undefined -> nil
     end
   end
 
