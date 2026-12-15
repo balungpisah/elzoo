@@ -305,10 +305,10 @@ result, because no provider supplies a replay-safe ground.
   admission and inside `Adapter.send_effect/1` **before credential lookup**,
   the interface calls `staged_texts.(%{id: ref_id, tenant: tenant}, host_scope)`
   expecting `{:ok, %{id: ^ref_id, raw_bytes: raw, hmac_key: <<_::256>>, source:
-  src}}`. It checks `byte_size(raw) <= min(max_bytes, 4_096)` before hashing,
+  src}}`. It checks only the fixed `4_096`-byte ceiling before hashing,
   verifies constant-time `:crypto.mac(:hmac, :sha256, hmac_key, raw_bytes)`
   with `:crypto.hash_equals/2` against the decoded 32-byte `hmac_sha256`,
-  checks non-empty valid UTF-8, wraps `raw_bytes` via
+  then checks `byte_size(raw) <= max_bytes` and non-empty valid UTF-8, wraps `raw_bytes` via
   `Elzoo.UntrustedContent.decode/1` → `render/1` (`<= 4,608` rendered bytes),
   collapses text-only resolved user `parts` into `%{role: :user, text: ...}`
   (keeping `parts` for mixed legacy image requests), and checks total
@@ -581,3 +581,18 @@ refuses it.
   marks budget-exhausted proposals/structured output with `:budget_exceeded`.
   **To move:** handle `:budget_exceeded` alongside `:schema_mismatch` when
   inspecting malformed tool proposals or invalid structured outputs.
+- **2026-12-15 (breaking):** Hardened `text_ref` resolution, tool proposal
+  validation, and `configure/1` option validation (#1737, #1757):
+  - `Prepare.read_text_ref/2` now checks only the fixed `4_096`-byte ceiling
+    before HMAC-SHA-256 verification and checks caller-controlled `part.max_bytes`
+    only after the MAC verifies, closing the unauthenticated length oracle
+    (unauthenticated records exceeding `part.max_bytes` now return
+    `:input_unavailable` instead of `:too_large`).
+  - `Adapter` now marks tool proposals with a missing or invalid `id` as
+    `malformed: :invalid_id` (`arguments: nil`) instead of returning
+    `id: nil, malformed: nil`.
+  - `configure/1` now rejects duplicate keyword keys with `{:error, :configuration}`.
+  - **To move:** handle `malformed: :invalid_id` when inspecting tool proposals,
+    expect `:input_unavailable` for unauthenticated `text_ref` records whose size
+    exceeds `part.max_bytes` (within `4_096` bytes), and pass unique keys to
+    `configure/1`.

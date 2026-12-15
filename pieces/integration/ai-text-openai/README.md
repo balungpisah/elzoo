@@ -298,6 +298,8 @@ failed/dispatched/retryable and not redispatched by default.
 
 ## Changes
 
+- **2026-12-15:** `decode/2` now guards non-2xx responses with `when is_integer(status)` and adds a catch-all returning `{:failure, :malformed_response}` instead of raising `CaseClauseError` on non-integer `status` values (#1737, #1757).
+
 - **2026-12-14 (non-breaking bugfix):** `Elzoo.AiText.OpenAI.Usage.from_raw/1` now rejects
   structs at the top level and in nested `input_tokens_details`, `output_tokens_details`,
   and `cache_write_tokens_details` using plain-map guards and `Map.get/2` instead of

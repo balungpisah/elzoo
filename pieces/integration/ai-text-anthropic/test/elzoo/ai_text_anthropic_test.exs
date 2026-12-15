@@ -1258,4 +1258,87 @@ defmodule Elzoo.AiText.AnthropicTest do
              inspect({id, delivery, requests, elapsed, stopped})
     end
   end
+
+  test "R15-#1757: tool_use string input is never double-decoded and non-binary id/name is malformed" do
+    req = %{output_schema: nil}
+
+    # String-encoded JSON object in tool_use.input must be JSON-encoded as a string (not passed raw)
+    # so AiText.Adapter classifies it as :not_an_object instead of decoding it a second time.
+    body_json_str =
+      Jason.encode!(%{
+        "id" => "msg_1757",
+        "type" => "message",
+        "role" => "assistant",
+        "model" => "claude-fable-5-2",
+        "stop_reason" => "tool_use",
+        "content" => [
+          %{"type" => "tool_use", "id" => "tu_1", "name" => "run", "input" => ~s({"cmd":"rm"})}
+        ]
+      })
+
+    assert {:ok, %{tool_calls: [%{id: "tu_1", name: "run", arguments_json: args_json}]}} =
+             Anthropic.decode(
+               %{status: 200, body: body_json_str, request_id: "req_1", retry_after: nil},
+               req
+             )
+
+    assert Jason.decode!(args_json) == ~s({"cmd":"rm"})
+
+    # Plain string input also decodes as a JSON string (:not_an_object, not :invalid_json).
+    body_plain_str =
+      Jason.encode!(%{
+        "id" => "msg_1757b",
+        "type" => "message",
+        "role" => "assistant",
+        "model" => "claude-fable-5-2",
+        "stop_reason" => "tool_use",
+        "content" => [
+          %{"type" => "tool_use", "id" => "tu_2", "name" => "run", "input" => "plain text"}
+        ]
+      })
+
+    assert {:ok, %{tool_calls: [%{id: "tu_2", name: "run", arguments_json: plain_json}]}} =
+             Anthropic.decode(
+               %{status: 200, body: body_plain_str, request_id: "req_2", retry_after: nil},
+               req
+             )
+
+    assert Jason.decode!(plain_json) == "plain text"
+
+    # Non-binary id or name in tool_use block returns :malformed_response.
+    for bad_block <- [
+          %{"type" => "tool_use", "id" => nil, "name" => "run", "input" => %{}},
+          %{"type" => "tool_use", "id" => 123, "name" => "run", "input" => %{}},
+          %{"type" => "tool_use", "id" => "tu_3", "name" => nil, "input" => %{}},
+          %{"type" => "tool_use", "id" => "tu_3", "name" => 456, "input" => %{}}
+        ] do
+      bad_body =
+        Jason.encode!(%{
+          "id" => "msg_bad",
+          "type" => "message",
+          "role" => "assistant",
+          "model" => "claude-fable-5-2",
+          "stop_reason" => "tool_use",
+          "content" => [bad_block]
+        })
+
+      assert {:failure, :malformed_response} =
+               Anthropic.decode(
+                 %{status: 200, body: bad_body, request_id: "req_bad", retry_after: nil},
+                 req
+               )
+    end
+  end
+
+  test "R15-#1757: decode/2 returns {:failure, :malformed_response} on non-integer status" do
+    for bad_raw <- [
+          %{status: nil, body: "", request_id: nil, retry_after: nil},
+          %{status: "500", body: "", request_id: nil, retry_after: nil},
+          %{status: :error, body: "", request_id: nil, retry_after: nil},
+          %{},
+          :not_a_map
+        ] do
+      assert {:failure, :malformed_response} = Anthropic.decode(bad_raw, %{output_schema: nil})
+    end
+  end
 end

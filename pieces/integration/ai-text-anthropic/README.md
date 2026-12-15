@@ -277,6 +277,12 @@ interface's documentation for how a caller retries with its own ground).
 
 ## Changes
 
+- **2026-12-15 (breaking):** Hardened `decode/2` and `tool_use` block decoding (#1737, #1757):
+  - `blocks/1` now unconditionally `Jason.encode!/1`s `tool_use.input` (so string-typed `input` values are never double-decoded into valid tool proposals and are classified as `:not_an_object` by `integration/ai-text`) and requires binary `id` and `name` (non-binary values return `{:failure, :malformed_response}`).
+  - `decode/2` guards non-2xx responses with `when is_integer(status)` and adds a catch-all returning `{:failure, :malformed_response}` instead of raising `CaseClauseError` on non-integer statuses.
+  - Exposes `max_raw_bytes/0` (`4_194_304`) so `integration/ai-batch-anthropic` aligns its `max_line_bytes` ceiling with synchronous decoding.
+  - **To move:** Ensure stub/provider `tool_use` blocks supply JSON-object `input` and binary `id`/`name`, and handle `{:failure, :malformed_response}` for malformed non-integer `status` maps.
+
 - **2026-12-14 (breaking):** `Elzoo.AiText.Anthropic.Usage.from_raw/1` now
   pattern-matches `"output_tokens_details"` instead of calling `get_in/2` and
   rejects Elixir structs on the usage and `"cache_creation"` maps. A 2xx

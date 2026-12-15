@@ -67,7 +67,9 @@ defmodule Elzoo.AiEmbedding do
   `{:error, :configuration}`. The README call path has the details.
   """
   def configure(opts) when is_list(opts) do
-    with true <- Keyword.keyword?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in @options)),
+    with true <- Keyword.keyword?(opts),
+         keys = Keyword.keys(opts),
+         true <- length(Enum.uniq(keys)) == length(keys) and Enum.all?(keys, &(&1 in @options)),
          {:ok, _} <- Binding.load(opts[:binding]),
          true <- Outcome.verify(),
          true <- Elzoo.AiModel.text?(opts[:tenant], 256),

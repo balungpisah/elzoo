@@ -798,4 +798,37 @@ defmodule Elzoo.AiEmbeddingTest do
     json = ~s({"version":1.0,"model":"m","inputs":["hi"]})
     assert {:error, :invalid_request} = Elzoo.AiEmbedding.Request.decode(json)
   end
+
+  test "R15-#1757: configure/1 rejects duplicate keyword keys" do
+    base = [
+      binding: Elzoo.AiEmbedding.TestBinding,
+      tenant: "tenant-a",
+      provider: Elzoo.AiEmbedding.TestProvider,
+      provider_config: %{parent: self(), respond: &default_respond/1},
+      credentials: fn -> {:ok, @secret} end,
+      models: ["test-embed", "test-fixed"],
+      sink: Sink.to_pid(self())
+    ]
+
+    assert {:ok, _} = AiEmbedding.configure(base)
+    assert {:error, :configuration} = AiEmbedding.configure(base ++ [tenant: "tenant-b"])
+
+    assert {:error, :configuration} =
+             AiEmbedding.configure(base ++ [max_inputs: 10, max_inputs: 20])
+  end
+
+  test "R15-#1757: Descriptor.normalization/1 handles float64 overflow and improper lists without raising" do
+    alias Elzoo.AiEmbedding.Descriptor
+
+    assert Descriptor.normalization([[0.6, 0.8]]) == :unit_l2_verified
+    assert Descriptor.normalization([[0.6006, 0.8008]]) == :unit_l2_verified
+    assert Descriptor.normalization([[1.0e200]]) == :none
+    assert Descriptor.normalization([[0.0, 1.0e200]]) == :none
+    assert Descriptor.normalization([[-1.0e200, 0.0]]) == :none
+    assert Descriptor.normalization([[1.0, 1.0, 1.0]]) == :none
+    assert Descriptor.normalization([[1.0] | :improper]) == :none
+    assert Descriptor.normalization([[1.0 | :improper]]) == :none
+    assert Descriptor.normalization([["bad"]]) == :none
+    assert Descriptor.normalization(:not_a_list) == :none
+  end
 end

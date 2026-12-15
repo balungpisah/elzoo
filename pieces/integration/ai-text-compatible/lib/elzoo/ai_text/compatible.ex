@@ -416,17 +416,19 @@ defmodule Elzoo.AiText.Compatible do
     end
   end
 
-  def decode(%{status: status} = raw, _request) do
+  def decode(%{status: status} = raw, _request) when is_integer(status) do
     tag = classify_failure(raw)
 
-    case {tag, retry_after(raw.retry_after)} do
+    case {tag, retry_after(Map.get(raw, :retry_after))} do
       {t, n} when t in [:throttled, :overloaded] and is_integer(n) ->
         {:failure, t, %{retry_after: n}}
 
-      _ when is_integer(status) ->
+      _ ->
         {:failure, tag}
     end
   end
+
+  def decode(_, _), do: {:failure, :malformed_response}
 
   # `content` and `refusal` are each a string or null; the refusal text is the
   # content when it is present.

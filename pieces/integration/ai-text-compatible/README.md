@@ -305,6 +305,8 @@ source `:unknown`. `total_tokens` is not used.
 
 ## Changes
 
+- **2026-12-15:** `decode/2` now guards non-2xx responses with `when is_integer(status)` and adds a catch-all returning `{:failure, :malformed_response}` instead of raising `CaseClauseError` on non-integer `status` values (#1737, #1757).
+
 - ELZ-475 (#1114, non-breaking): when a call to a dripping or stalled endpoint
   reaches the interface's `total_timeout_ms`, its stop begins there (ELZ-507
   P4; the per-run return time and the other limits, named fallback and

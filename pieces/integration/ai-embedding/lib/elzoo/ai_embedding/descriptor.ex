@@ -19,6 +19,10 @@ defmodule Elzoo.AiEmbedding.Descriptor do
   import Elzoo.AiModel, only: [text?: 2, exact_keys?: 2]
 
   @tolerance 1.0e-3
+  # Conservative overflow-safe cutoffs well above 1.0 + @tolerance so IEEE-754
+  # rounding at the acceptance boundary never causes false rejections.
+  @max_component 2.0
+  @max_norm_sq 4.0
   @float32_max 3.4028234663852886e38
 
   def tolerance, do: @tolerance
@@ -40,12 +44,26 @@ defmodule Elzoo.AiEmbedding.Descriptor do
   end
 
   @doc "`:unit_l2_verified` when every vector's L2 norm is within `tolerance/0` of 1, else `:none`."
-  def normalization(vectors) when is_list(vectors) do
-    if vectors != [] and Enum.all?(vectors, &unit?/1), do: :unit_l2_verified, else: :none
+  def normalization([_ | _] = vectors) do
+    if all_unit?(vectors), do: :unit_l2_verified, else: :none
   end
 
-  defp unit?(v) do
-    norm = :math.sqrt(Enum.reduce(v, 0.0, fn x, acc -> acc + x * x end))
-    abs(norm - 1.0) <= @tolerance
+  def normalization(_), do: :none
+
+  defp all_unit?([]), do: true
+  defp all_unit?([v | rest]) when is_list(v), do: unit?(v, 0.0) and all_unit?(rest)
+  defp all_unit?(_), do: false
+
+  defp unit?([], acc), do: abs(:math.sqrt(acc) - 1.0) <= @tolerance
+
+  defp unit?([x | rest], acc) when is_number(x) do
+    if abs(x) > @max_component do
+      false
+    else
+      next = acc + x * x
+      if next > @max_norm_sq, do: false, else: unit?(rest, next)
+    end
   end
+
+  defp unit?(_, _), do: false
 end

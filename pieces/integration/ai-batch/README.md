@@ -363,6 +363,11 @@ the socket closed by the client). The kit keeps no stub server and no process.
 
 ## Changes
 
+- **2026-12-15 (breaking):** Hardened `configure/1` and `Completion` (#1737, #1757):
+  - `configure/1` now rejects duplicate keyword keys with `{:error, :configuration}` and caps `:max_line_bytes` to the provider's optional `capabilities.max_line_bytes` ceiling (when declared, e.g. `4_194_304` for `integration/ai-batch-anthropic`).
+  - `Completion` now marks tool proposals with a missing or invalid `id` as `malformed: :invalid_id` (`arguments: nil`) instead of returning `id: nil, malformed: nil`.
+  - **To move:** pass unique keys and a provider-supported `max_line_bytes` to `configure/1`, and handle `malformed: :invalid_id` in batch completion consumers.
+
 - **2026-12-10 (breaking):** `Elzoo.AiBatch.Completion` parity with `integration/ai-text`:
   - Tool proposal and structured output validation now report `:budget_exceeded` (`malformed: :budget_exceeded` / `{:invalid, :budget_exceeded}`) instead of falling through to `:invalid_json` when `Elzoo.AiText.Schema` exceeds checker budget; tool schemas are compiled once per completion instead of once per proposal, and completions with more than 256 tool proposals are rejected as `{:failure, :malformed_response}`. **To move:** handle `:budget_exceeded` in batch completion consumers.
 

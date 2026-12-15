@@ -55,6 +55,7 @@ defmodule Elzoo.AiBatch.Anthropic do
       item_provider: Text,
       max_items: 100_000,
       max_create_wire_bytes: 256_000_000,
+      max_line_bytes: Text.max_raw_bytes(),
       options: %{}
     }
   end

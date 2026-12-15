@@ -914,8 +914,19 @@ defmodule Elzoo.AiTextReferenceOnlyTest do
           }}
        end, :input_unavailable},
       {valid_hmac, 4_096, fn _, _ -> {:error, :not_found} end, :input_unavailable},
-      # Oversized (> per-part max_bytes=10 and > 4_096) checked BEFORE hashing
+      # Oversized (> per-part max_bytes=10): wrong HMAC stays :input_unavailable (no length oracle),
+      # while valid HMAC > part.max_bytes returns :too_large; fixed > 4_096 ceiling is checked before hashing.
       {valid_hmac, 10,
+       fn _, _ ->
+         {:ok,
+          %{
+            id: ref_id,
+            raw_bytes: String.duplicate("a", 11),
+            hmac_key: hmac_key,
+            source: "intake/ok"
+          }}
+       end, :input_unavailable},
+      {hmac_hex(hmac_key, String.duplicate("a", 11)), 10,
        fn _, _ ->
          {:ok,
           %{

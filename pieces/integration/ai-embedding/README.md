@@ -328,6 +328,8 @@ no stub server and no process.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `configure/1` now rejects duplicate keyword keys with `{:error, :configuration}`, and `Elzoo.AiEmbedding.Descriptor.normalization/1` short-circuits extreme component/sum magnitudes with conservative overflow-safe cutoffs (`abs(x) > 2.0` / partial sum `> 4.0`) and validates proper lists so extreme float64 magnitudes (e.g. `1.0e200`) or improper lists return `:none` instead of raising (#1737, #1757). **To move:** pass unique keyword keys to `configure/1`.
+
 - **2026-12-14 (breaking):** `Elzoo.AiEmbedding.Request.decode/2` now checks
   `"version"` with strict integer equality (`=== 1`) instead of `== 1`,
   refusing JSON float `"version": 1.0` with `{:error, :invalid_request}`.
