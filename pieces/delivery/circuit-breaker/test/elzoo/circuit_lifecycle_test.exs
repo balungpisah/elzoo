@@ -281,4 +281,33 @@ defmodule Elzoo.CircuitLifecycleTest do
     assert {:monitors, monitors} = Process.info(owner, :monitors)
     assert length(monitors) == 1
   end
+
+  test "supervised shutdown runs terminate/2, cleans up :fuse state, and ignores non-parent EXIT" do
+    name = :circuit_supervised_shutdown_test
+    fuse = {:elzoo_circuit_breaker, name}
+
+    {:ok, sup} =
+      Supervisor.start_link([{C, [name: name, cooldown_ms: 20]}], strategy: :one_for_one)
+
+    [{_, owner, :worker, _}] = Supervisor.which_children(sup)
+    assert :fuse.ask(fuse, :sync) == :ok
+
+    # Non-parent :EXIT is ignored cleanly without crashing the owner.
+    other = spawn(fn -> :ok end)
+    send(owner, {:EXIT, other, :simulated_non_parent_exit})
+    assert {:ok, %{mode: :half_open}} = C.status(owner)
+    assert Process.alive?(owner)
+
+    # Supervisor.terminate_child/2 routes parent :EXIT to terminate/2 and removes the fuse.
+    assert :ok = Supervisor.terminate_child(sup, {C, name})
+    assert :fuse.ask(fuse, :sync) == {:error, :not_found}
+
+    # Starting a fresh child and stopping the supervisor also cleans up the fuse via terminate/2.
+    assert {:ok, _restarted} =
+             Supervisor.start_child(sup, {C, [name: name, cooldown_ms: 20]})
+
+    assert :fuse.ask(fuse, :sync) == :ok
+    assert :ok = Supervisor.stop(sup)
+    assert :fuse.ask(fuse, :sync) == {:error, :not_found}
+  end
 end

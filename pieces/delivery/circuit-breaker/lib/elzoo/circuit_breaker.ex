@@ -74,6 +74,7 @@ defmodule Elzoo.CircuitBreaker do
 
   @impl true
   def init(config) do
+    Process.flag(:trap_exit, true)
     provider = Process.whereis(:fuse_server)
     {:ok, capacity} = Backpressure.new(config.max_tracked)
 
@@ -98,16 +99,28 @@ defmodule Elzoo.CircuitBreaker do
          {:ok, :ok} <-
            invoke(state, fn ->
              :fuse.install(state.fuse, {{:standard, 0, 1_000}, {:reset, config.cooldown_ms}})
-           end),
-         {:ok, :ok} <- invoke(state, fn -> :fuse.ask(state.fuse, :sync) end) do
-      state =
-        case sample(state) do
-          {:ok, next, _} -> next
-          {:error, next} -> next
-        end
+           end) do
+      case invoke(state, fn -> :fuse.ask(state.fuse, :sync) end) do
+        {:ok, :ok} ->
+          state =
+            case sample(state) do
+              {:ok, next, _} -> next
+              {:error, next} -> next
+            end
 
-      emit(state, :half_open, :startup)
-      if provider_identity?(state), do: {:ok, state}, else: {:stop, :provider_unavailable}
+          emit(state, :half_open, :startup)
+
+          if provider_identity?(state) do
+            {:ok, state}
+          else
+            cleanup_fuse(state)
+            {:stop, :provider_unavailable}
+          end
+
+        _ ->
+          cleanup_fuse(state)
+          {:stop, :provider_unavailable}
+      end
     else
       _ -> {:stop, :provider_unavailable}
     end
@@ -590,6 +603,7 @@ defmodule Elzoo.CircuitBreaker do
     end
   end
 
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
@@ -599,7 +613,11 @@ defmodule Elzoo.CircuitBreaker do
       Process.demonitor(e.monitor, [:flush])
     end)
 
-    if provider_identity?(state), do: invoke(state, fn -> :fuse.remove(state.fuse) end)
+    cleanup_fuse(state)
     :ok
+  end
+
+  defp cleanup_fuse(state) do
+    if provider_identity?(state), do: invoke(state, fn -> :fuse.remove(state.fuse) end)
   end
 end
