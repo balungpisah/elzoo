@@ -1577,7 +1577,7 @@ defmodule Elzoo.DurableJobTest do
 
     assert_raise KeyError, fn -> DurableJob.start_link(queue: bad_queue) end
 
-    for role <- ~w(supervisor tasks submitter relay) do
+    for role <- [:supervisor, :tasks, :submitter, :relay] do
       assert_raise ArgumentError, fn ->
         String.to_existing_atom("#{DurableJob}.#{role}.#{bad_queue}")
       end
@@ -1586,7 +1586,7 @@ defmodule Elzoo.DurableJobTest do
     # 2. Starting a live queue allocates zero per-queue role atoms and rejects duplicate start_link.
     f = flow(prefix, :memory)
 
-    for role <- ~w(supervisor tasks submitter relay) do
+    for role <- [:supervisor, :tasks, :submitter, :relay] do
       assert_raise ArgumentError, fn ->
         String.to_existing_atom("#{DurableJob}.#{role}.#{f.queue}")
       end
