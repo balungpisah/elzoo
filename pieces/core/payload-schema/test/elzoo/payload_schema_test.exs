@@ -73,6 +73,9 @@ defmodule Elzoo.PayloadSchemaTest do
           %{"type" => "not-a-type"},
           %{"const" => self()},
           %{"const" => [1 | nil]},
+          %{"const" => [1 | 2]},
+          %{"enum" => [1 | 2]},
+          %{"allOf" => [%{} | :tail]},
           %{"$schema" => "http://json-schema.org/draft-07/schema#"}
         ] do
       assert {:error, :invalid_schema} = PayloadSchema.build(port(), invalid)

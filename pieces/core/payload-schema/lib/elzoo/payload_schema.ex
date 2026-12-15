@@ -62,10 +62,14 @@ defmodule Elzoo.PayloadSchema do
     end)
   end
 
-  defp local_schema?(list) when is_list(list), do: Enum.all?(list, &local_schema?/1)
+  defp local_schema?(list) when is_list(list), do: local_schema_list?(list)
   defp local_schema?(value) when is_binary(value), do: String.valid?(value)
   defp local_schema?(value) when is_number(value) or value in [nil, true, false], do: true
   defp local_schema?(_), do: false
+
+  defp local_schema_list?([]), do: true
+  defp local_schema_list?([head | tail]), do: local_schema?(head) and local_schema_list?(tail)
+  defp local_schema_list?(_), do: false
 
   defp check_payload(root, payload) do
     with :ok <- representation(payload, 0),

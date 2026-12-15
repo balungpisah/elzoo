@@ -220,10 +220,12 @@ reachable through them. `checked` is opaque and caller-owned, as for
   finite value, so recursive tree schemas such as
   `{"type":"object","properties":{"child":{"$ref":"#"}}}` stay accepted.
 
-`Elzoo.PayloadSchema.Untrusted.check(checked, value)` returns `:ok`,
-`{:error, :schema_mismatch}` or `{:error, :budget_exceeded}`. Anything other
-than a value from `build/1` is `{:error, :schema_mismatch}`. The caller keeps
-its original value; JSV runs with `cast: false`.
+`Elzoo.PayloadSchema.Untrusted.check(checked, value, opts \\ [])` returns `:ok`,
+`{:error, :schema_mismatch}` or `{:error, :budget_exceeded}`, and raises
+`ArgumentError` on invalid options (`backstop_ms` is the only option, as for
+`build/2`). Anything other than a value from `build/1` is
+`{:error, :schema_mismatch}` once options are validated. The caller keeps its
+original value; JSV runs with `cast: false`.
 
 JSV never resolves a reference string itself. It builds a copy of the schema
 in which every `$id` is removed and every `$ref` is replaced by the canonical
@@ -318,15 +320,15 @@ Because JSV always appends its Embedded/Internal resolvers, `resolver: []`
 alone does not exclude executable `jsv:module:` references. A recursive map/list
 scan refuses every non-fragment `$ref`/`$dynamicRef` before build, including
 module references. It conservatively refuses these reserved keys inside literal
-schema data too. No custom resolver or vocabulary is accepted. `build/2` does
-not refuse JSV's cast keywords `x-jsv-cast` and `jsv-cast`: in a host-approved
-schema they make the build load the module they name and call its `__jsv__/2`
-(the cast itself never runs, since validation uses `cast: false`). So
-`build/2` takes only schemas the host owns. `Elzoo.PayloadSchema.Untrusted`
-refuses the cast keywords anywhere, so no schema input it accepts reaches a
-module: JSV's cast vocabulary is loaded for every build, and `atoms: false`
-only turns off JSV's own atom casts. Schema data is host-approved, not
-unreviewed discovery data.
+schema data too. No custom resolver or vocabulary is accepted. `build/2`
+refuses JSV's cast keywords `x-jsv-cast` and `jsv-cast` anywhere in the schema
+before `JSV.build/2` runs (`{:error, :invalid_schema}`), preventing JSV from
+loading a named module or calling its `__jsv__/2`; `build/2` still takes only
+schemas the host owns (no Untrusted resource bounds).
+`Elzoo.PayloadSchema.Untrusted` also refuses the cast keywords anywhere, so no
+schema input it accepts reaches a module: JSV's cast vocabulary is loaded for
+every build, and `atoms: false` only turns off JSV's own atom casts. Schema data
+is host-approved, not unreviewed discovery data.
 
 The host owns truthful identities, consistent schema meaning per ID/version
 pair and approved schema complexity. There is no digest or global identity
@@ -334,7 +336,8 @@ registry. Bounds cover accepted data and returned results, **not** encoding
 allocation, JSV error allocation, regex/schema complexity, CPU or memory. There
 is no timeout, isolation or complexity engine. No injected runtime Need or
 external I/O; no process, cache, persistence, effects or delivery guarantee.
-Telemetry, Config and Control are `not_applicable`.
+Telemetry and Control are `not_applicable`; Config is `supported` per call only
+(the Untrusted `backstop_ms` option; no hot reconfiguration).
 
 `build/2` and `check/3` are for host-approved schemas; callers that check a
 schema they do not own use `Elzoo.PayloadSchema.Untrusted`. Ready ai-text still
@@ -401,9 +404,9 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
 
 ## Changes
 
-- ELZ-416 (2026-11-26): the validator is JSV 0.28.1 (before 0.27.0) with the
-  same options; the Piece's tests pass on it. A consumer moves its lock to jsv
-  0.28.1 with this revision. No code or API change.
+- ELZ-416 (2026-11-26): updated the JSV validator pin (from 0.27.0; see
+  `registry/providers.json` for the current pinned version) with the same
+  options; the Piece's tests pass on it. No code or API change.
 - ELZ-470 (#1113): new additive operation `Elzoo.PayloadSchema.Untrusted`
   (`build/1,2`, `check/2,3`, `limits/0`; the optional argument is
   `backstop_ms`): bounded checking of schemas the caller does not own, under
@@ -419,11 +422,9 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   string value is not affected. Before, JSV loaded the module that such a key
   names and called its __jsv__/2 during the build. What breaks: a schema that
   uses JSV's Elixir cast extension (not a JSON Schema keyword) is refused. How
-  to move: nothing for JSON Schemas; a schema the host owns and that carries
-  cast keys uses `Elzoo.PayloadSchema.build/2` (the Port-bound checker of
-  caller-owned schemas), not `Elzoo.PayloadSchema.Untrusted`. There the build
-  accepts the keys, but `check/3` validates with `cast: false`, so the cast
-  never runs.
+  to move: nothing for JSON Schemas; note that as of 2026-12-10 (see below),
+  `Elzoo.PayloadSchema.build/2` also refuses `x-jsv-cast` and `jsv-cast`, so
+  remove cast keys from JSON Schemas passed to either checker.
 - ELZ-539 (#1286, #1287, #1288): Untrusted.build/1,2 newly refuses
   ({:error, :invalid_schema}) a $ref that resolves to the root member named
   "", a draft-07 additionalItems that has a $id beside a list-valued items, a
@@ -432,7 +433,7 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   dependencies, dependentRequired) whatever its value, a draft-07 subschema
   with a list-valued prefixItems beside items, and a $ref into const, enum,
   default or examples data. Before, the first two were
-  accepted and validated differently from JSV 0.28.1, and the third was
+  accepted and validated differently from JSV, and the third was
   accepted although JSV refuses it. The fourth is a reserved-name policy: a
   string $id member was read as the map's identity and dropped from the copy,
   where JSV refuses the original (properties, patternProperties,
@@ -467,3 +468,21 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   carrying JSV Elixir cast extension keys are now rejected by `build/2` as well
   as `Untrusted.build/1,2`. How to move: remove `x-jsv-cast`/`jsv-cast` keys
   from JSON Schemas passed to `Elzoo.PayloadSchema.build/2`.
+
+- **2026-12-15 (breaking, Proposal #1737, #1761):** `Elzoo.PayloadSchema.Untrusted.check/3`
+  now validates `backstop(opts)` in its fallback clause for non-`build/2`
+  handles (raising `ArgumentError` on unknown options or out-of-range
+  `backstop_ms` values instead of returning `{:error, :schema_mismatch}`), and
+  `Elzoo.PayloadSchema.Untrusted` (`json/2`) and `Elzoo.PayloadSchema`
+  (`local_schema?/1`) now walk lists with proper-list tail helpers so improper
+  lists classify deterministically as `{:error, :json}` (and
+  `{:error, :invalid_schema}` in `build/2`) rather than raising
+  `FunctionClauseError` (`:exception`). Also marked `operations.config` as
+  `supported` (per-call `backstop_ms`) and synced README/docstrings. **What
+  breaks:** callers passing invalid `opts` (e.g., `backstop_ms: 0` or unknown
+  keys) alongside a non-`build/2` handle to `Untrusted.check/3` now receive
+  `ArgumentError` instead of `{:error, :schema_mismatch}`, and
+  `Untrusted.explain/1` now reports `:json` instead of `:exception` for schemas
+  containing improper lists. **How to move:** pass only `[]` or valid
+  `backstop_ms: 1_000..600_000` options to `Untrusted.check/3`, and pass proper
+  lists in schemas.
