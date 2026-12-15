@@ -24,9 +24,10 @@ Call these from the `up/0` of a consumer Ecto migration, run by the table owner.
 reversible by the Piece; a `down/0` is the consumer's.
 
 - `Elzoo.TenantIsolation.Migration.install(prefix)` creates `prefix.elzoo_tenant_id()`
-  (`NULLIF(current_setting('elzoo.tenant_id', true), '')`, a `text`) and
-  `prefix.elzoo_space_ids()` (`COALESCE(NULLIF(current_setting('elzoo.space_ids', true),
-  '')::text[], '{}')`), both `LANGUAGE sql STABLE`.
+  (`CASE WHEN pg_catalog.current_setting('elzoo.tenant_id', true) OPERATOR(pg_catalog.=) ''::pg_catalog.text THEN NULL::pg_catalog.text ELSE pg_catalog.current_setting('elzoo.tenant_id', true) END`,
+  returning `pg_catalog.text`) and `prefix.elzoo_space_ids()`
+  (`COALESCE((CASE WHEN pg_catalog.current_setting('elzoo.space_ids', true) OPERATOR(pg_catalog.=) ''::pg_catalog.text THEN NULL::pg_catalog.text ELSE pg_catalog.current_setting('elzoo.space_ids', true) END)::pg_catalog.text[], '{}'::pg_catalog.text[])`,
+  returning `pg_catalog.text[]`), both `LANGUAGE sql STABLE`.
 - `Elzoo.TenantIsolation.Migration.protect(table, prefix:, tenant_column:, space_column:)`
   enables and forces row-level security on `table` (`"name"`, resolved by the migration's
   `search_path`, or `{schema, name}`) and creates two policies:
@@ -198,6 +199,19 @@ role that must not bypass row security. Finite scenarios, not proofs; row-level 
   without its floor), drop and recreate each `elzoo_tenant_floor` policy with the qualified
   `OPERATOR(pg_catalog.=)` expression (note: calling `Migration.protect/2` directly on an already
   protected table fails because `CREATE POLICY` has no `IF NOT EXISTS` or `DROP POLICY`).
+- **2026-12-15 (breaking):** Hardened `Migration.install/1` and `TenantIsolation.verify/3`
+  reader functions against `pg_temp` type shadowing and hostile `search_path` `=` operator
+  shadowing (#1737, #1747):
+  - `Migration.install/1` now schema-qualifies `RETURNS pg_catalog.text`,
+    `RETURNS pg_catalog.text[]`, `::pg_catalog.text[]`, and `'{}'::pg_catalog.text[]`, and
+    replaces `NULLIF(pg_catalog.current_setting(...), '')` in `elzoo_tenant_id()` and
+    `elzoo_space_ids()` with `CASE WHEN pg_catalog.current_setting(..., true) OPERATOR(pg_catalog.=) ''::pg_catalog.text THEN NULL::pg_catalog.text ELSE pg_catalog.current_setting(..., true) END`
+    while keeping both readers inlineable as PostgreSQL `InitPlan` expressions.
+  - `verify/3` expects the updated reader bodies and returns `{:error, :floor_changed}` when
+    earlier `NULLIF(...)` reader definitions are installed. **To move:** re-run
+    `Elzoo.TenantIsolation.Migration.install(prefix)` as the function owner (in a consumer
+    migration) before calling `verify/3`; `CREATE OR REPLACE FUNCTION` updates both readers in
+    place without dropping dependent `elzoo_tenant_floor` policies.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this

@@ -736,9 +736,13 @@ defmodule Elzoo.TenantIsolationTest do
 
       for {label, ddl} <- [
             {"tampered tenant_id body",
-             "CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS text LANGUAGE sql STABLE AS $$ SELECT 'T1'::text $$"},
+             "CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS pg_catalog.text LANGUAGE sql STABLE AS $$ SELECT 'T1'::pg_catalog.text $$"},
             {"tampered space_ids body",
-             "CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS text[] LANGUAGE sql STABLE AS $$ SELECT ARRAY['s1']::text[] $$"},
+             "CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS pg_catalog.text[] LANGUAGE sql STABLE AS $$ SELECT ARRAY['s1']::pg_catalog.text[] $$"},
+            {"legacy NULLIF tenant_id body",
+             "CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS pg_catalog.text LANGUAGE sql STABLE AS $$ SELECT NULLIF(pg_catalog.current_setting('elzoo.tenant_id', true), '') $$"},
+            {"legacy NULLIF space_ids body",
+             "CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS pg_catalog.text[] LANGUAGE sql STABLE AS $$ SELECT COALESCE(NULLIF(pg_catalog.current_setting('elzoo.space_ids', true), '')::text[], '{}') $$"},
             {"volatile tenant_id", "ALTER FUNCTION #{p}.elzoo_tenant_id() VOLATILE"},
             {"security definer tenant_id",
              "ALTER FUNCTION #{p}.elzoo_tenant_id() SECURITY DEFINER"},
@@ -750,12 +754,12 @@ defmodule Elzoo.TenantIsolationTest do
 
         # Restore canonical definitions without dropping dependent policies.
         admin!("""
-        CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS text LANGUAGE sql STABLE
+        CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS pg_catalog.text LANGUAGE sql STABLE
         SECURITY INVOKER AS $$#{Migration.tenant_id_body()}$$
         """)
 
         admin!("""
-        CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS text[] LANGUAGE sql STABLE
+        CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS pg_catalog.text[] LANGUAGE sql STABLE
         SECURITY INVOKER AS $$#{Migration.space_ids_body()}$$
         """)
 
@@ -1810,5 +1814,235 @@ defmodule Elzoo.TenantIsolationTest do
       ).rows
 
     refute qual =~ shadow
+  end
+
+  defmodule R15PgTempInstallMig do
+    use Ecto.Migration
+
+    def up do
+      {fresh_p, existing_p} = :persistent_term.get({__MODULE__, :params})
+      execute("CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (VALUE = 'evil')")
+      Elzoo.TenantIsolation.Migration.install(fresh_p)
+      Elzoo.TenantIsolation.Migration.install(existing_p)
+      execute("DROP DOMAIN pg_temp.text")
+    end
+  end
+
+  test "R15-#1747: readers and Migration.install/1 resist CREATE DOMAIN pg_temp.text on default search_path",
+       %{p: p} do
+    seed_flat(p)
+
+    for {t, s, b} <- [{"T1", "s1", "a"}, {"T2", "s1", "c"}] do
+      {:ok, _} =
+        TI.transact(TestRepo, %{tenant: t, spaces: [s]}, fn ->
+          q("INSERT INTO #{p}.notes (tenant, space, body) VALUES ($1, $2, $3)", [t, s, b])
+        end)
+    end
+
+    # 1. Migration.install/1 succeeds cleanly (both fresh install and in-place upgrade) while
+    # pg_temp.text exists on default search_path, binding return types to pg_catalog.text / text[].
+    fresh_p = "elz1747_fresh_" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    admin!(~s|CREATE SCHEMA "#{fresh_p}"|)
+    on_exit(fn -> Harness.drop!(AdminRepo, fresh_p) end)
+
+    :persistent_term.put({R15PgTempInstallMig, :params}, {fresh_p, p})
+
+    try do
+      :ok = Ecto.Migrator.up(AdminRepo, 901_501, R15PgTempInstallMig, prefix: fresh_p, log: false)
+    after
+      :persistent_term.erase({R15PgTempInstallMig, :params})
+    end
+
+    assert {:ok, [["elzoo_space_ids", "text[]"], ["elzoo_tenant_id", "text"]]} =
+             AdminRepo.transaction(fn ->
+               admin!("SET LOCAL search_path = pg_catalog, pg_temp")
+
+               AdminRepo.query!(
+                 """
+                 SELECT p.proname, p.prorettype::pg_catalog.regtype::pg_catalog.text
+                 FROM pg_catalog.pg_proc p
+                 JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
+                 WHERE n.nspname OPERATOR(pg_catalog.=) $1
+                   AND p.proname IN ('elzoo_tenant_id', 'elzoo_space_ids')
+                 ORDER BY p.proname
+                 """,
+                 [fresh_p],
+                 log: false
+               ).rows
+             end)
+
+    assert TI.verify(TestRepo, {p, "notes"}, spaced(p)) == :ok
+
+    # 2. Live reader execution and RLS evaluation on default search_path resist pg_temp.text.
+    # TestRepo uses pool_size: 1 so the session-scoped temporary domain is active across transact/3.
+    qr!(TestRepo, "CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (VALUE = 'evil')")
+
+    try do
+      assert {:ok, :verified} =
+               TI.transact(TestRepo, %{tenant: "T1", spaces: ["s1"]}, fn ->
+                 # Positive control: unqualified ::text[] resolves to pg_temp.text[] and fails CHECK.
+                 {:ok, _} = q("SAVEPOINT probe_pg_temp")
+
+                 assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+                          q(
+                            "SELECT COALESCE(NULLIF(pg_catalog.current_setting('elzoo.space_ids', true), '')::text[], '{}')"
+                          )
+
+                 {:ok, _} = q("ROLLBACK TO SAVEPOINT probe_pg_temp")
+                 {:ok, _} = q("RELEASE SAVEPOINT probe_pg_temp")
+
+                 assert q!("SELECT #{p}.elzoo_tenant_id(), #{p}.elzoo_space_ids()") == [
+                          ["T1", ["s1"]]
+                        ]
+
+                 assert q!("SELECT #{fresh_p}.elzoo_tenant_id(), #{fresh_p}.elzoo_space_ids()") ==
+                          [["T1", ["s1"]]]
+
+                 assert q!("SELECT body FROM #{p}.flat ORDER BY body") == [["a"], ["b"]]
+                 assert q!("SELECT body FROM #{p}.notes ORDER BY body") == [["a"]]
+                 {:ok, :verified}
+               end)
+
+      # Cleared state outside transact/3 still fails closed with pg_temp.text active.
+      assert [nil, [], 0, 0, _] = outside(TestRepo, p)
+      assert TI.verify(TestRepo, {p, "notes"}, spaced(p)) == :ok
+    after
+      _ = qr(TestRepo, "DROP DOMAIN IF EXISTS pg_temp.text")
+    end
+  end
+
+  test "R15-#1747: readers resist shadowed =(text, text) operator on hostile search_path", %{p: p} do
+    seed_flat(p)
+
+    for {t, s, b} <- [{"T1", "s1", "a"}, {"T2", "s1", "c"}] do
+      {:ok, _} =
+        TI.transact(TestRepo, %{tenant: t, spaces: [s]}, fn ->
+          q("INSERT INTO #{p}.notes (tenant, space, body) VALUES ($1, $2, $3)", [t, s, b])
+        end)
+    end
+
+    suffix = Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    shad_true = "elz1747_true_#{suffix}"
+    shad_false = "elz1747_false_#{suffix}"
+    shad_err = "elz1747_err_#{suffix}"
+
+    for s <- [shad_true, shad_false, shad_err] do
+      admin!(~s|CREATE SCHEMA "#{s}"|)
+      on_exit(fn -> Harness.drop!(AdminRepo, s) end)
+    end
+
+    admin!("""
+    CREATE FUNCTION "#{shad_true}".always_true(pg_catalog.text, pg_catalog.text)
+    RETURNS pg_catalog.bool LANGUAGE sql IMMUTABLE AS $$ SELECT true $$
+    """)
+
+    admin!("""
+    CREATE OPERATOR "#{shad_true}".= (
+      LEFTARG = pg_catalog.text,
+      RIGHTARG = pg_catalog.text,
+      PROCEDURE = "#{shad_true}".always_true
+    )
+    """)
+
+    admin!("""
+    CREATE FUNCTION "#{shad_false}".always_false(pg_catalog.text, pg_catalog.text)
+    RETURNS pg_catalog.bool LANGUAGE sql IMMUTABLE AS $$ SELECT false $$
+    """)
+
+    admin!("""
+    CREATE OPERATOR "#{shad_false}".= (
+      LEFTARG = pg_catalog.text,
+      RIGHTARG = pg_catalog.text,
+      PROCEDURE = "#{shad_false}".always_false
+    )
+    """)
+
+    admin!("""
+    CREATE FUNCTION "#{shad_err}".boom_text(pg_catalog.text, pg_catalog.text)
+    RETURNS pg_catalog.bool LANGUAGE plpgsql IMMUTABLE
+    AS $$ BEGIN RAISE EXCEPTION 'hostile text eq'; END; $$
+    """)
+
+    admin!("""
+    CREATE OPERATOR "#{shad_err}".= (
+      LEFTARG = pg_catalog.text,
+      RIGHTARG = pg_catalog.text,
+      PROCEDURE = "#{shad_err}".boom_text
+    )
+    """)
+
+    # 1. Hostile always-true =(text, text) with non-NULL GUCs hijacks NULLIF to NULL, but not readers.
+    assert {:ok, :verified} =
+             TI.transact(TestRepo, %{tenant: "T1", spaces: ["s1"]}, fn ->
+               {:ok, _} = q(~s|SET LOCAL search_path = "#{shad_true}", pg_catalog|)
+
+               # Positive controls: NULLIF is hijacked by hostile =(text, text).
+               assert q!("SELECT NULLIF(pg_catalog.current_setting('elzoo.tenant_id', true), '')") ==
+                        [[nil]]
+
+               assert q!(
+                        "SELECT COALESCE(NULLIF(pg_catalog.current_setting('elzoo.space_ids', true), '')::pg_catalog.text[], '{}'::pg_catalog.text[])"
+                      ) == [[[]]]
+
+               assert q!("SELECT #{p}.elzoo_tenant_id(), #{p}.elzoo_space_ids()") == [
+                        ["T1", ["s1"]]
+                      ]
+
+               assert q!("SELECT body FROM #{p}.flat ORDER BY body") == [["a"], ["b"]]
+               assert q!("SELECT body FROM #{p}.notes ORDER BY body") == [["a"]]
+               {:ok, :verified}
+             end)
+
+    # 2. Hostile raising =(text, text) with non-NULL GUCs aborts NULLIF, but never fires in readers.
+    assert {:ok, :verified} =
+             TI.transact(TestRepo, %{tenant: "T1", spaces: ["s1"]}, fn ->
+               {:ok, _} = q(~s|SET LOCAL search_path = "#{shad_err}", pg_catalog|)
+
+               {:ok, _} = q("SAVEPOINT probe_text_eq")
+
+               assert {:error, %Postgrex.Error{postgres: %{message: "hostile text eq"}}} =
+                        q("SELECT NULLIF(pg_catalog.current_setting('elzoo.tenant_id', true), '')")
+
+               {:ok, _} = q("ROLLBACK TO SAVEPOINT probe_text_eq")
+               {:ok, _} = q("RELEASE SAVEPOINT probe_text_eq")
+
+               assert q!("SELECT #{p}.elzoo_tenant_id(), #{p}.elzoo_space_ids()") == [
+                        ["T1", ["s1"]]
+                      ]
+
+               assert q!("SELECT body FROM #{p}.notes ORDER BY body") == [["a"]]
+               {:ok, :verified}
+             end)
+
+    # 3. Hostile always-false =(text, text) with cleared ('') GUCs breaks NULLIF('', ''),
+    # while hardened readers still fail closed to NULL / '{}' and expose zero rows.
+    assert {:error, :rollback_probe} =
+             TestRepo.transact(fn ->
+               {:ok, _} = q(~s|SET LOCAL search_path = "#{shad_false}", pg_catalog|)
+
+               {:ok, _} =
+                 q(
+                   "SELECT pg_catalog.set_config('elzoo.tenant_id', '', true), pg_catalog.set_config('elzoo.space_ids', '', true)"
+                 )
+
+               # Positive controls: NULLIF('', '') returns '' instead of NULL and breaks ::text[].
+               assert q!("SELECT NULLIF(pg_catalog.current_setting('elzoo.tenant_id', true), '')") ==
+                        [[""]]
+
+               {:ok, _} = q("SAVEPOINT probe_false_eq")
+
+               assert {:error, %Postgrex.Error{postgres: %{code: :invalid_text_representation}}} =
+                        q(
+                          "SELECT COALESCE(NULLIF(pg_catalog.current_setting('elzoo.space_ids', true), '')::pg_catalog.text[], '{}'::pg_catalog.text[])"
+                        )
+
+               {:ok, _} = q("ROLLBACK TO SAVEPOINT probe_false_eq")
+               {:ok, _} = q("RELEASE SAVEPOINT probe_false_eq")
+
+               assert q!("SELECT #{p}.elzoo_tenant_id(), #{p}.elzoo_space_ids()") == [[nil, []]]
+               assert q!("SELECT count(*) FROM #{p}.flat") == [[0]]
+               assert q!("SELECT count(*) FROM #{p}.notes") == [[0]]
+               {:error, :rollback_probe}
+             end)
   end
 end

@@ -16,24 +16,25 @@ defmodule Elzoo.TenantIsolation.Migration do
 
   @doc false
   def tenant_id_body,
-    do: " SELECT NULLIF(pg_catalog.current_setting('elzoo.tenant_id', true), '') "
+    do:
+      " SELECT CASE WHEN pg_catalog.current_setting('elzoo.tenant_id', true) OPERATOR(pg_catalog.=) ''::pg_catalog.text THEN NULL::pg_catalog.text ELSE pg_catalog.current_setting('elzoo.tenant_id', true) END "
 
   @doc false
   def space_ids_body,
     do:
-      " SELECT COALESCE(NULLIF(pg_catalog.current_setting('elzoo.space_ids', true), '')::text[], '{}') "
+      " SELECT COALESCE((CASE WHEN pg_catalog.current_setting('elzoo.space_ids', true) OPERATOR(pg_catalog.=) ''::pg_catalog.text THEN NULL::pg_catalog.text ELSE pg_catalog.current_setting('elzoo.space_ids', true) END)::pg_catalog.text[], '{}'::pg_catalog.text[]) "
 
   @doc "Create `prefix.elzoo_tenant_id()` and `prefix.elzoo_space_ids()`."
   def install(prefix) do
     p = identifier!(prefix)
 
     execute("""
-    CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS text LANGUAGE sql STABLE
+    CREATE OR REPLACE FUNCTION #{p}.elzoo_tenant_id() RETURNS pg_catalog.text LANGUAGE sql STABLE
     AS $$#{tenant_id_body()}$$
     """)
 
     execute("""
-    CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS text[] LANGUAGE sql STABLE
+    CREATE OR REPLACE FUNCTION #{p}.elzoo_space_ids() RETURNS pg_catalog.text[] LANGUAGE sql STABLE
     AS $$#{space_ids_body()}$$
     """)
   end
