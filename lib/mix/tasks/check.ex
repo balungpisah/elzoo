@@ -159,7 +159,7 @@ defmodule Mix.Tasks.Check do
     Mix.shell().info("Piece directories: #{Enum.join(dirs, ", ")}")
 
     Mix.shell().info(
-      "Use the slowest modules above to lower root_shard_size or add a directory to root_heavy."
+      "Lower root_shard_size or add a directory to root_heavy in test/support/aggregate_shards.json."
     )
 
     Mix.shell().info("::warning title=Root-a shard over budget::#{line}")
