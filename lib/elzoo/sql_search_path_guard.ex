@@ -25,10 +25,12 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   Limits: this static AST pass cannot infer PostgreSQL column types for untyped column
   expressions (for example, `WHERE minor_units <> 0` where `minor_units` is a `numeric`
-  column in the database schema). Installed DDL objects and representative runtime SQL
-  statements across the PostgreSQL-backed Pieces are exercised by finite scenarios in the
-  companion live PostgreSQL 19 shadow-schema test harness
-  (`test/sql_search_path_completeness_test.exs`); those tests cover the installed catalog
+  column in the database schema), and its caller-to-builder parameter flow does not trace
+  fragments routed through higher-order calls (such as function captures or anonymous functions
+  passed to `Enum` or other higher-order helpers). Installed DDL objects and representative
+  runtime SQL statements across the PostgreSQL-backed Pieces are exercised by finite scenarios
+  in the companion live PostgreSQL 19 shadow-schema test harness
+  (`test/sql_search_path_completeness_test.exs`); those tests cover only the installed catalog
   objects and exercised statements against the harness's shadow families and are not an
   exhaustive proof of every runtime branch.
 
