@@ -64,7 +64,7 @@ defmodule ElzooAshSpike.Admission do
   end
 
   def step(state, _, _), do: reject(state, :invalid_command)
-  defp valid_id?(id), do: is_binary(id) and byte_size(id) in 1..64
+  defp valid_id?(id), do: is_binary(id) and byte_size(id) in 1..64 and String.valid?(id)
   defp accept(state), do: {{:ok, snapshot(state)}, state}
   defp reject(state, reason), do: {{:error, reason}, state}
 end

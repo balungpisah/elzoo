@@ -83,8 +83,13 @@ execution results are recorded in `docs/work/ELZ-015.md` at the repository root.
   (ELZ-009, `test/durable_log_postgres_test.exs`,
   `test/reactor_durable_state_test.exs`), and AshOban 0.10.3 triggers A1–A4
   plus Reactor inside an Oban 2.24.2 worker O9 (ELZ-010,
-  `test/elz010_job_provider_test.exs`; `ash_oban` and `oban` are in this
-  spike's lock only). They are comparisons, not shipped adapters.
+  `test/elz010_job_provider_test.exs`; `ash_oban` is in this spike's lock
+  only, while `oban` is also pinned in the root `mix.exs`). They are
+  comparisons, not shipped adapters.
+- `yamerl` (0.10.0) remains a transitive Hex dependency of `yaml_elixir`
+  (pulled via `ash_ai`) in this spike's lock rather than overriding it with
+  the root repository's `yamerl` fork pin, because this spike does not parse
+  untrusted YAML frontmatter.
 - Money/accounting, Cedar and live model routing are not exercised. A new Cure
   decision/bridge is not needed for this narrow experiment and is not claimed
   as tested.

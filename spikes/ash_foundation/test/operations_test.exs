@@ -157,6 +157,21 @@ defmodule ElzooAshSpike.OperationsTest do
     refute Enum.any?(:telemetry.list_handlers([:elzoo, :admission, :operation]), &(&1.id == id))
   end
 
+  test "non-UTF-8 work_id binaries are rejected by Admission.step/3 and AdmissionServer.command/4",
+       ctx do
+    alias ElzooAshSpike.Admission
+
+    initial = Admission.new(ctx.tenant)
+
+    assert {{:error, :invalid_work_id}, ^initial} =
+             Admission.step(initial, :admit, %{work_id: <<0xFF>>})
+
+    assert {:error, :invalid_work_id} =
+             AdmissionServer.command(ctx.server, ctx.tenant, :admit, %{work_id: <<0xFF>>})
+
+    assert {:ok, %{state: %{active: 0, revision: 0}}} = call(ctx, :snapshot)
+  end
+
   def observe(_event, measurements, metadata, pid),
     do: send(pid, {:observed, measurements, metadata})
 
