@@ -7737,13 +7737,14 @@ defmodule Elzoo.RunEngineTest do
     # last committed record; the Attempt changes while the engine is down; a new engine
     # folds the view record at its start.
     defp unsent_case(c, trap_opts, phase, reserved_before) do
-      engine = start(c, trap_opts)
+      {resume_run?, engine_opts} = Keyword.pop(trap_opts, :resume_run, false)
+      engine = start(c, engine_opts)
       send_async(engine)
       assert_receive {:trapped, _}, 5_000
       wait_unit(c, &(&1.slots[{1, 0}] != nil and &1.slots[{1, 0}].phase == phase))
       assert budget_status(c, "root") == %{committed: 0, reserved: reserved_before}
       halt_engine(c, engine)
-      if trap_opts[:resume_run], do: :sys.resume(c.run)
+      if resume_run?, do: :sys.resume(c.run)
       change_attempt_down(c)
       engine = start(c)
       assert view(engine).slots[{1, 0}].phase == :settled
@@ -8772,7 +8773,8 @@ defmodule Elzoo.RunEngineTest do
     # asks it).
     defp unsent_end(c, trap_opts, phase, reserved_before, check_gate? \\ false) do
       parent = self()
-      engine = bounded_start(c, trap_opts)
+      {resume_run?, engine_opts} = Keyword.pop(trap_opts, :resume_run, false)
+      engine = bounded_start(c, engine_opts)
       send_async(engine)
       assert_receive {:trapped, _}, 5_000
 
@@ -8784,7 +8786,7 @@ defmodule Elzoo.RunEngineTest do
 
       assert budget_status(c, "root") == %{committed: 0, reserved: reserved_before}
       halt_engine(c, engine)
-      if trap_opts[:resume_run], do: :sys.resume(c.run)
+      if resume_run?, do: :sys.resume(c.run)
       end_run(c)
 
       gate = %{

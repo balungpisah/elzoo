@@ -206,8 +206,23 @@ defmodule Elzoo.RunHostRecoveryTest do
       assert [held: :woken] = attribute(host, fn -> RunHost.wake(host, [:held]) end)
       assert_receive {:terminal, :held, :failed}, 10_000
       lost_outcome!(host, :held, spec)
-      assert [owner] = Enum.filter(alive_pids(spawned()), &intent?/1)
-      assert %{revision: ^landed, attempts: 1} = EffectIntent.status(owner)
+      # Terminal recovered EffectIntent is stopped on settlement (#1751); verify no
+      # leaked live owner and that the durable intent stream stays at `landed` (1 attempt).
+      assert Enum.filter(alive_pids(spawned()), &intent?/1) == []
+      assert heads(env, "intent/") == %{intent => landed}
+      {:ok, binding} = Elzoo.EffectIntent.Binding.load(Elzoo.RunHost.TestBinding)
+
+      snapshot =
+        Elzoo.Checkpoint.recover(
+          env.stores[:intent_store],
+          intent,
+          EffectIntent.fold(Elzoo.RunHost.TestBinding),
+          1,
+          &Elzoo.EffectIntent.Model.decode(&1, binding)
+        )
+
+      assert elem(snapshot.cursor, 0) == landed
+      assert Elzoo.EffectIntent.Policy.count(snapshot.model.policy) == 1
       assert length(requests(stub)) == 1
     end
 
