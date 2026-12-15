@@ -49,7 +49,7 @@ defmodule Elzoo.RunHost do
 
   @doc "Starts one host; the options are listed in the README (Start)."
   def start_link(opts) do
-    if Keyword.keyword?(opts) and is_atom(Keyword.get(opts, :name)),
+    if unique_keyword?(opts) and valid_name?(Keyword.get(opts, :name)),
       do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name])),
       else: {:error, :invalid_options}
   end
@@ -270,7 +270,7 @@ defmodule Elzoo.RunHost do
   end
 
   defp options(opts) do
-    with true <- Keyword.keyword?(opts),
+    with true <- unique_keyword?(opts),
          true <- Enum.all?(Keyword.keys(opts), &(&1 in @required or &1 in @optional)),
          c = Map.new(opts),
          true <- Enum.all?(@required, &Map.has_key?(c, &1)),
@@ -285,7 +285,7 @@ defmodule Elzoo.RunHost do
          true <- optional_fun?(c[:fencing_proof], 1),
          true <- on_terminal?(c[:on_terminal]) and optional_fun?(c[:on_lost], 2),
          true <- Map.get(c, :allow_volatile, false) in [true, false],
-         true <- is_atom(Map.get(c, :name)),
+         true <- valid_name?(Map.get(c, :name)),
          timeout = Map.get(c, :start_timeout_ms, 60_000),
          true <- is_integer(timeout) and timeout in 1..86_400_000,
          true <- node_time?(Map.get(c, :node_time, LeaseCheck)) do
@@ -303,6 +303,18 @@ defmodule Elzoo.RunHost do
       _ -> :error
     end
   end
+
+  defp unique_keyword?(opts) do
+    if Keyword.keyword?(opts) do
+      keys = Keyword.keys(opts)
+      length(keys) == length(Enum.uniq(keys))
+    else
+      false
+    end
+  end
+
+  defp valid_name?(nil), do: true
+  defp valid_name?(name), do: is_atom(name) and name not in [true, false]
 
   # The `node_time` option: a loaded module with now/0, send_after/3 and cancel/1.
   defp node_time?(module) do

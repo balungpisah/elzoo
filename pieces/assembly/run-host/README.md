@@ -51,7 +51,9 @@ Optional: `start_timeout_ms` (1..86,400,000, default 60,000: the start deadline 
 Run, Runs), `fencing_proof` (`fn run_ref -> :fenced \| :unproven end`, Recovery),
 `on_terminal` (`fn run_ref, outcome -> _ end` or `fn run_ref, outcome, incarnation -> _ end`),
 `on_lost` (`fn run_ref, reason -> _ end`), `allow_volatile` (`true` passes EffectIntent's
-explicit `allow_volatile: true` for a Memory namespace), `name`, and `node_time`, a test
+explicit `allow_volatile: true` for a Memory namespace), `name` (non-boolean atom, or
+`nil`/omitted for an unnamed host whose Registries are named after `owner_id`), and
+`node_time`, a test
 seam (as `Elzoo.Lease`'s `test_hook` is): a loaded module with `now/0` (milliseconds),
 `send_after(pid, message, delay_ms)` returning a reference, and `cancel(reference)`. Every
 read of node time by the host and every lease timer of the host goes through it (the
@@ -69,7 +71,8 @@ adds to the documented interface (no other arity of `lease_reading` is part of i
 reading is only meaningful to a host on the same node time: the host does not check which
 clock a reading was taken on (Limits), and the public `input/5` and `control/5` accept no
 reading from a caller. Anything else, a list
-that is not a keyword list, or a missing or out-of-range option is
+that is not a keyword list, duplicate keyword keys, a boolean (`true`/`false`) or
+non-atom `name`, or a missing or out-of-range option is
 `{:error, :invalid_options}`. Callback delivery is not durable.
 
 The host starts two Registries (the Unit directory's and one for the engine names: an
@@ -864,7 +867,11 @@ with no clock measurement.
   callbacks stopped at reap and a callback that reaps its own Run; after a seized lease, an
   `on_lost` callback that calls `wake/2` for its own Run (it waits on its own teardown
   until a reap stops it) and one whose caller's process wakes the Run (deferred until the
-  callback has ended, then answered); options and profile refusals;
+  callback has ended, then answered); options (including duplicate keyword keys and
+  boolean/non-atom `name` refusals in `start_link/1` and `init/1`, while accepting
+  omitted or `nil` `name`) and profile refusals; `Runner` per-Run ETS table
+  `:protected` access (allowing concurrent reads while external `:ets.insert`/delete
+  fails with `ArgumentError`);
   Unit identities that would name another Run's streams; a Registry exit stopping the
   host; the Registry names of a host without `name`; a Run's group leader gone after its
   reap and after a normal stop of its host; a killed host whose link ends the Run's worker
@@ -1346,3 +1353,19 @@ Cure outcome table and the engine's results.
   (and Run loss) or `{:error, :not_running}` (when the worker has exited) rather than
   `:terminal` / unguarded submission when a terminal Run's lease was seized before
   `reap/2`.
+- **2026-12-15 (breaking, Proposal #1737, #1750):** `Elzoo.RunHost.Runner` now creates
+  its per-Run ETS table `:protected` (matching `Elzoo.RunHost`) so only the owning
+  `Runner` process can insert or delete `:attempt`, `:stream_forwarder`, and
+  `:in_flight` entries while readers keep concurrent read access, and
+  `Elzoo.RunHost.start_link/1` and `init/1` now refuse duplicate keyword keys
+  (including duplicate `:name`, eliminating the GenServer vs. Registry name
+  split-brain) and boolean (`true`/`false`) or non-atom `:name` options with
+  `{:error, :invalid_options}` (omitted `:name` and `name: nil` remain accepted for an
+  unnamed host whose Registries are named after `owner_id`). **What breaks:** callers
+  passing duplicate keyword keys or `name: true`/`name: false` to
+  `Elzoo.RunHost.start_link/1` (or `Elzoo.RunHost.init/1`), and same-VM processes
+  attempting to mutate a `Runner` ETS table directly, are now refused (or raise
+  `ArgumentError` on external ETS writes). **How to move:** pass unique keyword option
+  keys with a non-boolean atom `:name` (or omit `:name` / pass `name: nil`), and
+  observe Run state through `Elzoo.RunHost` APIs instead of mutating internal ETS
+  tables.
