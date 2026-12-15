@@ -99,6 +99,9 @@ defmodule Elzoo.ObjectStore.Binding do
     }
   end
 
+  @max_bytes 0xFFFFFFFFFFFFFFFF
+  @max_frame 65_535
+
   @doc "Canonical arguments: `arguments(:put, key:, sha256:, bytes:, content_type:)` or `arguments(:delete, key:)`."
   def arguments(:put, fields) do
     key = Keyword.fetch!(fields, :key)
@@ -106,22 +109,43 @@ defmodule Elzoo.ObjectStore.Binding do
     bytes = Keyword.fetch!(fields, :bytes)
     ct = Keyword.get(fields, :content_type, "application/octet-stream")
 
-    true = is_binary(sha) and byte_size(sha) == 32 and is_integer(bytes) and bytes >= 0
+    unless Elzoo.ObjectStore.key?(key),
+      do: raise(ArgumentError, "invalid object key")
+
+    unless is_binary(sha) and byte_size(sha) == 32,
+      do: raise(ArgumentError, "sha256 must be a 32-byte binary")
+
+    unless is_integer(bytes) and bytes >= 0 and bytes <= @max_bytes,
+      do: raise(ArgumentError, "bytes must be an integer in 0..#{@max_bytes}")
+
+    unless Elzoo.ObjectStore.Config.text?(ct, 256),
+      do: raise(ArgumentError, "invalid content_type")
 
     "elzoo/object-store-put/1" <>
       frame(key) <> sha <> <<bytes::unsigned-64>> <> frame(ct)
   end
 
-  def arguments(:delete, fields),
-    do: "elzoo/object-store-delete/1" <> frame(Keyword.fetch!(fields, :key))
+  def arguments(:delete, fields) do
+    key = Keyword.fetch!(fields, :key)
 
-  defp frame(text) when is_binary(text), do: <<byte_size(text)::unsigned-16, text::binary>>
+    unless Elzoo.ObjectStore.key?(key),
+      do: raise(ArgumentError, "invalid object key")
+
+    "elzoo/object-store-delete/1" <> frame(key)
+  end
+
+  defp frame(text) when is_binary(text) and byte_size(text) <= @max_frame,
+    do: <<byte_size(text)::unsigned-16, text::binary>>
+
+  defp frame(_),
+    do: raise(ArgumentError, "frame must be a binary of at most #{@max_frame} bytes")
 
   @doc false
   def decode("elzoo/object-store-put/1" <> rest) do
     with <<kl::unsigned-16, key::binary-size(kl), sha::binary-size(32), bytes::unsigned-64,
            cl::unsigned-16, ct::binary-size(cl)>> <- rest,
-         true <- Elzoo.ObjectStore.key?(key) do
+         true <- Elzoo.ObjectStore.key?(key),
+         true <- Elzoo.ObjectStore.Config.text?(ct, 256) do
       {:ok, %{operation: :put, key: key, sha256: sha, bytes: bytes, content_type: ct}}
     else
       _ -> :error

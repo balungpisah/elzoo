@@ -9,7 +9,7 @@ defmodule Elzoo.ObjectStore.Request do
   # deadline or on caller death (no link to the caller).
 
   alias Elzoo.Http.BoundedBody
-  alias Elzoo.ObjectStore.{Config, Result}
+  alias Elzoo.ObjectStore.{Config, ListXml, Result}
 
   @tag :elzoo_object_store_body
   @error_body_cap 65_536
@@ -61,9 +61,13 @@ defmodule Elzoo.ObjectStore.Request do
         base ++ [connect_options: [timeout: @connect_timeout_ms]]
       end
 
+    # ReqS3.handle_s3_url/1 appends :req_s3_decode_body while the request runs. Keep
+    # decode_body: false AND halt the response step pipeline before :req_s3_decode_body so
+    # ReqS3's :xmerl decoder is never invoked.
     options
     |> Req.new()
     |> ReqS3.attach(aws_endpoint_url_s3: config.endpoint)
+    |> Req.Request.append_response_steps(elzoo_skip_s3_decode: &halt_response/1)
   end
 
   @doc false
@@ -184,24 +188,21 @@ defmodule Elzoo.ObjectStore.Request do
       [{"list-type", "2"}, {"prefix", prefix}, {"max-keys", Integer.to_string(page_size)}] ++
         if(continuation, do: [{"continuation-token", continuation}], else: [])
 
-    # The page body is collected under the cap. list_body/1 runs after Req's own response steps
-    # and before req_s3's :req_s3_decode_body, which ReqS3.handle_s3_url/1 appends while the
-    # request runs: a 200 within the cap gets its collected body for req_s3 to decode; any other
-    # response halts the pipeline, so an oversize page or an error body is never decoded.
+    # The page body is collected under the cap with decode_body: false (and response steps
+    # halted before :req_s3_decode_body) so ReqS3's :xmerl decoder is never invoked; a 200
+    # page within the cap is parsed by Elzoo.ObjectStore.ListXml.
     resp =
-      req
-      |> Req.Request.append_response_steps(elzoo_list_body: &list_body/1)
-      |> Req.request!(
+      Req.request!(req,
         method: :get,
         url: "s3://#{config.bucket}",
         params: params,
-        decode_body: true,
+        decode_body: false,
         into: capped(list_body_cap(page_size))
       )
 
     cond do
       resp.status == 200 and BoundedBody.oversize?(resp) -> Result.unknown(base, :unexpected)
-      resp.status == 200 -> listed(resp.body, page_size, base)
+      resp.status == 200 -> listed(collected(resp), page_size, base)
       true -> Result.classify_error(base, resp.status, body_code(resp), :list)
     end
   end
@@ -259,23 +260,16 @@ defmodule Elzoo.ObjectStore.Request do
     end)
   end
 
-  defp listed(%{"ListBucketResult" => %{} = r}, page_size, base) do
-    contents = List.wrap(Map.get(r, "Contents", []))
-    keys = Enum.map(contents, &(is_map(&1) && &1["Key"]))
-    truncated = r["IsTruncated"]
-    token = r["NextContinuationToken"]
-
-    cond do
-      not Enum.all?(keys, &is_binary/1) or length(keys) > page_size ->
-        Result.unknown(base, :unexpected)
-
-      truncated == "true" and is_binary(token) and token != "" ->
+  defp listed(xml, page_size, base) when is_binary(xml) do
+    case ListXml.parse(xml, page_size) do
+      {:ok, %{keys: keys, is_truncated: "true", next_continuation_token: token}}
+      when is_binary(token) and token != "" ->
         Map.merge(base, %{status: :listed, keys: keys, truncated: true, continuation: token})
 
-      truncated == "false" ->
+      {:ok, %{keys: keys, is_truncated: "false"}} ->
         Map.merge(base, %{status: :listed, keys: keys, truncated: false, continuation: nil})
 
-      true ->
+      _ ->
         Result.unknown(base, :unexpected)
     end
   end
@@ -285,8 +279,8 @@ defmodule Elzoo.ObjectStore.Request do
   # ---- bodies
 
   # Pull the caller's enumerable one element at a time. A failure inside it, a non-binary
-  # element or more bytes than declared stops the transfer with a tagged throw (classified
-  # `unknown{transport}`: the body transfer was interrupted after dispatch).
+  # element, or more or fewer bytes than declared stops the transfer with a tagged throw
+  # (classified `unknown{transport}`: the body transfer was interrupted after dispatch).
   defp guarded(enum, length) do
     Stream.resource(
       fn -> {&Enumerable.reduce(enum, &1, fn x, _ -> {:suspend, x} end), 0} end,
@@ -312,6 +306,7 @@ defmodule Elzoo.ObjectStore.Request do
               throw({@tag, :not_binary})
 
             {done, _} when done in [:done, :halted] ->
+              if sent != length, do: throw({@tag, :underflow})
               {:halt, :done}
           end
       end,
@@ -330,11 +325,7 @@ defmodule Elzoo.ObjectStore.Request do
   # the envelope.
   defp list_body_cap(page_size), do: 65_536 + page_size * 8_192
 
-  defp list_body({request, response}) do
-    if response.status == 200 and not BoundedBody.oversize?(response),
-      do: {request, %{response | body: collected(response)}},
-      else: Req.Request.halt(request, response)
-  end
+  defp halt_response({request, response}), do: Req.Request.halt(request, response)
 
   defp body_code(resp) do
     body =

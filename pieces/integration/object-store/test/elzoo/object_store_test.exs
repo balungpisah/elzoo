@@ -340,6 +340,7 @@ defmodule Elzoo.ObjectStoreTest do
       "elzoo/object_store.ex",
       "elzoo/object_store/binding.ex",
       "elzoo/object_store/config.ex",
+      "elzoo/object_store/list_xml.ex",
       "elzoo/object_store/presigned.ex",
       "elzoo/object_store/request.ex",
       "elzoo/object_store/result.ex"
@@ -550,6 +551,8 @@ defmodule Elzoo.ObjectStoreTest do
           finch: false,
           bucket: "Bad_Bucket",
           bucket: "ab",
+          bucket: "a..b",
+          bucket: "192.168.1.1",
           credentials: "literal-secret",
           max_object_bytes: 5 * 1024 * 1024 * 1024 + 1,
           max_page_size: 1001,

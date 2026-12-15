@@ -1193,4 +1193,315 @@ defmodule Elzoo.ObjectStoreGcsStubTest do
     refute_received :cred_called
     refute_received {:stub_connection, ^ref}
   end
+
+  test "R15 #1745: ListXml decodes entities, CDATA, namespaces, comments/PIs, and rejects malformed XML" do
+    alias Elzoo.ObjectStore.ListXml
+
+    bom = <<0xEF, 0xBB, 0xBF>>
+
+    xml =
+      bom <>
+        ~s(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>) <>
+        ~s(<!-- prolog comment --><?custom-pi data?>) <>
+        ~s(<s3:ListBucketResult xmlns:s3="http://s3.amazonaws.com/doc/2006-03-01/">) <>
+        ~s(<s3:Name>stub-bucket</s3:Name>) <>
+        ~s(<s3:IsTruncated>true</s3:IsTruncated>) <>
+        ~s(<s3:Contents>) <>
+        ~s(<s3:Key> p/a &amp; &lt;b&gt; &quot;c&quot; &apos;d&apos; &#65;&#x62;&#x2603;&#128640; &amp;lt; </s3:Key>) <>
+        ~s(<s3:Owner><s3:Key>ignored-nested-key</s3:Key></s3:Owner>) <>
+        ~s(</s3:Contents>) <>
+        ~s(<s3:Contents>) <>
+        ~s(<s3:Key>p/<!-- ignored --><![CDATA[<raw&text>\r\nline2]]>&#13;end</s3:Key>) <>
+        ~s(</s3:Contents>) <>
+        ~s(<s3:CommonPrefixes><s3:Key>ignored-common-prefix-key</s3:Key></s3:CommonPrefixes>) <>
+        ~s(<s3:NextContinuationToken>tok&amp;next&#x31;</s3:NextContinuationToken>) <>
+        ~s(</s3:ListBucketResult><!-- epilog -->)
+
+    {c, _ref} = s3(reply(200, [{"content-type", "application/xml"}], xml))
+
+    assert %{
+             status: :listed,
+             keys: [
+               " p/a & <b> \"c\" 'd' Ab☃🚀 &lt; ",
+               "p/<raw&text>\nline2\rend"
+             ],
+             truncated: true,
+             continuation: "tok&next1"
+           } = checked(OS.list(c, "p/"))
+
+    # Extracted keys and continuation tokens must not retain a large surrounding XML buffer.
+    padded_xml =
+      "<ListBucketResult><Prefix>" <>
+        String.duplicate("x", 200_000) <>
+        "</Prefix><IsTruncated>true</IsTruncated>" <>
+        "<Contents><Key>p/small</Key></Contents>" <>
+        "<NextContinuationToken>tok1</NextContinuationToken></ListBucketResult>"
+
+    assert {:ok, %{keys: [k], next_continuation_token: tok}} = ListXml.parse(padded_xml, 10)
+    assert k == "p/small"
+    assert tok == "tok1"
+    assert :binary.referenced_byte_size(k) < 1_024
+    assert :binary.referenced_byte_size(tok) < 1_024
+
+    # Malformed XML, DOCTYPE/DTD, invalid entities/chars, structural violations, and excess depth
+    # are rejected as unknown{unexpected}.
+    deep_open = for i <- 1..70, into: "", do: "<d#{i}>"
+    deep_close = for i <- 70..1//-1, into: "", do: "</d#{i}>"
+
+    malformed_bodies = [
+      "",
+      "   ",
+      "plain text",
+      <<0xFF, 0xFE>>,
+      "<!DOCTYPE ListBucketResult [<!ENTITY x \"a\">]><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated>",
+      "<ListBucketResult><IsTruncated>false</Wrong></ListBucketResult>",
+      "<s3:ListBucketResult><s3:IsTruncated>false</IsTruncated></s3:ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>trailing",
+      "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult><Extra/>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&unknown;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a&b</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&amp</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#x;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#0;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#x0;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#11;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#xD800;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#xFFFE;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>&#x110000;</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a" <>
+        <<0>> <> "b</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a" <>
+        <<0xEF, 0xBF, 0xBE>> <> "b</Key></Contents></ListBucketResult>",
+      "<ListBucketResult a=1><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult a=\"1\"b=\"2\"><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult a=\"1\" a=\"2\"><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult a=\"1<2\"><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult><!-- a -- b --><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult><!-- unclosed",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key><![CDATA[unclosed</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a]]>b</Key></Contents></ListBucketResult>",
+      " <?xml version=\"1.0\"?><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<?xml version=\"1.0\" encoding=\"UTF-16\"?><ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult>" <>
+        deep_open <> deep_close <> "<IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents/></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Size>1</Size></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key/></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key></Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a</Key><Key>b</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a<x/>b</Key></Contents></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>false</IsTruncated></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>a</NextContinuationToken><NextContinuationToken>b</NextContinuationToken></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken/></ListBucketResult>",
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>1</Key></Contents><Contents><Key>2</Key></Contents><Contents><Key>3</Key></Contents></ListBucketResult>"
+    ]
+
+    for body <- malformed_bodies do
+      {c, _ref} = s3(reply(200, [{"content-type", "application/xml"}], body))
+
+      assert %{status: :unknown, reason: :unexpected} =
+               checked(OS.list(c, "p/", page_size: 2)),
+             "expected unknown{unexpected} for body: #{inspect(body)}"
+    end
+  end
+
+  test "R15 #1745: Binding.arguments/2 enforces key, content_type, bytes uint64, and frame bounds" do
+    alias Elzoo.ObjectStore.Binding
+
+    sha = H.sha("payload")
+    max_uint64 = 0xFFFFFFFFFFFFFFFF
+
+    # Boundary valid values round-trip cleanly.
+    max_key = String.duplicate("k", 1_024)
+    max_ct = String.duplicate("a", 256)
+
+    for bytes <- [0, max_uint64] do
+      encoded =
+        Binding.arguments(:put, key: max_key, sha256: sha, bytes: bytes, content_type: max_ct)
+
+      assert {:ok,
+              %{operation: :put, key: ^max_key, sha256: ^sha, bytes: ^bytes, content_type: ^max_ct}} =
+               Binding.decode(encoded)
+    end
+
+    assert {:ok, %{operation: :delete, key: ^max_key}} =
+             Binding.decode(Binding.arguments(:delete, key: max_key))
+
+    # Overflowing bytes (2^64 would silently wrap to 0 in <<bytes::unsigned-64>>) and negative/non-int bytes fail.
+    for bad_bytes <- [max_uint64 + 1, max_uint64 + 100, -1, 1.0, "1", nil] do
+      assert_raise ArgumentError, fn ->
+        Binding.arguments(:put, key: "k", sha256: sha, bytes: bad_bytes)
+      end
+    end
+
+    # Invalid keys (including > 1024 and >= 65_536 which would wrap 16-bit frame length) fail on :put and :delete.
+    for bad_key <- [
+          "",
+          "a//b",
+          "../escape",
+          "ctl\nkey",
+          <<0xFF>>,
+          String.duplicate("k", 1_025),
+          String.duplicate("k", 65_536),
+          :atom
+        ] do
+      assert_raise ArgumentError, fn ->
+        Binding.arguments(:put, key: bad_key, sha256: sha, bytes: 1)
+      end
+
+      assert_raise ArgumentError, fn ->
+        Binding.arguments(:delete, key: bad_key)
+      end
+    end
+
+    # Invalid content_type (empty, control char, invalid UTF-8, > 256, >= 65_536) fails.
+    for bad_ct <- [
+          "",
+          "text/plain\r\n",
+          <<"text/", 0xFF>>,
+          String.duplicate("a", 257),
+          String.duplicate("a", 65_536),
+          :plain
+        ] do
+      assert_raise ArgumentError, fn ->
+        Binding.arguments(:put, key: "k", sha256: sha, bytes: 1, content_type: bad_ct)
+      end
+    end
+
+    # Invalid sha256 fails.
+    for bad_sha <- ["short", <<0::248>>, nil, 123] do
+      assert_raise ArgumentError, fn ->
+        Binding.arguments(:put, key: "k", sha256: bad_sha, bytes: 1)
+      end
+    end
+
+    # Binding.decode/1 refuses forged wire payloads with invalid content_type or invalid key.
+    oversized_ct = String.duplicate("a", 257)
+
+    raw_oversized_ct =
+      "elzoo/object-store-put/1" <>
+        <<1::unsigned-16, "k", sha::binary, 1::unsigned-64, byte_size(oversized_ct)::unsigned-16,
+          oversized_ct::binary>>
+
+    assert :error = Binding.decode(raw_oversized_ct)
+  end
+
+  test "R15 #1745: Request.guarded/2 fails fast with unknown{transport} on stream underflow" do
+    # Without underflow detection, a short stream halts cleanly after sending fewer bytes than
+    # Content-Length and waits until deadline_ms (5_000 ms) returning unknown{deadline}.
+    for {chunks, declared} <- [{["ab"], 5}, {[], 5}, {["a", "b"], 10}] do
+      {c, ref} = s3(:silent)
+      started = System.monotonic_time(:millisecond)
+
+      assert %{status: :unknown, reason: :transport} =
+               OS.put(c, "k", {:stream, chunks, declared},
+                 content_sha256: H.sha("ab"),
+                 deadline_ms: 5_000
+               )
+
+      assert System.monotonic_time(:millisecond) - started < 2_000
+      assert_receive {:stub_connection, ^ref}, 2_000
+    end
+
+    # Overflow also fails fast as unknown{transport}.
+    {c, _ref} = s3(:silent)
+
+    assert %{status: :unknown, reason: :transport} =
+             OS.put(c, "k", {:stream, ["abc", "def"], 5},
+               content_sha256: H.sha("abcdef"),
+               deadline_ms: 5_000
+             )
+
+    # An exact zero-byte stream succeeds cleanly without triggering underflow.
+    sha_empty = H.sha("")
+    {c, ref} = s3(reply(200, [{"x-amz-checksum-sha256", Base.encode64(sha_empty)}]))
+
+    assert %{status: :committed, bytes: 0} =
+             checked(OS.put(c, "k", {:stream, [], 0}, content_sha256: sha_empty))
+
+    request!(ref)
+  end
+
+  test "R15 #1745: Config.bucket?/1 refuses consecutive dots and IPv4-formatted names" do
+    base = [
+      store_id: "s",
+      endpoint: "http://127.0.0.1:9",
+      region: "us-east-1",
+      credentials: fn -> :x end
+    ]
+
+    for bad <- [
+          "a..b",
+          "a...b",
+          "my..bucket",
+          "1..2",
+          "192.168.1.1",
+          "127.0.0.1",
+          "0.0.0.0",
+          "255.255.255.255",
+          "010.000.000.001",
+          "999.999.999.999"
+        ] do
+      assert {:error, {:invalid_config, :bucket}} = OS.new(Keyword.put(base, :bucket, bad)),
+             "expected invalid_config for bucket #{inspect(bad)}"
+    end
+
+    for good <- ["my.bucket.name", "my.bucket.1", "192.168.1.a", "a.168.1.1", "1.2.3.4.5"] do
+      assert {:ok, %{bucket: ^good}} = OS.new(Keyword.put(base, :bucket, good)),
+             "expected valid config for bucket #{inspect(good)}"
+    end
+  end
+end
+
+defmodule Elzoo.ObjectStoreListXmlAtomTest do
+  # Isolated async: false case so concurrent tests cannot allocate unrelated BEAM atoms
+  # while measuring :erlang.system_info(:atom_count).
+  use ExUnit.Case, async: false
+
+  alias Elzoo.ObjectStore, as: OS
+  alias Elzoo.ObjectStore.ListXml
+  alias Elzoo.ObjectStoreTestHelper, as: H
+
+  test "R15 #1745: list/3 creates zero BEAM atoms on synthetic XML with unique tags and attributes" do
+    warm_xml =
+      "<?xml version='1.0' encoding='UTF-8'?><ListBucketResult><IsTruncated>false</IsTruncated>" <>
+        "<Contents><Key>p/warm</Key></Contents></ListBucketResult>"
+
+    {port, _ref} =
+      H.stub({:reply, H.response(200, [{"content-type", "application/xml"}], warm_xml)})
+
+    assert %{status: :listed, keys: ["p/warm"]} = OS.list(H.stub_config(port), "p/")
+    assert {:ok, %{keys: ["p/warm"]}} = ListXml.parse(warm_xml, 100)
+
+    nonce = System.unique_integer([:positive])
+
+    unique_nodes =
+      for i <- 1..500, into: "" do
+        "<ElzooUniqueTag_#{nonce}_#{i} elzoo_unique_attr_#{nonce}_#{i}=\"v#{i}\">x</ElzooUniqueTag_#{nonce}_#{i}>"
+      end
+
+    synthetic_xml =
+      "<?xml version='1.0' encoding='UTF-8'?><ListBucketResult>" <>
+        unique_nodes <>
+        "<IsTruncated>false</IsTruncated>" <>
+        "<Contents><Key>p/ok</Key></Contents></ListBucketResult>"
+
+    {port2, _ref2} =
+      H.stub({:reply, H.response(200, [{"content-type", "application/xml"}], synthetic_xml)})
+
+    config = H.stub_config(port2)
+
+    atoms_before = :erlang.system_info(:atom_count)
+
+    assert %{status: :listed, keys: ["p/ok"], truncated: false, continuation: nil} =
+             OS.list(config, "p/")
+
+    assert {:ok, %{keys: ["p/ok"], is_truncated: "false"}} = ListXml.parse(synthetic_xml, 100)
+    atoms_after = :erlang.system_info(:atom_count)
+
+    assert atoms_after == atoms_before
+  end
 end

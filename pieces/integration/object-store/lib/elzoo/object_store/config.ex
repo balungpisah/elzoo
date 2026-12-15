@@ -136,9 +136,13 @@ defmodule Elzoo.ObjectStore.Config do
   defp endpoint?(_), do: false
 
   # S3 bucket naming: 3..63 bytes, lowercase letters, digits, '-' and '.', starting and
-  # ending with a letter or digit.
-  defp bucket?(v),
-    do: is_binary(v) and String.match?(v, ~r/\A[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\z/)
+  # ending with a letter or digit, with no consecutive dots and not formatted as an IPv4 address.
+  defp bucket?(v) do
+    is_binary(v) and
+      String.match?(v, ~r/\A[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\z/) and
+      not String.contains?(v, "..") and
+      not String.match?(v, ~r/\A\d+\.\d+\.\d+\.\d+\z/)
+  end
 
   defp credentials_ref?({m, f, a})
        when is_atom(m) and is_atom(f) and is_list(a) and length(a) >= 0,
