@@ -811,28 +811,136 @@ defmodule Elzoo.WebhookOut do
   # ---------------------------------------------------------------- shapes
 
   # A JSON term (the delivery/durable-mailbox rule) and its canonical bytes, at most 65,536.
+  # Validated and encoded in a single byte-budgeted pass so shared-subterm DAGs and oversized
+  # flat terms abort as soon as their canonical byte lower bound exceeds @max_payload.
   defp json(term) do
-    with true <- json?(term, 0),
-         bytes when byte_size(bytes) <= @max_payload <- canonical(term) do
-      {:ok, bytes}
-    else
-      _ -> :error
+    case encode_json(term, @max_payload, 0) do
+      {:ok, iodata, _left} ->
+        bytes = IO.iodata_to_binary(iodata)
+        if byte_size(bytes) <= @max_payload, do: {:ok, bytes}, else: :error
+
+      :error ->
+        :error
     end
   end
 
-  defp json?(v, depth) when is_map(v) and not is_struct(v),
-    do:
-      depth < @max_depth and
-        Enum.all?(v, fn {k, x} -> is_binary(k) and String.valid?(k) and json?(x, depth + 1) end)
+  defp encode_json(nil, left, _depth) when left >= 4, do: {:ok, "null", left - 4}
+  defp encode_json(true, left, _depth) when left >= 4, do: {:ok, "true", left - 4}
+  defp encode_json(false, left, _depth) when left >= 5, do: {:ok, "false", left - 5}
 
-  defp json?(v, depth) when is_list(v), do: depth < @max_depth and elements?(v, depth + 1)
-  defp json?(v, _) when is_binary(v), do: String.valid?(v)
-  defp json?(v, _) when is_integer(v) or is_float(v) or v in [nil, true, false], do: true
-  defp json?(_, _), do: false
+  defp encode_json(v, left, _depth) when is_integer(v) do
+    if int_min_bytes(v) <= left do
+      encoded = Jason.encode_to_iodata!(v)
+      len = IO.iodata_length(encoded)
+      if len <= left, do: {:ok, encoded, left - len}, else: :error
+    else
+      :error
+    end
+  end
 
-  defp elements?([], _), do: true
-  defp elements?([h | rest], depth), do: json?(h, depth) and elements?(rest, depth)
-  defp elements?(_, _), do: false
+  defp encode_json(v, left, _depth) when is_float(v) and left >= 3 do
+    encoded = Jason.encode_to_iodata!(v)
+    len = IO.iodata_length(encoded)
+    if len <= left, do: {:ok, encoded, left - len}, else: :error
+  end
+
+  defp encode_json(v, left, _depth) when is_binary(v) do
+    if byte_size(v) + 2 <= left and String.valid?(v) do
+      encoded = Jason.encode_to_iodata!(v)
+      len = IO.iodata_length(encoded)
+      if len <= left, do: {:ok, encoded, left - len}, else: :error
+    else
+      :error
+    end
+  end
+
+  defp encode_json(v, left, depth) when is_list(v) and depth < @max_depth and left >= 2 do
+    encode_list(v, left - 2, depth + 1, true, [])
+  end
+
+  defp encode_json(v, left, depth)
+       when is_map(v) and not is_struct(v) and depth < @max_depth do
+    encode_map(v, left, depth)
+  end
+
+  defp encode_json(_, _, _), do: :error
+
+  # O(1) lower bound on decimal bytes for any integer without allocating a digit string:
+  # ERTS external_size/1 is at most 7 + magnitude bytes (with a margin to 16), so any integer
+  # with ext > 16 has |v| >= 256^(ext - 16) and at least floor((ext - 16) * log10(256)) digits.
+  defp int_min_bytes(v) do
+    sign = if v < 0, do: 1, else: 0
+    ext = :erlang.external_size(v)
+    digits = if ext > 16, do: div((ext - 16) * 24, 10), else: 1
+    sign + digits
+  end
+
+  defp encode_list([], left, _depth, _first, acc),
+    do: {:ok, ["[", Enum.reverse(acc), "]"], left}
+
+  defp encode_list([h | t], left, depth, true, acc) do
+    with {:ok, encoded, left} <- encode_json(h, left, depth) do
+      encode_list(t, left, depth, false, [encoded | acc])
+    end
+  end
+
+  defp encode_list([h | t], left, depth, false, acc) when left >= 1 do
+    with {:ok, encoded, left} <- encode_json(h, left - 1, depth) do
+      encode_list(t, left, depth, false, [encoded, "," | acc])
+    end
+  end
+
+  defp encode_list(_, _, _, _, _), do: :error
+
+  defp encode_map(map, left, _depth) when map_size(map) == 0 do
+    if left >= 2, do: {:ok, "{}", left - 2}, else: :error
+  end
+
+  defp encode_map(map, left, depth) do
+    n = map_size(map)
+
+    # Strict lower bound for n distinct binary keys and n JSON values:
+    # 2 braces + (n - 1) commas + n colons + (2 + 3*(n - 1)) min key bytes + n min value bytes = 6*n.
+    if n * 6 <= left do
+      # Reserve 2*n + 1 structural bytes plus at least 1 byte per value while validating/encoding keys.
+      key_budget = left - (3 * n + 1)
+
+      with {:ok, entries, rem_budget} <- encode_map_keys(map, key_budget) do
+        entries
+        |> List.keysort(0)
+        |> encode_map_values(rem_budget + n, depth + 1, true, [])
+      end
+    else
+      :error
+    end
+  end
+
+  defp encode_map_keys(map, budget) do
+    Enum.reduce_while(map, {:ok, [], budget}, fn {k, v}, {:ok, acc, left} ->
+      if is_binary(k) and byte_size(k) + 2 <= left and String.valid?(k) do
+        ek = Jason.encode_to_iodata!(k)
+        ek_len = IO.iodata_length(ek)
+
+        if ek_len <= left do
+          {:cont, {:ok, [{k, ek, v} | acc], left - ek_len}}
+        else
+          {:halt, :error}
+        end
+      else
+        {:halt, :error}
+      end
+    end)
+  end
+
+  defp encode_map_values([], left, _depth, _first, acc),
+    do: {:ok, ["{", Enum.reverse(acc), "}"], left}
+
+  defp encode_map_values([{_k, ek, v} | rest], left, depth, first, acc) do
+    with {:ok, ev, left} <- encode_json(v, left, depth) do
+      part = if first, do: [ek, ":", ev], else: [",", ek, ":", ev]
+      encode_map_values(rest, left, depth, false, [part | acc])
+    end
+  end
 
   @doc false
   # Compact Jason 1.4.5 with the keys of every object sorted by their bytes.

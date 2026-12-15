@@ -72,9 +72,9 @@ defmodule Elzoo.WebhookOut.Adapter do
     with {:ok, row} <- read(b, a, try),
          {:ok, target} <- egress(b, a.tenant, row.url),
          {:ok, key} <- secret(b, row.secret),
-         {:ok, req} <- transport(b, target),
+         {:ok, req} <- transport(b, target, row.url),
          {:ok, ts} <- timestamp(b) do
-      post(b, req, row.url, a.event_id, ts, row.payload, key)
+      post(b, req, a.event_id, ts, row.payload, key)
     end
   end
 
@@ -131,16 +131,20 @@ defmodule Elzoo.WebhookOut.Adapter do
   end
 
   # The host's Req options for the pinned addresses, then the Piece's own. connect_options is
-  # never set here: Req.merge/2 would replace the host's as a whole.
-  defp transport(b, target) do
+  # never set here: Req.merge/2 would replace the host's as a whole. If the transport sets an
+  # IP-pinned url or base_url, keep only its scheme/host/port and attach the endpoint's path and
+  # query (dropping :base_url so Req.Steps.put_base_url cannot prefix or absorb the route) so the
+  # POST never clobbers the pinned address back to the unpinned hostname.
+  defp transport(b, target, url) do
     with {:ok, opts} <- b.transport.(target),
-         true <- Keyword.keyword?(opts) do
+         true <- Keyword.keyword?(opts),
+         {:ok, req} <- opts |> Req.new() |> pin_url(url, target) do
       {:ok,
-       opts
-       |> Req.new()
-       |> Req.merge(
+       Req.merge(req,
          retry: false,
          redirect: false,
+         compressed: false,
+         raw: true,
          receive_timeout: b.send_timeout_ms,
          # Stop reading as soon as headers and the first body chunk arrive; never drain an unbounded body.
          into: fn {:data, _}, acc -> {:halt, acc} end
@@ -154,6 +158,76 @@ defmodule Elzoo.WebhookOut.Adapter do
     _, _ -> {:not_sent, :unavailable}
   end
 
+  defp pin_url(req, url, target) do
+    endpoint = URI.parse(url)
+
+    cond do
+      is_binary(req.url.host) and req.url.host != "" ->
+        scheme = req.url.scheme || endpoint.scheme
+
+        pinned = %URI{
+          scheme: scheme,
+          host: req.url.host,
+          port: req.url.port || (scheme && URI.default_port(scheme)),
+          path: endpoint.path,
+          query: endpoint.query,
+          fragment: nil
+        }
+
+        {:ok,
+         %{req | options: Map.delete(req.options, :base_url)}
+         |> Req.Request.put_new_header("host", host_header(target))
+         |> Req.merge(url: pinned)}
+
+      Map.has_key?(req.options, :base_url) and not is_nil(req.options[:base_url]) ->
+        with {:ok, base_uri} <- resolve_base_url(req.options[:base_url]) do
+          scheme = base_uri.scheme || endpoint.scheme
+
+          pinned = %URI{
+            scheme: scheme,
+            host: base_uri.host,
+            port: base_uri.port || (scheme && URI.default_port(scheme)),
+            path: endpoint.path,
+            query: endpoint.query,
+            fragment: nil
+          }
+
+          {:ok,
+           %{req | options: Map.delete(req.options, :base_url)}
+           |> Req.Request.put_new_header("host", host_header(target))
+           |> Req.merge(url: pinned)}
+        end
+
+      true ->
+        {:ok, Req.merge(req, url: url)}
+    end
+  end
+
+  defp resolve_base_url(base) do
+    with {:ok, uri} <- to_uri(base),
+         true <- is_binary(uri.host) and uri.host != "" do
+      {:ok, uri}
+    else
+      _ -> :error
+    end
+  end
+
+  defp to_uri(url) when is_binary(url) and url != "", do: {:ok, URI.parse(url)}
+  defp to_uri(%URI{} = uri), do: {:ok, uri}
+  defp to_uri(fun) when is_function(fun, 0), do: to_uri_value(fun.())
+
+  defp to_uri({mod, fun, args}) when is_atom(mod) and is_atom(fun) and is_list(args),
+    do: to_uri_value(apply(mod, fun, args))
+
+  defp to_uri(_), do: :error
+
+  defp to_uri_value(url) when is_binary(url) and url != "", do: {:ok, URI.parse(url)}
+  defp to_uri_value(%URI{} = uri), do: {:ok, uri}
+  defp to_uri_value(_), do: :error
+
+  defp host_header(%{host: host, port: 443}), do: host
+  defp host_header(%{host: host, port: port}), do: "#{host}:#{port}"
+
   defp timestamp(b) do
     {:ok, div(WebhookOut.now!(b), 1000)}
   rescue
@@ -165,7 +239,7 @@ defmodule Elzoo.WebhookOut.Adapter do
   # Exactly one POST through runtime/bounded-call, stopped at send_timeout_ms (which also bounds
   # the connect). It leaves no message in the caller; a POST process that ends before the bound
   # without a reply, a kill included, is an unknown transport outcome.
-  defp post(b, req, url, id, ts, body, key) do
+  defp post(b, req, id, ts, body, key) do
     signature = Base.encode64(:crypto.mac(:hmac, :sha256, key, "#{id}.#{ts}.#{body}"))
 
     headers = [
@@ -177,7 +251,7 @@ defmodule Elzoo.WebhookOut.Adapter do
 
     deliver = fn ->
       try do
-        classify(Req.request(req, method: :post, url: url, headers: headers, body: body))
+        classify(Req.request(req, method: :post, headers: headers, body: body))
       catch
         _, _ -> {:unknown, :transport}
       end
