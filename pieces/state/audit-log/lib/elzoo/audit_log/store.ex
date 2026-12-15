@@ -4,7 +4,7 @@ defmodule Elzoo.AuditLog.Store do
   Store tuple returned by `Elzoo.AuditLog.bind/2`: the ready `Elzoo.DurableLog.Postgres`
   Store with one transaction-local attribution bound to it.
 
-  Reads, capabilities and writes to unaudited tables (`put_checkpoint`, `ack`) delegate
+  Reads, capabilities and writes to unaudited tables (`put_checkpoint`, `ack`, `ack_batch`) delegate
   unchanged. `append` and `retain` attach a transaction-local `before_write` hook on the inner
   `Elzoo.DurableLog.Postgres` Store that sets `elzoo_audit.attribution` via
   `pg_catalog.set_config(..., true)` (`SET LOCAL`) inside the Store's write transaction, covering the exact
@@ -64,7 +64,10 @@ defmodule Elzoo.AuditLog.Store do
   @impl true
   def read_ack(store, id), do: delegate(store, :read_ack, [id])
   @impl true
+  def read_acks(store, ids), do: delegate(store, :read_acks, [ids])
+  @impl true
   def ack(store, id, nonce), do: delegate(store, :ack, [id, nonce])
+  def ack_batch(store, pairs), do: delegate(store, :ack_batch, [pairs])
   @impl true
   def read_maintenance(store, stream, operation),
     do: delegate(store, :read_maintenance, [stream, operation])

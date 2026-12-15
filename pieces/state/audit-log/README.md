@@ -42,12 +42,13 @@ No Cure source; nothing here needs the Cure compiler.
   offered; it would be a later change of the ready Pieces it touches, under the same IDs.
 - `Elzoo.AuditLog.Migration.up(store_prefix:, carbonite_prefix:, excluded_columns:)` inside a
   consumer-owned Ecto migration, run by the audit owner role, without a migrator `prefix:` or
-  with `prefix:` equal to `carbonite_prefix`. `up/1`, `secure/1` and `down/1` flush prior queued
-  migration commands, pin `search_path` to `pg_catalog, pg_temp` across both direct queries
-  (including Carbonite V4's `pg_current_xact_id()` query) and queued DDL/DML (transaction-locally
-  inside a migration transaction — which `up/1` and `down/1` require because Carbonite V4
-  executes `LOCK TABLE` — or on a single checked-out connection when `secure/1` runs under
-  `@disable_ddl_transaction true`), and restore the caller's `search_path` before returning.
+  with `prefix:` equal to `carbonite_prefix`. `up/1`, `secure/1`, `add_stream_index/1` and
+  `down/1` flush prior queued migration commands, pin `search_path` to `pg_catalog, pg_temp`
+  across both direct queries (including Carbonite V4's `pg_current_xact_id()` query) and queued
+  DDL/DML (transaction-locally inside a migration transaction — which `up/1` and `down/1` require
+  because Carbonite V4 executes `LOCK TABLE` — or on a single checked-out connection when
+  `secure/1` or `add_stream_index/1` runs under `@disable_ddl_transaction true`), and restore the
+  caller's `search_path` before returning.
   `Elzoo.AuditLog.Migration.secure(carbonite_prefix)`
   must run after any later Carbonite migration (Carbonite recreates `capture_changes()` and that
   resets `SECURITY DEFINER` and the fixed `search_path`). `down/1` retains the audit schema,
