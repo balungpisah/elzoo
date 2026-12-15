@@ -1852,7 +1852,13 @@ defmodule Elzoo.OauthClientTest do
         assert req.url.query == "tenant=acme"
         refute Map.has_key?(req.options, :base_url)
         assert Req.Request.get_header(req, "host") == ["auth.example.com"]
-        assert req.options[:connect_options] == [hostname: "auth.example.com"]
+
+        assert req.options[:finch] == [
+                 conn_opts: [hostname: "auth.example.com"],
+                 pool_max_idle_time: 60_000
+               ]
+
+        refute Map.has_key?(req.options, :connect_options)
       end
 
       # 3. IPv6 pinned base_url on non-default port 8443 preserves IPv6 literal, sets Host: host:8443, and SNI.
@@ -1875,14 +1881,23 @@ defmodule Elzoo.OauthClientTest do
       assert req_v6.url.path == "/oauth/token"
       assert req_v6.url.query == "tenant=acme"
       assert Req.Request.get_header(req_v6, "host") == ["auth.example.com:8443"]
-      assert req_v6.options[:connect_options] == [hostname: "auth.example.com"]
 
-      # 4. Custom :finch pool gets IP-pinned URL and Host header without setting :connect_options.
+      assert req_v6.options[:finch] == [
+               conn_opts: [hostname: "auth.example.com"],
+               pool_max_idle_time: 60_000
+             ]
+
+      refute Map.has_key?(req_v6.options, :connect_options)
+
+      # 4. Named :finch pool gets IP-pinned URL and Host header without :connect_options or override.
       b_finch =
         binding!(
           ctx,
           base_opts.(
-            fn _target -> {:ok, [adapter: CaptureAdapter, finch: [name: :custom_oauth_pool]]} end,
+            fn _target ->
+              {:ok,
+               [adapter: CaptureAdapter, finch: [name: :custom_oauth_pool, pool_timeout: 2_000]]}
+            end,
             fn "auth.example.com" -> {:ok, [ipv4_1]} end
           )
         )
@@ -1892,8 +1907,9 @@ defmodule Elzoo.OauthClientTest do
       assert_received {:captured_req, req_finch}
       assert req_finch.url.host == "93.184.216.34"
       assert Req.Request.get_header(req_finch, "host") == ["auth.example.com"]
-      assert req_finch.options[:finch] == [name: :custom_oauth_pool]
+      assert req_finch.options[:finch] == [name: :custom_oauth_pool, pool_timeout: 2_000]
       refute Map.has_key?(req_finch.options, :connect_options)
+      refute Map.has_key?(req_finch.options, :pool_max_idle_time)
 
       # 5. Plug transport with explicit pinned base_url preserves the pinned IP and Host header.
       plug = Server.plug(ctx.server, me)
@@ -1916,7 +1932,7 @@ defmodule Elzoo.OauthClientTest do
       assert plug_req.path == "/oauth/token"
       assert plug_req.headers["host"] == "auth.example.com"
 
-      # 6. Unpinned, non-resolved, mismatched, duplicate, or conflicting transport options are :egress.
+      # 6. Unpinned, non-resolved, mismatched, duplicate, unnamed :finch, or conflicting transport options are :egress.
       bad_transports = [
         [adapter: CaptureAdapter, url: "https://auth.example.com/oauth/token"],
         [adapter: CaptureAdapter, base_url: "https://auth.example.com"],
@@ -1946,6 +1962,12 @@ defmodule Elzoo.OauthClientTest do
         ],
         [adapter: CaptureAdapter, finch: false],
         [adapter: CaptureAdapter, finch: []],
+        [adapter: CaptureAdapter, finch: [pool_timeout: 2_000]],
+        [adapter: CaptureAdapter, finch: [conn_max_idle_time: 10_000]],
+        [adapter: CaptureAdapter, finch: [name: nil]],
+        [adapter: CaptureAdapter, finch: [name: true]],
+        [adapter: CaptureAdapter, finch: [name: :pool_a, name: :pool_b]],
+        [adapter: CaptureAdapter, finch: [name: "not_an_atom"]],
         [adapter: CaptureAdapter, connect_options: [hostname: "evil.example.com"]],
         [
           adapter: CaptureAdapter,

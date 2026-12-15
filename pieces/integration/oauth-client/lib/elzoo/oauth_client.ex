@@ -63,6 +63,7 @@ defmodule Elzoo.OauthClient do
   @attempt_ms 600_000
   @max_body 65_536
   @max_token 4_096
+  @default_pool_max_idle_time_ms 60_000
   @max_lifetime_s 31_536_000
   @max_now 9_007_199_254_740_991
   @tables ~w(elzoo_oauth_connections elzoo_oauth_attempts)
@@ -878,7 +879,13 @@ defmodule Elzoo.OauthClient do
           end
 
         pinned? and not plug? and not finch? ->
-          {:ok, [connect_options: [hostname: target.host]]}
+          {:ok,
+           [
+             finch: [
+               conn_opts: [hostname: target.host],
+               pool_max_idle_time: @default_pool_max_idle_time_ms
+             ]
+           ]}
 
         true ->
           {:ok, []}
@@ -898,7 +905,14 @@ defmodule Elzoo.OauthClient do
         {:ok, true}
 
       [list] when is_list(list) and list != [] ->
-        if Keyword.keyword?(list), do: {:ok, true}, else: :error
+        if Keyword.keyword?(list) do
+          case Keyword.get_values(list, :name) do
+            [name] when is_atom(name) and name not in [nil, true, false] -> {:ok, true}
+            _missing_or_invalid -> :error
+          end
+        else
+          :error
+        end
 
       _other ->
         :error

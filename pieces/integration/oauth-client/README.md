@@ -291,10 +291,12 @@ failure is `:unavailable` and says nothing about whether a write committed.
   lost after dispatch.
 - The trusted clock, the resolver, the Secrets context, the sealing key Needs and the transport
   Need are host Needs. For non-`:plug` exchanges the Piece pins the request URL to an address from
-  `EgressPolicy.resolve/3`, sets `Host` to `host` (or `host:port`) and sets `connect_options:
-  [hostname: host]` unless `:finch` is supplied; when supplying a custom `:finch` pool, the host
-  must configure `conn_opts: [hostname: host]` on that pool for TLS SNI and certificate
-  verification, and if supplying a custom `:adapter`, that adapter must connect only to the
+  `EgressPolicy.resolve/3`, sets `Host` to `host` (or `host:port`) and, unless a named `:finch`
+  pool or `:connect_options` is supplied, sets `finch: [conn_opts: [hostname: host],
+  pool_max_idle_time: 60_000]` (and when `:connect_options` is supplied, validates or injects
+  `hostname: host`); when supplying a custom `:finch` pool (atom or keyword list with `:name`),
+  the host must configure `conn_opts: [hostname: host]` and a bounded `pool_max_idle_time` on
+  that pool, and if supplying a custom `:adapter`, that adapter must connect only to the
   request's pinned address.
 - The host passes the callback `state` and `code` only for its own redirect URI, and keeps the
   authorization URL as secret as the `state` it carries.
@@ -314,10 +316,13 @@ private-key JWT client authentication; the device code grant.
   telemetry still receives the scope parameters (the tenant).
 - READ COMMITTED is a consumer Need. A refresh holds a database transaction and the row lock open
   for one exchange.
-- Req with `connect_options: [hostname: h]` (used automatically for non-`:plug` exchanges when
-  `:finch` is not supplied) starts one Finch instance per distinct hostname and never stops it
-  (`integration/egress-policy` README), so the host bounds the providers it declares (1..64) or
-  pools its own transport with `:finch` and `conn_opts: [hostname: h]`.
+- Req with `finch: [conn_opts: [hostname: h], pool_max_idle_time: 60_000]` (used automatically
+  for non-`:plug` exchanges when neither a named `:finch` pool nor `:connect_options` is
+  supplied) starts one Finch instance per distinct hostname and never stops it
+  (`integration/egress-policy` README), while expiring idle per-IP HTTP/1 pools after 60,000 ms
+  so retired addresses do not accumulate after DNS rotation; the host bounds the providers it
+  declares (1..64) or pools its own transport with a named `:finch` pool configured with
+  `conn_opts: [hostname: h]` and bounded `pool_max_idle_time`.
 - The Piece emits no event, but upstream Req and Finch do: the `[:finch, :request, ...]`, `:send`
   and `:recv` telemetry events carry the `%Finch.Request{}`, whose body holds the `code`, the
   `code_verifier`, the `refresh_token`, the revoked token and, under `client_secret_post`, the
@@ -363,19 +368,23 @@ private-key JWT client authentication; the device code grant.
     in parameter names with `{:error, :invalid}`.
   - Non-`:plug` exchanges now pin the request URL to a resolved IP literal from
     `EgressPolicy.resolve/3`, set the `Host` header to `host` (or `host:port`), set
-    `connect_options: [hostname: host]` unless `:finch` is supplied, and preserve (while
-    validating) a transport-supplied IP-pinned `:url` or `:base_url` instead of overwriting it
-    with the unpinned hostname. Unpinned, non-resolved, mismatched or duplicate `:url`/`:base_url`,
-    conflicting `:finch` + `:connect_options`, or mismatched `connect_options[:hostname]` are now
-    refused as `{:error, :egress}`.
+    `finch: [conn_opts: [hostname: host], pool_max_idle_time: 60_000]` unless a named `:finch`
+    pool or `:connect_options` is supplied (and validate/inject `connect_options[:hostname]` when
+    `:connect_options` is supplied), and preserve (while validating) a transport-supplied
+    IP-pinned `:url` or `:base_url` instead of overwriting it with the unpinned hostname.
+    Unpinned, non-resolved, mismatched or duplicate `:url`/`:base_url`, unnamed or invalid
+    `:finch` keyword lists, conflicting `:finch` + `:connect_options`, or mismatched
+    `connect_options[:hostname]` are now refused as `{:error, :egress}`.
   - Internal `table/2` now also re-validates `prefix` through `Elzoo.OauthClient.Migration.prefix!/1`
     at the SQL sink.
   - How to move: remove any reserved OAuth query parameters from configured
-    `authorization_endpoint` URLs; if supplying a custom `:finch` pool in `transport`, configure
-    `conn_opts: [hostname: host]` on the pool and omit `:connect_options`; if returning `:url` or
-    `:base_url` from `transport`, target an `https` IP literal from `target.addresses` on
-    `target.port` without a conflicting path or query; ensure authorization servers issue RFC 6750
-    `b64token` access tokens, control-free UTF-8 refresh tokens, and duplicate-key-free JSON.
+    `authorization_endpoint` URLs; if supplying a custom `:finch` pool in `transport`, pass a
+    named pool (`finch: [name: MyFinch, ...]` or `finch: MyFinch`) configured with `conn_opts:
+    [hostname: host]` and bounded `pool_max_idle_time` and omit `:connect_options`; if returning
+    `:url` or `:base_url` from `transport`, target an `https` IP literal from `target.addresses`
+    on `target.port` without a conflicting path or query; ensure authorization servers issue
+    RFC 6750 `b64token` access tokens, control-free UTF-8 refresh tokens, and duplicate-key-free
+    JSON.
 
 - 2026-12-14 (breaking): an unstarted or stopped Ecto Repo now returns
   `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`
