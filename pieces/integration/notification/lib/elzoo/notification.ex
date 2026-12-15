@@ -22,9 +22,11 @@ defmodule Elzoo.Notification do
   """
   def configure(opts) when is_list(opts) do
     with true <- Keyword.keyword?(opts),
+         keys = Keyword.keys(opts),
+         true <- length(Enum.uniq(keys)) == length(keys),
          true <-
            Enum.all?(
-             Keyword.keys(opts),
+             keys,
              &(&1 in [
                  :binding,
                  :tenant,

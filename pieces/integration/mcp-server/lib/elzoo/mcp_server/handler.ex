@@ -10,18 +10,49 @@ defmodule Elzoo.McpServer.Handler do
 
   alias Elzoo.McpServer
 
+  @supported_protocol_versions ~w(2025-11-25 2025-06-18 2025-03-26 2024-11-05)
+  @default_protocol_version "2025-11-25"
+
+  @doc false
+  def supported_protocol_versions, do: @supported_protocol_versions
+
   @impl true
   def init({%McpServer{} = server, %Elzoo.Principal{} = principal}),
     do: {:ok, %{server: server, principal: principal}}
 
   @impl true
-  def handle_initialize(params, state) do
-    {:ok,
-     %{
-       protocolVersion: params["protocolVersion"],
-       serverInfo: %{name: "elzoo-mcp-server", version: "1"},
-       capabilities: %{tools: %{}}
-     }, state}
+  def handle_initialize(params, state) when is_map(params) do
+    case negotiate_protocol_version(params) do
+      {:ok, version} ->
+        {:ok,
+         %{
+           protocolVersion: version,
+           serverInfo: %{name: "elzoo-mcp-server", version: "1"},
+           capabilities: %{tools: %{}}
+         }, state}
+
+      {:error, :invalid_protocol_version} ->
+        {:error, ExMCP.Error.protocol_error(-32_602, "invalid_protocol_version"), state}
+    end
+  end
+
+  def handle_initialize(_params, state),
+    do: {:error, ExMCP.Error.protocol_error(-32_602, "invalid_protocol_version"), state}
+
+  defp negotiate_protocol_version(params) do
+    case Map.fetch(params, "protocolVersion") do
+      :error ->
+        {:ok, @default_protocol_version}
+
+      {:ok, version} when version in @supported_protocol_versions ->
+        {:ok, version}
+
+      {:ok, version} when is_binary(version) ->
+        {:ok, @default_protocol_version}
+
+      {:ok, _malformed} ->
+        {:error, :invalid_protocol_version}
+    end
   end
 
   @impl true

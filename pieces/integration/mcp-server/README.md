@@ -240,5 +240,17 @@ request without a token is HTTP 401.
   in `_meta`, the MCP authorization flow (protected-resource metadata and an
   authorization server) and stdio.
 
+## Changes
+
+- **2026-12-15 (breaking):** `Elzoo.McpServer.Handler.handle_initialize/2`
+  now validates `params["protocolVersion"]` against the explicit allowlist of
+  `initialize`-compatible MCP protocol revisions supported by the pinned
+  `ex_mcp` (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) instead of
+  echoing client input verbatim. Unsupported string versions or an omitted
+  `protocolVersion` fall back to `"2025-11-25"`, while non-string values
+  (including explicit `null`) are rejected with JSON-RPC `-32602`. **To move:**
+  clients must send a supported MCP revision string (or omit
+  `protocolVersion` to receive `"2025-11-25"`).
+
 Copied source is Apache-2.0. External packages keep their own licenses. See
 [consuming](../../../docs/consuming.md).

@@ -2574,6 +2574,56 @@ defmodule Elzoo.McpClientTest do
              Snapshot.check(%{tools: [%{"name" => "t", "input_schema" => %URI{}}]}, "t", %{})
   end
 
+  test "Wire.origin/1 brackets IPv6 hosts and Wire.local_addr?/1 blocks RFC 2765 loopback/unspecified",
+       ctx do
+    alias Elzoo.McpClient.Wire
+
+    assert Wire.origin(%{scheme: "https", host: "2001:db8::1", port: 8443}) ==
+             "https://[2001:db8::1]:8443"
+
+    assert Wire.origin(%{scheme: "https", host: "[2001:db8::1]", port: 8443}) ==
+             "https://[2001:db8::1]:8443"
+
+    assert Wire.origin(%{scheme: "https", host: "mcp.internal.test", port: 8443}) ==
+             "https://mcp.internal.test:8443"
+
+    {:ok, v6_cfg} =
+      McpClient.configure(
+        binding: Server.binding("https://[2001:db8::1]:8443/mcp", :public),
+        tenant: "t",
+        credentials: fn -> {:ok, @token} end
+      )
+
+    assert Transport.client_options(v6_cfg)[:security] == %{
+             trusted_origins: ["https://[2001:db8::1]:8443"]
+           }
+
+    for blocked <- [
+          {0, 0, 0, 0, 0xFFFF, 0, 0x7F00, 1},
+          {0, 0, 0, 0, 0xFFFF, 0, 0, 0},
+          {0, 0, 0, 0, 0xFFFF, 0, 0, 1}
+        ] do
+      assert Wire.local_addr?(blocked)
+    end
+
+    refute Wire.local_addr?({0, 0, 0, 0, 0xFFFF, 0, 0xC000, 0x0201})
+
+    for bad_url <- [
+          "https://[::ffff:0:127.0.0.1]:443/mcp",
+          "https://[::ffff:0:0.0.0.0]:443/mcp"
+        ] do
+      assert :error = Wire.endpoint(bad_url, :public)
+      assert :error = Wire.endpoint(bad_url, :private)
+    end
+
+    assert {:ok, _} = Wire.endpoint("https://[::ffff:0:192.0.2.1]:443/mcp", :public)
+
+    b = Server.binding(ctx.server.url)
+    base = [binding: b, tenant: "t", credentials: fn -> {:ok, @token} end]
+    assert {:error, :configuration} = McpClient.configure(base ++ [tenant: "t2"])
+    assert {:error, :configuration} = McpClient.configure(base ++ [max_pages: 2, max_pages: 4])
+  end
+
   defp eventually(fun, tries \\ 100) do
     if fun.() do
       :ok

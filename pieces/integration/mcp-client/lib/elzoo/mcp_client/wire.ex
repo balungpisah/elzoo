@@ -136,6 +136,10 @@ defmodule Elzoo.McpClient.Wire do
       when m in [0, 0xFFFF] and hi in 0..65_535 and lo in 0..65_535,
       do: div(hi, 256) in [0, 127]
 
+  def local_addr?({0, 0, 0, 0, 0xFFFF, 0, hi, lo})
+      when hi in 0..65_535 and lo in 0..65_535,
+      do: div(hi, 256) in [0, 127]
+
   def local_addr?(_), do: false
 
   defp allowed?(:loopback, _scheme, host), do: host in @loopback
@@ -161,5 +165,8 @@ defmodule Elzoo.McpClient.Wire do
     end
   end
 
-  def origin(%{scheme: s, host: h, port: p}), do: "#{s}://#{h}:#{p}"
+  def origin(%{scheme: s, host: h, port: p}) do
+    host = if String.contains?(h, ":") and not String.starts_with?(h, "["), do: "[#{h}]", else: h
+    "#{s}://#{host}:#{p}"
+  end
 end

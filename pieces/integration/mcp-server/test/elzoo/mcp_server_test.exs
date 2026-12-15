@@ -1416,4 +1416,72 @@ defmodule Elzoo.McpServerTest do
     {result, _} = Code.eval_file(Path.expand("../../examples/mcp_server.exs", __DIR__))
     assert result == :ok
   end
+
+  test "initialize validates protocolVersion against ex_mcp supported versions and rejects non-strings",
+       ctx do
+    alias Elzoo.McpServer.Handler
+
+    assert Handler.supported_protocol_versions() == ExMCP.Internal.RevisionCatalog.legacy_versions()
+
+    {:ok, server} = McpServer.new(opts(ctx))
+
+    state = %{
+      server: server,
+      principal: %Elzoo.Principal{tenant: "t1", kind: :human, id: "alice"}
+    }
+
+    for version <- Handler.supported_protocol_versions() do
+      assert {:ok, %{protocolVersion: ^version}, ^state} =
+               Handler.handle_initialize(%{"protocolVersion" => version}, state)
+    end
+
+    for fallback <- [
+          %{},
+          %{"protocolVersion" => "2024-01-01"},
+          %{"protocolVersion" => "2099-01-01"},
+          %{"protocolVersion" => ""},
+          %{"protocolVersion" => String.duplicate("x", 1_024)}
+        ] do
+      assert {:ok, %{protocolVersion: "2025-11-25"}, ^state} =
+               Handler.handle_initialize(fallback, state)
+    end
+
+    for malformed <- [nil, 123, true, %{}, ["2025-11-25"]] do
+      assert {:error, %ExMCP.Error.ProtocolError{code: -32_602}, ^state} =
+               Handler.handle_initialize(%{"protocolVersion" => malformed}, state)
+    end
+
+    assert {:error, %ExMCP.Error.ProtocolError{code: -32_602}, ^state} =
+             Handler.handle_initialize("not-a-map", state)
+
+    auth = [{"authorization", "Bearer " <> token(ctx, "alice")}]
+
+    unsupported_resp =
+      post(
+        ctx,
+        auth,
+        rpc(1, "initialize", %{
+          protocolVersion: "2099-01-01",
+          capabilities: %{},
+          clientInfo: %{name: "raw", version: "1"}
+        })
+      )
+
+    assert unsupported_resp.status == 200
+    assert Jason.decode!(unsupported_resp.body)["result"]["protocolVersion"] == "2025-11-25"
+
+    malformed_resp =
+      post(
+        ctx,
+        auth,
+        rpc(2, "initialize", %{
+          protocolVersion: 123,
+          capabilities: %{},
+          clientInfo: %{name: "raw", version: "1"}
+        })
+      )
+
+    assert malformed_resp.status == 200
+    assert Jason.decode!(malformed_resp.body)["error"]["code"] == -32_602
+  end
 end
