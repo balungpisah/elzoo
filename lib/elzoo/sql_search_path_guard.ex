@@ -724,7 +724,7 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp analyze_expr(raw_ast, line, mod, aliases, param_specs \\ %{}) do
     ast = normalize_pipes(raw_ast)
-    strings = ast |> collect_strings(line, []) |> Enum.reverse()
+    strings = ast |> collect_strings(line, mod, aliases, []) |> Enum.reverse()
     {local_calls, attr_refs} = collect_local_edges(ast, mod, aliases)
 
     {var_sources, var_deps, var_proj_deps, var_strings, var_locals, var_attrs} =
@@ -859,7 +859,7 @@ defmodule Elzoo.SqlSearchPathGuard do
           else
             here = Keyword.get(meta, :line, line)
             {calls, rhs_vars} = extract_calls_and_vars(rhs, mod, aliases)
-            rhs_strings = rhs |> collect_strings(here, []) |> Enum.reverse()
+            rhs_strings = rhs |> collect_strings(here, mod, aliases, []) |> Enum.reverse()
             {rhs_locals, rhs_attrs} = collect_local_edges(rhs, mod, aliases)
             rhs_proj = extract_rhs_projection(rhs, mod, aliases)
 
@@ -1099,17 +1099,14 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   # Local `query` / `query!` helpers:
   # - `query(sql)` -> arg 0 is SQL
-  # - `query(sql, [params], ...)` -> arg 0 is SQL when arg 1 is a literal bind list
+  # - `query(sql, [params], ...)` or `query("..." / <> / <<>>, binds, ...)` -> arg 0 is SQL
   # - `query(repo, sql, ...)` -> arg 1 is SQL (the standard repo-first helper convention)
   defp query_runner_sql_args(:local, fun, [sql]) when fun in [:query, :query!], do: [sql]
 
   defp query_runner_sql_args(:local, fun, [sql, params | _])
-       when fun in [:query, :query!] and is_list(params) do
-    [sql]
+       when fun in [:query, :query!] do
+    if is_list(params) or sql_string_ast?(sql), do: [sql], else: [params]
   end
-
-  defp query_runner_sql_args(:local, fun, [_repo, sql | _]) when fun in [:query, :query!],
-    do: [sql]
 
   # Repo method calls: `repo.query(sql, ...)`, `repo().query!(sql, ...)`, `MyApp.Repo.query!(sql, ...)`.
   defp query_runner_sql_args(target_kind, fun, [sql | _])
@@ -1124,6 +1121,11 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   defp query_runner_sql_args(_target_kind, _fun, _args), do: []
+
+  defp sql_string_ast?(s) when is_binary(s), do: true
+  defp sql_string_ast?({:<>, _, _}), do: true
+  defp sql_string_ast?({:<<>>, _, parts}) when is_list(parts), do: Enum.any?(parts, &is_binary/1)
+  defp sql_string_ast?(_), do: false
 
   defp collect_call_sites(
          ast,
@@ -1260,7 +1262,9 @@ defmodule Elzoo.SqlSearchPathGuard do
   end
 
   defp extract_sub_arg(arg_ast, ctx) do
-    direct_strings = arg_ast |> collect_strings(ctx.line, []) |> Enum.reverse()
+    direct_strings =
+      arg_ast |> collect_strings(ctx.line, ctx.mod, ctx.aliases, []) |> Enum.reverse()
+
     {direct_locals, direct_attrs} = collect_local_edges(arg_ast, ctx.mod, ctx.aliases)
     {direct_remotes, direct_vars} = extract_calls_and_vars(arg_ast, ctx.mod, ctx.aliases)
     all_arg_vars = expand_var_deps(MapSet.to_list(direct_vars), ctx.var_deps, direct_vars)
@@ -1779,15 +1783,15 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp node_line(_, default), do: default
 
-  defp collect_strings({:@, _meta, [{_attr, _, _}]}, _line, acc), do: acc
+  defp collect_strings({:@, _meta, [{_attr, _, _}]}, _line, _mod, _aliases, acc), do: acc
 
-  defp collect_strings({:<>, meta, [_left, _right]} = node, line, acc) do
+  defp collect_strings({:<>, meta, [_left, _right]} = node, line, mod, aliases, acc) do
     here = Keyword.get(meta, :line, line)
     acc = [{here, flatten_concat(node)} | acc]
-    collect_concat_exprs(node, here, acc)
+    collect_concat_exprs(node, here, mod, aliases, acc)
   end
 
-  defp collect_strings({:<<>>, meta, parts}, line, acc) when is_list(parts) do
+  defp collect_strings({:<<>>, meta, parts}, line, mod, aliases, acc) when is_list(parts) do
     here = Keyword.get(meta, :line, line)
 
     acc =
@@ -1798,42 +1802,102 @@ defmodule Elzoo.SqlSearchPathGuard do
 
     Enum.reduce(parts, acc, fn
       s, inner when is_binary(s) -> inner
-      part, inner -> collect_strings(part, here, inner)
+      part, inner -> collect_strings(part, here, mod, aliases, inner)
     end)
   end
 
-  defp collect_strings(str, line, acc) when is_binary(str), do: [{line, str} | acc]
+  defp collect_strings(str, line, _mod, _aliases, acc) when is_binary(str), do: [{line, str} | acc]
 
-  defp collect_strings({form, meta, args}, line, acc) when is_list(meta) do
+  defp collect_strings({form, meta, args} = node, line, mod, aliases, acc) when is_list(meta) do
     here = Keyword.get(meta, :line, line)
-    acc = collect_strings(form, here, acc)
-    collect_strings(args, here, acc)
+
+    case fragment_call?(node, mod, aliases) do
+      {:ok, template, bind_args} ->
+        acc = collect_strings(template, here, mod, aliases, acc)
+        collect_nested_fragment_strings(bind_args, here, mod, aliases, acc)
+
+      :error ->
+        acc = collect_strings(form, here, mod, aliases, acc)
+        collect_strings(args, here, mod, aliases, acc)
+    end
   end
 
-  defp collect_strings({left, right}, line, acc) do
-    acc = collect_strings(left, line, acc)
-    collect_strings(right, line, acc)
+  defp collect_strings({left, right}, line, mod, aliases, acc) do
+    acc = collect_strings(left, line, mod, aliases, acc)
+    collect_strings(right, line, mod, aliases, acc)
   end
 
-  defp collect_strings(list, line, acc) when is_list(list) do
-    Enum.reduce(list, acc, fn item, inner -> collect_strings(item, line, inner) end)
+  defp collect_strings(list, line, mod, aliases, acc) when is_list(list) do
+    Enum.reduce(list, acc, fn item, inner -> collect_strings(item, line, mod, aliases, inner) end)
   end
 
-  defp collect_strings(_other, _line, acc), do: acc
+  defp collect_strings(_other, _line, _mod, _aliases, acc), do: acc
 
-  defp collect_concat_exprs({:<>, _meta, [left, right]}, line, acc),
-    do: collect_concat_exprs(right, line, collect_concat_exprs(left, line, acc))
+  defp fragment_call?({:fragment, _meta, [template | bind_args]}, _mod, _aliases),
+    do: {:ok, template, bind_args}
 
-  defp collect_concat_exprs(s, _line, acc) when is_binary(s), do: acc
+  defp fragment_call?({{:., _, [target, :fragment]}, _meta, [template | bind_args]}, mod, aliases) do
+    if resolve_target_mod(target, mod, aliases) == [:Ecto, :Query, :API] do
+      {:ok, template, bind_args}
+    else
+      :error
+    end
+  end
 
-  defp collect_concat_exprs({:<<>>, _meta, parts}, line, acc) when is_list(parts) do
+  defp fragment_call?(_node, _mod, _aliases), do: :error
+
+  defp collect_nested_fragment_strings({:@, _meta, [{_attr, _, _}]}, _line, _mod, _aliases, acc),
+    do: acc
+
+  defp collect_nested_fragment_strings({form, meta, args} = node, line, mod, aliases, acc)
+       when is_list(meta) do
+    here = Keyword.get(meta, :line, line)
+
+    case fragment_call?(node, mod, aliases) do
+      {:ok, template, bind_args} ->
+        acc = collect_strings(template, here, mod, aliases, acc)
+        collect_nested_fragment_strings(bind_args, here, mod, aliases, acc)
+
+      :error ->
+        acc = collect_nested_fragment_strings(form, here, mod, aliases, acc)
+        collect_nested_fragment_strings(args, here, mod, aliases, acc)
+    end
+  end
+
+  defp collect_nested_fragment_strings({left, right}, line, mod, aliases, acc) do
+    acc = collect_nested_fragment_strings(left, line, mod, aliases, acc)
+    collect_nested_fragment_strings(right, line, mod, aliases, acc)
+  end
+
+  defp collect_nested_fragment_strings(list, line, mod, aliases, acc) when is_list(list) do
+    Enum.reduce(list, acc, fn item, inner ->
+      collect_nested_fragment_strings(item, line, mod, aliases, inner)
+    end)
+  end
+
+  defp collect_nested_fragment_strings(_other, _line, _mod, _aliases, acc), do: acc
+
+  defp collect_concat_exprs({:<>, _meta, [left, right]}, line, mod, aliases, acc),
+    do:
+      collect_concat_exprs(
+        right,
+        line,
+        mod,
+        aliases,
+        collect_concat_exprs(left, line, mod, aliases, acc)
+      )
+
+  defp collect_concat_exprs(s, _line, _mod, _aliases, acc) when is_binary(s), do: acc
+
+  defp collect_concat_exprs({:<<>>, _meta, parts}, line, mod, aliases, acc) when is_list(parts) do
     Enum.reduce(parts, acc, fn
       s, inner when is_binary(s) -> inner
-      part, inner -> collect_strings(part, line, inner)
+      part, inner -> collect_strings(part, line, mod, aliases, inner)
     end)
   end
 
-  defp collect_concat_exprs(expr, line, acc), do: collect_strings(expr, line, acc)
+  defp collect_concat_exprs(expr, line, mod, aliases, acc),
+    do: collect_strings(expr, line, mod, aliases, acc)
 
   defp flatten_concat({:<>, _meta, [left, right]}),
     do: flatten_concat(left) <> flatten_concat(right)
@@ -2436,8 +2500,11 @@ defmodule Elzoo.SqlSearchPathGuard do
             Enum.reverse(inner, acc)
           end
 
-        [op_tok] when is_tuple(op_tok) and elem(op_tok, 0) in [:op, :other_op] ->
-          [op_tok | acc]
+        [{:op, op}] ->
+          [{:unqualified_op, op} | acc]
+
+        [{:other_op, op}] ->
+          [{:other_op, op} | acc]
 
         _ ->
           Enum.reverse(inner, acc)
@@ -2705,6 +2772,7 @@ defmodule Elzoo.SqlSearchPathGuard do
         tokens,
         fn
           {:op, op} -> op in ["||", "~", "~*", "!~", "!~*"]
+          {:unqualified_op, _} -> true
           {:other_op, _} -> true
           _ -> false
         end,
@@ -2729,7 +2797,7 @@ defmodule Elzoo.SqlSearchPathGuard do
     if pred.(op_tok) do
       {num?, str?, result_t} =
         case op_tok do
-          {:op, op} ->
+          {kind, op} when kind in [:op, :unqualified_op] ->
             {
               num? or hijackable_numeric_op?(left_t, op, right_t),
               str? or hijackable_char_op?(left_t, op, right_t),
