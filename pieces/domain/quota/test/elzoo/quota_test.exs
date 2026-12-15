@@ -7,7 +7,7 @@ defmodule Elzoo.QuotaTest do
   alias Elzoo.AiModel.Usage
   alias Elzoo.Entitlement
   alias Elzoo.Quota
-  alias Elzoo.QuotaTest.{AppRepo, Harness, OwnerRepo, RepeatableRepo, ShadowRepo}
+  alias Elzoo.QuotaTest.{AppRepo, Harness, OwnerRepo, PgTempRepo, RepeatableRepo, ShadowRepo}
   alias Elzoo.TenantIsolation, as: TI
 
   @moduletag :capture_log
@@ -959,5 +959,48 @@ defmodule Elzoo.QuotaTest do
     end
 
     refute Enum.any?(defs, &(&1 =~ shadow))
+  end
+
+  test "pg_temp domain shadowing on default search_path does not break quota operations", %{
+    p: p,
+    role: role
+  } do
+    {:ok, pid} =
+      PgTempRepo.start_link(
+        url: Harness.url!(),
+        log: false,
+        pool_size: 1,
+        after_connect: {Harness, :connect, [role, nil]}
+      )
+
+    Process.unlink(pid)
+    on_exit(fn -> Harness.stop!(PgTempRepo) end)
+
+    Harness.q!(PgTempRepo, "CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK (false)")
+    Harness.q!(PgTempRepo, "CREATE DOMAIN pg_temp.bool AS pg_catalog.bool CHECK (false)")
+
+    Harness.q!(
+      PgTempRepo,
+      ~s|CREATE DOMAIN pg_temp."numeric" AS pg_catalog.numeric CHECK (false)|
+    )
+
+    # Live control on default search_path: unqualified array and scalar casts hit pg_temp domains.
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT * FROM unnest($1::text[])", [["images"]])
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT 1::pg_catalog.numeric::text")
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :check_violation}}} =
+             Harness.q(PgTempRepo, "SELECT * FROM unnest($1::bool[])", [[true]])
+
+    pt = Quota.new(repo: PgTempRepo, prefix: p)
+    assert reserve(pt, "r-pt-1", images: 3, output_tokens: 4) == {:ok, :applied}
+    assert settle(pt, "r-pt-1", images: 2, output_tokens: :unknown) == {:ok, :applied}
+    assert reconcile(pt, "r-pt-1", :output_tokens, 3) == {:ok, :applied}
+    assert reserve(pt, "r-pt-2", images: 1) == {:ok, :applied}
+    assert release(pt, "r-pt-2") == {:ok, :applied}
+    assert counters(pt, :images) == {2, 0, 0}
+    assert counters(pt, :output_tokens) == {3, 0, 0}
   end
 end

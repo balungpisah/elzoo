@@ -49,7 +49,7 @@ defmodule Elzoo.Invoice do
     :over_credit,
     :stale_revision
   ]
-  @columns "invoice_id, kind, billing_account, currency, series, number, state, total, paid, credited, issued_at_ms, due_at_ms, corrects, operation_id, posting_state, revision, request_digest"
+  @columns "invoice_id, kind, billing_account, currency, series, number, state, total, paid, credited, issued_at_ms, due_at_ms, corrects, operation_id, posting_state, revision"
 
   @enforce_keys [:repo, :prefix]
   defstruct @enforce_keys
@@ -87,17 +87,25 @@ defmodule Elzoo.Invoice do
   """
   def create(inv, tenant, request) do
     write(inv, tenant, create_shape(request), fn b, r ->
-      zero = encode!(r.zero)
-      digest = digest(["elzoo-invoice/create/1", r.invoice_id, r.billing_account, zero, r.series])
+      digest =
+        digest([
+          "elzoo-invoice/create/2",
+          r.invoice_id,
+          r.billing_account,
+          r.zero_value_bytes,
+          r.series
+        ])
 
       inserted =
         query(
           b,
           "INSERT INTO #{t(b, :invoices)} (tenant, invoice_id, kind, billing_account, currency, series, state, total, paid, credited, revision, request_digest) VALUES ($1, $2, 'invoice', $3, $4, $5, 'draft', $4, $4, $4, 1, $6) ON CONFLICT (tenant, invoice_id) DO NOTHING",
-          [tenant, r.invoice_id, r.billing_account, zero, r.series, digest]
+          [tenant, r.invoice_id, r.billing_account, r.zero_bytes, r.series, digest]
         )
 
-      if inserted.num_rows == 1, do: {:ok, :applied}, else: same_request(b, tenant, r, digest)
+      if inserted.num_rows == 1,
+        do: {:ok, :applied},
+        else: same_create_request(b, tenant, r, digest)
     end)
   end
 
@@ -106,8 +114,17 @@ defmodule Elzoo.Invoice do
     with true <- text?(id, 100) and text?(ba, 128) and text?(s, 128),
          %Currency{} <- c,
          {:ok, zero} <- Money.from_minor_units(c, 0),
-         {:ok, _} <- Codec.encode(zero) do
-      {:ok, %{invoice_id: id, billing_account: ba, zero: zero, series: s}}
+         {:ok, zero_bytes} <- Codec.encode(zero),
+         {:ok, zero_value_bytes} <- Codec.value_bytes(zero) do
+      {:ok,
+       %{
+         invoice_id: id,
+         billing_account: ba,
+         zero: zero,
+         zero_bytes: zero_bytes,
+         zero_value_bytes: zero_value_bytes,
+         series: s
+       }}
     else
       _ -> {:error, :invalid}
     end
@@ -115,12 +132,30 @@ defmodule Elzoo.Invoice do
 
   defp create_shape(_request), do: {:error, :invalid}
 
-  # An existing document with this invoice_id: equal creation request duplicate, else conflict.
-  defp same_request(b, tenant, r, digest) do
-    case fetch(b, tenant, r.invoice_id, "") do
-      {:ok, %{digest: ^digest}} -> {:ok, :duplicate}
-      {:ok, _other} -> {:error, :conflict}
-      {:error, :unknown_invoice} -> {:error, :unavailable}
+  # An existing document with this invoice_id: equal creation request duplicate (including rows
+  # stored under the pre-v2 digest with versioned currency bytes), else conflict.
+  defp same_create_request(b, tenant, r, digest) do
+    case fetch_request(b, tenant, r.invoice_id) do
+      {:ok, %{digest: ^digest}} ->
+        {:ok, :duplicate}
+
+      {:ok, %{kind: :invoice, currency: stored_currency, digest: stored_digest}} ->
+        if same_amount?(stored_currency, r.zero_value_bytes) and
+             digest([
+               "elzoo-invoice/create/1",
+               r.invoice_id,
+               r.billing_account,
+               stored_currency,
+               r.series
+             ]) == stored_digest,
+           do: {:ok, :duplicate},
+           else: {:error, :conflict}
+
+      {:ok, _other} ->
+        {:error, :conflict}
+
+      :none ->
+        {:error, :unavailable}
     end
   end
 
@@ -202,7 +237,8 @@ defmodule Elzoo.Invoice do
          %Amount{minor_units: m}
          when (kind == :adjustment and m != 0) or (kind != :adjustment and m >= 0) <-
            amount,
-         {:ok, bytes} <- Codec.encode(amount) do
+         {:ok, bytes} <- Codec.encode(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
       {:ok,
        %{
          line_id: line_id,
@@ -210,6 +246,7 @@ defmodule Elzoo.Invoice do
          description: description,
          amount: amount,
          bytes: bytes,
+         value_bytes: value_bytes,
          source_ref: source_ref
        }}
     else
@@ -226,10 +263,11 @@ defmodule Elzoo.Invoice do
       [] ->
         :fresh
 
-      [stored] ->
-        if stored == [Atom.to_string(line.kind), line.description, line.bytes, line.source_ref],
-          do: {:ok, :duplicate},
-          else: {:error, :conflict}
+      [[kind, description, amount_bytes, source_ref]] ->
+        if kind == Atom.to_string(line.kind) and description == line.description and
+             source_ref == line.source_ref and same_amount?(amount_bytes, line.value_bytes),
+           do: {:ok, :duplicate},
+           else: {:error, :conflict}
     end
   end
 
@@ -248,7 +286,7 @@ defmodule Elzoo.Invoice do
   defp insert_lines(b, tenant, id, lines, count) do
     query(
       b,
-      "INSERT INTO #{t(b, :lines)} (tenant, invoice_id, line_id, position, kind, description, amount, source_ref) SELECT $1, $2, x.l, x.p, x.k, x.d, x.a, x.s FROM unnest($3::text[], $4::integer[], $5::text[], $6::text[], $7::text[], $8::text[]) AS x(l, p, k, d, a, s)",
+      "INSERT INTO #{t(b, :lines)} (tenant, invoice_id, line_id, position, kind, description, amount, source_ref) SELECT $1, $2, x.l, x.p, x.k, x.d, x.a, x.s FROM unnest($3::pg_catalog.text[], $4::pg_catalog.int4[], $5::pg_catalog.text[], $6::pg_catalog.text[], $7::pg_catalog.text[], $8::pg_catalog.text[]) AS x(l, p, k, d, a, s)",
       [
         tenant,
         id,
@@ -432,8 +470,10 @@ defmodule Elzoo.Invoice do
        when map_size(r) == 3 do
     with true <- text?(id, 100) and text?(ref, 256),
          %Amount{minor_units: m} when m > 0 <- amount,
-         {:ok, bytes} <- Codec.encode(amount) do
-      {:ok, %{invoice_id: id, payment_ref: ref, amount: amount, bytes: bytes}}
+         {:ok, bytes} <- Codec.encode(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok,
+       %{invoice_id: id, payment_ref: ref, amount: amount, bytes: bytes, value_bytes: value_bytes}}
     else
       _ -> invalid()
     end
@@ -442,21 +482,25 @@ defmodule Elzoo.Invoice do
   defp payment_shape(_request), do: invalid()
 
   defp payment_before(b, tenant, r) do
-    case application(b, tenant, r.invoice_id, r.payment_ref) do
-      nil -> :fresh
-      {bytes, _} when bytes == r.bytes -> {:ok, :duplicate}
-      _ -> {:error, :conflict}
+    case application_bytes(b, tenant, r.invoice_id, r.payment_ref) do
+      nil ->
+        :fresh
+
+      bytes ->
+        if same_amount?(bytes, r.value_bytes),
+          do: {:ok, :duplicate},
+          else: {:error, :conflict}
     end
   end
 
-  defp application(b, tenant, id, ref) do
+  defp application_bytes(b, tenant, id, ref) do
     case rows(
            b,
            "SELECT amount FROM #{t(b, :applications)} WHERE tenant = $1 AND invoice_id = $2 AND payment_ref = $3",
            [tenant, id, ref]
          ) do
       [] -> nil
-      [[bytes]] -> {bytes, decode!(bytes)}
+      [[bytes]] -> bytes
     end
   end
 
@@ -492,8 +536,8 @@ defmodule Elzoo.Invoice do
   defp reversal_shape(%{invoice_id: id, reversal_id: rid, payment_ref: ref, amount: amount} = r)
        when map_size(r) == 4 do
     with true <- text?(id, 100) and text?(rid, 256) and text?(ref, 256),
-         {:ok, requested} <- requested(amount) do
-      {:ok, Map.put(r, :requested, requested)}
+         {:ok, requested, requested_value} <- requested(amount) do
+      {:ok, Map.merge(r, %{requested: requested, requested_value: requested_value})}
     else
       _ -> invalid()
     end
@@ -501,8 +545,17 @@ defmodule Elzoo.Invoice do
 
   defp reversal_shape(_request), do: invalid()
 
-  defp requested(:remaining), do: {:ok, "remaining"}
-  defp requested(%Amount{minor_units: m} = amount) when m > 0, do: Codec.encode(amount)
+  defp requested(:remaining), do: {:ok, "remaining", :remaining}
+
+  defp requested(%Amount{minor_units: m} = amount) when m > 0 do
+    with {:ok, bytes} <- Codec.encode(amount),
+         {:ok, value_bytes} <- Codec.value_bytes(amount) do
+      {:ok, bytes, value_bytes}
+    else
+      _ -> :error
+    end
+  end
+
   defp requested(_amount), do: :error
 
   defp reversal_before(b, tenant, r) do
@@ -511,16 +564,27 @@ defmodule Elzoo.Invoice do
            "SELECT payment_ref, requested FROM #{t(b, :reversals)} WHERE tenant = $1 AND invoice_id = $2 AND reversal_id = $3",
            [tenant, r.invoice_id, r.reversal_id]
          ) do
-      [] -> :fresh
-      [[ref, requested]] when ref == r.payment_ref and requested == r.requested -> {:ok, :duplicate}
-      [_] -> {:error, :conflict}
+      [] ->
+        :fresh
+
+      [[ref, requested]] ->
+        if ref == r.payment_ref and same_requested?(requested, r.requested_value),
+          do: {:ok, :duplicate},
+          else: {:error, :conflict}
     end
   end
 
+  defp same_requested?("remaining", :remaining), do: true
+
+  defp same_requested?(stored, value_bytes) when is_binary(stored) and is_binary(value_bytes),
+    do: same_amount?(stored, value_bytes)
+
+  defp same_requested?(_, _), do: false
+
   defp applied(b, tenant, r) do
-    case application(b, tenant, r.invoice_id, r.payment_ref) do
+    case application_bytes(b, tenant, r.invoice_id, r.payment_ref) do
       nil -> {:error, :unknown_payment}
-      {_bytes, amount} -> {:ok, amount}
+      bytes -> {:ok, decode!(bytes)}
     end
   end
 
@@ -580,9 +644,9 @@ defmodule Elzoo.Invoice do
 
       # An existing document decides first; the read takes no lock, so the corrected
       # invoice's row is still locked before the credit note's own.
-      case fetch(b, tenant, r.invoice_id, "") do
-        {:ok, _} -> same_request(b, tenant, r, digest)
-        {:error, :unknown_invoice} -> new_credit_note(b, tenant, r, digest)
+      case fetch_request(b, tenant, r.invoice_id) do
+        {:ok, stored} -> same_credit_note(b, tenant, r, digest, stored)
+        :none -> new_credit_note(b, tenant, r, digest)
       end
     end)
   end
@@ -626,15 +690,65 @@ defmodule Elzoo.Invoice do
         insert_lines(b, tenant, r.invoice_id, r.lines, 0)
         {:ok, :applied}
       else
-        same_request(b, tenant, r, digest)
+        same_credit_note(b, tenant, r, digest)
       end
     end
   end
 
   defp created_meanwhile(b, tenant, r, digest) do
-    case fetch(b, tenant, r.invoice_id, "") do
-      {:ok, _} -> same_request(b, tenant, r, digest)
-      {:error, :unknown_invoice} -> :fresh
+    case fetch_request(b, tenant, r.invoice_id) do
+      {:ok, stored} -> same_credit_note(b, tenant, r, digest, stored)
+      :none -> :fresh
+    end
+  end
+
+  defp same_credit_note(b, tenant, r, digest) do
+    case fetch_request(b, tenant, r.invoice_id) do
+      {:ok, stored} -> same_credit_note(b, tenant, r, digest, stored)
+      :none -> {:error, :unavailable}
+    end
+  end
+
+  defp same_credit_note(_b, _tenant, _r, digest, %{digest: digest}), do: {:ok, :duplicate}
+
+  defp same_credit_note(b, tenant, r, _digest, %{kind: :credit_note, digest: stored_digest}) do
+    if legacy_credit_note_match?(b, tenant, r, stored_digest),
+      do: {:ok, :duplicate},
+      else: {:error, :conflict}
+  end
+
+  defp same_credit_note(_b, _tenant, _r, _digest, _stored), do: {:error, :conflict}
+
+  # Compatibility with rows stored under the pre-v2 digest: reconstruct the v1 digest from the
+  # immutable Codec.encode/2 bytes on elzoo_invoice_lines after verifying each stored amount
+  # matches the request line's version-free value_bytes.
+  defp legacy_credit_note_match?(b, tenant, r, stored_digest) do
+    line_ids = Enum.map(r.lines, & &1.line_id)
+
+    stored_amounts =
+      rows(
+        b,
+        "SELECT line_id, amount FROM #{t(b, :lines)} WHERE tenant = $1 AND invoice_id = $2 AND line_id = ANY($3::pg_catalog.text[])",
+        [tenant, r.invoice_id, line_ids]
+      )
+      |> Map.new(fn [line_id, amount] -> {line_id, amount} end)
+
+    if map_size(stored_amounts) == length(r.lines) and
+         Enum.all?(r.lines, &same_amount?(Map.fetch!(stored_amounts, &1.line_id), &1.value_bytes)) do
+      v1_digest =
+        digest([
+          "elzoo-invoice/credit-note/1",
+          r.invoice_id,
+          r.corrects
+          | Enum.flat_map(
+              r.lines,
+              &[&1.line_id, &1.description, Map.fetch!(stored_amounts, &1.line_id), &1.source_ref]
+            )
+        ])
+
+      v1_digest == stored_digest
+    else
+      false
     end
   end
 
@@ -665,10 +779,10 @@ defmodule Elzoo.Invoice do
 
   defp credit_note_digest(r) do
     digest([
-      "elzoo-invoice/credit-note/1",
+      "elzoo-invoice/credit-note/2",
       r.invoice_id,
       r.corrects
-      | Enum.flat_map(r.lines, &[&1.line_id, &1.description, &1.bytes, &1.source_ref])
+      | Enum.flat_map(r.lines, &[&1.line_id, &1.description, &1.value_bytes, &1.source_ref])
     ])
   end
 
@@ -820,8 +934,7 @@ defmodule Elzoo.Invoice do
           corrects,
           op,
           posting,
-          revision,
-          digest
+          revision
         ]
       ] ->
         {:ok,
@@ -841,9 +954,22 @@ defmodule Elzoo.Invoice do
            corrects: corrects,
            operation_id: op,
            posting_state: posting,
-           revision: revision,
-           digest: digest
+           revision: revision
          }}
+    end
+  end
+
+  defp fetch_request(b, tenant, id) do
+    case rows(
+           b,
+           "SELECT kind, currency, request_digest FROM #{t(b, :invoices)} WHERE tenant = $1 AND invoice_id = $2",
+           [tenant, id]
+         ) do
+      [] ->
+        :none
+
+      [[kind, currency, digest]] ->
+        {:ok, %{kind: atom(kind), currency: currency, digest: digest}}
     end
   end
 
@@ -914,6 +1040,37 @@ defmodule Elzoo.Invoice do
     {:ok, amount} = Codec.decode(bytes)
     amount
   end
+
+  defp same_amount?(stored_bytes, request_value_bytes) do
+    case Codec.decode(stored_bytes) do
+      {:ok, stored_amount} ->
+        Codec.value_bytes(stored_amount) == {:ok, request_value_bytes}
+
+      {:error, {:unknown_registry_version, _}} ->
+        stored_value_bytes(stored_bytes) == {:ok, request_value_bytes}
+
+      _ ->
+        false
+    end
+  end
+
+  # Parse a stored Codec.encode/2 string into its version-free value_bytes form when its
+  # snapshot version is not held in the active registry, enforcing the exact Codec grammar.
+  defp stored_value_bytes(bytes) when is_binary(bytes) and byte_size(bytes) <= 128 do
+    with ["elzoo-money/1", version, alpha, numeric, exponent, minor] <- String.split(bytes, " "),
+         true <- Regex.match?(~r/\A\d{4}-\d{2}-\d{2}\z/, version),
+         true <- Regex.match?(~r/\A[A-Z]{3}\z/, alpha),
+         true <- Regex.match?(~r/\A\d{3}\z/, numeric),
+         true <- Regex.match?(~r/\A(0|[1-9][0-9]?)\z/, exponent),
+         true <- Regex.match?(~r/\A(0|-?[1-9][0-9]*)\z/, minor),
+         true <- abs(String.to_integer(minor)) < Money.bound() do
+      {:ok, Enum.join(["elzoo-money-value/1", alpha, numeric, exponent, minor], " ")}
+    else
+      _ -> :error
+    end
+  end
+
+  defp stored_value_bytes(_), do: :error
 
   # ── plumbing ────────────────────────────────────────────────────────────
 

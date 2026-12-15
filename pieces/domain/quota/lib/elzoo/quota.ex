@@ -189,7 +189,7 @@ defmodule Elzoo.Quota do
       nil ->
         query(
           q,
-          "INSERT INTO #{table(q, :units)} (tenant, run_id, unit, estimate) SELECT $1, $2, x.u, x.e FROM unnest($3::text[], $4::numeric[]) AS x(u, e)",
+          "INSERT INTO #{table(q, :units)} (tenant, run_id, unit, estimate) SELECT $1, $2, x.u, x.e FROM unnest($3::pg_catalog.text[], $4::pg_catalog.numeric[]) AS x(u, e)",
           [
             tenant,
             r.run_id,
@@ -240,7 +240,7 @@ defmodule Elzoo.Quota do
 
           query(
             q,
-            "UPDATE #{table(q, :units)} AS t SET actual = x.a, settled_unknown = x.k FROM unnest($3::text[], $4::numeric[], $5::boolean[]) AS x(u, a, k) WHERE t.tenant = $1 AND t.run_id = $2 AND t.unit = x.u",
+            "UPDATE #{table(q, :units)} AS t SET actual = x.a, settled_unknown = x.k FROM unnest($3::pg_catalog.text[], $4::pg_catalog.numeric[], $5::pg_catalog.bool[]) AS x(u, a, k) WHERE t.tenant = $1 AND t.run_id = $2 AND t.unit = x.u",
             [
               tenant,
               run_id,
@@ -348,7 +348,7 @@ defmodule Elzoo.Quota do
   defp held_unit(q, tenant, rec) do
     case rows(
            q,
-           "SELECT estimate::text, settled_unknown, actual::text, basis, actor_ref, reason FROM #{table(q, :units)} WHERE tenant = $1 AND run_id = $2 AND unit = $3",
+           "SELECT estimate::pg_catalog.text, settled_unknown, actual::pg_catalog.text, basis, actor_ref, reason FROM #{table(q, :units)} WHERE tenant = $1 AND run_id = $2 AND unit = $3",
            [tenant, rec.run_id, unit_text(rec.unit)]
          ) do
       [[estimate, true, actual, basis, actor, reason]] ->
@@ -439,7 +439,7 @@ defmodule Elzoo.Quota do
         counters =
           rows(
             q,
-            "SELECT unit, committed::text, held::text, reserved::text FROM #{table(q, :counters)} WHERE tenant = $1 AND window_tag = $2 AND window_id = $3",
+            "SELECT unit, committed::pg_catalog.text, held::pg_catalog.text, reserved::pg_catalog.text FROM #{table(q, :counters)} WHERE tenant = $1 AND window_tag = $2 AND window_id = $3",
             [tenant, Atom.to_string(tag), wid]
           )
           |> Map.new(fn [unit, c, h, r] ->
@@ -568,7 +568,7 @@ defmodule Elzoo.Quota do
   defp unit_rows(q, tenant, run_id) do
     rows(
       q,
-      "SELECT unit, estimate::text, settled_unknown, actual::text FROM #{table(q, :units)} WHERE tenant = $1 AND run_id = $2",
+      "SELECT unit, estimate::pg_catalog.text, settled_unknown, actual::pg_catalog.text FROM #{table(q, :units)} WHERE tenant = $1 AND run_id = $2",
       [tenant, run_id]
     )
     |> Enum.map(fn [unit, estimate, unknown, actual] ->
@@ -587,7 +587,7 @@ defmodule Elzoo.Quota do
     [[c, h, r]] =
       rows(
         q,
-        "SELECT committed::text, held::text, reserved::text FROM #{table(q, :counters)} WHERE tenant = $1 AND window_tag = $2 AND window_id = $3 AND unit = $4 FOR UPDATE",
+        "SELECT committed::pg_catalog.text, held::pg_catalog.text, reserved::pg_catalog.text FROM #{table(q, :counters)} WHERE tenant = $1 AND window_tag = $2 AND window_id = $3 AND unit = $4 FOR UPDATE",
         [tenant, Atom.to_string(tag), wid, unit_text(unit)]
       )
 
@@ -597,7 +597,7 @@ defmodule Elzoo.Quota do
   defp write_counters(q, tenant, tag, wid, units, next) do
     query(
       q,
-      "UPDATE #{table(q, :counters)} AS t SET committed = x.c, held = x.h, reserved = x.r FROM unnest($4::text[], $5::numeric[], $6::numeric[], $7::numeric[]) AS x(u, c, h, r) WHERE t.tenant = $1 AND t.window_tag = $2 AND t.window_id = $3 AND t.unit = x.u",
+      "UPDATE #{table(q, :counters)} AS t SET committed = x.c, held = x.h, reserved = x.r FROM unnest($4::pg_catalog.text[], $5::pg_catalog.numeric[], $6::pg_catalog.numeric[], $7::pg_catalog.numeric[]) AS x(u, c, h, r) WHERE t.tenant = $1 AND t.window_tag = $2 AND t.window_id = $3 AND t.unit = x.u",
       [
         tenant,
         Atom.to_string(tag),
