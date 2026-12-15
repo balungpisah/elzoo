@@ -95,7 +95,7 @@ defmodule Elzoo.RunHost.Runner do
     # First: every process that the Run starts, at any depth, inherits it.
     Process.group_leader(self(), args.group_leader)
     Process.flag(:trap_exit, true)
-    table = :ets.new(__MODULE__, [:set, :public, read_concurrency: true])
+    table = :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
     true = :ets.insert(table, {:in_flight, false})
 
     s =

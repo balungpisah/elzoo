@@ -675,6 +675,112 @@ defmodule Elzoo.RunHostTest do
       end
     end
 
+    test "start_link and init refuse duplicate keyword keys and boolean or non-atom :name options" do
+      env = memory()
+      {host, _} = host(env)
+      base = Enum.reject(state(host).c, fn {k, v} -> is_nil(v) or k == :name end)
+
+      name = fn ->
+        Module.concat(Elzoo.RunHost.TestHost, "D#{System.unique_integer([:positive])}")
+      end
+
+      first_name = name.()
+      second_name = name.()
+
+      for dup_opts <- [
+            [name: first_name, name: second_name] ++ base,
+            [name: first_name, name: first_name] ++ base,
+            [name: nil, name: second_name] ++ base,
+            [name: first_name, name: nil] ++ base
+          ] do
+        assert {:error, :invalid_options} = RunHost.start_link(dup_opts)
+        assert Process.whereis(first_name) == nil
+        assert Process.whereis(second_name) == nil
+        assert Process.whereis(Module.concat(second_name, Units)) == nil
+        assert Process.whereis(Module.concat(second_name, Names)) == nil
+        assert {:stop, :invalid_options} = RunHost.init(dup_opts)
+      end
+
+      for dup_opts <- [
+            [name: first_name, owner_id: "node-a", owner_id: "node-b"] ++
+              Keyword.delete(base, :owner_id),
+            [name: first_name, max_runs: 1, max_runs: 2] ++ Keyword.delete(base, :max_runs)
+          ] do
+        assert {:error, :invalid_options} = RunHost.start_link(dup_opts)
+        assert Process.whereis(first_name) == nil
+        assert {:stop, :invalid_options} = RunHost.init(dup_opts)
+      end
+
+      for bad_name <- [true, false, "host", 123, {:global, :host}, {:via, Registry, {:r, :k}}] do
+        bad_opts = [name: bad_name] ++ base
+        assert {:error, :invalid_options} = RunHost.start_link(bad_opts)
+        assert {:stop, :invalid_options} = RunHost.init(bad_opts)
+      end
+
+      assert Process.whereis(true) == nil
+      assert Process.whereis(false) == nil
+
+      improper = [{:name, first_name} | :improper]
+      assert {:error, :invalid_options} = RunHost.start_link(improper)
+      assert {:stop, :invalid_options} = RunHost.init(improper)
+
+      omitted_owner = "node-omitted-#{System.unique_integer([:positive])}"
+      omitted_opts = Keyword.put(base, :owner_id, omitted_owner)
+      refute Keyword.has_key?(omitted_opts, :name)
+
+      assert {:ok, unnamed} = RunHost.start_link(omitted_opts)
+      on_exit(fn -> if Process.alive?(unnamed), do: GenServer.stop(unnamed) end)
+      assert Process.info(unnamed, :registered_name) == {:registered_name, []}
+      assert state(unnamed).units == Module.concat([RunHost, omitted_owner, Units])
+      assert state(unnamed).names == Module.concat([RunHost, omitted_owner, Names])
+    end
+
+    test "Runner ETS table is :protected so external writes raise ArgumentError while reads and Run execution succeed" do
+      env = memory()
+      stub = stub([answer("protected table ok")])
+      {host, _} = host(env, notify())
+      spec = spec("ets-protected", stub)
+
+      assert :ok = RunHost.start_run(host, :ets_protected, spec)
+      %{worker: worker} = run(host, :ets_protected)
+      %{table: table} = :sys.get_state(worker)
+
+      assert :ets.info(table, :protection) == :protected
+      assert :ets.info(table, :owner) == worker
+      assert :ets.lookup(table, :attempt) == [{:attempt, spec.attempt_id}]
+      assert :ets.lookup(table, :in_flight) == [{:in_flight, false}]
+
+      assert_raise ArgumentError, fn ->
+        :ets.insert(table, {:attempt, "tampered"})
+      end
+
+      assert_raise ArgumentError, fn ->
+        :ets.insert(table, {:in_flight, true})
+      end
+
+      assert_raise ArgumentError, fn ->
+        :ets.insert(table, {:stream_forwarder, self()})
+      end
+
+      assert_raise ArgumentError, fn ->
+        :ets.delete(table, :attempt)
+      end
+
+      assert :ets.lookup(table, :attempt) == [{:attempt, spec.attempt_id}]
+      assert :ets.lookup(table, :in_flight) == [{:in_flight, false}]
+      assert :ets.lookup(table, :stream_forwarder) == []
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :ets_protected, "start", start_input(), verified(spec))
+
+      assert_receive {:terminal, :ets_protected, :completed}, 10_000
+
+      assert {:ok, %{payload: %{"content" => "protected table ok"}}} =
+               RunHost.result(host, :ets_protected, scope(spec), limits())
+
+      assert :ok = RunHost.reap(host, :ets_protected)
+    end
+
     test "a spec with an outside-profile binding or invalid spec is refused at start" do
       env = postgres()
       stub = stub([{:block, answer("late")}])
