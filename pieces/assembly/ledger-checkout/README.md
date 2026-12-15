@@ -221,7 +221,10 @@ compensation that waits (a `:refund_intent`), answers `:retry`, or gets a reused
 `:in_transaction` or `:isolation`, or the `:invalid` of a journal value made stale during the
 call, makes the step `succeeded` and the checkout `:compensating` again, so `list_running/3` lists it and the next `resume/3` runs that compensation like any
 other until it is definite (or returns that error). Any other answer makes the step
-`compensation_failed` with `:unexpected` and the checkout `:needs_operator`.
+`compensation_failed` with `:unexpected` and the checkout `:needs_operator`. If the checkout
+already reached `:needs_operator` while the stalled step was recorded `failed`, the late effect
+is recorded `succeeded` with its result and compensation for operator inspection and the checkout
+stays `:needs_operator` with no further compensation run.
 
 ## The host's side
 
