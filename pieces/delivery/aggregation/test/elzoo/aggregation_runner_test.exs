@@ -769,4 +769,86 @@ defmodule Elzoo.AggregationRunnerTest do
     assert Aggregation.valid_state?(live)
     assert live.closed
   end
+
+  test "Runner.init/1 rejects duplicate, unknown, and invalid task_supervisor options" do
+    sup = start_supervised!({Task.Supervisor, name: sup_name()})
+    join = new_join(["a"])
+    base = [join: join, branches: [{"a", fn id -> ok_result(id) end}], task_supervisor: sup]
+
+    for bad <- [
+          base ++ [task_supervisor: sup],
+          base ++ [unknown_opt: 1],
+          Keyword.put(base, :task_supervisor, true),
+          Keyword.put(base, :task_supervisor, false),
+          Keyword.put(base, :task_supervisor, 123),
+          Keyword.put(base, :task_supervisor, {:via, true, :sup})
+        ] do
+      assert {:error, :invalid_options} = GenServer.start(Runner, bad)
+    end
+  end
+
+  test "closing a join cancels state.timer and never re-arms on clock errors" do
+    sup = start_supervised!({Task.Supervisor, name: sup_name()})
+    clock = start_supervised!({Agent, fn -> 1_000 end})
+
+    now = fn ->
+      case Agent.get(clock, & &1) do
+        :raise -> raise "post-close clock error"
+        value -> value
+      end
+    end
+
+    runner =
+      start_supervised!(
+        {Runner,
+         join: new_join(["a"], now: now, deadline_unix_ms: 10_000),
+         branches: [{"a", fn id -> ok_result(id) end}],
+         task_supervisor: sup}
+      )
+
+    await_settled(runner)
+    assert is_reference(:sys.get_state(runner).timer)
+    assert {_join, %{decision: :all}} = Runner.decision(runner, 1_000)
+    assert :sys.get_state(runner).timer == nil
+
+    Agent.update(clock, fn _ -> :raise end)
+    send(runner, :aggregation_deadline)
+    _ = Runner.snapshot(runner)
+    assert :sys.get_state(runner).timer == nil
+  end
+
+  test "decision/2 closing an expired join cancels timer and terminates remaining branch tasks" do
+    sup = start_supervised!({Task.Supervisor, name: sup_name()})
+    parent = self()
+    join = new_join(["slow"], now: fn -> 1_000 end, deadline_unix_ms: 1_500)
+
+    runner =
+      start_supervised!(
+        {Runner,
+         join: join,
+         branches: [
+           {"slow",
+            fn _ ->
+              Process.flag(:trap_exit, true)
+              send(parent, {:task, self()})
+
+              receive do
+                :finish -> :invalid
+              end
+            end}
+         ],
+         task_supervisor: sup}
+      )
+
+    assert_receive {:task, task}, 1_000
+    monitor = Process.monitor(task)
+    assert is_reference(:sys.get_state(runner).timer)
+
+    assert {closed_join, %{decision: :expired}} = Runner.decision(runner, 1_500)
+    assert closed_join.closed
+    assert_receive {:DOWN, ^monitor, :process, ^task, :killed}, 1_000
+    assert Task.Supervisor.children(sup) == []
+    assert %{running: 0, closed: true, outcome: :expired} = Runner.snapshot(runner)
+    assert :sys.get_state(runner).timer == nil
+  end
 end

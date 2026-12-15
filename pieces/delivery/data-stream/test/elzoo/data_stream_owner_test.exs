@@ -951,6 +951,54 @@ defmodule Elzoo.DataStream.OwnerTest do
     GenServer.stop(owner)
   end
 
+  test "mid-stream receive inactivity timeout (receive_timeout_ms < total_timeout_ms) classifies as :timeout" do
+    parent = self()
+
+    peer =
+      Peer.start(self(), fn mod, s ->
+        Peer.response(mod, s, Fixture.wire([Fixture.start()] ++ Fixture.text()))
+
+        receive do
+          :release -> :ok
+        after
+          500 -> :ok
+        end
+      end)
+
+    sink = fn frame ->
+      send(parent, {:frame, frame})
+      Fixture.ack(frame)
+    end
+
+    settings =
+      Fixture.settings(total_timeout_ms: 5_000, receive_timeout_ms: 60, ack_timeout_ms: 500)
+
+    {:ok, owner} = Stream.__start_loopback__(settings, peer.origin)
+    {:ok, h} = Stream.start(owner, Fixture.effect(%{"message_id" => "mid-receive-timeout"}), sink)
+    assert_receive {:frame, %Stream.Frame{seq: 0}}, 2_000
+
+    t = Fixture.terminal(h)
+    assert t.reason == :timeout
+    assert t.status == :partial
+    assert not t.source_complete
+    assert not t.delivery_complete
+
+    stream = Elzoo.EffectIntent.Model.stream(t.correlation.intent_key)
+    {:ok, rows, _} = Elzoo.DurableLog.read(settings[:store], stream, 1, 100)
+
+    events =
+      Enum.flat_map(rows, fn row ->
+        case Elzoo.EffectIntent.Model.decode_term(row.payload, 131_072) do
+          {:ok, {:step, 1, event, _, _, _}} -> [event]
+          _ -> []
+        end
+      end)
+
+    assert :TimedOut in events
+    refute :Lost in events
+    GenServer.stop(owner)
+  end
+
   # The frames that one sink offered, without the references of the run.
   defp offered(tag) do
     receive do

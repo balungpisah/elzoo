@@ -233,6 +233,15 @@ Evidence concerns these recorded bytes and named claims, not downstream edits.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `Runner.init/1` now rejects duplicate or unknown
+  keyword keys and invalid `:task_supervisor` references (including booleans)
+  with `:invalid_options`. Additionally, closing a join cancels `state.timer`
+  (never re-arming on clock errors after close), and `Runner.decision/2`
+  terminates remaining branch tasks when closing an `:expired` join.
+  **To move:** pass unique allowlisted keyword options (`:join`, `:branches`,
+  `:task_supervisor`) with a valid `pid`, non-boolean atom, `{:global, _}`, or
+  `{:via, mod, _}` supervisor reference.
+
 - ELZ-464 (2026-12-02): `piece.json` now declares the OTP application
   `crypto` (`"applications": ["crypto"]`), so the install text of
   `mix elzoo.take` lists `:crypto` under `extra_applications`. The code

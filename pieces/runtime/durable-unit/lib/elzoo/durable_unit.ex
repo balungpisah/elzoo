@@ -7,8 +7,22 @@ defmodule Elzoo.DurableUnit do
   alias Elzoo.{Checkpoint, Outbox}
   alias Elzoo.DurableLog.{Codec, Store, Writer}
 
+  @writer_stop_grace_ms 500
+  @allowed_options [
+    :name,
+    :operator,
+    :store,
+    :stream,
+    :offer,
+    :retention_count,
+    :max_record_bytes,
+    :max_checkpoint_bytes,
+    :on_transition_failure,
+    :checkpoint_every
+  ]
+
   def start_link(opts) do
-    if Keyword.keyword?(opts) and valid_server_name?(opts),
+    if valid_keyword_opts?(opts, @allowed_options) and valid_server_name?(opts),
       do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name])),
       else: {:error, :invalid_options}
   end
@@ -16,7 +30,8 @@ defmodule Elzoo.DurableUnit do
   defp valid_server_name?(opts) do
     case Keyword.fetch(opts, :name) do
       :error -> true
-      {:ok, name} when is_atom(name) -> true
+      {:ok, nil} -> true
+      {:ok, name} when is_atom(name) and not is_boolean(name) -> true
       {:ok, {:global, _}} -> true
       {:ok, {:via, mod, _}} when is_atom(mod) and mod not in [nil, true, false] -> true
       _ -> false
@@ -408,15 +423,32 @@ defmodule Elzoo.DurableUnit do
 
   # Recovery may end before a Writer has started.
   defp stop_writer(%{writer: nil}), do: :ok
-  defp stop_writer(state), do: Process.exit(state.writer, :shutdown)
+
+  defp stop_writer(%{writer: writer}) when is_pid(writer) do
+    ref = Process.monitor(writer)
+    Process.exit(writer, :shutdown)
+
+    receive do
+      {:DOWN, ^ref, :process, ^writer, _reason} ->
+        :ok
+    after
+      @writer_stop_grace_ms ->
+        Process.exit(writer, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, ^writer, _reason} -> :ok
+        end
+    end
+  end
 
   defp validate_options(opts) do
+    true = valid_keyword_opts?(opts, @allowed_options) and valid_server_name?(opts)
     {module, function, _} = Keyword.fetch!(opts, :operator)
     {store, _} = Keyword.fetch!(opts, :store)
     on_failure = Keyword.get(opts, :on_transition_failure, :stop)
     checkpoint_every = Keyword.get(opts, :checkpoint_every)
 
-    if is_atom(module) and is_atom(function) and is_atom(store) and
+    if plain_atom?(module) and plain_atom?(function) and plain_atom?(store) and
          Codec.stream?(Keyword.fetch!(opts, :stream)) and
          is_function(Keyword.fetch!(opts, :offer), 1) and
          on_failure in [:stop, :quarantine] and
@@ -430,6 +462,22 @@ defmodule Elzoo.DurableUnit do
   catch
     _, _ -> {:error, :invalid_options}
   end
+
+  defp valid_keyword_opts?(opts, allowed) do
+    is_list(opts) and proper_list?(opts) and Keyword.keyword?(opts) and
+      unique_keys?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in allowed))
+  end
+
+  defp unique_keys?(opts) do
+    keys = Keyword.keys(opts)
+    length(keys) == length(Enum.uniq(keys))
+  end
+
+  defp plain_atom?(term), do: is_atom(term) and term not in [nil, true, false]
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | tail]), do: proper_list?(tail)
+  defp proper_list?(_), do: false
 
   defp input_id?(id), do: Codec.text?(id) and byte_size(id) in 1..160
   defp digest(input), do: :crypto.hash(:sha256, encode(input))

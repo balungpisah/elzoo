@@ -21,17 +21,34 @@ defmodule Elzoo.EffectIntent do
     Model.fold(b)
   end
 
+  @allowed_options [
+    :binding,
+    :identity,
+    :arguments,
+    :deadline,
+    :clock,
+    :store,
+    :host,
+    :task_supervisor,
+    :adapter_context,
+    :allow_volatile
+  ]
+
   @impl true
   def init(opts) do
-    with true <- is_list(opts) and Keyword.keyword?(opts),
+    with true <- valid_keyword_opts?(opts, @allowed_options),
+         true <- Keyword.get(opts, :allow_volatile, false) in [false, true],
+         true <- valid_host?(Keyword.get(opts, :host)),
+         true <- plain_atom?(opts[:binding]),
          {:ok, b} <- Binding.load(opts[:binding]),
          true <- Model.valid_identity?(opts[:identity]),
          true <- is_binary(opts[:arguments]) and byte_size(opts[:arguments]) <= 65_536,
          true <- Binding.uint?(opts[:deadline]),
          true <- is_function(opts[:clock], 0),
-         true <- not is_nil(opts[:task_supervisor]),
+         true <- valid_supervisor?(opts[:task_supervisor]),
          {module, store_opts} = store
-         when is_atom(module) and is_map(store_opts) and not is_struct(store_opts) <- opts[:store],
+         when is_atom(module) and module not in [nil, true, false] and is_map(store_opts) and
+                not is_struct(store_opts) <- opts[:store],
          limits when is_map(limits) and not is_struct(limits) <- Map.get(store_opts, :limits, %{}),
          true <-
            Enum.all?(Model.limits(), fn {k, v} ->
@@ -85,7 +102,8 @@ defmodule Elzoo.EffectIntent do
     _ -> {:stop, :invalid_options_or_recovery}
   end
 
-  defp activate(s, {host, context}, request) when is_atom(host) do
+  defp activate(s, {host, context}, request)
+       when is_atom(host) and host not in [nil, true, false] do
     case safe(fn -> host.activate(context, request) end) do
       {:active, generation, grant} when is_map(grant) ->
         with true <- Map.take(grant, [:key, :nonce, :revision, :digest]) == request,
@@ -580,4 +598,29 @@ defmodule Elzoo.EffectIntent do
       evidence: if(m == nil, do: 0, else: map_size(m.evidence))
     }
   end
+
+  defp valid_keyword_opts?(opts, allowed) do
+    is_list(opts) and proper_list?(opts) and Keyword.keyword?(opts) and
+      unique_keys?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in allowed))
+  end
+
+  defp unique_keys?(opts) do
+    keys = Keyword.keys(opts)
+    length(keys) == length(Enum.uniq(keys))
+  end
+
+  defp plain_atom?(term), do: is_atom(term) and term not in [nil, true, false]
+
+  defp valid_host?(nil), do: true
+  defp valid_host?({host, _context}), do: plain_atom?(host)
+  defp valid_host?(_), do: false
+
+  defp valid_supervisor?(sup) when is_pid(sup), do: true
+  defp valid_supervisor?({:global, _}), do: true
+  defp valid_supervisor?({:via, mod, _}), do: plain_atom?(mod)
+  defp valid_supervisor?(sup), do: plain_atom?(sup)
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | tail]), do: proper_list?(tail)
+  defp proper_list?(_), do: false
 end

@@ -9,16 +9,19 @@ defmodule Elzoo.AsyncWork do
 
   @killed [:kill, :killed, :shutdown]
 
+  @allowed_options [:owner, :task_supervisor, :max_concurrency, :name]
+
   def start_link(opts) do
-    if Keyword.keyword?(opts) and valid_server_name?(opts),
-      do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name])),
-      else: {:error, :invalid_options}
+    with {:ok, validated} <- validate_options(opts) do
+      GenServer.start_link(__MODULE__, {:validated, validated}, Keyword.take(opts, [:name]))
+    end
   end
 
   defp valid_server_name?(opts) do
     case Keyword.fetch(opts, :name) do
       :error -> true
-      {:ok, name} when is_atom(name) -> true
+      {:ok, nil} -> true
+      {:ok, name} when is_atom(name) and not is_boolean(name) -> true
       {:ok, {:global, _}} -> true
       {:ok, {:via, mod, _}} when is_atom(mod) and mod not in [nil, true, false] -> true
       _ -> false
@@ -33,15 +36,32 @@ defmodule Elzoo.AsyncWork do
   def cancel(server, work_ref), do: GenServer.call(server, {:cancel, work_ref})
 
   @impl true
+  def init({:validated, validated}) do
+    Process.flag(:trap_exit, true)
+    {:ok, validated}
+  end
+
   def init(opts) do
-    with {:via, Registry, {registry, _key}} = owner <- Keyword.get(opts, :owner),
-         true <- is_atom(registry),
-         supervisor when not is_nil(supervisor) <- Keyword.get(opts, :task_supervisor),
+    case validate_options(opts) do
+      {:ok, validated} ->
+        Process.flag(:trap_exit, true)
+        {:ok, validated}
+
+      {:error, :invalid_options} ->
+        {:stop, :invalid_options}
+    end
+  end
+
+  defp validate_options(opts) do
+    with true <- valid_keyword_opts?(opts, @allowed_options) and valid_server_name?(opts),
+         {:via, Registry, {registry, _key}} = owner <- Keyword.get(opts, :owner),
+         true <- plain_atom?(registry),
+         supervisor <- Keyword.get(opts, :task_supervisor),
+         true <- valid_supervisor?(supervisor),
          max when is_integer(max) and max > 0 <- Keyword.get(opts, :max_concurrency) do
-      Process.flag(:trap_exit, true)
       {:ok, %{owner: owner, supervisor: supervisor, max: max, work: %{}}}
     else
-      _ -> {:stop, :invalid_options}
+      _ -> {:error, :invalid_options}
     end
   end
 
@@ -147,4 +167,25 @@ defmodule Elzoo.AsyncWork do
   catch
     _, _ -> :ok
   end
+
+  defp valid_keyword_opts?(opts, allowed) do
+    is_list(opts) and proper_list?(opts) and Keyword.keyword?(opts) and
+      unique_keys?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in allowed))
+  end
+
+  defp unique_keys?(opts) do
+    keys = Keyword.keys(opts)
+    length(keys) == length(Enum.uniq(keys))
+  end
+
+  defp plain_atom?(term), do: is_atom(term) and term not in [nil, true, false]
+
+  defp valid_supervisor?(sup) when is_pid(sup), do: true
+  defp valid_supervisor?({:global, _}), do: true
+  defp valid_supervisor?({:via, mod, _}), do: plain_atom?(mod)
+  defp valid_supervisor?(sup), do: plain_atom?(sup)
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | tail]), do: proper_list?(tail)
+  defp proper_list?(_), do: false
 end

@@ -2954,4 +2954,47 @@ defmodule Elzoo.DynamicUnitsTest do
 
     assert DynamicUnits.find(d2, "guard-race") == {:error, :unavailable}
   end
+
+  test "start_link/1 rejects duplicate, unknown, and boolean-atom options while accepting name: nil",
+       ctx do
+    reg = :"DynamicUnitsOptReg_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: reg}, id: {:reg, reg})
+    sup = start_supervised!({DynamicSupervisor, strategy: :one_for_one}, id: {:sup, reg})
+
+    base = [
+      registry: reg,
+      supervisor: sup,
+      unit_options: fn _id ->
+        [
+          operator: {Operator, :observed, 2},
+          store: ctx.store,
+          retention_count: 2,
+          max_record_bytes: 512,
+          max_checkpoint_bytes: 100_000,
+          offer: fn _ -> :ok end
+        ]
+      end,
+      idle_ms: 500
+    ]
+
+    for bad <- [
+          base ++ [idle_ms: 1_000],
+          base ++ [unknown_opt: true],
+          base ++ [name: true],
+          base ++ [name: false],
+          base ++ [name: 123],
+          base ++ [name: {:via, nil, :x}],
+          base ++ [name: {:via, true, :x}],
+          base ++ [name: {:via, false, :x}],
+          Keyword.put(base, :registry, true),
+          Keyword.put(base, :registry, false),
+          Keyword.put(base, :supervisor, true),
+          Keyword.put(base, :supervisor, false)
+        ] do
+      assert {:error, :invalid_options} = DynamicUnits.start_link(bad)
+    end
+
+    assert {:ok, pid} = DynamicUnits.start_link(Keyword.put(base, :name, nil))
+    GenServer.stop(pid)
+  end
 end

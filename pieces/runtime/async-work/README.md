@@ -114,5 +114,12 @@ Evidence describes this source and these scenarios; rerun/adapt after changes.
 
 ## Changes
 
+- **2026-12-15 (breaking):** `start_link/1` and `init/1` now reject duplicate or
+  unknown keyword keys, boolean atoms (`true`, `false`) for `:name` and the
+  `:owner` Registry name, and invalid `:task_supervisor` references with
+  `{:error, :invalid_options}` (while still accepting `name: nil` as unnamed).
+  **To move:** pass unique allowlisted keyword options (`:owner`,
+  `:task_supervisor`, `:max_concurrency`, optional `:name`) with non-boolean
+  atom names.
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.

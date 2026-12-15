@@ -261,3 +261,7 @@ the catalogue namespace and provenance rules.
     prevent negative `Process.send_after/3` delays.
   - **How to move:** handle `{:refused, :invalid_request}` for malformed requests regardless of
     their `deadline_unix_ms`, and ensure configured Store limits are integers.
+- **2026-12-15 (non-breaking fix):** `Transport.receive_http/6` now matches
+  `%Req.TransportError{reason: :timeout}` ahead of generic `:transport` errors, so mid-stream
+  inactivity timeouts (`receive_timeout_ms < total_timeout_ms`) surface as `:timeout` and
+  settle `EffectIntent` as `"timed_out"` instead of `:transport` / `"unknown"`.

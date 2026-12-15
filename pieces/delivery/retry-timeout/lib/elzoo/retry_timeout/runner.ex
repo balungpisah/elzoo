@@ -15,13 +15,45 @@ defmodule Elzoo.RetryTimeout.Runner do
   alias Elzoo.{Backpressure, DeadLetter, Envelope, RequestReply, RetryTimeout}
   @max_timer 4_294_967_295
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  @allowed_options [
+    :capacity,
+    :policy,
+    :attempt_timeout_ms,
+    :attempt,
+    :dead_letter,
+    :now_ms,
+    :task_supervisor
+  ]
+
+  def start_link(opts) do
+    case validate_options(opts) do
+      {:ok, validated} -> GenServer.start_link(__MODULE__, {:validated, validated})
+      {:error, :invalid_options} -> {:error, :invalid_options}
+    end
+  end
+
   def submit(runner, envelope), do: GenServer.call(runner, {:submit, envelope})
   def snapshot(runner), do: GenServer.call(runner, :snapshot)
 
   @impl true
+  def init({:validated, validated}) do
+    Process.flag(:trap_exit, true)
+    {:ok, validated}
+  end
+
   def init(opts) do
-    with true <- proper_list?(opts) and Keyword.keyword?(opts),
+    case validate_options(opts) do
+      {:ok, validated} ->
+        Process.flag(:trap_exit, true)
+        {:ok, validated}
+
+      {:error, :invalid_options} ->
+        {:stop, :invalid_options}
+    end
+  end
+
+  defp validate_options(opts) do
+    with true <- valid_keyword_opts?(opts, @allowed_options),
          {:ok, capacity} <- Backpressure.new(Keyword.get(opts, :capacity)),
          true <- RetryTimeout.valid_policy?(Keyword.get(opts, :policy)),
          timeout when is_integer(timeout) and timeout > 0 <- Keyword.get(opts, :attempt_timeout_ms),
@@ -29,7 +61,8 @@ defmodule Elzoo.RetryTimeout.Runner do
          sink when is_function(sink, 1) <- Keyword.get(opts, :dead_letter),
          now when is_function(now, 0) <-
            Keyword.get(opts, :now_ms, fn -> System.os_time(:millisecond) end),
-         supervisor when not is_nil(supervisor) <- Keyword.get(opts, :task_supervisor) do
+         supervisor <- Keyword.get(opts, :task_supervisor),
+         true <- valid_supervisor?(supervisor) do
       {:ok,
        %{
          capacity: capacity,
@@ -46,7 +79,7 @@ defmodule Elzoo.RetryTimeout.Runner do
          late_or_mismatched: 0
        }}
     else
-      _ -> {:stop, :invalid_options}
+      _ -> {:error, :invalid_options}
     end
   end
 
@@ -369,6 +402,37 @@ defmodule Elzoo.RetryTimeout.Runner do
     }
     |> Map.merge(Map.take(request, ~w(attempt_id deadline_unix_ms)))
   end
+
+  @impl true
+  def terminate(_reason, state) do
+    Enum.each(state.ops, fn {_ref, op} ->
+      Enum.each(op.timers, fn {_, {timer, _, _}} -> Process.cancel_timer(timer) end)
+
+      if op.task do
+        Process.demonitor(op.task.ref, [:flush])
+        remove_task(state.supervisor, op.task.pid)
+      end
+    end)
+
+    :ok
+  end
+
+  defp valid_keyword_opts?(opts, allowed) do
+    is_list(opts) and proper_list?(opts) and Keyword.keyword?(opts) and
+      unique_keys?(opts) and Enum.all?(Keyword.keys(opts), &(&1 in allowed))
+  end
+
+  defp unique_keys?(opts) do
+    keys = Keyword.keys(opts)
+    length(keys) == length(Enum.uniq(keys))
+  end
+
+  defp plain_atom?(term), do: is_atom(term) and term not in [nil, true, false]
+
+  defp valid_supervisor?(sup) when is_pid(sup), do: true
+  defp valid_supervisor?({:global, _}), do: true
+  defp valid_supervisor?({:via, mod, _}), do: plain_atom?(mod)
+  defp valid_supervisor?(sup), do: plain_atom?(sup)
 
   defp proper_list?([]), do: true
   defp proper_list?([_ | tail]), do: proper_list?(tail)

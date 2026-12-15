@@ -100,3 +100,12 @@ validators. Tests: finite bundle checks, false-law/production-mutation/wrong-typ
 negatives; root S1–S22 and isolated copied-source consumers. Upstream: the pinned cure, elixir and otp providers (registry/providers.json). Monitored behavior: none.
 Telemetry planned (snapshot is inspection); Config supported at start only;
 Control planned (OTP start/stop only, no business drain; stop leaves open operations unknown).
+
+## Changes
+
+- **2026-12-15 (breaking):** `start_link/1` now rejects duplicate or unknown
+  keyword keys (including passing `:attempt` directly) with
+  `{:error, :invalid_options}`. **To move:** pass unique allowlisted keyword
+  options (`:placement`, `:units`, `:window`, `:max_senders`, `:capacity`,
+  `:policy`, `:attempt_timeout_ms`, `:task_supervisor`, `:dead_letter`,
+  optional `:now_ms`).

@@ -200,6 +200,17 @@ these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 
 ## Changes
 
+- **2026-12-15** (breaking option hardening; synchronous Writer stop):
+  - `start_link/1` and `init/1` now reject duplicate or unknown keyword keys and
+    boolean atoms (`true`, `false`) for `:name`, `:operator`, and `:store`, returning
+    `{:error, :invalid_options}` (while still accepting `name: nil` as unnamed).
+    **How to move:** pass unique allowlisted keyword options and non-boolean atom
+    names/modules.
+  - `stop_writer/1` in `terminate/2` now monitors `state.writer` and awaits
+    `:DOWN` after sending `:shutdown` (with a bounded 500 ms grace before `:kill`),
+    so `GenServer.stop/1` and `DynamicSupervisor.terminate_child/2` do not return
+    while the Writer is still alive.
+
 - **2026-12-13** (breaking: changed reply and stored model):
   - Under `on_transition_failure: :quarantine`, a retry of a quarantined input
     ID (same input) now answers `{:error, :durable_unit_transition_failed}`
