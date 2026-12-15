@@ -1911,6 +1911,42 @@ defmodule Elzoo.OauthClientTest do
       refute Map.has_key?(req_finch.options, :connect_options)
       refute Map.has_key?(req_finch.options, :pool_max_idle_time)
 
+      # 4b. Global Req.default_options(:connect_options, :base_url) do not conflict with automatic :finch.
+      prev_defaults = Req.default_options()
+
+      try do
+        Req.default_options(
+          connect_options: [timeout: 5_000],
+          base_url: "https://global.example.com"
+        )
+
+        b_global =
+          binding!(
+            ctx,
+            base_opts.(
+              fn _target -> {:ok, [adapter: CaptureAdapter]} end,
+              fn "auth.example.com" -> {:ok, [ipv4_1]} end
+            )
+          )
+
+        assert connect(b_global, "pin-global-defaults", "acme") == {:ok, :applied}
+        assert token(b_global, "pin-global-defaults") == {:ok, tokens["access_token"]}
+        assert_received {:captured_req, req_global}
+        assert req_global.url.host == "93.184.216.34"
+        assert req_global.url.path == "/oauth/token"
+        assert Req.Request.get_header(req_global, "host") == ["auth.example.com"]
+
+        assert req_global.options[:finch] == [
+                 conn_opts: [hostname: "auth.example.com"],
+                 pool_max_idle_time: 60_000
+               ]
+
+        refute Map.has_key?(req_global.options, :connect_options)
+        refute Map.has_key?(req_global.options, :base_url)
+      after
+        Req.default_options(prev_defaults)
+      end
+
       # 5. Plug transport with explicit pinned base_url preserves the pinned IP and Host header.
       plug = Server.plug(ctx.server, me)
       respond(ctx, {200, tokens})

@@ -758,12 +758,15 @@ defmodule Elzoo.OauthClient do
          {:ok, plug?} <- plug_option(opts),
          {:ok, clean_opts, request_url, pinned?} <-
            resolve_request_url(opts, target, endpoint_uri, plug?),
-         {:ok, connect_override} <- connect_options_override(clean_opts, target, plug?, pinned?) do
+         {:ok, drop_keys, connect_override} <-
+           connect_options_override(clean_opts, target, plug?, pinned?) do
       pin_headers = if pinned?, do: [{"host", host_header(target)}], else: []
+      drop_keys = if pinned?, do: [:base_url | drop_keys], else: drop_keys
 
       {:ok,
        clean_opts
        |> Req.new()
+       |> Map.update!(:options, &Map.drop(&1, drop_keys))
        |> Req.merge(
          [
            method: :post,
@@ -872,14 +875,17 @@ defmodule Elzoo.OauthClient do
         finch? and connect_opts != nil ->
           :error
 
+        finch? ->
+          {:ok, [:connect_options], []}
+
         connect_opts != nil ->
           with {:ok, merged} <-
                  pin_connect_hostname(connect_opts, target.host, pinned? and not plug?) do
-            {:ok, if(merged == connect_opts, do: [], else: [connect_options: merged])}
+            {:ok, [:finch], if(merged == connect_opts, do: [], else: [connect_options: merged])}
           end
 
-        pinned? and not plug? and not finch? ->
-          {:ok,
+        pinned? and not plug? ->
+          {:ok, [:connect_options],
            [
              finch: [
                conn_opts: [hostname: target.host],
@@ -888,7 +894,7 @@ defmodule Elzoo.OauthClient do
            ]}
 
         true ->
-          {:ok, []}
+          {:ok, [], []}
       end
     end
   end
