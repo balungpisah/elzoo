@@ -20,7 +20,8 @@ source set; no descriptor content and no `refresh/3` changes it.
 
 A descriptor has the discovery shape of `integration/mcp-client` for every kind:
 exactly `"trust"` (must be `"untrusted"`), `"name"` (1 to 128 bytes of
-`[A-Za-z0-9_.-]`, unique in its source), `"description"` (nil or UTF-8 text),
+`[A-Za-z0-9_.-]`, unique in its source), `"description"` (nil or valid UTF-8
+text of at most 65,536 bytes),
 `"annotations"` (nil or a JSON object) and `"input_schema"` (a JSON object that
 both `Elzoo.PayloadSchema.Untrusted.build/1` and `Elzoo.PayloadSchema.build/2`
 accept for the argument Port; the bounded untrusted build runs first, so a
@@ -43,9 +44,10 @@ text is data; it is not the source kind and gives no authority.
   the descriptor without `"trust"` (exactly `annotations`, `description`,
   `input_schema`, `name`; absent values are `null`).
 - **Model-facing description.** nil or empty becomes the tool's own name; text
-  over 4,096 bytes is cut to its longest whole-character prefix within 4,096
-  bytes; other text passes unchanged. Neither the stamp nor this text enters
-  the version.
+  over 4,096 bytes (up to the 65,536-byte descriptor limit) is cut to its
+  longest whole-character prefix within 4,096 bytes and copied with
+  `:binary.copy/1` so `tools/1` output retains no parent binary; other text
+  passes unchanged. Neither the stamp nor this text enters the version.
 - **Argument Port.** `%{"id" => alias, "direction" => "input", "schema_id" =>
   "elzoo.tool-registry.arguments." <> version, "schema_version" => 1}`.
 
@@ -112,12 +114,13 @@ outside the Contract.
 - Type: the pinned Cure compiler checks types and totality; the source audit
   finds no axioms, holes or unproved-total definitions.
 - Test: `mix test pieces/workflow/tool-registry/test` runs named groups covering
-  resolution, alias grammar/bound, refresh, descriptor bounds, untrusted
-  cycles/fan-out budget refusal, cast-keyword refusal, draft-2020-12 dialect
-  narrowing, `>64`-tool fast fail, depth/size fast fail, `compile_schema/1` +
-  `check/3` reuse, and refusal precedence. Lookup, alias, digest, description
-  rule and map validation are Elixir with tests only. Finite scenarios, not a
-  universal proof.
+  resolution, alias grammar/bound, refresh, descriptor bounds (including the
+  65,536-byte description bound and `:binary.referenced_byte_size/1`
+  non-retention of truncated prefixes), untrusted cycles/fan-out budget refusal,
+  cast-keyword refusal, draft-2020-12 dialect narrowing, `>64`-tool fast fail,
+  depth/size fast fail, `compile_schema/1` + `check/3` reuse, and refusal
+  precedence. Lookup, alias, digest, description rule and map validation are
+  Elixir with tests only. Finite scenarios, not a universal proof.
 - Upstream: JSV through `core/payload-schema`; the canonical encoding of
   `integration/ai-text`; Jason; SHA-256 of OTP `:crypto`.
 - Example: `examples/tool_registry.exs` shows two sources, a fresh listing, one
@@ -138,8 +141,9 @@ Limits: no claim about the current tool set of a source. A change or removal
 after the last listing is not detected: the tool still resolves and the
 dispatched call's outcome stands. `:removed` covers the latest listing of a
 source only; an older removal is `:unknown`. One refused descriptor refuses the
-whole call. Listings over 64 tools and descriptor annotations/schemas over 64
-levels or 1 MiB fail fast before compilation. Both descriptor schema builds and
+whole call. Listings over 64 tools, descriptor descriptions over 65,536 bytes,
+and descriptor annotations/schemas over 64 levels or 1 MiB fail fast before
+compilation. Both descriptor schema builds and
 argument checks run exclusively inside `Elzoo.PayloadSchema.Untrusted`'s
 bounded worker (no unbounded caller-process `PayloadSchema.build/2`). The
 digest is stable for the pinned Jason and OTP; it is not RFC 8785. No content
@@ -210,3 +214,19 @@ tag. Apache-2.0; no new dependency or pin.
   at most 64 total tools behaves identically. **To move:** keep tool snapshots
   to at most 64 declared sources and do not rely on `:invalid_source` vs
   `:too_many_tools` ordering for over-bound improper tool lists.
+- **2026-12-15 (breaking):** Added an explicit `65,536`-byte upper bound on
+  descriptor `"description"` in `descriptor_shape?/1` (checked in O(1) before
+  UTF-8 scanning, schema compilation, and `version/1` SHA-256 hashing) and
+  copied truncated model-facing description prefixes (`> 4,096` bytes) with
+  `:binary.copy/1` in `description/2` so `tools/1` output retains no parent
+  binary (Proposal #1737, #1746). What breaks: a descriptor whose
+  `"description"` exceeds `65,536` bytes is now refused with
+  `{:error, :invalid_descriptor}` by `snapshot/1` and `refresh/3` (ahead of
+  `:invalid_trust` and `:alias_collision`) instead of being hashed, retained
+  in the snapshot, and truncated to `4,096` bytes in `tools/1`. Descriptors
+  with valid UTF-8 descriptions up to `65,536` bytes (including all listings
+  from `integration/mcp-client`, whose `max_descriptor_bytes` ceiling is
+  `65,536`) behave identically, except truncated model-facing prefixes no
+  longer pin their parent binary. **To move:** trim or reject oversized tool
+  descriptions above `65,536` bytes before passing descriptors to `snapshot/1`
+  or `refresh/3`.

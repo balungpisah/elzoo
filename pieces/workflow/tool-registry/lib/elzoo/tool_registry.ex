@@ -15,7 +15,10 @@ defmodule Elzoo.ToolRegistry do
   @descriptor_keys ~w(annotations description input_schema name trust)
   @max_sources 64
   @max_tools 64
+  # Model-facing description length returned by tools/1; raw descriptor descriptions
+  # above @max_description_bytes are refused in descriptor_shape?/1 before hashing.
   @max_description 4096
+  @max_description_bytes 65_536
   @max_json_depth 64
   @max_json_bytes 1_048_576
   @draft_2020_12 "https://json-schema.org/draft/2020-12/schema"
@@ -206,7 +209,9 @@ defmodule Elzoo.ToolRegistry do
   defp descriptor_shape?(d) do
     plain_map?(d) and Enum.sort(Map.keys(d)) == @descriptor_keys and is_binary(d["name"]) and
       Regex.match?(~r/\A[A-Za-z0-9_.-]{1,128}\z/, d["name"]) and
-      (is_nil(d["description"]) or (is_binary(d["description"]) and String.valid?(d["description"]))) and
+      (is_nil(d["description"]) or
+         (is_binary(d["description"]) and byte_size(d["description"]) <= @max_description_bytes and
+            String.valid?(d["description"]))) and
       (is_nil(d["annotations"]) or
          (plain_map?(d["annotations"]) and json_bounded?(d["annotations"]))) and
       plain_map?(d["input_schema"]) and
@@ -282,7 +287,8 @@ defmodule Elzoo.ToolRegistry do
 
   defp description(text, name) when text in [nil, ""], do: name
   defp description(text, _) when byte_size(text) <= @max_description, do: text
-  defp description(text, _), do: whole(binary_part(text, 0, @max_description))
+  # A cut is copied: a sub-binary keeps the full descriptor description alive.
+  defp description(text, _), do: :binary.copy(whole(binary_part(text, 0, @max_description)))
 
   defp whole(prefix) do
     if String.valid?(prefix),
