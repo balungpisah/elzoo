@@ -412,25 +412,17 @@ defmodule Mix.Tasks.Compile.Cure do
   end
 
   defp remove_stage_dirs!(output_dir) do
-    case File.ls(output_dir) do
-      {:ok, entries} ->
-        entries
-        |> Enum.filter(&String.starts_with?(&1, ".elzoo_cure_stage_"))
-        |> Enum.each(&File.rm_rf!(Path.join(output_dir, &1)))
-
-      {:error, _reason} ->
-        :ok
-    end
+    output_dir
+    |> Path.join(".elzoo_cure_stage_*")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.each(&File.rm_rf!/1)
   end
 
   defp on_disk_cure_beams(output_dir) do
-    case File.ls(output_dir) do
-      {:ok, entries} ->
-        for entry <- entries, cure_beam_entry?(entry), do: Path.join(output_dir, entry)
-
-      {:error, _reason} ->
-        []
-    end
+    output_dir
+    |> Path.join("Cure.*.beam")
+    |> Path.wildcard()
+    |> Enum.filter(&cure_beam_entry?(Path.basename(&1)))
   end
 
   defp cure_beam_entry?("Cure." <> rest) do

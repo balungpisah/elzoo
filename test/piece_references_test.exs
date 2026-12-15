@@ -299,6 +299,9 @@ defmodule Elzoo.PieceReferencesTest do
          "alias Y_MOD, as: YM\n  @val YM.compute()\n  def f, do: @val"},
         {"module-body comprehension",
          "for item <- Y_MOD.items() do\n    def item(unquote(item)), do: unquote(item)\n  end"},
+        {"def-body unquote", "def answer, do: unquote(Y_MOD.compute())"},
+        {"comprehension def-body unquote",
+         "for k <- [:a] do\n    def get(unquote(k)), do: unquote(Y_MOD.compute())\n  end"},
         {"before_compile hook", "@before_compile Y_MOD"},
         {"module-body alias held in attribute",
          "@helper Y_MOD\n  @val @helper.compute()\n  def f, do: @val"}
@@ -436,6 +439,56 @@ defmodule Elzoo.PieceReferencesTest do
       update_in(ctx.registry, [:entries, "z", "files"], &["lib/z_jason_#{tag}.ex" | &1])
 
     assert :ok = PieceReferences.check!(z_registry, ctx.root)
+  end
+
+  for {label, body} <- [
+        {"aliased Erlang module",
+         "alias :crypto, as: Crypto\n  @digest Crypto.hash(:sha256, \"abc\")\n  def digest, do: @digest"},
+        {"unpiped apply/3",
+         "@digest apply(:crypto, :hash, [:sha256, \"abc\"])\n  def digest, do: @digest"},
+        {"piped apply/3",
+         "@digest :crypto |> apply(:hash, [:sha256, \"abc\"])\n  def digest, do: @digest"},
+        {"piped Kernel.apply/3",
+         "@digest :crypto |> Kernel.apply(:hash, [:sha256, \"abc\"])\n  def digest, do: @digest"},
+        {"piped :erlang.apply/3",
+         "@digest :crypto |> :erlang.apply(:hash, [:sha256, \"abc\"])\n  def digest, do: @digest"}
+      ] do
+    test "checks compile-time #{label} against declared OTP applications", ctx do
+      tag = System.unique_integer([:positive])
+      x_mod = Module.concat([ReferenceFixture, :"XCryptoForm#{tag}"])
+      y_mod = Module.concat([ReferenceFixture, :"YCryptoForm#{tag}"])
+
+      write_and_compile(
+        ctx.root,
+        "x/lib/x_crypto_form_#{tag}.ex",
+        "defmodule #{inspect(x_mod)} do\n  #{unquote(body)}\nend\n"
+      )
+
+      {:ok, {_, [atoms: atoms]}} =
+        :beam_lib.chunks(
+          String.to_charlist(Path.join(ctx.root, Atom.to_string(x_mod) <> ".beam")),
+          [:atoms]
+        )
+
+      refute Enum.any?(atoms, &(elem(&1, 1) == :crypto))
+
+      x_registry =
+        update_in(ctx.registry, [:entries, "x", "files"], &["lib/x_crypto_form_#{tag}.ex" | &1])
+
+      error = assert_raise ArgumentError, fn -> PieceReferences.check!(x_registry, ctx.root) end
+      assert error.message =~ "x: #{inspect(x_mod)} references :crypto (undeclared application)"
+
+      write_and_compile(
+        ctx.root,
+        "y/lib/y_crypto_form_#{tag}.ex",
+        "defmodule #{inspect(y_mod)} do\n  #{unquote(body)}\nend\n"
+      )
+
+      y_registry =
+        update_in(ctx.registry, [:entries, "y", "files"], &["lib/y_crypto_form_#{tag}.ex" | &1])
+
+      assert :ok = PieceReferences.check!(y_registry, ctx.root)
+    end
   end
 
   test "ignores doc/typespec references and bare alias while rejecting compile-time root calls",

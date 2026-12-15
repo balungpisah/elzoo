@@ -517,6 +517,13 @@ defmodule Elzoo.PieceReferences do
     %{state | first_module: after_unq.first_module, refs: after_unq.refs}
   end
 
+  defp walk_elixir({unq, _, [expr]}, %{in_quote?: false, in_def?: true} = state)
+       when unq in [:unquote, :unquote_splicing] do
+    unq_state = %{state | in_def?: false}
+    after_unq = walk_elixir(expr, unq_state)
+    %{state | first_module: after_unq.first_module, refs: after_unq.refs}
+  end
+
   defp walk_elixir({:@, _, [{attr, _, args}]}, %{in_def?: false} = state)
        when is_atom(attr) and is_list(args) and args != [] do
     cond do
@@ -593,6 +600,16 @@ defmodule Elzoo.PieceReferences do
   defp walk_elixir({:apply, _, [mod_ast, _fun_ast, _args_ast] = args}, %{in_def?: false} = state) do
     state = record_module_ast(mod_ast, state, true)
     Enum.reduce(args, state, &walk_elixir/2)
+  end
+
+  defp walk_elixir({:|>, _, [lhs, rhs]}, %{in_def?: false} = state) do
+    state =
+      if piped_apply?(rhs, state),
+        do: record_module_ast(lhs, state, true),
+        else: state
+
+    state = walk_elixir(lhs, state)
+    walk_elixir(rhs, state)
   end
 
   defp walk_elixir({:%, _, [struct_ast, map_ast]}, %{in_def?: false} = state) do
@@ -869,8 +886,17 @@ defmodule Elzoo.PieceReferences do
   defp resolve_module(mod, _state) when is_atom(mod) and mod not in [nil, true, false], do: mod
   defp resolve_module(_other, _state), do: nil
 
+  defp piped_apply?({:apply, _, [_fun_ast, _args_ast]}, _state), do: true
+
+  defp piped_apply?({{:., _, [receiver, :apply]}, _, [_fun_ast, _args_ast]}, state) do
+    resolve_module(receiver, state) in [Kernel, :erlang]
+  end
+
+  defp piped_apply?(_rhs, _state), do: false
+
   defp expand_alias_segments([first | rest], aliases) do
     case Map.fetch(aliases, first) do
+      {:ok, expanded} when rest == [] -> expanded
       {:ok, expanded} -> Module.concat([expanded | rest])
       :error -> Module.concat([first | rest])
     end
