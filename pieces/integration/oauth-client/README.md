@@ -72,7 +72,10 @@ and one request map with exactly the listed keys.
     authorization_endpoint, token_endpoint, revocation_endpoint, redirect_uri, client_id,
     client_secret_ref, client_auth, scopes_allowed, refresh_rotation, default_lifetime_s}`.
     `provider_id` is 1..64 bytes of `[a-z0-9._-]`; the endpoints (`revocation_endpoint` may be
-    `nil`) pass `Elzoo.EgressPolicy.check/2` under `policy`; `redirect_uri` is an `https` URL of
+    `nil`) pass `Elzoo.EgressPolicy.check/2` under `policy`, and `authorization_endpoint`'s query
+    must not contain reserved OAuth parameters (`response_type`, `client_id`, `redirect_uri`,
+    `scope`, `state`, `code_challenge`, `code_challenge_method`, checked case-insensitively after
+    query decoding); `redirect_uri` is an `https` URL of
     at most 2,048 bytes without userinfo or fragment, only placed in requests, never fetched;
     `client_id` is 1..256 bytes; `client_secret_ref` is `nil` or a Secrets `%{ref, scope}`;
     `client_auth` is `:client_secret_basic`, `:client_secret_post` or `:none` (`:none` exactly
@@ -82,11 +85,22 @@ and one request map with exactly the listed keys.
     whose response has no `expires_in`;
   - `policy` (an `Elzoo.EgressPolicy.policy/1` value) and `resolver` (the egress resolver Need);
   - `transport`: a one-argument Need given `%{host, port, addresses}` that returns
-    `{:ok, req_options}`, a keyword list added to the Req request (production: options that
-    connect only to the given addresses, with SNI and `Host` set to `host`; tests:
-    `[plug: stub]`). The Piece sets `retry: false`, `redirect: false`, `compressed: false`,
-    `raw: true`, its body collector and `receive_timeout` after the host's options, so they
-    cannot be turned back on. It never sets `connect_options`;
+    `{:ok, req_options}`, a keyword list added to the Req request (production: options such as
+    `[finch: [name: pool]]` with `conn_opts: [hostname: host]` on the pool, or `connect_options`,
+    and optionally an IP-pinned `:url` or `:base_url` choosing one address in `addresses`; tests:
+    `[plug: stub]`). For non-`:plug` requests, the Piece connects directly to a resolved IP literal
+    from `addresses` (preserving a validated IP-pinned `:url` or `:base_url` with the endpoint's
+    path and query, or pinning to the first address when neither is supplied), sets the `Host`
+    header to `host` (or `host:port` when `port != 443`), and ensures `connect_options: [hostname:
+    host]` for TLS SNI and certificate hostname verification unless `:finch` is supplied (in which
+    case the consumer configures `conn_opts: [hostname: host]` on its Finch pool and must not also
+    pass `:connect_options`). For `:plug` transports without `:url`/`:base_url`, the logical
+    endpoint URL is kept; if `:url`/`:base_url` is supplied with `:plug`, the validated IP-pinned
+    URL and `Host` header are preserved. Any unpinned, non-resolved, mismatched or duplicate
+    `:url`/`:base_url`, conflicting `:finch` + `:connect_options`, or mismatched
+    `connect_options[:hostname]` is refused as `:egress` before any byte is sent. The Piece sets
+    `retry: false`, `redirect: false`, `compressed: false`, `raw: true`, its body collector and
+    `receive_timeout` after the host's options, so they cannot be turned back on;
   - `exchange_timeout_ms` (1..30,000, default 10,000): the deadline of every exchange, which
     starts its stop (step 5 says when the call returns);
   - optional `refresh_deadline`: a map with exactly `lock_wait_ms`, `overhead_ms` and
@@ -174,12 +188,16 @@ POST of `application/x-www-form-urlencoded` to the provider's endpoint:
 
 Its result is one of:
 
-- **refused**: a 4xx; for a refresh, an `error` of `invalid_grant` is its own case;
+- **refused**: a 4xx; for a refresh, a JSON object without duplicate keys (recursively) whose
+  `error` is `invalid_grant` is its own case (ambiguous or duplicate-key JSON is treated as
+  `:exchange_refused`, not `invalid_grant`);
 - **unknown**: a 5xx, a 3xx (not followed), a transport error, or the exchange stopped at the bound;
-- **malformed**: a 2xx whose body is not a JSON object of at most 65,536 bytes with a non-empty
-  `access_token` of at most 4,096 bytes, `token_type` `bearer` (ASCII case-insensitive), an
-  integer `expires_in` of 1..31,536,000 when present, an optional `refresh_token` of 1..4,096
-  bytes and an optional string `scope`;
+- **malformed**: a 2xx whose body is not a JSON object without duplicate keys (recursively across
+  nested objects and arrays) of at most 65,536 bytes with an `access_token` of 1..4,096 bytes
+  matching RFC 6750 `b64token` (`[A-Za-z0-9\-._~+\/]+=*`), `token_type` `bearer` (ASCII
+  case-insensitive), an integer `expires_in` of 1..31,536,000 when present, an optional
+  `refresh_token` of 1..4,096 bytes of valid UTF-8 with no C0 or C1 control characters (including
+  NUL, CR and LF) and an optional string `scope`;
 - **success**: `obtained_at_ms` is the clock before the request and `expires_at_ms` that plus
   `expires_in` (or `default_lifetime_s`) × 1,000. Without `expires_in` and with
   `default_lifetime_s` `nil`, `expires_at_ms` is the clock before the request, so the next
@@ -272,8 +290,14 @@ failure is `:unavailable` and says nothing about whether a write committed.
   persistence and commit. A pre-dispatch check cannot enforce those bounds or recover a result
   lost after dispatch.
 - The trusted clock, the resolver, the Secrets context, the sealing key Needs and the transport
-  Need are host Needs. The transport must connect only to one of the given addresses with SNI
-  and `Host` set to `host`; the Piece cannot check that.
+  Need are host Needs. For non-`:plug` exchanges the Piece pins the request URL to an address from
+  `EgressPolicy.resolve/3`, sets `Host` to `host` (or `host:port`) and, unless a named `:finch`
+  pool or `:connect_options` is supplied, sets `finch: [conn_opts: [hostname: host],
+  pool_max_idle_time: 60_000]` (and when `:connect_options` is supplied, validates or injects
+  `hostname: host`); when supplying a custom `:finch` pool (atom or keyword list with `:name`),
+  the host must configure `conn_opts: [hostname: host]` and a bounded `pool_max_idle_time` on
+  that pool, and if supplying a custom `:adapter`, that adapter must connect only to the
+  request's pinned address.
 - The host passes the callback `state` and `code` only for its own redirect URI, and keeps the
   authorization URL as secret as the `state` it carries.
 
@@ -292,9 +316,13 @@ private-key JWT client authentication; the device code grant.
   telemetry still receives the scope parameters (the tenant).
 - READ COMMITTED is a consumer Need. A refresh holds a database transaction and the row lock open
   for one exchange.
-- Req with `connect_options: [hostname: h]` starts one Finch instance per distinct
-  hostname and never stops it (`integration/egress-policy` README), so the host bounds the
-  providers it declares or pools its own transport.
+- Req with `finch: [conn_opts: [hostname: h], pool_max_idle_time: 60_000]` (used automatically
+  for non-`:plug` exchanges when neither a named `:finch` pool nor `:connect_options` is
+  supplied) starts one Finch instance per distinct hostname and never stops it
+  (`integration/egress-policy` README), while expiring idle per-IP HTTP/1 pools after 60,000 ms
+  so retired addresses do not accumulate after DNS rotation; the host bounds the providers it
+  declares (1..64) or pools its own transport with a named `:finch` pool configured with
+  `conn_opts: [hostname: h]` and bounded `pool_max_idle_time`.
 - The Piece emits no event, but upstream Req and Finch do: the `[:finch, :request, ...]`, `:send`
   and `:recv` telemetry events carry the `%Finch.Request{}`, whose body holds the `code`, the
   `code_verifier`, the `refresh_token`, the revoked token and, under `client_secret_post`, the
@@ -316,13 +344,47 @@ private-key JWT client authentication; the device code grant.
   again at the next call.
 - An unstarted or stopped Ecto Repo returns `{:error, :unavailable}`; a non-Repo module or an
   unrelated exception still raises.
-- No live authorization server is exercised: the evidence is a local test server, a Req function
-  plug through the transport Need behind a resolver double, with no socket and no successful
-  public connect.
+- No live authorization server is exercised: the evidence is a local test server (a Req function
+  plug or custom adapter double through the transport Need) behind a resolver double, with no
+  socket and no successful public connect.
 - No discovery, dynamic registration, JWT client authentication, device code, per-person
   connection, telemetry or log.
 
 ## Changes
+
+- 2026-12-15 (breaking; proposal #1737, issue #1744): hardened token validation, JSON decoding,
+  IP-pinned transport handling, authorization URL construction, and SQL-sink prefix checking:
+  - `access_token` values must now match RFC 6750 `b64token` (`[A-Za-z0-9\-._~+\/]+=*`, 1..4,096
+    bytes), and `refresh_token` values must be 1..4,096 bytes of valid UTF-8 with no C0 or C1
+    control characters (including NUL, CR and LF); non-conforming responses are now refused as
+    `:malformed_response` (or `:reauthorization_required` on a rotating refresh).
+  - Token and 4xx error JSON bodies are now decoded with `objects: :ordered_objects` and any
+    duplicate JSON key (top-level or nested in objects/arrays) is rejected (`:malformed_response`
+    or `:reauthorization_required` on 2xx; treated as `:exchange_refused` rather than
+    `invalid_grant` on 4xx).
+  - `new/1` now rejects `authorization_endpoint` URLs whose query contains reserved OAuth
+    parameters (`response_type`, `client_id`, `redirect_uri`, `scope`, `state`, `code_challenge`,
+    `code_challenge_method`, case-insensitively after query decoding) or malformed percent-encoding
+    in parameter names with `{:error, :invalid}`.
+  - Non-`:plug` exchanges now pin the request URL to a resolved IP literal from
+    `EgressPolicy.resolve/3`, set the `Host` header to `host` (or `host:port`), set
+    `finch: [conn_opts: [hostname: host], pool_max_idle_time: 60_000]` unless a named `:finch`
+    pool or `:connect_options` is supplied (and validate/inject `connect_options[:hostname]` when
+    `:connect_options` is supplied), and preserve (while validating) a transport-supplied
+    IP-pinned `:url` or `:base_url` instead of overwriting it with the unpinned hostname.
+    Unpinned, non-resolved, mismatched or duplicate `:url`/`:base_url`, unnamed or invalid
+    `:finch` keyword lists, conflicting `:finch` + `:connect_options`, or mismatched
+    `connect_options[:hostname]` are now refused as `{:error, :egress}`.
+  - Internal `table/2` now also re-validates `prefix` through `Elzoo.OauthClient.Migration.prefix!/1`
+    at the SQL sink.
+  - How to move: remove any reserved OAuth query parameters from configured
+    `authorization_endpoint` URLs; if supplying a custom `:finch` pool in `transport`, pass a
+    named pool (`finch: [name: MyFinch, ...]` or `finch: MyFinch`) configured with `conn_opts:
+    [hostname: host]` and bounded `pool_max_idle_time` and omit `:connect_options`; if returning
+    `:url` or `:base_url` from `transport`, target an `https` IP literal from `target.addresses`
+    on `target.port` without a conflicting path or query; ensure authorization servers issue
+    RFC 6750 `b64token` access tokens, control-free UTF-8 refresh tokens, and duplicate-key-free
+    JSON.
 
 - 2026-12-14 (breaking): an unstarted or stopped Ecto Repo now returns
   `{:error, :unavailable}` from `repo.in_transaction?()` and inside `TenantIsolation.transact/3`

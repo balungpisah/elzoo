@@ -12,11 +12,21 @@ defmodule Elzoo.OauthClient.Migration do
   import Ecto.Migration, only: [execute: 1]
   alias Elzoo.TenantIsolation.Migration, as: Floor
 
+  @message "invalid oauth client prefix"
   @tables ~w(elzoo_oauth_connections elzoo_oauth_attempts)
+
+  @doc false
+  # The quoted schema name, shared with Elzoo.OauthClient.
+  def prefix!(prefix) do
+    if identifier?(prefix), do: ~s("#{prefix}"), else: raise(ArgumentError, @message)
+  end
+
+  @doc false
+  def identifier?(prefix), do: is_binary(prefix) and prefix =~ ~r/\A[a-z_][a-z0-9_]{0,62}\z/
 
   @doc "Install the readers, create the two tables in `prefix` and protect each."
   def install(prefix) do
-    p = Elzoo.OauthClient.prefix!(prefix)
+    p = prefix!(prefix)
     Floor.install(prefix)
 
     # The tokens are Elzoo.Encryption envelopes only; obtained_at_ms is the clock before the
