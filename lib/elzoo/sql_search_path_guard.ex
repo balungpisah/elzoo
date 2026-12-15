@@ -610,8 +610,8 @@ defmodule Elzoo.SqlSearchPathGuard do
     if Keyword.keyword?(list) do
       list
       |> Enum.with_index()
-      |> Enum.flat_map(fn {{_k, pat}, pos} ->
-        Enum.map(extract_pattern_vars(pat), fn v -> {v, {:kw_pos, pos}} end)
+      |> Enum.flat_map(fn {{k, pat}, pos} ->
+        Enum.map(extract_pattern_vars(pat), fn v -> {v, {:kw_pos, pos, k}} end)
       end)
     else
       Enum.map(extract_pattern_vars(list), fn v -> {v, :all} end)
@@ -1219,7 +1219,7 @@ defmodule Elzoo.SqlSearchPathGuard do
     if list != [] and Keyword.keyword?(list) do
       list
       |> Enum.with_index()
-      |> Map.new(fn {{_k, v_ast}, pos} -> {pos, extract_sub_arg(v_ast, ctx)} end)
+      |> Map.new(fn {{k, v_ast}, pos} -> {{pos, k}, extract_sub_arg(v_ast, ctx)} end)
     else
       nil
     end
@@ -1633,8 +1633,10 @@ defmodule Elzoo.SqlSearchPathGuard do
     if site.by_key != nil, do: {Map.get(site.by_key, k), true}, else: {site.whole, false}
   end
 
-  defp select_site_sub_arg(site, {:kw_pos, pos}) do
-    if site.by_kw_pos != nil, do: {Map.get(site.by_kw_pos, pos), true}, else: {site.whole, false}
+  defp select_site_sub_arg(site, {:kw_pos, pos, k}) do
+    if site.by_kw_pos != nil,
+      do: {Map.get(site.by_kw_pos, {pos, k}), true},
+      else: {site.whole, false}
   end
 
   defp select_site_sub_arg(site, {:tuple, pos}) do

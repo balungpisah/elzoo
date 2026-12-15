@@ -344,7 +344,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~S|defmodule M do def a(repo), do: upd(repo, set: "status = $1", note: "lower(x) failed"); defp upd(repo, opts) do set = Keyword.get(opts, :set); note = Keyword.get(opts, :note); Ecto.Adapters.SQL.query!(repo, "UPDATE t SET #{set}", [note]) end end|,
         ~s|defmodule M do def a(repo), do: run(repo, {"1", ["lower(x) failed"]}); defp run(repo, input) do {frag, binds} = input; Ecto.Adapters.SQL.query!(repo, "SELECT " <> frag, binds) end end|,
         ~s|defmodule M do def a(conf), do: run(conf, "lower(x) failed"); defp run(conf, msg), do: Oban.Repo.query!(conf, "SELECT $1", [msg]) end|,
-        ~s|defmodule M do def a(repo), do: run(repo, [sql: "lower('X') failed", sql: "1"]); defp run(repo, [sql: _first, sql: expr]), do: repo.query("SELECT " <> expr) end|
+        ~s|defmodule M do def a(repo), do: run(repo, [sql: "lower('X') failed", sql: "1"]); defp run(repo, [sql: _first, sql: expr]), do: repo.query("SELECT " <> expr) end|,
+        ~s|defmodule M do def a(repo), do: run(repo, note: "lower(x) failed"); defp run(repo, [sql: expr]), do: repo.query("SELECT " <> expr); defp run(repo, [note: note]), do: Ecto.Adapters.SQL.query!(repo, "SELECT $1", [note]) end|
       ]
 
       for src <- good_samples do
