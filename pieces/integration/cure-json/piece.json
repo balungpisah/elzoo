@@ -39,7 +39,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "The Jason extern signature accurately describes the upstream function; Elzoo does not prove its body."
+      "claim": "The Elzoo.JsonBoundary.encode_cure_string!/1 extern signature and Jason.encode!/1 wrapper accurately describe the upstream function; Elzoo does not prove their bodies."
     }
   ],
   "operations": {
