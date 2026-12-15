@@ -190,6 +190,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) * 1000" end|},
         {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 1000 * EXTRACT(EPOCH FROM pg_catalog.clock_timestamp())" end|},
+        {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) >= 0" end|},
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE x::numeric <> 0" end|},
@@ -199,11 +201,22 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE 0 < x::numeric" end|},
         {:unqualified_numeric_int_op,
          ~s|defmodule M do def q, do: "SELECT $1::numeric + $2::int4" end|},
-        # Varchar / bpchar <op> text / string literal / varchar
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT 5::int8 + 1::numeric" end|},
+        {:unqualified_numeric_int_op,
+         ~s|defmodule M do def q, do: "SELECT (5::int8) + (1::numeric)" end|},
+        {:unqualified_numeric_int_op, ~s|defmodule M do def q, do: "SELECT x::numeric + (2)" end|},
+        # Varchar / bpchar <op> incompatible string/text operand
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::varchar = 'a'" end|},
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE 'a'::text = c::bpchar(8)" end|},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar = 'a'::text" end|},
+        {:unqualified_varchar_text_op,
+         ~S(defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar || 'a'::bpchar = 'aa'" end)},
+        {:unqualified_varchar_text_op,
+         ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE c::bpchar ~ 'a'::bpchar" end|},
         {:unqualified_varchar_text_op,
          ~s|defmodule M do def q, do: "SELECT 1 FROM t WHERE a::varchar = b::varchar" end|}
       ]
@@ -237,8 +250,15 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         ~s|defmodule M do def q, do: "SELECT embedding OPERATOR(public.<=>) $1 FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000::pg_catalog.numeric" end|,
         ~s|defmodule M do def q, do: "SELECT 1.5 + $1::numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT x::numeric + 2." end|,
+        ~s|defmodule M do def q, do: "SELECT 2.5e-3 + x::numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT x::numeric + 2.5E+3" end|,
+        ~s|defmodule M do def q, do: "SELECT .5 + x::numeric" end|,
         ~s|defmodule M do def q, do: "SELECT $1::numeric + $2" end|,
         ~s|defmodule M do def q, do: "SELECT x::pg_catalog.numeric OPERATOR(pg_catalog.<>) 0::pg_catalog.numeric" end|,
+        ~s|defmodule M do def q, do: "SELECT c::bpchar = 'a'::bpchar FROM t" end|,
+        ~s|defmodule M do def q, do: "SELECT c::bpchar = 'a' FROM t" end|,
+        ~s|defmodule M do def q, do: "SELECT c::bpchar ~ 'a'::text FROM t" end|,
         ~s|defmodule M do def q, do: "SELECT c::varchar::pg_catalog.text OPERATOR(pg_catalog.=) 'a'::pg_catalog.text" end|,
         ~s|defmodule M do @doc "SELECT unnest($1) and lower(x)"; def ok, do: :ok end|,
         ~s|defmodule H do def err, do: "lower(x) failed" end; defmodule Q do def q do _ = H.err(); "SELECT 1" end end|
@@ -398,7 +418,11 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
         )
 
       Process.unlink(repo)
-      on_exit(fn -> if Process.alive?(repo), do: Supervisor.stop(repo) end)
+
+      on_exit(fn ->
+        :persistent_term.erase({Elzoo.SearchData, :vector_schema, GuardRepo})
+        if Process.alive?(repo), do: Supervisor.stop(repo)
+      end)
 
       # Random 32-bit hex suffix avoids collisions even across independent BEAM VMs on one DB.
       tag = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
@@ -453,34 +477,11 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                  :verified
                end)
 
-      # Dedicated runtime pool whose connections ALWAYS have `search_path = pg_catalog, "<shadow>", public`
-      # across every transaction, read, and write of every Piece.
-      {:ok, rt_repo} =
-        ShadowRuntimeRepo.start_link(
-          url: url,
-          types: Elzoo.SqlSearchPathCompletenessTypes,
-          pool_size: 4,
-          log: false,
-          after_connect:
-            {Postgrex, :query!, [~s|SET search_path = pg_catalog, #{qi(shadow)}, public|, []]}
-        )
-
-      Process.unlink(rt_repo)
-      on_exit(fn -> if Process.alive?(rt_repo), do: Supervisor.stop(rt_repo) end)
-
-      # Non-vacuity check on ShadowRuntimeRepo itself.
-      [[rt_path]] = SQL.query!(ShadowRuntimeRepo, "SHOW search_path", [], log: false).rows
-      assert String.contains?(rt_path, shadow)
-
-      assert_raise Postgrex.Error, ~r/ELZOO_SHADOW_HIJACK:/, fn ->
-        SQL.query!(ShadowRuntimeRepo, "SELECT 5::numeric * 1000", [], log: false)
-      end
-
-      %{tag: tag, shadow: shadow}
+      %{url: url, tag: tag, shadow: shadow}
     end
 
     test "installing all 23 migration modules and exercising runtime SQL across all 22 PostgreSQL Pieces triggers zero shadow hits",
-         %{tag: tag, shadow: shadow} do
+         %{url: url, tag: tag, shadow: shadow} do
       app_role = System.get_env("ELZOO_TEST_APP_ROLE") || "elzoo_app"
       schemas = []
 
@@ -742,7 +743,34 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
       assert unpinned_procs(schemas) == []
 
       # --- Live runtime SQL execution across ALL 22 PostgreSQL-backed Pieces ---
-      # Every call below executes on ShadowRuntimeRepo (`search_path = pg_catalog, "<shadow>", public`).
+      # Start ShadowRuntimeRepo AFTER all Piece schema `on_exit` registrations so ExUnit's LIFO
+      # teardown stops runtime consumers (Oban/memory stores) first, then ShadowRuntimeRepo and
+      # its persistent_term cache, before GuardRepo drops Piece and shadow schemas.
+      {:ok, rt_repo} =
+        ShadowRuntimeRepo.start_link(
+          url: url,
+          types: Elzoo.SqlSearchPathCompletenessTypes,
+          pool_size: 4,
+          log: false,
+          after_connect:
+            {Postgrex, :query!, [~s|SET search_path = pg_catalog, #{qi(shadow)}, public|, []]}
+        )
+
+      Process.unlink(rt_repo)
+
+      on_exit(fn ->
+        :persistent_term.erase({Elzoo.SearchData, :vector_schema, ShadowRuntimeRepo})
+        if Process.alive?(rt_repo), do: Supervisor.stop(rt_repo)
+      end)
+
+      # Non-vacuity check on ShadowRuntimeRepo itself.
+      [[rt_path]] = SQL.query!(ShadowRuntimeRepo, "SHOW search_path", [], log: false).rows
+      assert String.contains?(rt_path, shadow)
+
+      assert_raise Postgrex.Error, ~r/ELZOO_SHADOW_HIJACK:/, fn ->
+        SQL.query!(ShadowRuntimeRepo, "SELECT 5::numeric * 1000", [], log: false)
+      end
+
       exercised =
         exercise_all_pg_pieces!(%{
           by_kind: by_kind,
@@ -755,6 +783,7 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
           tag: tag
         })
 
+      assert length(exercised) == length(Enum.uniq(exercised))
       assert Enum.sort(exercised) == @covered_pg_pieces
     end
   end
@@ -777,6 +806,7 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
     {:ok, eur} = Elzoo.Money.parse("EUR")
     {:ok, eur100} = Elzoo.Money.from_minor_units(eur, 100)
     {:ok, eur_neg100} = Elzoo.Money.from_minor_units(eur, -100)
+    exercised = []
 
     # 1. state/tenant-isolation
     assert :ok ==
@@ -810,6 +840,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                end
              )
 
+    exercised = ["pieces/state/tenant-isolation" | exercised]
+
     # 2. state/lease
     [[now_us]] =
       SQL.query!(ShadowRuntimeRepo, Elzoo.Lease.Clock.postgres_sql(), [], log: false).rows
@@ -838,6 +870,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     assert {:ok, %{key: "missing-lease", latest: nil}} =
              Elzoo.Lease.Postgres.read(lease_backend, "missing-lease")
+
+    exercised = ["pieces/state/lease" | exercised]
 
     # 3. integration/sql
     stream = "jobs/r15-queue"
@@ -870,11 +904,15 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
     assert %{^item_key => {:committed, 1}} =
              Elzoo.Outbox.ack_batch(sql_store, [{item_key, <<2::128>>}])
 
+    exercised = ["pieces/integration/sql" | exercised]
+
     # 4. assembly/durable-job (live backfill statement on real requested record + lookup)
     SQL.query!(ShadowRuntimeRepo, Elzoo.DurableJob.LookupBackfill.statement(sql_s), [], log: false)
 
     assert {:ok, %Elzoo.DurableLog.Record{sequence: 1}} =
              Elzoo.DurableLog.Postgres.lookup(sql_store, stream, "jk-r15-1")
+
+    exercised = ["pieces/assembly/durable-job" | exercised]
 
     # 5. state/audit-log (verify + read + Retention.expired)
     assert {:error, :not_secured} ==
@@ -891,10 +929,14 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                10
              )
 
+    exercised = ["pieces/state/audit-log" | exercised]
+
     # 6. integration/jobs (Ecto fragment ? @> ? query executed live under ShadowRuntimeRepo)
     job_s = Map.fetch!(by_kind, "job")
     q_jobs = Elzoo.Jobs.query("r15-q", "jk-1") |> Ecto.Query.put_query_prefix(job_s)
     assert [] == ShadowRuntimeRepo.all(q_jobs, log: false)
+
+    exercised = ["pieces/integration/jobs" | exercised]
 
     # 7. integration/search-data (put_source + cosine query OPERATOR(public.<=>) + query_text + delete_source)
     {:ok, sd} =
@@ -961,6 +1003,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     assert {:committed, 1} = Elzoo.SearchData.delete_source(sd, t, "doc-1", 2)
 
+    exercised = ["pieces/integration/search-data" | exercised]
+
     # 8. delivery/dead-letter-store
     dls = Elzoo.DeadLetterStore.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "dls"))
 
@@ -996,6 +1040,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     assert {:ok, 1} =
              Elzoo.DeadLetterStore.purge(dls, t, %{before_ms: now_ms + 100, limit: 10})
+
+    exercised = ["pieces/delivery/dead-letter-store" | exercised]
 
     # 9. delivery/durable-mailbox
     dm_decl = %{
@@ -1043,6 +1089,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     assert {:ok, _} = Elzoo.DurableMailbox.status(dm, t, %{chain_id: "chain-1", message_id: "m-1"})
 
+    exercised = ["pieces/delivery/durable-mailbox" | exercised]
+
     # 10. domain/journal (exercises numeric(38,0) columns, CHECKs, multi-arg unnest INSERT/UPDATE)
     jrn = Elzoo.Journal.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "jrn"))
 
@@ -1075,6 +1123,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     assert {:ok, %{entries: [_]}} =
              Elzoo.Journal.history(jrn, t, %{account_id: "cash", after: nil, limit: 10})
+
+    exercised = ["pieces/domain/journal" | exercised]
 
     # 11. domain/quota (exercises numeric(38,0) counters/units, CHECKs, UPDATE ... AS t FROM unnest)
     qta = Elzoo.Quota.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "qta"))
@@ -1124,6 +1174,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                resolution: q_res
              })
 
+    exercised = ["pieces/domain/quota" | exercised]
+
     # 12. domain/invoice
     {:ok, inv} = Elzoo.Invoice.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "inv"))
     assert :ok == Elzoo.Invoice.verify(inv)
@@ -1143,6 +1195,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
              })
 
     assert {:ok, _} = Elzoo.Invoice.get(inv, t, %{invoice_id: "inv-r15-1"})
+
+    exercised = ["pieces/domain/invoice" | exercised]
 
     # 13. domain/metering
     met = Elzoo.Metering.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "met"))
@@ -1166,6 +1220,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
     assert {:ok, [_]} = Elzoo.Metering.totals(met, t, %{period: "2026-12", max_rows: 100})
     assert {:ok, [_]} = Elzoo.Metering.model_totals(met, t, %{period: "2026-12", max_rows: 100})
 
+    exercised = ["pieces/domain/metering" | exercised]
+
     # 14. domain/plan
     {:ok, pln} = Elzoo.Plan.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "pln"))
 
@@ -1180,6 +1236,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
              })
 
     assert {:ok, _} = Elzoo.Plan.get(pln, t, %{subscription_id: "sub-r15-1"})
+
+    exercised = ["pieces/domain/plan" | exercised]
 
     # 15. domain/payment-lifecycle
     {:ok, pl} =
@@ -1202,6 +1260,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
              })
 
     assert {:ok, _} = Elzoo.PaymentLifecycle.get(pl, t, %{payment_id: "pay-r15-1"})
+
+    exercised = ["pieces/domain/payment-lifecycle" | exercised]
 
     # 16. integration/oauth-client
     oau_key = %Elzoo.Secrets.Credential{
@@ -1255,6 +1315,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
     assert {:ok, %{connection_id: "conn-r15-1", state: :pending}} =
              Elzoo.OauthClient.get(oau, t, %{connection_id: "conn-r15-1"})
 
+    exercised = ["pieces/integration/oauth-client" | exercised]
+
     # 17. integration/webhook-out
     {:ok, wh_retry} =
       Elzoo.RetryTimeout.policy(max_attempts: 2, base_backoff_ms: 1000, max_backoff_ms: 4000)
@@ -1304,6 +1366,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
              })
 
     assert {:ok, [_]} = Elzoo.WebhookOut.claim_due(who, t, %{limit: 5, lease_ms: 5_000})
+
+    exercised = ["pieces/integration/webhook-out" | exercised]
 
     # 18. state/memory-record
     mem = Elzoo.MemoryRecord.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "mem"))
@@ -1359,6 +1423,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                forgotten_at_ms: 9000
              })
 
+    exercised = ["pieces/state/memory-record" | exercised]
+
     # 19. state/retention-erasure (legacy + scoped, including erase() with floor(extract(epoch FROM clock_timestamp())))
     kek_bytes = :crypto.strong_rand_bytes(32)
     kek_cred = %Elzoo.Secrets.Credential{value: kek_bytes, version: 1, expires_at_unix_ms: 0}
@@ -1393,6 +1459,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
     assert :ok == Elzoo.RetentionErasure.erase(res_v, t, "subj-2")
     assert {:ok, :erased} = Elzoo.RetentionErasure.status(res_v, t, "subj-2")
 
+    exercised = ["pieces/state/retention-erasure" | exercised]
+
     # 20. workflow/work-item
     wi = Elzoo.WorkItem.new(repo: ShadowRuntimeRepo, prefix: Map.fetch!(by_kind, "wi"))
     assert :ok == Elzoo.WorkItem.verify(wi)
@@ -1412,6 +1480,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     assert {:ok, %{items: [_]}} =
              Elzoo.WorkItem.list_open(wi, t, %{parent_run_id: "p-1", after: nil, limit: 10})
+
+    exercised = ["pieces/workflow/work-item" | exercised]
 
     # 21. assembly/ledger-checkout (exercises EXTRACT(EPOCH FROM pg_catalog.clock_timestamp()) OPERATOR(pg_catalog.*) 1000::pg_catalog.numeric)
     {:ok, lc} =
@@ -1441,6 +1511,8 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
     assert {:ok, _} =
              Elzoo.LedgerCheckout.list_running(lc, t, %{after: nil, limit: 10, state: :open})
+
+    exercised = ["pieces/assembly/ledger-checkout" | exercised]
 
     # 22. assembly/knowledge-ingest (exercises verify/1, status/3, attempts/3 live against PG19)
     oban_name = String.to_atom("elzoo_r15_oban_#{env.tag}")
@@ -1495,7 +1567,7 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
     {:ok, ki_obj_store} =
       Elzoo.ObjectStore.new(
         store_id: "r15-unused",
-        endpoint: "http://127.0.0.1:1",
+        endpoint: "https://storage.example.invalid",
         region: "us-east-1",
         bucket: "elzoo-r15",
         credentials: fn -> {:ok, %{access_key_id: "k", secret_access_key: "s"}} end
@@ -1554,7 +1626,9 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                limit: 10
              })
 
-    @covered_pg_pieces
+    exercised = ["pieces/assembly/knowledge-ingest" | exercised]
+
+    Enum.reverse(exercised)
   end
 
   # --- Systematic shadow schema population ---

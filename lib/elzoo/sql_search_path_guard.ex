@@ -22,9 +22,12 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   Limits: this static AST pass cannot infer PostgreSQL column types for untyped column
   expressions (for example, `WHERE minor_units <> 0` where `minor_units` is a `numeric`
-  column in the database schema). Untyped column expressions in DDL and runtime SQL are
-  verified by the companion live PostgreSQL 19 shadow-schema harness in
-  `test/sql_search_path_completeness_test.exs`.
+  column in the database schema). Installed DDL objects and representative runtime SQL
+  statements across the PostgreSQL-backed Pieces are exercised by finite scenarios in the
+  companion live PostgreSQL 19 shadow-schema test harness
+  (`test/sql_search_path_completeness_test.exs`); those tests cover the installed catalog
+  objects and exercised statements against the harness's shadow families and are not an
+  exhaustive proof of every runtime branch.
 
   Only the specific functions that execute strictly inside an enforced
   `SET LOCAL search_path = pg_catalog, pg_temp` boundary (`audit_log.ex`: `catalog/3`,
@@ -112,25 +115,14 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   @func_call_re ~r/(?<![.\w])([a-z_][a-z0-9_]*)\s*\(/i
   @bare_vector_op_re ~r/(?<!\.)<=>/
-  @extract_start_re ~r/\bEXTRACT\s*\(\s*EPOCH\s+FROM\b/i
 
-  @int_cast_fragment ~S"(?:\$\d+|\b[a-z_][a-z0-9_.]*\b)\s*::\s*(?:pg_catalog\.)?(?:int2|int4|int8|int|integer|smallint|bigint)\b"
-  @int_literal_fragment ~S"(?<![.$\w])\d+\b(?!\s*(?:\.\d|::\s*(?:pg_catalog\.)?(?:numeric|decimal)\b))"
-  @int_operand_fragment "(?:#{@int_cast_fragment}|-?#{@int_literal_fragment})"
-  @num_cast_fragment ~S"::\s*(?:pg_catalog\.)?(?:numeric|decimal)\b(?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?"
-  @bare_num_op_fragment ~S"(?:<>|!=|>=|<=|=|>|<|\*|\+|-|\/)"
-
-  @extract_tail_num_op_re ~r/\A[\s)]*#{@bare_num_op_fragment}\s*#{@int_operand_fragment}/i
-  @numeric_cast_right_int_re ~r/#{@num_cast_fragment}[\s)]*#{@bare_num_op_fragment}\s*#{@int_operand_fragment}/i
-  @int_left_numeric_cast_re ~r/#{@int_operand_fragment}\s*#{@bare_num_op_fragment}\s*[\s(]*(?:\$\d+|\b[a-z_][a-z0-9_.]*\b|\([^)]*\))\s*#{@num_cast_fragment}/i
-
-  @varchar_cast_fragment ~S"::\s*(?:pg_catalog\.)?(?:varchar|bpchar|character\s+varying|character)\b(?:\s*\(\s*\d+\s*\))?"
-  @varchar_expr_fragment "[\\s(]*(?:\\$\\d+|\\b[a-z_][a-z0-9_.]*\\b|\\([^)]*\\))\\s*#{@varchar_cast_fragment}"
-  @text_or_str_fragment ~S"(?:'[^']*'(?:\s*::\s*(?:pg_catalog\.)?text\b)?|(?:\$\d+|\b[a-z_][a-z0-9_.]*\b)\s*::\s*(?:pg_catalog\.)?text\b)"
-  @bare_str_op_fragment ~S"(?:<>|!=|>=|<=|=|>|<|\|\||!~\*|!~|~\*|~)"
-
-  @varchar_right_text_re ~r/#{@varchar_cast_fragment}[\s)]*#{@bare_str_op_fragment}\s*(?:#{@text_or_str_fragment}|#{@varchar_expr_fragment})/i
-  @text_left_varchar_re ~r/#{@text_or_str_fragment}\s*#{@bare_str_op_fragment}\s*#{@varchar_expr_fragment}/i
+  @numeric_binary_ops MapSet.new(~w(<> != >= <= = > < * + - /))
+  @char_binary_ops MapSet.new(~w(<> != >= <= = > < || !~* !~ ~* ~))
+  @bpchar_cmp_ops MapSet.new(~w(<> != >= <= = > <))
+  @bpchar_regex_ops MapSet.new(~w(!~* !~ ~* ~))
+  @sql_clause_keywords MapSet.new(
+                         ~w(select where and or not in values set then else when case return from using check distinct on having limit offset by as is between like ilike exists any all some array row filter over into join left right inner outer full cross union intersect except order group)
+                       )
 
   @query_runner_names MapSet.new([:execute, :query, :query!, :sql!, :q!, :q, :scoped_q!, :marks!])
   @string_join_calls MapSet.new([
@@ -1021,8 +1013,10 @@ defmodule Elzoo.SqlSearchPathGuard do
         []
       end
 
+    {has_numeric_int_op, has_varchar_text_op} = scan_sql_operators(sql)
+
     numeric_int_violations =
-      if bare_extract_numeric_op?(sql) or bare_numeric_int_op?(sql) do
+      if has_numeric_int_op do
         [
           %{
             file: file,
@@ -1037,14 +1031,14 @@ defmodule Elzoo.SqlSearchPathGuard do
       end
 
     varchar_text_violations =
-      if bare_varchar_text_op?(sql) do
+      if has_varchar_text_op do
         [
           %{
             file: file,
             line: line,
             rule: :unqualified_varchar_text_op,
             detail:
-              "bare `varchar`/`bpchar` operator against text/literal — cast to ::pg_catalog.text and use OPERATOR(pg_catalog.<op>)"
+              "bare `varchar`/`bpchar` operator against incompatible string/text operand — cast to ::pg_catalog.text and use OPERATOR(pg_catalog.<op>)"
           }
         ]
       else
@@ -1094,33 +1088,394 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp do_count_args(<<_, rest::binary>>, depth, count, _seen),
     do: do_count_args(rest, depth, count, true)
 
-  # Linear-time balanced-paren scan for `EXTRACT(EPOCH FROM ...) <op> <int>` (no regex backtracking).
-  defp bare_extract_numeric_op?(sql) do
-    Regex.scan(@extract_start_re, sql, return: :index)
-    |> Enum.any?(fn [{start, len}] ->
-      tail = binary_part(sql, start + len, byte_size(sql) - start - len)
+  # Linear-time SQL tokenizer and typed-operand binary-operator scanner.
+  # Classifies complete PostgreSQL numeric tokens (integers vs decimals/exponents),
+  # explicit ::type / CAST(... AS type) casts, EXTRACT(EPOCH FROM ...), and parenthesized
+  # operands without regex backtracking or cross-token lookbehind ambiguity.
+  defp scan_sql_operators(sql) do
+    sql
+    |> tokenize_sql([])
+    |> group_tokens([])
+    |> elem(0)
+    |> check_grouped_stream({false, false})
+  end
 
-      case after_closing_paren(tail, 0) do
-        {:ok, rest} -> Regex.match?(@extract_tail_num_op_re, rest)
-        :error -> false
+  defp tokenize_sql(<<>>, acc), do: Enum.reverse(acc)
+
+  defp tokenize_sql(<<c, rest::binary>>, acc) when c in [?\s, ?\t, ?\n, ?\r],
+    do: tokenize_sql(rest, acc)
+
+  defp tokenize_sql(<<"::", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:cast, "::"} | acc])
+
+  defp tokenize_sql(<<"!~*", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:op, "!~*"} | acc])
+
+  defp tokenize_sql(<<"<=>", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "<=>"} | acc])
+
+  defp tokenize_sql(<<"->>", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "->>"} | acc])
+
+  defp tokenize_sql(<<"#>>", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "#>>"} | acc])
+
+  defp tokenize_sql(<<"->", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "->"} | acc])
+
+  defp tokenize_sql(<<"#>", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "#>"} | acc])
+
+  defp tokenize_sql(<<"@>", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "@>"} | acc])
+
+  defp tokenize_sql(<<"<@", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "<@"} | acc])
+
+  defp tokenize_sql(<<"?&", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "?&"} | acc])
+
+  defp tokenize_sql(<<"?|", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "?|"} | acc])
+
+  defp tokenize_sql(<<"&&", rest::binary>>, acc),
+    do: tokenize_sql(rest, [{:other_op, "&&"} | acc])
+
+  defp tokenize_sql(<<a, b, rest::binary>>, acc)
+       when <<a, b>> in ["<>", "!=", ">=", "<=", "||", "!~", "~*"],
+       do: tokenize_sql(rest, [{:op, <<a, b>>} | acc])
+
+  defp tokenize_sql(<<c, rest::binary>>, acc)
+       when c in [?=, ?>, ?<, ?+, ?-, ?*, ?/, ?~],
+       do: tokenize_sql(rest, [{:op, <<c>>} | acc])
+
+  defp tokenize_sql(<<?(, rest::binary>>, acc), do: tokenize_sql(rest, [:lparen | acc])
+  defp tokenize_sql(<<?), rest::binary>>, acc), do: tokenize_sql(rest, [:rparen | acc])
+  defp tokenize_sql(<<?[, rest::binary>>, acc), do: tokenize_sql(rest, [:lbracket | acc])
+  defp tokenize_sql(<<?], rest::binary>>, acc), do: tokenize_sql(rest, [:rbracket | acc])
+  defp tokenize_sql(<<?,, rest::binary>>, acc), do: tokenize_sql(rest, [:comma | acc])
+
+  defp tokenize_sql(<<?', rest::binary>>, acc) do
+    rest = consume_single_quoted(rest)
+    tokenize_sql(rest, [{:expr, :unknown_str} | acc])
+  end
+
+  defp tokenize_sql(<<?", rest::binary>>, acc) do
+    {ident, rest} = consume_double_quoted(rest, [])
+    tokenize_sql(rest, [{:ident, String.downcase(ident)} | acc])
+  end
+
+  defp tokenize_sql(<<?$, d, rest::binary>>, acc) when d in ?0..?9 do
+    rest = consume_digits(rest)
+    tokenize_sql(rest, [{:expr, :unknown} | acc])
+  end
+
+  defp tokenize_sql(<<?., d, rest::binary>>, acc) when d in ?0..?9 do
+    rest = consume_digits(rest)
+    {_exp?, rest} = consume_exponent(rest)
+    tokenize_sql(rest, [{:expr, :numeric} | acc])
+  end
+
+  defp tokenize_sql(<<?., rest::binary>>, acc), do: tokenize_sql(rest, [:dot | acc])
+
+  defp tokenize_sql(<<d, rest::binary>>, acc) when d in ?0..?9 do
+    rest = consume_digits(rest)
+
+    {has_dot, rest} =
+      case rest do
+        <<"..", _::binary>> -> {false, rest}
+        <<?., after_dot::binary>> -> {true, consume_digits(after_dot)}
+        _ -> {false, rest}
       end
-    end)
+
+    {has_exp, rest} = consume_exponent(rest)
+    kind = if has_dot or has_exp, do: :numeric, else: :int
+    tokenize_sql(rest, [{:expr, kind} | acc])
   end
 
-  defp bare_numeric_int_op?(sql) do
-    Regex.match?(@numeric_cast_right_int_re, sql) or Regex.match?(@int_left_numeric_cast_re, sql)
+  defp tokenize_sql(<<c, rest::binary>>, acc) when c in ?a..?z or c in ?A..?Z or c == ?_ do
+    {word, rest} = consume_ident(rest, [c])
+    tokenize_sql(rest, [{:ident, String.downcase(word)} | acc])
   end
 
-  defp bare_varchar_text_op?(sql) do
-    Regex.match?(@varchar_right_text_re, sql) or Regex.match?(@text_left_varchar_re, sql)
+  defp tokenize_sql(<<_, rest::binary>>, acc), do: tokenize_sql(rest, [:other | acc])
+
+  defp consume_single_quoted(<<?', ?', rest::binary>>), do: consume_single_quoted(rest)
+  defp consume_single_quoted(<<?', rest::binary>>), do: rest
+  defp consume_single_quoted(<<_, rest::binary>>), do: consume_single_quoted(rest)
+  defp consume_single_quoted(<<>>), do: <<>>
+
+  defp consume_double_quoted(<<?", ?", rest::binary>>, acc),
+    do: consume_double_quoted(rest, [?" | acc])
+
+  defp consume_double_quoted(<<?", rest::binary>>, acc),
+    do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
+
+  defp consume_double_quoted(<<c, rest::binary>>, acc),
+    do: consume_double_quoted(rest, [c | acc])
+
+  defp consume_double_quoted(<<>>, acc),
+    do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), <<>>}
+
+  defp consume_digits(<<d, rest::binary>>) when d in ?0..?9, do: consume_digits(rest)
+  defp consume_digits(<<?_, d, rest::binary>>) when d in ?0..?9, do: consume_digits(rest)
+  defp consume_digits(rest), do: rest
+
+  defp consume_exponent(<<e, sign, d, rest::binary>>)
+       when e in [?e, ?E] and sign in [?+, ?-] and d in ?0..?9 do
+    {true, consume_digits(rest)}
   end
 
-  defp after_closing_paren(<<?), rest::binary>>, 0), do: {:ok, rest}
-  defp after_closing_paren(<<?(, rest::binary>>, depth), do: after_closing_paren(rest, depth + 1)
+  defp consume_exponent(<<e, d, rest::binary>>) when e in [?e, ?E] and d in ?0..?9 do
+    {true, consume_digits(rest)}
+  end
 
-  defp after_closing_paren(<<?), rest::binary>>, depth) when depth > 0,
-    do: after_closing_paren(rest, depth - 1)
+  defp consume_exponent(rest), do: {false, rest}
 
-  defp after_closing_paren(<<_, rest::binary>>, depth), do: after_closing_paren(rest, depth)
-  defp after_closing_paren(<<>>, _depth), do: :error
+  defp consume_ident(<<c, rest::binary>>, acc)
+       when c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c == ?_,
+       do: consume_ident(rest, [c | acc])
+
+  defp consume_ident(rest, acc), do: {acc |> Enum.reverse() |> IO.iodata_to_binary(), rest}
+
+  defp group_tokens([], acc), do: {Enum.reverse(acc), []}
+  defp group_tokens([:rparen | rest], acc), do: {Enum.reverse(acc), rest}
+
+  defp group_tokens([{:ident, "operator"}, :lparen | rest], acc) do
+    {_inner, after_rparen} = group_tokens(rest, [])
+    group_tokens(after_rparen, [:qualified_op | acc])
+  end
+
+  defp group_tokens([:lparen | rest], acc) do
+    {inner, after_rparen} = group_tokens(rest, [])
+    group_tokens(after_rparen, [{:group, inner} | acc])
+  end
+
+  defp group_tokens([tok | rest], acc), do: group_tokens(rest, [tok | acc])
+
+  defp check_grouped_stream(tokens, flags) do
+    {items, flags} = normalize_stream(tokens, [], flags)
+
+    items
+    |> fold_casts([])
+    |> fold_unary(nil, [])
+    |> check_binary_triples(flags)
+  end
+
+  defp normalize_stream([], acc, flags), do: {Enum.reverse(acc), flags}
+
+  defp normalize_stream(
+         [{:ident, "extract"}, {:group, [{:ident, "epoch"}, {:ident, "from"} | inner]} | rest],
+         acc,
+         flags
+       ) do
+    flags = check_grouped_stream(inner, flags)
+    normalize_stream(rest, [{:expr, :numeric} | acc], flags)
+  end
+
+  defp normalize_stream([{:ident, "cast"}, {:group, inner} | rest], acc, flags) do
+    flags = check_grouped_stream(inner, flags)
+    cast_type = extract_cast_as_type(inner)
+    normalize_stream(rest, [{:expr, cast_type} | acc], flags)
+  end
+
+  defp normalize_stream([{:ident, word}, {:group, inner} | rest], acc, flags) do
+    if MapSet.member?(@sql_clause_keywords, word) do
+      {group_type, flags} = eval_group(inner, flags)
+      normalize_stream(rest, [{:expr, group_type}, {:kw, word} | acc], flags)
+    else
+      flags = check_grouped_stream(inner, flags)
+      normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+    end
+  end
+
+  defp normalize_stream([{:group, inner} | rest], acc, flags) do
+    {group_type, flags} = eval_group(inner, flags)
+    normalize_stream(rest, [{:expr, group_type} | acc], flags)
+  end
+
+  defp normalize_stream([{:cast, "::"} | rest], acc, flags) do
+    case parse_type_spec(rest) do
+      {:ok, cast_type, remaining} ->
+        normalize_stream(remaining, [{:cast_type, cast_type} | acc], flags)
+
+      :error ->
+        normalize_stream(rest, [:other | acc], flags)
+    end
+  end
+
+  defp normalize_stream([{:ident, word} | rest], acc, flags) do
+    cond do
+      MapSet.member?(@sql_clause_keywords, word) ->
+        normalize_stream(rest, [{:kw, word} | acc], flags)
+
+      match?([:dot, {:ident, _} | _], rest) ->
+        normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+
+      true ->
+        normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+    end
+  end
+
+  defp normalize_stream([:dot, {:ident, _}, {:group, inner} | rest], [{:expr, _} | acc], flags) do
+    flags = check_grouped_stream(inner, flags)
+    normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+  end
+
+  defp normalize_stream([:dot, {:ident, _} | rest], [{:expr, _} | acc], flags) do
+    normalize_stream(rest, [{:expr, :unknown} | acc], flags)
+  end
+
+  defp normalize_stream([tok | rest], acc, flags) do
+    normalize_stream(rest, [tok | acc], flags)
+  end
+
+  defp eval_group(inner, flags) do
+    {items, flags} = normalize_stream(inner, [], flags)
+    folded = items |> fold_casts([]) |> fold_unary(nil, [])
+    flags = check_binary_triples(folded, flags)
+
+    group_type =
+      case folded do
+        [{:expr, t}] -> t
+        _ -> :unknown
+      end
+
+    {group_type, flags}
+  end
+
+  defp extract_cast_as_type(inner) do
+    case Enum.split_while(inner, &(&1 != {:ident, "as"})) do
+      {_, [{:ident, "as"} | type_tokens]} ->
+        case parse_type_spec(type_tokens) do
+          {:ok, cast_type, []} -> cast_type
+          _ -> :unknown
+        end
+
+      _ ->
+        :unknown
+    end
+  end
+
+  defp parse_type_spec([{:ident, "pg_catalog"}, :dot | rest]), do: parse_type_name(rest)
+
+  defp parse_type_spec([{:ident, _schema}, :dot, {:ident, _type} | rest]) do
+    rest = skip_type_mod(rest)
+    {_arr?, rest} = skip_array_brackets(rest, false)
+    {:ok, :other, rest}
+  end
+
+  defp parse_type_spec(tokens), do: parse_type_name(tokens)
+
+  defp parse_type_name([{:ident, "character"}, {:ident, "varying"} | rest]) do
+    finish_type_spec(:varchar, skip_type_mod(rest))
+  end
+
+  defp parse_type_name([{:ident, "double"}, {:ident, "precision"} | rest]) do
+    finish_type_spec(:other, rest)
+  end
+
+  defp parse_type_name([{:ident, name} | rest]) do
+    base =
+      cond do
+        name in ["numeric", "decimal"] -> :numeric
+        name in ["int2", "int4", "int8", "int", "integer", "smallint", "bigint"] -> :int
+        name == "varchar" -> :varchar
+        name in ["bpchar", "character", "char"] -> :bpchar
+        name == "text" -> :text
+        true -> :other
+      end
+
+    finish_type_spec(base, skip_type_mod(rest))
+  end
+
+  defp parse_type_name(_), do: :error
+
+  defp skip_type_mod([{:group, _} | rest]), do: rest
+  defp skip_type_mod(rest), do: rest
+
+  defp skip_array_brackets([:lbracket, :rbracket | rest], _seen),
+    do: skip_array_brackets(rest, true)
+
+  defp skip_array_brackets(rest, seen), do: {seen, rest}
+
+  defp finish_type_spec(base, rest) do
+    {is_array, rest} = skip_array_brackets(rest, false)
+    {:ok, if(is_array, do: :other, else: base), rest}
+  end
+
+  defp fold_casts([], acc), do: Enum.reverse(acc)
+
+  defp fold_casts([{:cast_type, cast_type} | rest], [{:expr, _} | acc]) do
+    fold_casts(rest, [{:expr, cast_type} | acc])
+  end
+
+  defp fold_casts([{:cast_type, _} | rest], acc), do: fold_casts(rest, acc)
+  defp fold_casts([tok | rest], acc), do: fold_casts(rest, [tok | acc])
+
+  defp fold_unary([], _prev, acc), do: Enum.reverse(acc)
+
+  defp fold_unary([{:op, op}, {:expr, t} | rest], prev, acc)
+       when op in ["+", "-"] and not (is_tuple(prev) and elem(prev, 0) == :expr) do
+    fold_unary(rest, {:expr, t}, [{:expr, t} | acc])
+  end
+
+  defp fold_unary([tok | rest], _prev, acc), do: fold_unary(rest, tok, [tok | acc])
+
+  defp check_binary_triples([{:expr, left_t}, {:op, op}, {:expr, right_t} | rest], {num?, str?}) do
+    num? = num? or hijackable_numeric_op?(left_t, op, right_t)
+    str? = str? or hijackable_char_op?(left_t, op, right_t)
+    check_binary_triples([{:expr, right_t} | rest], {num?, str?})
+  end
+
+  defp check_binary_triples([_ | rest], flags), do: check_binary_triples(rest, flags)
+  defp check_binary_triples([], flags), do: flags
+
+  defp hijackable_numeric_op?(left_t, op, right_t) do
+    MapSet.member?(@numeric_binary_ops, op) and
+      ((left_t == :numeric and right_t == :int) or (left_t == :int and right_t == :numeric))
+  end
+
+  defp hijackable_char_op?(left_t, op, right_t) do
+    if MapSet.member?(@char_binary_ops, op) do
+      cond do
+        left_t == :varchar and right_t in [:varchar, :text, :bpchar, :unknown_str] ->
+          true
+
+        right_t == :varchar and left_t in [:varchar, :text, :bpchar, :unknown_str] ->
+          true
+
+        left_t == :bpchar or right_t == :bpchar ->
+          hijackable_bpchar_op?(left_t, op, right_t)
+
+        true ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  # In PostgreSQL pg_catalog, `bpchar` has exact built-in operators for:
+  # - `<, <=, =, <>, >, >=` with `(bpchar, bpchar)` (and `unknown` literals resolve to `bpchar`)
+  # - `~, ~*, !~, !~*` with `(bpchar, text)` (and `unknown` right-hand literals resolve to `text`)
+  # Every other bpchar/text/bpchar combination (including `||`, `bpchar = text`, `bpchar ~ bpchar`)
+  # has no exact built-in match and is hijackable under CVE-2018-1058.
+  defp hijackable_bpchar_op?(left_t, op, right_t) do
+    cond do
+      MapSet.member?(@bpchar_cmp_ops, op) ->
+        (left_t == :bpchar and right_t == :text) or (left_t == :text and right_t == :bpchar)
+
+      MapSet.member?(@bpchar_regex_ops, op) ->
+        (left_t == :bpchar and right_t == :bpchar) or
+          (left_t in [:text, :unknown_str] and right_t == :bpchar)
+
+      op == "||" ->
+        (left_t == :bpchar and right_t in [:bpchar, :text, :unknown_str]) or
+          (right_t == :bpchar and left_t in [:bpchar, :text, :unknown_str])
+
+      true ->
+        false
+    end
+  end
 end
