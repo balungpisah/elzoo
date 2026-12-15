@@ -1274,7 +1274,13 @@ defmodule Elzoo.SchedulerTest do
     TestHelper.create!(s, "s36")
 
     # 1. Invalid clock readings refuse before writing to schedule or global index stream.
-    for bad_clock <- [fn -> -1 end, fn -> nil end, fn -> raise "clock down" end] do
+    for bad_clock <- [
+          fn -> -1 end,
+          fn -> nil end,
+          fn -> raise "clock down" end,
+          fn -> exit(:clock_exit) end,
+          fn -> throw(:clock_throw) end
+        ] do
       bad = %{s | clock: bad_clock}
       assert {:error, :invalid_clock} = Scheduler.put_schedule(bad, TestHelper.schedule("s36-bad"))
       assert {:error, :invalid_clock} = Scheduler.pause(bad, "s36")
@@ -1356,6 +1362,181 @@ defmodule Elzoo.SchedulerTest do
         ] do
       assert {:error, :invalid_opts} = Scheduler.list(s, bad_opts)
     end
+  end
+
+  test "S37: single-chunk and final-chunk append_fenced do not reload or falsely contend on concurrent follow-up writes",
+       ctx do
+    alias Elzoo.Scheduler.HookedStore
+    s = %{ctx.scheduler | store: HookedStore.wrap(ctx.store)}
+    on_exit(&HookedStore.clear/0)
+
+    # 1. Single-chunk reap_schedule: concurrent follow-up write right after occurrence_expired commits.
+    TestHelper.create!(s, "reap-post", occurrence_ttl_ms: 60_000)
+    assert %{"reap-post" => %{admitted: 1}} = Scheduler.tick(ctx.scheduler, now: minute(1))
+
+    ref = make_ref()
+    parent = self()
+
+    :telemetry.attach(
+      {__MODULE__, ref},
+      [:elzoo, :scheduler, :expired],
+      fn _, _m, meta, _ -> send(parent, {ref, meta}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach({__MODULE__, ref}) end)
+
+    stream = "scheduler/reap-post"
+
+    HookedStore.after_append(fn
+      ^stream, records, {:committed, rev} ->
+        if Enum.any?(records, &(&1.kind == "occurrence_expired")) do
+          HookedStore.clear()
+
+          {:ok, follow_up, _} =
+            Record.records(
+              stream,
+              rev,
+              [{"schedule_paused", Record.control_payload(minute(5))}],
+              TestHelper.fold(),
+              TestHelper.limits()
+            )
+
+          assert {:committed, _} =
+                   Elzoo.DurableLog.Memory.append(ctx.store, stream, rev, follow_up, [])
+        end
+
+      _, _, _ ->
+        :ok
+    end)
+
+    assert %{"reap-post" => %{expired: 1, contended: false, refused: nil}} =
+             Scheduler.reap(s, now: minute(5))
+
+    assert_received {^ref, %{schedule_id: "reap-post"}}
+    assert {:ok, %{state: :paused, unsettled: 0}} = Scheduler.status(ctx.scheduler, "reap-post")
+
+    # 2. Single-chunk dispatch_one expiry: concurrent follow-up write right after occurrence_expired commits.
+    TestHelper.create!(s, "disp-post",
+      spec: {:at, minute(1)},
+      occurrence_ttl_ms: 60_000
+    )
+
+    assert %{"disp-post" => %{admitted: 1}} = Scheduler.tick(ctx.scheduler, now: minute(1))
+    disp_stream = "scheduler/disp-post"
+
+    HookedStore.after_append(fn
+      ^disp_stream, records, {:committed, rev} ->
+        if Enum.any?(records, &(&1.kind == "occurrence_expired")) do
+          HookedStore.clear()
+
+          {:ok, follow_up, _} =
+            Record.records(
+              disp_stream,
+              rev,
+              [{"schedule_paused", Record.control_payload(minute(5))}],
+              TestHelper.fold(),
+              TestHelper.limits()
+            )
+
+          assert {:committed, _} =
+                   Elzoo.DurableLog.Memory.append(ctx.store, disp_stream, rev, follow_up, [])
+        end
+
+      _, _, _ ->
+        :ok
+    end)
+
+    assert %{"disp-post" => %{expired: 1, dispatch_errors: 0, contended: false, refused: nil}} =
+             Scheduler.tick(s, now: minute(5))
+
+    assert_received {^ref, %{schedule_id: "disp-post"}}
+    assert {:ok, %{state: :paused, unsettled: 0}} = Scheduler.status(ctx.scheduler, "disp-post")
+
+    # 3. Multi-chunk append_fenced still fences between chunks, and succeeds when a concurrent write lands after the final chunk.
+    small_limits = %{TestHelper.limits() | max_batch_size: 3}
+    env = TestHelper.memory(limits: small_limits, max_slots_per_tick: 1)
+    small_s = %{env.scheduler | store: HookedStore.wrap(env.store)}
+
+    # 3a. Concurrent write between chunk 1 (3 rows) and chunk 2 (1 row) must still return contended.
+    TestHelper.create!(small_s, "multi-mid",
+      spec: {:cron, "* * * * *"},
+      overlap_policy: {:queue, 4},
+      occurrence_ttl_ms: 300_000
+    )
+
+    for m <- 1..4 do
+      assert %{"multi-mid" => %{admitted: 1}} = Scheduler.tick(env.scheduler, now: minute(m))
+    end
+
+    mid_stream = "scheduler/multi-mid"
+
+    HookedStore.after_append(fn
+      ^mid_stream, records, {:committed, rev} ->
+        if Enum.any?(records, &(&1.kind == "occurrence_expired")) do
+          HookedStore.clear()
+
+          {:ok, rival, _} =
+            Record.records(
+              mid_stream,
+              rev,
+              [{"schedule_paused", Record.control_payload(minute(10))}],
+              TestHelper.fold(),
+              small_limits
+            )
+
+          assert {:committed, _} =
+                   Elzoo.DurableLog.Memory.append(env.store, mid_stream, rev, rival, [])
+        end
+
+      _, _, _ ->
+        :ok
+    end)
+
+    assert %{"multi-mid" => %{contended: true}} = Scheduler.reap(small_s, now: minute(10))
+
+    # 3b. Concurrent write after the final chunk (chunk 2) commits must NOT falsely contend.
+    TestHelper.create!(small_s, "multi-end",
+      spec: {:cron, "* * * * *"},
+      overlap_policy: {:queue, 4},
+      occurrence_ttl_ms: 300_000
+    )
+
+    for m <- 1..4 do
+      assert %{"multi-end" => %{admitted: 1}} = Scheduler.tick(env.scheduler, now: minute(m))
+    end
+
+    end_stream = "scheduler/multi-end"
+    chunks = :atomics.new(1, [])
+
+    HookedStore.after_append(fn
+      ^end_stream, records, {:committed, rev} ->
+        if Enum.any?(records, &(&1.kind == "occurrence_expired")) do
+          if :atomics.add_get(chunks, 1, 1) == 2 do
+            HookedStore.clear()
+
+            {:ok, follow_up, _} =
+              Record.records(
+                end_stream,
+                rev,
+                [{"schedule_paused", Record.control_payload(minute(10))}],
+                TestHelper.fold(),
+                small_limits
+              )
+
+            assert {:committed, _} =
+                     Elzoo.DurableLog.Memory.append(env.store, end_stream, rev, follow_up, [])
+          end
+        end
+
+      _, _, _ ->
+        :ok
+    end)
+
+    assert %{"multi-end" => %{expired: 4, contended: false, refused: nil}} =
+             Scheduler.reap(small_s, now: minute(10))
+
+    assert {:ok, %{state: :paused, unsettled: 0}} = Scheduler.status(env.scheduler, "multi-end")
   end
 end
 

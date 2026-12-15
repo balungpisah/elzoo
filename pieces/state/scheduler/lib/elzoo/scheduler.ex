@@ -1195,8 +1195,9 @@ defmodule Elzoo.Scheduler do
             {[], _} ->
               {:ok, head.revision}
 
-            {chunk, _} ->
+            {chunk, rest} ->
               case append(scheduler, stream, head.revision, chunk) do
+                {:committed, revision} when rest == [] -> {:ok, revision}
                 {:committed, revision} -> append_fenced(scheduler, stream, entries, revision)
                 {:conflict, _} -> {:error, :contended}
                 {:rejected, reason} -> {:error, reason}
@@ -1364,7 +1365,14 @@ defmodule Elzoo.Scheduler do
         snapshot =
           projection |> Map.delete(:floor) |> Map.put(:occurrences, kept)
 
-        checkpoint_and_retain(scheduler, stream(schedule_id), head, :schedule, snapshot)
+        checkpoint_and_retain(
+          scheduler,
+          stream(schedule_id),
+          head,
+          :schedule,
+          snapshot,
+          projection
+        )
       end
     end
   end
@@ -1375,11 +1383,20 @@ defmodule Elzoo.Scheduler do
   """
   def compact_index(scheduler) do
     case Ledger.load_index(scheduler.store, @index_stream, scheduler.fold, scheduler.limits) do
-      {:ok, head, ids} -> checkpoint_and_retain(scheduler, @index_stream, head, :index, ids)
-      {:error, :unavailable} -> {:error, :store_unavailable}
-      {:error, :caller_transaction} -> {:error, :caller_transaction}
-      {:error, :not_found} -> {:ok, %{stream: @index_stream, retained_through: 0, revision: 0}}
-      {:error, _} -> {:error, :watermark_invalid}
+      {:ok, head, ids} ->
+        checkpoint_and_retain(scheduler, @index_stream, head, :index, ids, ids)
+
+      {:error, :unavailable} ->
+        {:error, :store_unavailable}
+
+      {:error, :caller_transaction} ->
+        {:error, :caller_transaction}
+
+      {:error, :not_found} ->
+        {:ok, %{stream: @index_stream, retained_through: 0, revision: 0}}
+
+      {:error, _} ->
+        {:error, :watermark_invalid}
     end
   end
 
@@ -1419,15 +1436,22 @@ defmodule Elzoo.Scheduler do
     end
   end
 
-  defp checkpoint_and_retain(_scheduler, stream, %{revision: r, low_water: r}, _kind, _snapshot),
-    do: {:ok, %{stream: stream, retained_through: r, revision: r}}
+  defp checkpoint_and_retain(
+         _scheduler,
+         stream,
+         %{revision: r, low_water: r},
+         _kind,
+         _snapshot,
+         _base
+       ),
+       do: {:ok, %{stream: stream, retained_through: r, revision: r}}
 
-  defp checkpoint_and_retain(scheduler, stream, head, kind, snapshot) do
+  defp checkpoint_and_retain(scheduler, stream, head, kind, snapshot, base) do
     through = head.revision
 
     with {:ok, digest} <- witness(scheduler, stream, through),
-         :ok <- put_checkpoint(scheduler, stream, through, digest, kind, snapshot),
-         :ok <- verify_checkpoint(scheduler, stream, head, kind, snapshot) do
+         {:ok, status} <- put_checkpoint(scheduler, stream, through, digest, kind, snapshot),
+         :ok <- verify_checkpoint(scheduler, stream, head, digest, kind, snapshot, base, status) do
       retain(scheduler, stream, head.low_water, through)
     end
   end
@@ -1461,10 +1485,10 @@ defmodule Elzoo.Scheduler do
            Ledger.checkpoint_version(),
            &Snapshot.encode(kind, &1)
          ) do
-      {:committed, ^sequence} -> :ok
+      {:committed, ^sequence} -> {:ok, :committed}
       # A checkpoint at this sequence already exists (an earlier compaction):
       # the read-back check below decides whether it is usable.
-      {:conflict, _} -> :ok
+      {:conflict, _} -> {:ok, :conflict}
       {:rejected, :caller_transaction} -> {:error, :caller_transaction}
       {:rejected, reason} -> {:error, {:invalid, reason}}
       {:error, :encode_failure} -> {:error, {:invalid, :encode_failure}}
@@ -1474,11 +1498,16 @@ defmodule Elzoo.Scheduler do
   end
 
   # Retention happens only over a checkpoint that the Ledger itself would seed
-  # from. The checkpoint this call wrote must decode to exactly its snapshot;
-  # one that an earlier compaction wrote at the same sequence must be usable.
-  defp verify_checkpoint(scheduler, stream, head, kind, snapshot) do
+  # from at `head.revision`, with a witness digest equal to the stored row and
+  # a decoded snapshot consistent with this compaction. On `:committed` (or
+  # `:index`), the decoded snapshot must equal `expected`; on a pre-existing
+  # `:schedule` checkpoint (`:conflict`), all non-`:occurrences` fields must
+  # match `expected` and `expected.occurrences <= state.occurrences <=
+  # projection.occurrences` (exact key-value inclusion) so a retry after an
+  # interrupted compaction succeeds even if a superseded/expired occurrence's
+  # Oban job completed in the meantime.
+  defp verify_checkpoint(scheduler, stream, head, digest, kind, snapshot, base, status) do
     version = Ledger.checkpoint_version()
-    ours = Snapshot.encode(kind, snapshot)
 
     expected =
       if kind == :schedule,
@@ -1488,10 +1517,11 @@ defmodule Elzoo.Scheduler do
     case Store.read(scheduler.store, :read_checkpoint, [stream, head.revision, version]) do
       {:ok, checkpoint} when is_map(checkpoint) ->
         case Ledger.usable_checkpoint(kind, checkpoint, stream, head) do
-          {:ok, %{state: state}} ->
-            if checkpoint.model != ours or state == expected,
-              do: :ok,
-              else: {:error, :watermark_invalid}
+          {:ok, %{sequence: sequence, digest: seed_digest, state: state}} ->
+            if sequence == head.revision and seed_digest === digest and
+                 checkpoint_state_matches?(kind, status, state, expected, base),
+               do: :ok,
+               else: {:error, :watermark_invalid}
 
           :invalid ->
             {:error, :watermark_invalid}
@@ -1509,6 +1539,23 @@ defmodule Elzoo.Scheduler do
       {:error, _} ->
         {:error, :watermark_invalid}
     end
+  end
+
+  defp checkpoint_state_matches?(:schedule, :conflict, state, expected, projection) do
+    Map.delete(state, :occurrences) == Map.delete(expected, :occurrences) and
+      occurrences_subset?(expected.occurrences, state.occurrences) and
+      occurrences_subset?(state.occurrences, projection.occurrences)
+  end
+
+  defp checkpoint_state_matches?(_kind, _status, state, expected, _base), do: state == expected
+
+  defp occurrences_subset?(sub, super) do
+    Enum.all?(sub, fn {id, occ} ->
+      case Map.fetch(super, id) do
+        {:ok, ^occ} -> true
+        _ -> false
+      end
+    end)
   end
 
   @max_retain_chunk 10_000
@@ -1602,7 +1649,7 @@ defmodule Elzoo.Scheduler do
   defp store_error({:error, :caller_transaction}), do: {:error, :caller_transaction}
   defp store_error(other), do: {:error, {:store, other}}
 
-  defp store_reason({:indeterminate, _}), do: :store_unavailable
+  defp store_reason(_), do: :store_unavailable
 
   defp not_found, do: {:error, :not_found}
 
@@ -1625,6 +1672,7 @@ defmodule Elzoo.Scheduler do
     _ -> {:error, :invalid_clock}
   catch
     :exit, _ -> {:error, :invalid_clock}
+    :throw, _ -> {:error, :invalid_clock}
   end
 
   defp resolve_now(scheduler, opts) do
