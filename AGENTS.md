@@ -141,3 +141,19 @@ what passed, and any known limits.
   all review conversations resolved, no force pushes, enforced for admins). Once
   review is clean and checks are green, merge with `gh pr merge <PR> --merge`
   (or the GitHub UI).
+
+## Optional JejakNalar method
+
+When explicitly requested, authorized contributors can load the private
+`jejak-nalar` skill at tag `v0.1.0`. Obtain the approved Git URL from the
+maintainer, clone that tag into a private directory outside this checkout,
+and ask the agent to read its `SKILL.md`. For example, with the URL provided
+through `JEJAK_NALAR_REPO`, run this in a separate private workspace.
+
+```sh
+git clone --branch v0.1.0 --depth 1 "$JEJAK_NALAR_REPO" jejak-nalar
+```
+
+Keep the skill, access details and private examples out of this public
+repository. If unavailable, follow the ordinary project workflow above.
+All existing contribution, evidence and review requirements still apply.
