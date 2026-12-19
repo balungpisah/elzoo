@@ -801,6 +801,54 @@ defmodule Elzoo.RunHostAiTest do
       assert Process.alive?(worker)
       assert ai_inputs(env, spec) == inputs
     end
+
+    test "flush refreshes a stale route for an outcome queued while pending instead of dropping it" do
+      env = postgres(harness: true)
+
+      stub =
+        stub(fn
+          "call a" -> {:block, answer("a")}
+          "call b" -> {:block, answer("b")}
+        end)
+
+      {host, _} = host(env, notify())
+      spec = spec("flush-stale", stub, pattern: two_calls())
+      trace([{AiText, :configure, 1}])
+      {:ok, binding} = AiText.Binding.load(Elzoo.RunHost.TestBinding)
+
+      key_b =
+        Model.key([
+          "tenant",
+          binding.provider_account,
+          binding.id,
+          "generate",
+          Ai.ref(spec.run_id, spec.attempt_id, "b")
+        ])
+
+      assert :ok = RunHost.start_run(host, :flush_stale, spec)
+      assert_receive {:trace, _, :return_from, {AiText, :configure, 1}, {:ok, config}}, 5_000
+
+      assert {:ok, :applied} =
+               RunHost.input(host, :flush_stale, "start", start_input(), verified(spec))
+
+      assert_receive {:stub_entered, blocked_a}, 5_000
+      worker = run(host, :flush_stale).worker
+
+      # Force a transient route read failure when call a completes so a's outcome is held in
+      # pending; queue call b's outcome behind it before the :route retry fires. When :route
+      # succeeds, route(s) only knows call a; flushing call a commits call b, and flushing call b
+      # must refresh the route via deliver/3 rather than dropping it as unrouted.
+      PostgresHarness.hook(env.stores[:unit_store], :inject, [:read, :unavailable])
+      send(blocked_a, :release)
+      eventually(fn -> length(:sys.get_state(worker).pending) == 1 end)
+
+      assert :ok = config.sink.(key_b, {:outcome, "att-b", {:unknown, :timeout}})
+
+      assert_receive {:stub_entered, _blocked_b}, 5_000
+      assert_receive {:terminal, :flush_stale, :completed}, 5_000
+      assert length(ai_inputs(env, spec)) == 2
+      assert [%{outcome: "unknown"}] = settlements(transcript(host, :flush_stale, spec), "b")
+    end
   end
 
   # A Run answered once and reaped, its every process gone (attributed without the

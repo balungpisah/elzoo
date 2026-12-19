@@ -1523,4 +1523,60 @@ defmodule Elzoo.AiTextTest do
     assert {:error, :configuration} = AiText.configure(base ++ [tenant: "tenant-b"])
     assert {:error, :configuration} = AiText.configure(base ++ [max_output_tokens: 500])
   end
+
+  test "pre-exchange adapter_error delivers unknown{provider_error} to the volatile sink without reading credentials or calling the provider" do
+    parent = self()
+
+    c =
+      config(
+        credentials: fn ->
+          send(parent, :credential_read)
+          {:ok, @secret}
+        end
+      )
+
+    {:ok, binding} = Elzoo.AiText.Binding.load(c.binding)
+
+    # 1. Invalid request JSON (fails Request.decode before credential/provider).
+    assert {:error, :adapter_error, :ai_text} =
+             Elzoo.AiText.Adapter.send_effect(%{
+               context: c,
+               binding: binding.digest,
+               key: "pre-exchange-decode",
+               attempt_id: "att-decode",
+               arguments: "not-json"
+             })
+
+    assert_received {Elzoo.AiText, "pre-exchange-decode",
+                     {:outcome, "att-decode", {:unknown, :provider_error}}}
+
+    # 2. Binding digest mismatch (fails binding check before credential/provider).
+    assert {:error, :adapter_error, :ai_text} =
+             Elzoo.AiText.Adapter.send_effect(%{
+               context: c,
+               binding: "wrong-digest",
+               key: "pre-exchange-binding",
+               attempt_id: "att-binding",
+               arguments: Jason.encode!(request())
+             })
+
+    assert_received {Elzoo.AiText, "pre-exchange-binding",
+                     {:outcome, "att-binding", {:unknown, :provider_error}}}
+
+    # 3. Unknown model at dispatch (fails Prepare.prepare/2 before credential/provider).
+    assert {:error, :adapter_error, :ai_text} =
+             Elzoo.AiText.Adapter.send_effect(%{
+               context: c,
+               binding: binding.digest,
+               key: "pre-exchange-model",
+               attempt_id: "att-model",
+               arguments: Jason.encode!(request(%{"model" => "unknown-model"}))
+             })
+
+    assert_received {Elzoo.AiText, "pre-exchange-model",
+                     {:outcome, "att-model", {:unknown, :provider_error}}}
+
+    refute_received :credential_read
+    assert calls() == 0
+  end
 end

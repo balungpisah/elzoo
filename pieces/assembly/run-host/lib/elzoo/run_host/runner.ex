@@ -756,20 +756,15 @@ defmodule Elzoo.RunHost.Runner do
   defp retry_route(s, _), do: s
 
   # The deliveries held while the route was unread, in their order of arrival, each by
-  # its own kind: an outcome by the route just read, any other delivery as it is
-  # handled live (a sink failure is reported and gives no input).
+  # its own kind: an outcome through deliver/3 (using the route just read, or refreshing
+  # once if a newer committed action was added while pending), any other delivery as it
+  # is handled live (a sink failure is reported and gives no input).
   defp flush(s) do
     {pending, s} = {s.pending, %{s | pending: []}}
 
     Enum.reduce(pending, s, fn
       {:local, msg}, acc ->
         local(acc, msg)
-
-      {key, {:outcome, _, _} = delivery}, acc ->
-        case acc.route[key] do
-          nil -> report(acc, "an outcome with no route", key)
-          route -> outcome(acc, route, delivery)
-        end
 
       {key, delivery}, acc ->
         deliver(acc, key, delivery)
