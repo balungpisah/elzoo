@@ -812,7 +812,12 @@ defmodule Elzoo.RunHostAiTest do
         end)
 
       {host, _} = host(env, notify())
-      spec = spec("flush-stale", stub, pattern: two_calls())
+
+      sequential =
+        {Elzoo.RunHost.TestPattern, :sequential,
+         %{phase: :new, first: nil, current: nil, pending: ["a", "b"]}}
+
+      spec = spec("flush-stale", stub, pattern: sequential)
       trace([{AiText, :configure, 1}])
       {:ok, binding} = AiText.Binding.load(Elzoo.RunHost.TestBinding)
 
@@ -831,13 +836,15 @@ defmodule Elzoo.RunHostAiTest do
       assert {:ok, :applied} =
                RunHost.input(host, :flush_stale, "start", start_input(), verified(spec))
 
+      # Only call a is dispatched on start; call b does not exist in the transcript yet.
       assert_receive {:stub_entered, blocked_a}, 5_000
+      refute_receive {:stub_entered, _}, 100
       worker = run(host, :flush_stale).worker
 
       # Force a transient route read failure when call a completes so a's outcome is held in
       # pending; queue call b's outcome behind it before the :route retry fires. When :route
-      # succeeds, route(s) only knows call a; flushing call a commits call b, and flushing call b
-      # must refresh the route via deliver/3 rather than dropping it as unrouted.
+      # succeeds, route(s) genuinely contains only call a; flushing call a commits call b, and
+      # flushing call b must refresh the route via deliver/3 rather than dropping it as unrouted.
       PostgresHarness.hook(env.stores[:unit_store], :inject, [:read, :unavailable])
       send(blocked_a, :release)
       eventually(fn -> length(:sys.get_state(worker).pending) == 1 end)
@@ -847,6 +854,7 @@ defmodule Elzoo.RunHostAiTest do
       assert_receive {:stub_entered, _blocked_b}, 5_000
       assert_receive {:terminal, :flush_stale, :completed}, 5_000
       assert length(ai_inputs(env, spec)) == 2
+      assert [%{outcome: "completed"}] = settlements(transcript(host, :flush_stale, spec), "a")
       assert [%{outcome: "unknown"}] = settlements(transcript(host, :flush_stale, spec), "b")
     end
   end

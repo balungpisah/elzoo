@@ -79,6 +79,37 @@ defmodule Elzoo.RunHost.TestPattern do
 
   def starts(state, _), do: {:Transition, state, :none}
 
+  def sequential(%{phase: :new, pending: [next | rest]} = state, %{"kind" => "start"}) do
+    {:Transition, %{state | phase: :running, first: next, current: next, pending: rest},
+     {:some, request([next], Map.get(state, :tools))}}
+  end
+
+  def sequential(
+        %{phase: :running, current: current, pending: [next | rest]} = state,
+        %{"kind" => "action_outcome", "action_id" => current}
+      ) do
+    {:Transition, %{state | current: next, pending: rest},
+     {:some, request([next], Map.get(state, :tools))}}
+  end
+
+  def sequential(
+        %{phase: :running, first: first, current: current, pending: []} = state,
+        %{"kind" => "action_outcome", "action_id" => current}
+      ) do
+    finish = %{
+      "id" => "done",
+      "kind" => "finish",
+      "schema_id" => "result",
+      "schema_version" => 1,
+      "payload" => %{"action_id" => first}
+    }
+
+    {:Transition, %{state | phase: :done},
+     {:some, %{"type" => "request", "version" => 1, "actions" => [finish]}}}
+  end
+
+  def sequential(state, _), do: {:Transition, state, :none}
+
   defp request(calls, tools) do
     actions =
       for id <- calls do
