@@ -38,7 +38,8 @@ defmodule Elzoo.AiText.Adapter do
   def validate(_, _), do: {:error, :schema}
 
   def send_effect(req) do
-    with %{context: %Config{} = c, key: key, attempt_id: attempt_id} <- req,
+    with %{context: %Config{} = c, key: key, attempt_id: attempt_id}
+         when is_binary(key) and is_binary(attempt_id) <- req,
          {:ok, b} <- Prepare.load_binding(c.binding, __MODULE__),
          true <- b.digest == req.binding,
          true <- Prepare.valid_reference_config?(c, b),
@@ -61,13 +62,24 @@ defmodule Elzoo.AiText.Adapter do
         finish(req.context, req.key, req.attempt_id, {:failure, :input_unavailable, %{}})
 
       _ ->
-        failure(:adapter_error)
+        deliver_adapter_error(req)
     end
+  rescue
+    _ -> deliver_adapter_error(req)
+  catch
+    _, _ -> deliver_adapter_error(req)
+  end
+
+  defp deliver_adapter_error(%{context: %Config{} = c, key: key, attempt_id: attempt_id})
+       when is_binary(key) and is_binary(attempt_id) do
+    finish(c, key, attempt_id, {:failure, :adapter_error, %{}})
   rescue
     _ -> failure(:adapter_error)
   catch
     _, _ -> failure(:adapter_error)
   end
+
+  defp deliver_adapter_error(_req), do: failure(:adapter_error)
 
   # The injected Need: {:ok, binary} of 1..1024 printable ASCII bytes, without
   # whitespace or control characters. Anything else, or a raise/throw/exit, is
@@ -275,11 +287,10 @@ defmodule Elzoo.AiText.Adapter do
   end
 
   defp finish(c, key, attempt_id, {:completed, body} = outcome) do
-    _ = Sink.deliver(c.sink, key, attempt_id, outcome)
     digest = digest(outcome)
     response_id = body.provenance.response_id
 
-    %{
+    envelope = %{
       "version" => 1,
       "message_id" => key,
       "correlation_id" => key,
@@ -294,6 +305,9 @@ defmodule Elzoo.AiText.Adapter do
       "value_schema_id" => @value_schema,
       "value_schema_version" => 1
     }
+
+    _ = Sink.deliver(c.sink, key, attempt_id, outcome)
+    envelope
   end
 
   defp finish(c, key, attempt_id, {:failure, tag, meta}) do
