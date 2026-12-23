@@ -20,6 +20,9 @@ defmodule Elzoo.Conversation do
   alias Elzoo.DurableLog.{Codec, Store}
 
   @call_timeout 30_000
+  # The largest timeout an OTP receive takes (2^32 - 1 ms). A larger one would
+  # raise inside GenServer.call/3 after the request was sent to the owner.
+  @max_call_timeout 4_294_967_295
   @max_conflicts 8
   @read_page 169
   @max_count 1_000
@@ -79,7 +82,7 @@ defmodule Elzoo.Conversation do
   encoding the intents in the caller as well as the owner call.
   """
   def check(owner, intents, timeout \\ @call_timeout)
-      when is_integer(timeout) and timeout > 0 do
+      when is_integer(timeout) and timeout > 0 and timeout <= @max_call_timeout do
     deadline = System.monotonic_time(:millisecond) + timeout
 
     case prepare(intents, deadline) do
@@ -191,7 +194,8 @@ defmodule Elzoo.Conversation do
     end
   end
 
-  defp write(owner, mode, dto, timeout) when is_integer(timeout) and timeout > 0 do
+  defp write(owner, mode, dto, timeout)
+       when is_integer(timeout) and timeout > 0 and timeout <= @max_call_timeout do
     case Record.intent(mode, dto) do
       {:ok, entry, completed} ->
         try do

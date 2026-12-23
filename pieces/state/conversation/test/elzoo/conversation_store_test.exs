@@ -300,6 +300,44 @@ defmodule Elzoo.ConversationStoreTest do
     end)
   end
 
+  test "a timeout above the 4,294,967,295 ms timer limit is refused before anything reaches the owner" do
+    # 4,294,967,295 ms (2^32 - 1) is the largest timeout that an OTP receive
+    # takes. A larger one used to pass the guard and raise inside the call,
+    # after the write had already been sent to the owner.
+    limit = 4_294_967_295
+
+    H.each_store(fn _kind, store ->
+      owner = H.owner!(store)
+      assert {:ok, %{sequence: 1}} = Conversation.append_input(owner, H.input("m1"), limit)
+      assert {:ok, [:ok]} = Conversation.check(owner, [{:input, H.input("m2")}], limit)
+      before = H.head!(store)
+
+      for timeout <- [limit + 1, 1_000_000_000_000_000_000_000] do
+        assert_raise FunctionClauseError, fn ->
+          Conversation.append_input(owner, H.input("over"), timeout)
+        end
+
+        assert_raise FunctionClauseError, fn ->
+          Conversation.associate_run(owner, H.association("m1", "run-1"), timeout)
+        end
+
+        assert_raise FunctionClauseError, fn ->
+          Conversation.append_answer(owner, H.answer("a1", "m1", "run-1"), timeout)
+        end
+
+        assert_raise FunctionClauseError, fn ->
+          Conversation.check(owner, [{:input, H.input("over")}], timeout)
+        end
+      end
+
+      # The refused calls sent nothing: the owner has no request waiting and
+      # the stream is unchanged once it has answered a later call.
+      assert {:ok, [:ok]} = Conversation.check(owner, [{:input, H.input("over")}])
+      assert H.head!(store) == before
+      GenServer.stop(owner)
+    end)
+  end
+
   test "a check's timeout is one deadline that also covers preparing a long list" do
     text = String.duplicate("x", 300)
     intents = for n <- 1..150_000, do: {:input, H.input("long-#{n}", text: text)}
