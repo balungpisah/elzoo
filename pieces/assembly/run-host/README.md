@@ -27,7 +27,9 @@ teardown of every per-Run process. Apache-2.0.
   worker, which samples the lease before forwarding to the engine and refreshes
   immediately (plus a 200 ms refresh while `local_work` is in flight) so completions
   after a lease takeover do not append to the Unit journal and terminal completions
-  reach `on_terminal` promptly.
+  reach `on_terminal` promptly. A completion that arrives after the Run is terminal is
+  forwarded the same way: it settles local work that a request-cap stop retains, and the
+  engine classifies the late offer of a slot that the end of the Run closed as late.
 - `control/5` forwards every engine control, `:begin_attempt` and
   `:approval_evidence` included, through lease admission and Attempt refresh.
 
@@ -1245,6 +1247,20 @@ Cure outcome table and the engine's results.
   the forwarder.
 
 ## Changes
+
+- **2026-12-23 (breaking):** the Run's worker hands a local work outcome to the engine
+  on a terminal Run too, after the same lease admission, as it already does for AI
+  outcomes and wakes. Before, `Runner.local/2` gave no input once the worker had seen the
+  Run terminal, so local work that a request-cap stop retains (run-engine: its task runs
+  on and its own outcome settles it) kept its slot `running` until its deadline, and its
+  result was lost. **What breaks:** after any terminal outcome a local work outcome that
+  arrives while the Run is still live in the host is one more engine input. For a slot
+  that a request-cap stop retains it settles the slot. For a slot that the end of the Run
+  closed (the engine cancels its task) the task's one late offer is now committed to the
+  Unit journal as a protocol input that the engine classifies late; it changes no slot,
+  Budget or result. **How to move:** nothing, unless you count Unit journal rows after a
+  terminal outcome: expect that one late input per local work task that was running at
+  the end of the Run.
 
 - ELZ-578 (2026-12-05). When a tracked child's exit reaches the Run worker first
   and the host is already dead, the worker monitor reports the host's exit reason.

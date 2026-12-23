@@ -958,9 +958,11 @@ defmodule Elzoo.RunHost.Runner do
 
   # One AsyncWork local work outcome, checked against the Run's lease through the host
   # before it reaches the engine; an unreadable lease is tried again shortly, and any other
-  # refusal (a terminal or lost Run) gives no input.
-  defp local(%{terminal: false, engine: engine} = s, {:durable_unit_input, id, _} = msg)
-       when is_pid(engine) do
+  # refusal (a lost Run, or one that is no longer running) gives no input. A terminal Run
+  # still gets it, as it gets the other inputs of the host: a request-cap stop retains
+  # running local work, whose own outcome settles its slot, and the engine classifies an
+  # outcome of a slot that the end of the Run closed as late.
+  defp local(%{engine: engine} = s, {:durable_unit_input, id, _} = msg) when is_pid(engine) do
     case admit_lease(s) do
       :ok ->
         send(engine, msg)
