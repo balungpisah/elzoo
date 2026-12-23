@@ -51,4 +51,17 @@ Elixir bit syntax and Jason ordered JSON decoding.
 
 ## Changes
 
+- **2026-12-23 (fix, non-breaking):** an attempt that ends with the tag
+  `adapter_error` outside the provider exchange (a binding digest that does
+  not match, arguments that do not decode, or an exception in the send) now gives the sink its one delivery,
+  `{:outcome, attempt_id, {:unknown, :provider_error}}`; before, the sink got
+  nothing for it. The return value and the settlement are unchanged, and a
+  failure before the exchange still reads no credential and calls no
+  provider. A completed
+  outcome reaches the sink only after its envelope is built, so one attempt
+  never delivers both a completed and an unknown outcome. A request without a
+  Config, or with a key or attempt ID that is not a binary, still returns the
+  tag with no delivery. **To move:** nothing, unless your sink assumed that an
+  `adapter_error` attempt is silent.
+
 - **2026-12-15 (breaking):** `Elzoo.AiAudio.configure/1` now rejects non-keyword lists, duplicate keyword keys, and caller-supplied `:seal_key` with `{:error, :config}` (#1737, #1757). **To move:** pass a keyword list with unique keys (omitting `:seal_key`) to `configure/1`.

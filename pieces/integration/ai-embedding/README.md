@@ -328,6 +328,20 @@ no stub server and no process.
 
 ## Changes
 
+- **2026-12-23 (fix, non-breaking):** an attempt that ends with the tag
+  `adapter_error` outside the provider exchange (a binding digest that does
+  not match, arguments that do not decode, a failed dispatch-time check, or an
+  exception in the send) now gives the sink its one delivery,
+  `{:outcome, attempt_id, {:unknown, :provider_error}}`; before, the sink got
+  nothing for it. The return value and the settlement are unchanged, and a
+  failure before the exchange still reads no credential and calls no
+  provider. A completed
+  outcome reaches the sink only after its envelope is built, so one attempt
+  never delivers both a completed and an unknown outcome. A request without a
+  Config, or with a key or attempt ID that is not a binary, still returns the
+  tag with no delivery. **To move:** nothing, unless your sink assumed that an
+  `adapter_error` attempt is silent.
+
 - **2026-12-15 (breaking):** `configure/1` now rejects duplicate keyword keys with `{:error, :configuration}`, and `Elzoo.AiEmbedding.Descriptor.normalization/1` short-circuits extreme component/sum magnitudes with conservative overflow-safe cutoffs (`abs(x) > 2.0` / partial sum `> 4.0`) and validates proper lists so extreme float64 magnitudes (e.g. `1.0e200`) or improper lists return `:none` instead of raising (#1737, #1757). **To move:** pass unique keyword keys to `configure/1`.
 
 - **2026-12-14 (breaking):** `Elzoo.AiEmbedding.Request.decode/2` now checks
