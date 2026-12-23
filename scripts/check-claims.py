@@ -3,7 +3,10 @@
 import subprocess
 import sys
 
-result = subprocess.run(["git", "ls-files", "-z", "--", ".claims/"], check=True, capture_output=True)
+# A claim directory at any depth, not only at the root of the checkout.
+result = subprocess.run(
+    ["git", "ls-files", "-z", "--", ":(glob)**/.claims/**"], check=True, capture_output=True
+)
 paths = [p.decode(errors="replace") for p in result.stdout.split(b"\0") if p]
 if paths:
     print("Remove tracked claim metadata before PR/merge: " + ", ".join(paths), file=sys.stderr)
