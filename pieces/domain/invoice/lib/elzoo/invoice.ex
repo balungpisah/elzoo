@@ -814,6 +814,42 @@ defmodule Elzoo.Invoice do
     end
   end
 
+  @doc """
+  `{:ok, application}` for `%{invoice_id, payment_ref}`: one payment application by its key, as
+  `%{invoice_id, payment_ref, amount}` with the amount applied. `{:error, :unknown_invoice}`,
+  or `{:error, :unknown_payment}` when the invoice has no application under that
+  `payment_ref`. It does not say what of it is reversed. Read-only, at most one row, one
+  statement snapshot: an absent application can still be committed after the read.
+  """
+  def application(inv, tenant, request) do
+    shape =
+      case request do
+        %{invoice_id: id, payment_ref: ref} when map_size(request) == 2 ->
+          if text?(id, 100) and text?(ref, 256), do: {:ok, {id, ref}}, else: invalid()
+
+        _ ->
+          invalid()
+      end
+
+    with {:ok, b} <- bound(inv),
+         true <- text?(tenant, 128) || invalid(),
+         {:ok, {id, ref}} <- shape,
+         :ok <- outside(b) do
+      run(b, tenant, fn ->
+        # At most one row: the invoice and the application are each one primary key value.
+        case rows(
+               b,
+               "SELECT a.amount FROM #{t(b, :invoices)} i LEFT JOIN #{t(b, :applications)} a ON a.tenant = i.tenant AND a.invoice_id = i.invoice_id AND a.payment_ref = $3 WHERE i.tenant = $1 AND i.invoice_id = $2",
+               [tenant, id, ref]
+             ) do
+          [] -> {:error, :unknown_invoice}
+          [[nil]] -> {:error, :unknown_payment}
+          [[bytes]] -> {:ok, %{invoice_id: id, payment_ref: ref, amount: decode!(bytes)}}
+        end
+      end)
+    end
+  end
+
   defp view(b, tenant, d) do
     lines =
       rows(

@@ -557,6 +557,64 @@ defmodule Elzoo.Journal do
     {:ok, %{entries: entries, next: next}}
   end
 
+  @doc """
+  `{:ok, operation}` for `%{operation_id}`: one committed operation by its key, as
+  `%{operation_id, actor_ref, reason, reverses, reversed_by, postings}`. `postings` is its 2..64
+  `%{account_id, amount}` in byte order of `account_id`; `reverses` is the operation it
+  reverses, or `nil` for a post; `reversed_by` is the operation that reverses it, or `nil`.
+  `{:error, :unknown_operation}` when the tenant has none under that key. Read-only.
+  """
+  def operation(journal, tenant, request) do
+    with {:ok, j} <- journal(journal),
+         {:ok, id} <- operation_shape(tenant, request),
+         :ok <- outside(j) do
+      run(j, tenant, fn ->
+        # One statement, so the operation, its reversal link and its postings are one snapshot.
+        # Each join follows a key: the operation by (tenant, operation_id), its reversal by
+        # (tenant, reverses), its postings by (tenant, operation_id), each account by its key.
+        case query!(
+               j,
+               "SELECT o.actor_ref, o.reason, o.reverses, r.operation_id, p.account_id, p.minor_units::pg_catalog.text, a.currency_alpha, a.currency_numeric, a.currency_minor_unit FROM #{table(j, :operations)} o LEFT JOIN #{table(j, :operations)} r ON r.tenant = o.tenant AND r.reverses = o.operation_id JOIN #{table(j, :postings)} p ON p.tenant = o.tenant AND p.operation_id = o.operation_id JOIN #{table(j, :accounts)} a ON a.tenant = p.tenant AND a.account_id = p.account_id WHERE o.tenant = $1 AND o.operation_id = $2",
+               [tenant, id]
+             ) do
+          [] ->
+            {:error, :unknown_operation}
+
+          [[actor, reason, reverses, reversed_by | _] | _] = rows ->
+            with {:ok, postings} <- operation_postings(j, rows) do
+              {:ok,
+               %{
+                 operation_id: id,
+                 actor_ref: actor,
+                 reason: reason,
+                 reverses: reverses,
+                 reversed_by: reversed_by,
+                 postings: postings
+               }}
+            end
+        end
+      end)
+    end
+  end
+
+  defp operation_shape(tenant, %{operation_id: id} = r) when map_size(r) == 1 do
+    if text?(tenant, 128) and text?(id, 128), do: {:ok, id}, else: {:error, :invalid}
+  end
+
+  defp operation_shape(_tenant, _request), do: {:error, :invalid}
+
+  # One operation holds one currency identity, resolved once.
+  defp operation_postings(j, [[_, _, _, _, _, _, alpha, numeric, minor] | _] = rows) do
+    with {:ok, currency} <- currency(j, {alpha, numeric, minor}) do
+      {:ok,
+       rows
+       |> Enum.map(fn [_, _, _, _, account_id, units | _] ->
+         %{account_id: account_id, amount: amount(j, currency, units)}
+       end)
+       |> Enum.sort_by(& &1.account_id)}
+    end
+  end
+
   # The member of the newest held version whose entry has the stored identity.
   defp currency(j, {alpha, numeric, minor}) do
     j.registry

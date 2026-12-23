@@ -394,6 +394,142 @@ defmodule Elzoo.InvoiceTest do
 
   # ------------------------------------------------------------ 6 void and credit notes
 
+  defp application(inv, id, ref, tenant \\ "T1"),
+    do: Invoice.application(inv, tenant, %{invoice_id: id, payment_ref: ref})
+
+  @doc false
+  def forward(_event, _measurements, metadata, pid), do: send(pid, {:app_query, metadata.query})
+
+  # The statements `fun` sent to AppRepo that name an invoice table, from the Repo's query
+  # telemetry: without transaction control and the tenant scope of TenantIsolation.transact/3.
+  defp reads(fun) do
+    :ok =
+      :telemetry.attach(
+        "invoice-reads",
+        [:elzoo, :invoice_test, :app_repo, :query],
+        &__MODULE__.forward/4,
+        self()
+      )
+
+    try do
+      fun.()
+    after
+      :telemetry.detach("invoice-reads")
+    end
+
+    Stream.repeatedly(fn ->
+      receive do
+        {:app_query, sql} -> sql
+      after
+        0 -> nil
+      end
+    end)
+    |> Enum.take_while(& &1)
+    |> Enum.filter(&(&1 =~ "elzoo_invoice"))
+  end
+
+  test "5 application/3 reads one application by its key", %{inv: inv, p: p} do
+    open!(inv, "i", 100)
+    open!(inv, "other", 100)
+    assert create(inv, "d") == {:ok, :applied}
+    assert pay(inv, "i", "p1", 60) == {:ok, :applied}
+    assert pay(inv, "i", "p2", 40) == {:ok, :applied}
+    assert pay(inv, "other", "p1", 5) == {:ok, :applied}
+
+    assert application(inv, "i", "p1") ==
+             {:ok, %{invoice_id: "i", payment_ref: "p1", amount: money(60)}}
+
+    # The same payment_ref on another invoice is another application.
+    assert application(inv, "other", "p1") ==
+             {:ok, %{invoice_id: "other", payment_ref: "p1", amount: money(5)}}
+
+    # Absent keys: no invoice, a draft or open invoice without that application, exact bytes.
+    assert application(inv, "nope", "p1") == {:error, :unknown_invoice}
+    assert application(inv, "i", "p3") == {:error, :unknown_payment}
+    assert application(inv, "i", "P1") == {:error, :unknown_payment}
+    assert application(inv, "d", "p1") == {:error, :unknown_payment}
+
+    # A reversal does not change what the application read answers: the amount applied.
+    assert reverse(inv, "i", "r-b", "p1", 20) == {:ok, :applied}
+    assert reverse(inv, "i", "r-a", "p1", :remaining) == {:ok, :applied}
+
+    assert application(inv, "i", "p1") ==
+             {:ok, %{invoice_id: "i", payment_ref: "p1", amount: money(60)}}
+
+    # A key of another kind: a reversal_id is no payment_ref, and a refused payment left none.
+    assert application(inv, "i", "r-a") == {:error, :unknown_payment}
+    refused(p, :over_payment, fn -> pay(inv, "i", "big", 1000) end)
+    assert application(inv, "i", "big") == {:error, :unknown_payment}
+
+    # Read-only.
+    before = Harness.truth(p)
+    assert {:ok, _} = application(inv, "i", "p2")
+    assert Harness.truth(p) == before
+  end
+
+  # Review of the first revision: a read that loads a payment's reversals has no row bound.
+  test "5 application/3 reads at most one row, whatever the invoice holds", %{inv: inv, p: p} do
+    open!(inv, "i", 1000)
+    assert pay(inv, "i", "p1", 500) == {:ok, :applied}
+    assert pay(inv, "i", "p2", 300) == {:ok, :applied}
+    for n <- 1..300, do: assert(reverse(inv, "i", "r#{n}", "p1", 1) == {:ok, :applied})
+    for n <- 1..50, do: assert(reverse(inv, "i", "q#{n}", "p2", 1) == {:ok, :applied})
+
+    # One statement on the invoice tables, with every column of the invoice's and of the
+    # application's primary key bound by equality, and the reversals table not read.
+    assert [sql] = reads(fn -> assert {:ok, %{amount: _}} = application(inv, "i", "p1") end)
+    assert sql =~ "a.tenant = i.tenant AND a.invoice_id = i.invoice_id AND a.payment_ref = $3"
+    assert sql =~ "WHERE i.tenant = $1 AND i.invoice_id = $2"
+    refute sql =~ "elzoo_invoice_reversals"
+
+    # Those columns are the primary keys, so the result has at most one row by the keys
+    # alone, with no dependence on a plan, and the lookup needs no scan of other rows.
+    for {table, key} <- [
+          {"elzoo_invoices", ["tenant", "invoice_id"]},
+          {"elzoo_invoice_applications", ["tenant", "invoice_id", "payment_ref"]}
+        ] do
+      assert Harness.q!(
+               OwnerRepo,
+               "SELECT a.attname::text FROM pg_catalog.pg_index x JOIN pg_catalog.pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = ANY(x.indkey) WHERE x.indrelid = pg_catalog.to_regclass($1) AND x.indisprimary ORDER BY pg_catalog.array_position(x.indkey::int2[], a.attnum)",
+               [~s("#{p}".#{table})]
+             ) == Enum.map(key, &[&1])
+    end
+  end
+
+  test "5 application/3 bounds, tenant isolation and a caller transaction", %{inv: inv} do
+    open!(inv, "i", 100)
+    assert pay(inv, "i", "p1", 60) == {:ok, :applied}
+    assert create(inv, "t2", tenant: "T2") == {:ok, :applied}
+
+    # Another tenant sees neither the invoice nor its application.
+    assert application(inv, "i", "p1", "T2") == {:error, :unknown_invoice}
+    assert application(inv, "t2", "p1") == {:error, :unknown_invoice}
+
+    for bad <- [
+          %{},
+          %{invoice_id: "i"},
+          %{invoice_id: "i", payment_ref: "p1", extra: 1},
+          %{invoice_id: "i", reversal_id: "r1"},
+          %{invoice_id: "", payment_ref: "p1"},
+          %{invoice_id: String.duplicate("x", 101), payment_ref: "p1"},
+          %{invoice_id: "i", payment_ref: ""},
+          %{invoice_id: "i", payment_ref: String.duplicate("x", 257)},
+          %{invoice_id: "i", payment_ref: <<0xFF>>},
+          %{invoice_id: "i", payment_ref: :p1},
+          nil
+        ],
+        do: assert(Invoice.application(inv, "T1", bad) == {:error, :invalid})
+
+    assert Invoice.application(inv, "", %{invoice_id: "i", payment_ref: "p1"}) ==
+             {:error, :invalid}
+
+    assert Invoice.application(%{inv | prefix: "Bad"}, "T1", %{invoice_id: "i", payment_ref: "p1"}) ==
+             {:error, :invalid}
+
+    assert {:ok, {:error, :in_transaction}} =
+             AppRepo.transaction(fn -> application(inv, "i", "p1") end)
+  end
+
   test "6 void with nothing paid, with a payment and after a credit note", %{inv: inv, p: p} do
     assert create(inv, "d") == {:ok, :applied}
     assert void(inv, "d") == {:ok, :applied}

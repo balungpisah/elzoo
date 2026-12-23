@@ -119,6 +119,17 @@ the listed keys.
   corrected invoice's billing account, currency and series; `lines` are 1..256 `:adjustment`
   lines with negative amounts. Idempotent by `invoice_id`.
 - `get(inv, tenant, %{invoice_id})`: `{:ok, invoice}`.
+- `application(inv, tenant, %{invoice_id, payment_ref})`: one payment application of the
+  tenant by its key, `{:ok, %{invoice_id, payment_ref, amount}}` with the amount applied.
+  `{:error, :unknown_invoice}`, or `{:error, :unknown_payment}` when the invoice has no
+  application under that `payment_ref`. It does not say what of the application is reversed
+  or still applied: no column stores that, and the Piece returns no list of reversals.
+
+  It writes nothing and takes no lock. It is one statement that binds every column of the
+  invoice's primary key and of the application's primary key, so it reads at most one row
+  whatever the invoice holds. It is one statement snapshot: an absent application says only
+  that none was committed when the statement ran. An `apply_payment/3` still in flight can
+  commit after it, so a caller must not take absence as final. `get/3` is unchanged.
 - `verify(inv)`: `:ok` or the first table's `{:error, reason}` from
   `Elzoo.TenantIsolation.verify/3`.
 
@@ -231,6 +242,12 @@ PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 
 ## Changes
 
+- **2026-12-23:** adds `application/3`, a read of one payment application by
+  `(invoice_id, payment_ref)` with its amount. Read-only, at most one row by primary key,
+  under the same tenant scope and grants as `get/3`; no schema change and no change to an
+  existing function or to `get/3`'s result. It returns no reversals and no amount still
+  applied. One statement snapshot: absence does not rule out a write still in flight. Not
+  breaking.
 - **2026-12-15:** Runtime SQL array casts in `Elzoo.Invoice` now qualify `pg_catalog` types
   (`::pg_catalog.text[]` and `::pg_catalog.int4[]`) so `pg_temp` domains on the default
   `search_path` cannot shadow them. Request digests (`elzoo-invoice/create/2`,

@@ -107,10 +107,23 @@ journal = Elzoo.Journal.new(repo: MyApp.Repo, prefix: "ledger")
   `limit` (1..1000) postings after version `after` (`nil` or a version) in ascending version,
   each `%{version, operation_id, reverses, amount, balance}` (`balance` is the stored balance
   after that posting); `next` is the last version returned, or `nil` when no entry follows.
+- `operation(journal, tenant, %{operation_id})`: one committed operation of the tenant by its
+  key, `{:ok, %{operation_id, actor_ref, reason, reverses, reversed_by, postings}}`.
+  `postings` is its 2..64 `%{account_id, amount}` in byte order of `account_id`; `reverses` is
+  the operation it reverses (`nil` for a post) and `reversed_by` the operation that reverses
+  it (`nil` when none does). No operation under that key, another tenant's included, is
+  `{:error, :unknown_operation}`. It writes nothing and takes no lock: one statement by the
+  unique operation key and the unique reversal key, so it returns one operation, at most one
+  reversal and the 2..64 postings of that operation. A caller that must know whether an
+  operation under a key is its own request compares `actor_ref`, `reason`, `reverses` and
+  every posting; the request digest is not returned. The read is one statement snapshot:
+  `:unknown_operation`, or a `nil` `reversed_by`, says only that no such operation was
+  committed when the statement ran. A `post/3` or `reverse/3` still in flight can commit
+  after it, so a caller must not take absence as final.
 
 Every returned amount is built under the newest held registry version whose entry has the
-stored identity; when the journal's registry holds the identity in no version, `balance/3` and
-`history/3` return `{:error, :registry}`.
+stored identity; when the journal's registry holds the identity in no version, `balance/3`,
+`history/3` and `operation/3` return `{:error, :registry}`.
 
 Texts (`tenant`, `account_id`, `operation_id`, `reverses`, `actor_ref`) are 1..128 bytes of
 valid UTF-8 without a C0 or C1 control character, compared by exact bytes; `reason` is 1..256
@@ -226,6 +239,11 @@ only when present, so existing digests, and the duplicates they decide, stay equ
 
 ## Changes
 
+- **2026-12-23:** adds `operation/3`, a read of one operation by its key with its postings,
+  `actor_ref`, `reason`, `reverses` and `reversed_by`. Read-only, under the same tenant scope,
+  grants and Needs as `balance/3` and `history/3`; no schema change and no change to an
+  existing function. One statement snapshot: absence does not rule out a write still in
+  flight. Not breaking.
 - **2026-12-15:** Runtime SQL array and scalar casts in `Elzoo.Journal` now qualify
   `pg_catalog` types (`::pg_catalog.text[]`, `::pg_catalog.numeric[]`, `::pg_catalog.int8[]`,
   and `::pg_catalog.text`) so `pg_temp` domains on the default `search_path` cannot shadow
