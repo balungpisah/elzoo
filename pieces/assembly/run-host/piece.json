@@ -60,6 +60,7 @@
     "test/elzoo/run_host_time_test.exs",
     "test/elzoo/run_host_cold_reads_test.exs",
     "test/elzoo/run_host_start_test.exs",
+    "test/elzoo/run_host_reservation_test.exs",
     "test/support/run_host_test_helper.exs"
   ],
   "grounding": [
@@ -116,6 +117,11 @@
     },
     {
       "kind": "test",
+      "file": "test/elzoo/run_host_reservation_test.exs",
+      "claim": "The group reservation_phases on the in-memory Store and Lease: reservation/2 is :none for a Run without a reservation (any term, also after a start refused for capacity and after a reap) and leaves the host's state unchanged; while start_run/3 is held in its lease claim, a second caller reads {:ok, :starting} where status/2 and status/3 answer :not_running, then {:ok, :live}; a start made by wake/2 and held in its spec callback reads {:ok, :starting}, and :none once reaped; a wake/2 start that goes live reads {:ok, :live}; a reap held in its lease release reads {:ok, :stopping}, also with a start waiting behind it, which then reads {:ok, :starting} and {:ok, :live}; and the call's clause answers each of the five phases of the reservation table (:tearing_down, :awaiting and :releasing as {:ok, :stopping}) without changing the state. Listed finite scenarios, not a proof; the PostgreSQL Store and Lease are not exercised by this file."
+    },
+    {
+      "kind": "test",
       "file": "test/elzoo/run_host_start_test.exs",
       "claim": "ELZ-483 groups start_timeout_option, start_deadline, reap_starting and held_local_outcome: start_timeout_ms outside 1..86,400,000 is invalid_options and defaults to 60,000; a wake whose spec callback never returns fails start_timeout, kills the callback and frees its slot; a wake whose fencing_proof never returns after a confirmed claim, with the lease renewed meanwhile, fails start_timeout and releases the lease (Memory and disposable PostgreSQL); a deadline after the Run went live does nothing; reap/2 and a matching reap/3 of a starting Run end it (reaped, callback killed, slot freed, a confirmed claim's lease released) while reap/3 with another incarnation changes nothing; a local_work outcome that reaches the worker while its first route read failed is held and settles completed once the Run is live; a start lost before its deadline (lease clock unreadable) answers lease_lost and its lease stays this owner's past the deadline; and a claim that commits after a reap of its start stays this owner's with no renewal, refusing another owner until the lease clock passes its TTL, while this node's next start re-claims it at once. ELZ-518 Memory scenarios start_deadline_ends_a_held_replay and reap_ends_a_held_replay show the start's answer while the original replay is held, the reservation freed, the recovering Unit and its Writer down, and a successful retry after releasing the next replay. In other_runs_go_on_during_a_held_replay, another Run starts and is reaped while the first replay stays held."
     }
@@ -137,12 +143,13 @@
     },
     "control": {
       "status": "supported",
-      "contract": "start_run/3, wake/2 (one disposition per Run; a start not announced started within start_timeout_ms gives :start_timeout, one ended by a reap :reaped), reap/2 and conditional reap/3 (also of a starting Run, which it ends by the failed-start teardown and release) (matching opaque local observation reference in the admission turn, else :not_running) with confirmed teardown and confirmed release (else release_unconfirmed), status/3 (:with_incarnation) selecting engine and observation reference together, and pass-through input/5 and control/5 with :not_running, :terminal, :lease_lost and :unavailable admission and no Approval control; renewal, expiry checks and deadline wakes are the host's own.",
+      "contract": "start_run/3, wake/2 (one disposition per Run; a start not announced started within start_timeout_ms gives :start_timeout, one ended by a reap :reaped), reap/2 and conditional reap/3 (also of a starting Run, which it ends by the failed-start teardown and release) (matching opaque local observation reference in the admission turn, else :not_running) with confirmed teardown and confirmed release (else release_unconfirmed), status/3 (:with_incarnation) selecting engine and observation reference together, reservation/2 (a read-only snapshot of the reservation table in one host turn: :none, {:ok, :starting}, {:ok, :live} or {:ok, :stopping}; no fence), and pass-through input/5 and control/5 with :not_running, :terminal, :lease_lost and :unavailable admission and no Approval control; renewal, expiry checks and deadline wakes are the host's own.",
       "evidence": [
         "test/elzoo/run_host_test.exs",
         "test/elzoo/run_host_recovery_test.exs",
         "test/elzoo/run_host_time_test.exs",
-        "test/elzoo/run_host_start_test.exs"
+        "test/elzoo/run_host_start_test.exs",
+        "test/elzoo/run_host_reservation_test.exs"
       ]
     }
   }

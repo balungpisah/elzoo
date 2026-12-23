@@ -181,7 +181,30 @@ PostgreSQL transaction; live `result/4` and `transcript/4` remain unchanged.
 the engine returns `{:ok, status}` (including terminal and halted status), and follows
 `status/2` for errors and exits: the host selects the engine PID and its incarnation
 together in one host turn and reads only from that PID (if that engine goes away, the
-read never retries against or pairs with a replacement). Inputs and controls
+read never retries against or pairs with a replacement).
+
+`reservation(host, run_ref)` tells a Run that the host has no reservation for from one
+that it has reserved and that is not live, which `status/2` and the other reads answer
+alike with `{:error, :not_running}`. It answers, from the host's reservation table in
+one host turn, with no engine call, no lease reading and no store read:
+
+- `:none`: the host holds no reservation for `run_ref`. Also the answer after a refused
+  start (`:capacity`, for one) and after a reservation was freed.
+- `{:ok, :starting}`: `start_run/3` or `wake/2` reserved the Run and its start has not
+  been announced to the host yet. The start can still fail, time out or be reaped.
+- `{:ok, :live}`: the Run is started and not being torn down. This says nothing about
+  the engine's phase or the lease: a terminal Run stays `:live` until it is reaped, and a
+  Run whose lease was just lost can read `:live` until the host has handled the loss.
+- `{:ok, :stopping}`: the host is tearing the Run down, waits for a callback or a job of
+  it, or has not confirmed the release of its lease (also after
+  `{:error, :release_unconfirmed}`). A `start_run/3` or `wake/2` that waits behind that
+  teardown reads `:stopping` until it ends; then it reads `:starting`.
+
+The answer is a snapshot: the reservation can change before the caller acts on it, so
+it is no fence and no admission. `run_ref` is any term; the call has the default 5,000 ms
+call limit of `status/2` and exits as that does when the host does not answer.
+
+Inputs and controls
 are admitted by a sample of the lease clock taken for each of them (Leases: an expired
 or lost lease gives `{:error, :lease_lost}`, a lease clock that cannot be read, or a
 reading that the host does not accept, `{:error, :unavailable}`), then go through the
@@ -1251,6 +1274,12 @@ Cure outcome table and the engine's results.
 
 ## Changes
 
+- **2026-12-24:** added `reservation(host, run_ref)`, a read-only snapshot of the
+  host's reservation for a Run: `:none`, `{:ok, :starting}`, `{:ok, :live}` or
+  `{:ok, :stopping}`. Before, a caller could not tell a Run that the host is still
+  starting (by `start_run/3` or by `wake/2`) or still tearing down from one that it
+  does not hold: every read answered `{:error, :not_running}` for both. Additive: no
+  existing call, answer, option or stored format changes.
 - **2026-12-23 (breaking):** the Run's worker hands a local work outcome to the engine
   on a terminal Run too, after the same lease admission, as it already does for AI
   outcomes and wakes. Before, `Runner.local/2` gave no input once the worker had seen the
