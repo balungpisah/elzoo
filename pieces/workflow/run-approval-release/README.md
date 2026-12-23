@@ -324,10 +324,17 @@ case at the claim; both are restored.
   replacing raw ETF. **To move:** an existing Run stream written in
   the old framing is not read by the upgraded owner, and nothing here converts
   it. Settle every Run and reconcile every uncertain write under the old
-  version before upgrading. A new Run stream forgets approvals already
-  consumed, releases and uncertain writes, so start one only when the old
-  stream has none of these open; otherwise stay on the old version. Write
-  evidence rows with `Elzoo.EffectIntent.Model.binary/1`.
+  version before upgrading. That alone does not make a new stream safe. A new
+  stream starts with empty Approval state, a request key does not name the
+  stream, and a Run recreated with the same ID and action starts again at
+  revision 1, so approval evidence that the old stream recorded as consumed
+  (`:once`) or revoked can release again while it is unexpired. Start a new
+  stream only when both hold: the host refuses every Run ID of the old stream,
+  or the latest `expiry` of all evidence recorded there has passed; and the
+  duplicate protection of the effects those Runs dispatched is kept through
+  their retry horizon. Nothing here provides that fence; without it, stay on
+  the old version. Write evidence rows with
+  `Elzoo.EffectIntent.Model.binary/1`.
 - **2026-12-13 (breaking):** `effect_result` for an effect that is already settled
   with another `evidence_ref` (same `attempt_id` and `intent_key`) now returns
   `{:refused, :effect_conflict}` before the revision check, also on a terminal Run.

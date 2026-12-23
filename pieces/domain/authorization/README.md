@@ -496,14 +496,19 @@ input, output or acceptance item.
   Affected stored history: a `workflow/run`, `workflow/run-approval-release` or
   `assembly/checked-command` stream that already holds an approval binding
   above the caps. The upgraded fold fails on that event, so the stream no
-  longer replays, also after its Runs are settled. Order: before upgrading,
-  find such streams, finish their Runs under the old version and reconcile
-  every uncertain write; only then retire the stream. Do not replace settlement
-  with a reset: Run history carries the once-consumption of approvals, the
-  releases and the uncertain writes, and a new stream forgets them, so an
-  approval could be consumed twice or an uncertain effect repeated. Nothing
-  here finds oversized bindings or moves a stream; if a live stream cannot be
-  settled first, do not upgrade it (breaking proposal #1608).
+  longer replays, also after its work is settled. For a Run stream: before
+  upgrading, find such streams, finish their Runs under the old version and
+  reconcile every uncertain write. Settlement alone does not make a
+  replacement stream safe: Run history carries the once-consumption and
+  revocation of approval evidence, the releases and the uncertain writes, a
+  new stream forgets them, and unexpired evidence could then release again.
+  The conditions for a replacement stream are in the 2026-12-10 entries of
+  `workflow/run` and `workflow/run-approval-release`. A checked-command tenant
+  stream holds no Runs; it also holds live resources, pending ASKs and outbox
+  items, and its own conditions are in the 2026-12-10 breaking entry of
+  `assembly/checked-command`. Nothing here finds oversized bindings or moves a
+  stream; if those conditions cannot be met, do not upgrade that deployment
+  (breaking proposal #1608).
 - **2026-12-14 (breaking):** Single-pass bounded list checks now stop at the
   relevant cap before inspecting trailing elements (`{:list, _}`,
   `{:record, _}`, `writes`, `rules`, `effect_classes`, and authority write

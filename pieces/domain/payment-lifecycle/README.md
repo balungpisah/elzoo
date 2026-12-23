@@ -332,8 +332,8 @@ none of its own; the host owns the intent owners and their commands.
   `approval_mismatch`, or refund conflict failures on identical amounts. What
   breaks: existing uncharged payments stored with v1
   `"elzoo-payment-approval/1"` digests do not match v2 digests. How to move:
-  drain or settle open v1 payments before cutover (or cut over fresh per
-  breaking proposal #1608); stored amounts remain compatible.
+  drain or settle open v1 payments before cutover (breaking proposal #1608);
+  stored amounts remain compatible.
 - **2026-12-14 (breaking)**: An unstarted or stopped Ecto Repo now returns
   `{:error, :unavailable}` from `repo.in_transaction?()`,
   `TenantIsolation.transact/3`, and `verify/1` instead of raising Ecto's lookup
