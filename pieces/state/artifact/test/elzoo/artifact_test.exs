@@ -611,8 +611,7 @@ defmodule Elzoo.ArtifactTest do
     assert {:ok, %{object: :mismatch}} =
              Artifact.status(art, c, %{artifact_id: aid, version: 1})
 
-    assert_received {:ev, [:elzoo, :artifact, :integrity_failure], %{version: 1},
-                     %{via: :status}}
+    assert_received {:ev, [:elzoo, :artifact, :integrity_failure], %{version: 1}, %{via: :status}}
 
     :telemetry.detach({:artifact_test2, self()})
   end
