@@ -573,7 +573,9 @@ defmodule Elzoo.ProviderStreamTest do
         )
       end
 
-      assert refuse(401, writer, total_timeout_ms: 300, receive_timeout_ms: 300) ==
+      settings = [total_timeout_ms: 300, receive_timeout_ms: 300, ack_timeout_ms: 300]
+
+      assert refuse(401, writer, settings) ==
                {:refused, :authentication_failed, %{status: 401, error_type: nil}}
     end
 
