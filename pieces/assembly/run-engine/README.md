@@ -1191,7 +1191,9 @@ Reports replay: the hold is part of the fold of the expiring input and the give 
 engine dies after the expiring input committed and before its reports were given,
 the startup drain gives them before any new input, in the same order, under the same
 IDs and with the same pattern inputs. A record that another owner writes at startup
-(a local-work loss, a Resource cursor, an intent change) comes first. After the
+(a Resource cursor, an intent change) comes first; a local-work loss that recovery
+finds while a held report can already be given is kept and recorded after it
+("Input and controls"). After the
 reports are given, a host input with a report ID is `{:error, :input_id_conflict}`;
 a host input with the ID `"expire:" <> occurrence` is ordinary. The readers that
 rerun pure engine code, `transcript/3` and `event_waits/3`, project a `:resume_input`
@@ -1373,7 +1375,10 @@ than sending the same ID again, no bound on how long the engine then continues,
 and no time guarantee: the measured 4.2 to 5.0 s of an input at the bounds is one
 observation on one shared worker host, not a bound.
 
-A journal lookup scans the engine's own stream from its first record: the
+A journal lookup reads the engine's own stream: one read of the Store's lookup
+key index when the Store has `lookup/3` and the stream's records carry keys, and
+otherwise a scan from the first record (a stream written before the keys, or a
+Store without the index). The lookups are the
 lookup of the ID of an input or control before it is committed, the lookup of
 the admission of a settled occurrence when an outcome recorded for it is sent
 again, and the read of the winner when the Unit's completed-ID check refuses an
@@ -1428,8 +1433,8 @@ or whose lookup cannot read the journal, gets that error instead). Neither clear
 the halt: `status/1` shows it as `reconciliation` until an explicit host restart
 reopens the engine, so a caller reads `reconciliation`, not a replay reply, to
 learn whether intake has reopened. An unpaired replay (the input recorded, its
-result not) fences instead: once the stops of the Unit and AsyncWork are
-confirmed, the engine replies with its halt and then stops, so no `status/1`
+result not) fences instead: once the stops of the Unit, AsyncWork and the live
+`EffectIntent` owners are confirmed, the engine replies with its halt and then stops, so no `status/1`
 call follows; when a stop cannot be confirmed, it replies
 `{:error, :stop_unknown}`, which becomes its halt.
 
@@ -1734,7 +1739,8 @@ hold is shown on a crafted state through `step/2`, not on a reachable Run; the s
 of its own. A slot past its deadline counts as active until its report is given. A Run
 with the option keeps up to 113 control bytes more per reported slot, so a later
 admission can be refused `record_size` where the same Run without it fits. After a
-restart, a record that another owner writes at startup comes before the held reports.
+restart, a record that another owner writes at startup comes before the held reports,
+except a local-work loss, which is recorded after them.
 The 60,000 ms call limit covers the extra drain work (at most one pattern call and its
 admission per expired slot); no time bound is claimed. The report ID is in the
 engine's stable-ID space: a host that uses such an ID for an unrelated input before the
@@ -2240,4 +2246,8 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
   "Grounding and limits" (about 1,150 lines): `piece.json` `grounding` holds
   that narration, per test file, and was the more complete copy. Statements of
   behaviour that only the narration made are kept as a list at the head of that
-  section; the "Limits of ..." paragraphs are unchanged. No code or API change.
+  section; the "Limits of ..." paragraphs are unchanged. Three statements are
+  corrected to the code: a journal lookup uses the Store's key index where there
+  is one (since 2026-12-10), a recovered local-work loss is recorded after a held
+  report that can already be given, and an unpaired replay also stops the live
+  `EffectIntent` owners before it replies. No code or API change.
