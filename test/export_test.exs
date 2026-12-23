@@ -544,6 +544,34 @@ defmodule Elzoo.ExportTest do
     refute File.exists?(Path.join(moved, ".elzoo"))
   end
 
+  test "a write that fails part-way leaves no receipt, and the retake completes the copy", ctx do
+    plan = Elzoo.Export.plan!(ctx.registry, ["runtime/unit"], ctx.destination)
+    # A directory that passes the preflight and then refuses a new entry, so the failure
+    # happens in the middle of the write, after the first files exist.
+    blocked = Path.join(ctx.destination, "lib")
+    File.mkdir_p!(blocked)
+    File.chmod!(blocked, 0o555)
+    on_exit(fn -> File.chmod(blocked, 0o755) end)
+
+    # A superuser ignores the mode; the failure cannot be injected there.
+    if File.mkdir(Path.join(blocked, "probe")) == :ok do
+      File.rmdir!(Path.join(blocked, "probe"))
+    else
+      assert_raise File.Error, fn -> Elzoo.Export.write!(plan) end
+      # The write had begun: the copied contracts are there, the receipt is not.
+      assert File.dir?(Path.join(ctx.destination, ".elzoo/pieces/runtime/unit"))
+      refute File.exists?(Path.join(ctx.destination, plan.receipt))
+      refute File.exists?(Path.join(ctx.destination, plan.instructions))
+
+      File.chmod!(blocked, 0o755)
+      :ok = Elzoo.Export.write!(plan)
+
+      for {path, bytes} <- plan.files do
+        assert File.read!(Path.join(ctx.destination, path)) == bytes
+      end
+    end
+  end
+
   @tag timeout: 120_000
   test "an OTP-only piece runs in a normal independent Mix project", ctx do
     plan = Elzoo.Export.plan!(ctx.registry, ["runtime/unit"], ctx.destination)

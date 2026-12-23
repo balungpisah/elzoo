@@ -195,7 +195,10 @@ behavior. The receipt records original bytes, not a continuing certification.
 Known conflicting files are detected before any write. Identical files are
 left intact; symlink targets and conflicting files are refused. Do not run
 concurrent writers against a destination. Filesystem failures during copying
-are not an atomic multi-file transaction. No existing code is force-replaced.
+are not an atomic multi-file transaction. The receipt is written last, so a
+copy that stopped part-way has no receipt. Run the same command again to
+complete it; a file that was cut short is refused as a conflict, so delete
+that file first. No existing code is force-replaced.
 
 A ready Piece keeps its Piece ID when it improves: a raised or removed limit, a
 new optional input or output, a new operation, a new storage design, a faster

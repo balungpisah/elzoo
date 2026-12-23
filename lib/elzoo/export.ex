@@ -145,7 +145,14 @@ defmodule Elzoo.Export do
     # transaction: do not run concurrent writers against the destination.
     preflight_all!(plan.destination, plan.files)
 
-    Enum.each(Enum.sort(plan.files), fn {relative, bytes} ->
+    # The install file and then the receipt are written last. A write that stops part-way
+    # therefore leaves no receipt: a receipt in the destination means that every file it
+    # hashes was written (or was already there with the same bytes).
+    last = [plan.instructions, plan.receipt]
+    sources = plan.files |> Map.drop(last) |> Enum.sort()
+    records = Enum.map(last, &{&1, Map.fetch!(plan.files, &1)})
+
+    Enum.each(sources ++ records, fn {relative, bytes} ->
       path = Path.join(plan.destination, relative)
 
       if not File.exists?(path) do
