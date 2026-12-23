@@ -89,6 +89,25 @@ and the postures in
   after the backup retention period finishes the erasure, and that is your
   duty. No artifact or object tombstones and no retention schedule
   ([ELZ-279](../tasks/ELZ-279-retention-erasure.md)).
+- **Warning: destroying a KEK version also removes live data.** A subject key
+  is wrapped once, under the KEK version that was current at the subject's
+  first `put`, and is never re-wrapped. Destroying that KEK version makes
+  every live subject first stored under it unreadable as well as the erased
+  ones: `fetch` and `put` answer `:unavailable` for them, and nothing
+  recovers the data. What you can do today:
+  - Keep a KEK version available to the KEK Need while any row of
+    `elzoo_vault_keys` is wrapped under it. `Elzoo.Encryption.key_ref/1` on
+    the row's `wrapped` value gives the version; the Piece has no function
+    that lists them, so the check is a query of yours.
+  - Until then the erasure of earlier subjects is not finished against
+    backups: a restored backup that still holds their wrapped keys can open
+    their entries while that KEK version exists. Protect or expire those
+    backups instead.
+  - To retire a KEK version that still wraps live subjects, move each one
+    first: `fetch` its entries, `put` them under a new subject identifier
+    (its key is wrapped under the current KEK version), replace the refs you
+    hold, then `erase` the old subject. Elzoo supplies no re-wrap; one goes
+    in your copy.
 - **To change.** There is no API that deletes or rewrites log rows. Another
   vault shape goes in your copy, or in an Elzoo task under the ID rule.
 

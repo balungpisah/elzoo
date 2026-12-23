@@ -381,3 +381,16 @@ proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads a
   `compressed: false, raw: true` and preserves a transport-pinned `url` or `base_url` (attaching
   the endpoint's path and query plus `Host` when unset) instead of overwriting `url` with the
   endpoint hostname.
+- **2026-12-15 (breaking; entry added 2026-12-23):** the transport Need's `url` and `base_url`
+  are checked strictly, and an answer that fails the check is a not-sent failure
+  (`{:not_sent, :unavailable}`) with no request. Refused now and accepted before:
+  - a `url` or `base_url` whose port is not a decimal number in 1..65,535 (`:0`, `:65536`,
+    `:abc`, `:008443`, or a `%URI{}` with such a port). Before, a binary was parsed leniently
+    and the POST was still sent, for a port that did not parse to the scheme's default port;
+  - a `url` with no host (for example `"/relative-only"`). Before, it was ignored and the POST
+    went to the endpoint's hostname, unpinned;
+  - a binary `url` or `base_url` that `URI.new/1` refuses;
+  - more than one `url` entry in the keyword list, also when the entries are equal or one is
+    `nil`. Before, the last one was used.
+  How to move: return at most one `url`; give `url` and `base_url` a host and either no port
+  or a port in 1..65,535; leave `url` out to use the endpoint's URL.

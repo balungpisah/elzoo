@@ -216,6 +216,14 @@ database or driver failure is `:unavailable`; nothing raised reaches the caller.
   backup can open old envelopes only while its KEK version still exists (a wrapped key's key ID
   is `"elzoo-vault-kek"`, not the subject), so destroying an old KEK version after the backup
   retention period finishes the erasure. That is the host's duty.
+- Destroying a KEK version also makes live data unreadable. A subject key is wrapped once,
+  under the KEK version current at the subject's first `put`, and is never re-wrapped, so every
+  live subject first stored under a destroyed version answers `:unavailable` from `fetch` and
+  `put` from then on (the scoped KEK rotation test shows it for `fetch`). Before destroying a
+  version, check that no `elzoo_vault_keys` row is wrapped under it
+  (`Elzoo.Encryption.key_ref/1` on `wrapped` gives the version; the Piece lists none). To move
+  a live subject off an old version with today's functions, `fetch` its entries, `put` them
+  under a new subject identifier, replace the refs and `erase` the old subject.
 - No subject-key rotation (one key version should seal fewer than 2^32 envelopes, as
   `integration/encryption` states), no KEK re-wrap, no artifact or object tombstones, no
   retention schedule, and no migration or reseal path from legacy unscoped rows to scoped
