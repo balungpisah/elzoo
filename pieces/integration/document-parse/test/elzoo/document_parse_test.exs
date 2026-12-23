@@ -1,6 +1,6 @@
 defmodule Elzoo.DocumentParseTest do
   @moduledoc """
-  Acceptance groups 1-13 of `integration/document-parse` (ELZ-333). Finite tests over listed
+  Acceptance groups 1-14 of `integration/document-parse` (ELZ-333). Finite tests over listed
   and seeded generated inputs; no proof is claimed. Expected texts are written out by hand.
   Not async: group 11 changes the `:floki` application environment.
   """
@@ -767,46 +767,233 @@ defmodule Elzoo.DocumentParseTest do
     end
   end
 
-  describe "13 parse work" do
-    @tag timeout: 300_000
-    test "character references: the bound and its edge" do
-      # n `&` with no end byte after them are n(n-1)/2 units.
-      assert div(16_384 * 16_383, 2) <= @work_max
-      assert div(16_385 * 16_384, 2) > @work_max
+  # What the Piece gave before it set any `&` aside: the walk over the parse of the bytes as
+  # given. Used only on inputs that this parse reads quickly.
+  defp as_given(bytes) do
+    DocumentParse.__parse__(bytes, "text/html", [], fn _sent ->
+      Floki.parse_document(bytes, html_parser: Floki.HTMLParser.Mochiweb)
+    end)
+  end
 
-      at = String.duplicate("&", 16_384)
-      {micros, result} = :timer.tc(fn -> html(at) end)
-      assert {:ok, %{text: ^at}} = result
-      fits!(result)
+  defp sent(bytes) do
+    me = self()
 
-      assert html(at <> "&") == {:error, :parse_failed}
-      assert html(String.duplicate("&", 100_000)) == {:error, :parse_failed}
-      assert html(String.duplicate("&a", 50_000)) == {:error, :parse_failed}
-      assert html("<p>" <> String.duplicate("&", 100_000) <> ";</p>") == {:error, :parse_failed}
+    DocumentParse.__parse__(bytes, "text/html", [], fn sent ->
+      send(me, {:sent, sent})
+      {:ok, ["t"]}
+    end)
 
-      assert html("<a b=\"" <> String.duplicate("&", 100_000) <> "\">x</a>") ==
+    receive do
+      {:sent, sent} -> sent
+    after
+      0 -> :not_parsed
+    end
+  end
+
+  describe "13 literal ampersands" do
+    test "an & that gives no reference is set aside, one that gives a reference stays" do
+      x = <<0xFF>>
+      assert sent("<p>a</p>") == "<p>a</p>"
+      assert sent("a&b") == "a" <> x <> "b"
+      assert sent("&amp;&lt;&#38;&#x26;&#X26;&eacute;") == "&amp;&lt;&#38;&#x26;&#X26;&eacute;"
+      assert sent("&&amp;") == x <> "&amp;"
+      assert sent("&amp&amp;") == x <> "amp&amp;"
+      assert sent("&amp &lt\"&gt'&a/&b>&c") == String.replace("&amp &lt\"&gt'&a/&b>&c", "&", x)
+
+      assert sent("&bogus;&NotEqualTilde;&#;&#x;&#-1;") ==
+               String.replace("&bogus;&NotEqualTilde;&#;&#x;&#-1;", "&", x)
+
+      assert sent("&#-0;&#+65;&#65a&b;&#xD800;&#99999999;") ==
+               "&#-0;&#+65;&#65a" <> x <> "b;&#xD800;&#99999999;"
+
+      assert sent(String.duplicate("&", 200_000)) == String.duplicate(x, 200_000)
+      assert sent(String.duplicate("&", 200_000) <> ";") == String.duplicate(x, 200_000) <> ";"
+      assert sent(String.duplicate("&#1", 50_000) <> ";") == String.duplicate("&#1", 50_000) <> ";"
+    end
+
+    test "the text is the same as for the bytes as given" do
+      for doc <- [
+            "a&b",
+            "&",
+            "&&&;",
+            "<p>AT&T &amp; R&D; a&b</p><p>x &lt; y &#38; z &bogus; &NotEqualTilde; &#xD800;</p>",
+            "<a href=\"/q?a=1&b=2&amp;c=3\" title='x&y'>l&m</a><&>&<",
+            "<p&q r&s=t&u v=\"&\" w=&>x</p&q>",
+            "<p&q r&s=t&u v=\"&\" w=&>x",
+            "<title>a&b &amp; c</title><textarea>d&e</textarea><p>f&g",
+            "<script>a&&b;c&amp;d</script><style>e&f{}</style><!-- g&h; --><p>i&j;",
+            "<?x a&b ?><?php c&d ?><![CDATA[e&f]]><!doctype g&h><p>i&j",
+            "<meta charset=utf-8&><p>x",
+            "<meta charset=\"utf-8\"><meta http-equiv=content-type content=\"a&b;charset=utf-8\"><p>x&",
+            "<meta http-equiv=content-type content=\"text/html;charset=latin1&x\"><p>x",
+            "&#12&#13;x&#-0;y&#+65;z&#65a&b;",
+            "<br&>a<li&>b<script&>c&d</script&>"
+          ] do
+        assert html(doc) == as_given(doc), doc
+      end
+
+      assert html!("<p>AT&T &amp; R&D; a&b</p>") == "AT&T & R&D; a&b"
+      assert html!("<title>a&b &amp; c</title>") == "a&b &amp; c"
+      assert html("<meta charset=utf-8&><p>x") == {:error, :unsupported_charset}
+    end
+
+    test "a seeded generator over references, tags and raw text gives the same as the bytes as given" do
+      units =
+        ~w(& &amp; &amp &#38; &#x26; &#; &#x; &#-1; &#-0; &#+65; &#99999999; &#xD800; &NotEqualTilde; &lt ; " ' / > < a =) ++
+          ~w(<p> </p> <script> </script> <style> </style> <title> </title> <textarea> </textarea> <!-- --> ?> ]]>) ++
+          ~w(<![CDATA[ <img> </img> <br> é utf-8 charset=) ++
+          [
+            " ",
+            "\n",
+            "\f",
+            "<a b=\"",
+            "<a b=",
+            "<?x ",
+            "<!doctype ",
+            "<meta charset=",
+            "<meta http-equiv=content-type content=\""
+          ]
+
+      :rand.seed(:exsss, {13, 13, 13})
+
+      outcomes =
+        for _ <- 1..4_000 do
+          doc = Enum.map_join(1..:rand.uniform(30), fn _ -> Enum.random(units) end)
+          result = html(doc)
+          assert result == as_given(doc), inspect(doc)
+          match?({:ok, _}, result)
+        end
+        |> Enum.frequencies()
+
+      assert outcomes[true] > 500
+      assert outcomes[false] > 500
+    end
+
+    @tag timeout: 120_000
+    test "long runs of & give their text" do
+      run = String.duplicate("&", 200_000)
+      assert html!(run) == run
+      assert html!("<p>" <> run <> ";</p>") == run <> ";"
+      assert html!("<a b=\"" <> run <> "\">x</a>") == "x"
+      assert html!(String.duplicate("&a", 100_000)) == String.duplicate("&a", 100_000)
+      assert html(String.duplicate("&", @max)) == {:error, :text_too_large}
+    end
+
+    @tag timeout: 120_000
+    test "pages with scripts, styles, entities and query strings give the same as the bytes as given" do
+      exprs = Enum.map_join(1..4_000, ",", &"a[#{&1}]&&b[#{&1}]")
+      page = "<html><body><p>One paragraph.</p><script>" <> exprs <> "</script></body></html>"
+      assert byte_size(page) == 65_849
+      assert html!(page) == "One paragraph."
+      assert html(page) == as_given(page)
+
+      statements =
+        Enum.map_join(1..6_000, fn i ->
+          "function f#{i}(a,b){return a&&b||a&b?\"x&amp;y&z\":'q?a=1&b=2';}if(f#{i}(1,2)&&!f#{i}(0,1))g(#{i}),h&&h(#{i});"
+        end)
+
+      script =
+        "<html><head><title>Shop & more</title><script>" <>
+          statements <> "</script></head><body><h1>Shop</h1><p>Open now.</p></body></html>"
+
+      assert byte_size(script) > 600_000
+      assert html!(script) == "Shop & more\n\nShop\n\nOpen now."
+      assert html(script) == as_given(script)
+
+      rules =
+        Enum.map_join(
+          1..3_000,
+          &".c#{&1}>a&b{background:url(i.png?v=#{&1}&w=2)}.d#{&1}{content:\"&\"}"
+        )
+
+      styled =
+        "<style>" <>
+          rules <>
+          "</style>" <>
+          String.duplicate(
+            "<p style=\"background:url(i.png?a=1&b=2&c=3);color:red\">Styled & plain</p>",
+            1_000
+          )
+
+      assert html!(styled) == Enum.map_join(1..1_000, "\n\n", fn _ -> "Styled & plain" end)
+      assert html(styled) == as_given(styled)
+
+      prose =
+        String.duplicate(
+          "<p>Caf&eacute; &amp; bar &mdash; &ldquo;R&D&rdquo; at AT&T, 5 &lt; 6 &gt; 4, &copy; &#8217;26 &#x2019;27 &nbsp;&bogus; &NotEqualTilde; fish&chips; a&b</p>",
+          2_000
+        )
+
+      one =
+        "Café & bar — “R&D” at AT&T, 5 < 6 > 4, © ’26 ’27 \u00A0&bogus; &NotEqualTilde; fish&chips; a&b"
+
+      assert html!(prose) == Enum.map_join(1..2_000, "\n\n", fn _ -> one end)
+      assert html(prose) == as_given(prose)
+
+      query = Enum.map_join(1..60, "&", &"k#{&1}=v#{&1}%20x")
+      escaped = String.replace(query, "&", "&amp;")
+
+      links =
+        Enum.map_join(1..1_500, fn i ->
+          "<li><a href=\"https://example.test/search?#{query}&page=#{i}\">Result #{i}</a> " <>
+            "<a href='/next?#{escaped}'>next</a> see /p?#{query}</li>"
+        end)
+
+      assert byte_size(links) > 2_000_000
+      assert html(links) == as_given(links)
+      assert {:ok, %{text: text}} = html(String.slice(links, 0, div(byte_size(links), 1_500)))
+      assert text == "Result 1 next see /p?" <> query
+
+      table =
+        "<table>" <>
+          String.duplicate(
+            "<tr><td><img src=\"i?x=1&y=2\"></img></td><td><input name=\"q\"></input>x</td></tr>",
+            1_000
+          ) <>
+          "</table>"
+
+      assert html(table) == as_given(table)
+    end
+  end
+
+  describe "14 parse work" do
+    # Each end tag of a void element is 2 * t + 2 units, t being the `<` before it. Here
+    # m end tags after n `<b>` are m(2n + m + 1) units, and one more after p further `<b>` is
+    # 2(n + m + p) + 2.
+    defp work_input(n, m, p),
+      do:
+        String.duplicate("<b>", n) <>
+          String.duplicate("</img>", m) <> String.duplicate("<b>", p) <> "</img>x"
+
+    defp work_units(n, m, p), do: m * (2 * n + m + 1) + 2 * (n + m + p) + 2
+
+    test "the bound at exactly its value, through the seam" do
+      assert work_units(8_192, 5_995, 10_626) == @work_max
+      assert work_units(8_192, 5_995, 10_627) == @work_max + 2
+      assert work_units(0, 0, 0) == 2
+
+      assert sent(work_input(8_192, 5_995, 10_626)) == work_input(8_192, 5_995, 10_626)
+      assert sent(work_input(8_192, 5_995, 10_627)) == :not_parsed
+
+      parse = fn _sent -> {:ok, ["t"]} end
+      at = work_input(8_192, 5_995, 10_626)
+      assert {:ok, %{text: "t"}} = DocumentParse.__parse__(at, "text/html", [], parse)
+
+      assert DocumentParse.__parse__(work_input(8_192, 5_995, 10_627), "text/html", [], parse) ==
                {:error, :parse_failed}
 
-      assert html(String.duplicate("&", @max)) == {:error, :parse_failed}
-
-      IO.puts(
-        "ELZOO OBSERVATION document-parse work-bound references input=#{byte_size(at)} bytes " <>
-          "wall_ms=#{div(micros, 1000)} schedulers=#{System.schedulers_online()}"
-      )
+      # Text before an end tag is no `<`: the first end tag of an input is 2 units.
+      assert sent("x</img>y") == "x</img>y"
     end
 
     @tag timeout: 300_000
-    test "end tags of void elements: the bound and its edge" do
-      deep = String.duplicate("<b>", 8_192)
-      # The j-th end tag (from 0) has 8_192 + j `<` before it.
-      units = fn m -> 8_192 * m + div(m * (m - 1), 2) end
-      assert units.(10_126) <= @work_max
-      assert units.(10_127) > @work_max
-
-      at = deep <> String.duplicate("</img>", 10_126) <> "x"
+    test "the bound with the real parse, and each void element name" do
+      at = work_input(8_192, 5_995, 10_626)
       {micros, result} = :timer.tc(fn -> html(at) end)
       assert {:ok, %{text: "x"}} = result
-      assert html(deep <> String.duplicate("</img>", 10_127) <> "x") == {:error, :parse_failed}
+      assert html(work_input(8_192, 5_995, 10_627)) == {:error, :parse_failed}
+
+      deep = String.duplicate("<b>", 8_192)
 
       for name <- @voids,
           close <- ["</#{name}>", "</#{String.upcase(name)}>", "</#{name} >", "</#{name}\n/>"] do
@@ -819,20 +1006,20 @@ defmodule Elzoo.DocumentParseTest do
       assert html(String.duplicate("<img>", 50_000) <> String.duplicate("</hr>", 50_000)) ==
                {:error, :parse_failed}
 
+      assert html(String.duplicate("x<img>", 50_000) <> String.duplicate("</hr>", 50_000)) ==
+               {:error, :parse_failed}
+
       IO.puts(
         "ELZOO OBSERVATION document-parse work-bound void-end-tags input=#{byte_size(at)} bytes " <>
           "wall_ms=#{div(micros, 1000)} schedulers=#{System.schedulers_online()}"
       )
     end
 
-    test "ordinary references and end tags stay accepted" do
-      assert html!("<p>AT&T &amp; R&D; a&b</p><p>x &lt; y &#38; z</p>") ==
-               "AT&T & R&D; a&b\n\nx < y & z"
-
-      assert html!("<a href=\"/q?a=1&b=2&c=3\">l&m</a>") == "l&m"
-
+    test "ordinary end tags stay accepted" do
       page = String.duplicate("<p>a&b <img src=\"i?x=1&y=2\"></img></p>", 2_000)
       assert html!(page) == Enum.map_join(1..2_000, "\n\n", fn _ -> "a&b" end)
+      assert html!("x</img>y") == "xy"
+      assert html!("<hr>x</hr>y") == "x\n\ny"
 
       deep = String.duplicate("<b>", 8_192)
 
@@ -873,6 +1060,8 @@ defmodule Elzoo.DocumentParseTest do
       Enum,
       Exception,
       Floki,
+      # floki's decoder of one character reference, the one its bundled parser calls.
+      Floki.Entities,
       Keyword,
       String
     ]

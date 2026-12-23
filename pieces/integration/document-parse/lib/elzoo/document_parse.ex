@@ -6,7 +6,9 @@ defmodule Elzoo.DocumentParse do
   valid UTF-8 text of 1..1,048,576 bytes that `integration/text-chunking` takes as its source,
   with the raw SHA-256 of the input and of the text and a parser identity. HTML is parsed by
   `Floki.parse_document/2` (`floki` 0.38.5) with the bundled `Floki.HTMLParser.Mochiweb`
-  named in the call, after a count of its parse work that refuses an input above a fixed bound.
+  named in the call. Before the parse, each `&` that the parser would read as a literal `&` is
+  set aside (and put back in the text), and an input whose end tags of void elements are above
+  a fixed parse-work bound is refused.
 
   No I/O, clock, process, storage, network, transcoding or model call; the Piece reads no
   application environment itself. The output is untrusted content: the caller marks it. See
@@ -20,6 +22,9 @@ defmodule Elzoo.DocumentParse do
   @option_names [:max_bytes]
   @library "floki 0.38.5"
   @bom <<0xEF, 0xBB, 0xBF>>
+  # Stands for a literal `&` in the bytes the parser gets. Valid UTF-8 never holds this byte
+  # and the parser never makes it, so it marks only what the Piece set aside.
+  @literal_amp 0xFF
 
   @left_out ~w(script style template noscript)
   @raw_kept ~w(title textarea)
@@ -32,6 +37,12 @@ defmodule Elzoo.DocumentParse do
   # ASCII whitespace of the text rules: U+0009, U+000A, U+000C, U+000D and U+0020.
   @whitespace ["\t", "\n", "\f", "\r", " "]
   # The parse-work bound of an HTML input, and the void elements whose end tags count in it.
+  # The bound trades run time against input that is refused though it would parse quickly,
+  # since the count takes every `<` before an end tag for a node the parser searches. At this
+  # value the slowest accepted inputs that were measured took 1 to 2.5 s on a loaded shared
+  # host (smallest about 60 KB); a document of 100,000 tags stays accepted with up to 1,300
+  # such end tags spread evenly. A lower value refuses smaller documents of that kind, a
+  # higher one accepts longer runs.
   @work_max 134_217_728
   @voids ~w(area base col embed hr img input keygen link meta param source track wbr)
 
@@ -154,8 +165,12 @@ defmodule Elzoo.DocumentParse do
   defp extract("text/html", html, parse_fun) do
     with :ok <- check_cut_short(html),
          :ok <- check_work(html),
-         {:ok, tree} <- run_parse(parse_fun, html),
-         {:ok, tokens, declarations} <- walk([{:nodes, tree, :normal, :text}], [], []),
+         sent = set_aside(html),
+         {:ok, tree} <- run_parse(parse_fun, sent),
+         # Only bytes that were set aside are put back, so a parse that gives this byte for
+         # other input still fails the UTF-8 check.
+         aside = sent != html,
+         {:ok, tokens, declarations} <- walk([{:nodes, tree, :normal, :text}], [], [], aside),
          :ok <- check_charsets(declarations) do
       {:ok, paragraphs(tokens)}
     end
@@ -193,28 +208,23 @@ defmodule Elzoo.DocumentParse do
   defp amp_name?(<<_, rest::binary>>), do: amp_name?(rest)
   defp amp_name?(<<>>), do: false
 
-  # The bundled parser repeats two reads, and this one pass counts both without reading the
-  # bytes in context, so the count leaves out no read of these two kinds. From each `&`
-  # it reads up to the next tab, LF, CR, space, quote, `/`, `>` or `;` (or the end) for a
-  # character reference: `open` is the number of `&` since the last such byte, and every byte
-  # is read once for each. For each end tag of a void element other than `br` it searches its
-  # open elements and the children of the innermost one, at most two nodes per `<` before it:
-  # `tags` is that number of `<`. An input above the bound is refused before the parse.
-  defp check_work(html), do: work(html, 0, 0, 0)
+  # For each end tag of a void element other than `br` the bundled parser searches its open
+  # elements and the children of the innermost one. Those are at most 2 * tags + 2 nodes,
+  # `tags` being the number of `<` before the end tag: the parser's root, one node for each
+  # earlier tag, comment or instruction, and one text node before each and after the last.
+  # The count reads the bytes without their context, so it is an upper estimate that leaves
+  # out no such end tag. An input above the bound is refused before the parse.
+  defp check_work(html), do: work(html, 0, 0)
 
-  defp work(_rest, _open, _tags, work) when work > @work_max, do: {:error, :parse_failed}
-  defp work(<<?&, rest::binary>>, open, tags, work), do: work(rest, open + 1, tags, work + open)
+  defp work(_rest, _tags, work) when work > @work_max, do: {:error, :parse_failed}
 
-  defp work(<<?<, rest::binary>>, open, tags, work) do
-    work = if void_end?(rest), do: work + tags, else: work
-    work(rest, open, tags + 1, work + open)
+  defp work(<<?<, rest::binary>>, tags, work) do
+    work = if void_end?(rest), do: work + 2 * tags + 2, else: work
+    work(rest, tags + 1, work)
   end
 
-  defp work(<<c, rest::binary>>, open, tags, work) when c in ~c"\t\n\r \"'/>;",
-    do: work(rest, 0, tags, work + open)
-
-  defp work(<<_, rest::binary>>, open, tags, work), do: work(rest, open, tags, work + open)
-  defp work(<<>>, _open, _tags, _work), do: :ok
+  defp work(<<_, rest::binary>>, tags, work), do: work(rest, tags, work)
+  defp work(<<>>, _tags, _work), do: :ok
 
   # `/`, a void element name in any ASCII case, then a byte that ends a name for the parser.
   defp void_end?(<<?/, rest::binary>>), do: void_name?(rest, 2)
@@ -234,6 +244,59 @@ defmodule Elzoo.DocumentParse do
   end
 
   defp void_name?(_rest, _size), do: false
+
+  # The bundled parser reads on from every `&` to the next tab, LF, CR, space, quote, `/`, `>`
+  # or `;` (or the end) to look for a character reference, and only a `;` can end one. An `&`
+  # that gives no reference is the text `&` to it, and it starts again one byte later, so a
+  # run of them is read once for each. Each such `&` is replaced here, in one pass, by a byte
+  # that the parser reads as an ordinary character in every place where it would look for a
+  # reference, and as the same opaque byte elsewhere (comments, `script`, `style`, `title`,
+  # `textarea`); the walk puts `&` back. An `&` that gives a reference stays: the parser reads
+  # it once and goes on after its `;`. `stop` is the end of the run of the last `&` read.
+  defp set_aside(html) do
+    case :binary.match(html, "&") do
+      :nomatch -> html
+      _found -> set_aside(html, html, 0, 0, false, <<>>)
+    end
+  end
+
+  defp set_aside(<<?&, rest::binary>>, html, at, stop, semicolon, acc) do
+    {stop, semicolon} = if at < stop, do: {stop, semicolon}, else: run_stop(rest, at + 1)
+
+    byte =
+      if semicolon and reference?(binary_part(html, at, stop - at + 1)),
+        do: ?&,
+        else: @literal_amp
+
+    set_aside(rest, html, at + 1, stop, semicolon, <<acc::binary, byte>>)
+  end
+
+  defp set_aside(<<byte, rest::binary>>, html, at, stop, semicolon, acc),
+    do: set_aside(rest, html, at + 1, stop, semicolon, <<acc::binary, byte>>)
+
+  defp set_aside(<<>>, _html, _at, _stop, _semicolon, acc), do: acc
+
+  defp run_stop(<<?;, _::binary>>, at), do: {at, true}
+  defp run_stop(<<c, _::binary>>, at) when c in ~c"\t\n\r \"'/>", do: {at, false}
+  defp run_stop(<<_, rest::binary>>, at), do: run_stop(rest, at + 1)
+  defp run_stop(<<>>, at), do: {at, false}
+
+  # The parser's own test of `&...;`: its decoder gives one code point. Where the decoder
+  # raises, the `&` stays, so the parse fails as before if the parser reads it.
+  defp reference?(candidate) do
+    match?({:ok, <<_::utf8>>}, Floki.Entities.decode(candidate))
+  rescue
+    _exception -> true
+  catch
+    _kind, _value -> true
+  end
+
+  defp put_back(binary) do
+    case :binary.match(binary, <<@literal_amp>>) do
+      :nomatch -> binary
+      _found -> :binary.replace(binary, <<@literal_amp>>, "&", [:global])
+    end
+  end
 
   defp floki_parse(html),
     do: Floki.parse_document(html, html_parser: Floki.HTMLParser.Mochiweb)
@@ -255,15 +318,15 @@ defmodule Elzoo.DocumentParse do
   # not head content; :out inside a left-out element) and whether the previous sibling was a text node. It checks the shape of every
   # node, left-out subtrees included, and gives the reversed tokens (text binaries, " " and
   # :break) and the charset declarations of every `meta` element.
-  defp walk([], tokens, declarations), do: {:ok, tokens, declarations}
+  defp walk([], tokens, declarations, _aside), do: {:ok, tokens, declarations}
 
-  defp walk([:break | stack], tokens, declarations),
-    do: walk(stack, [:break | tokens], declarations)
+  defp walk([:break | stack], tokens, declarations, aside),
+    do: walk(stack, [:break | tokens], declarations, aside)
 
-  defp walk([{:nodes, [], _context, _previous} | stack], tokens, declarations),
-    do: walk(stack, tokens, declarations)
+  defp walk([{:nodes, [], _context, _previous} | stack], tokens, declarations, aside),
+    do: walk(stack, tokens, declarations, aside)
 
-  defp walk([{:nodes, [node | siblings], context, previous} | stack], tokens, declarations) do
+  defp walk([{:nodes, [node | siblings], context, previous} | stack], tokens, declarations, aside) do
     kind = if is_binary(node), do: :text, else: :other
     context = head_context(node, context)
 
@@ -277,9 +340,11 @@ defmodule Elzoo.DocumentParse do
 
     case node do
       text when is_binary(text) ->
+        text = if context == :normal and aside, do: put_back(text), else: text
+
         cond do
-          context != :normal -> walk(stack, tokens, declarations)
-          String.valid?(text) -> walk(stack, [text | tokens], declarations)
+          context != :normal -> walk(stack, tokens, declarations, aside)
+          String.valid?(text) -> walk(stack, [text | tokens], declarations, aside)
           true -> {:error, :parse_failed}
         end
 
@@ -287,20 +352,20 @@ defmodule Elzoo.DocumentParse do
         if tag in @raw_kept and wrapper_suffix?(children) do
           {:error, :parse_failed}
         else
-          declarations = meta_declarations(tag, attributes, declarations)
+          declarations = meta_declarations(tag, attributes, declarations, aside)
           inner = child_context(tag, context)
           children = {:nodes, children, inner, :text}
 
           if tag in @blocks and inner != :out,
-            do: walk([children, :break | stack], [:break | tokens], declarations),
-            else: walk([children | stack], tokens, declarations)
+            do: walk([children, :break | stack], [:break | tokens], declarations, aside),
+            else: walk([children | stack], tokens, declarations, aside)
         end
 
       {:comment, _text} ->
-        walk(stack, tokens, declarations)
+        walk(stack, tokens, declarations, aside)
 
       {:pi, _name, _attributes} ->
-        walk(stack, tokens, declarations)
+        walk(stack, tokens, declarations, aside)
 
       _unknown_shape ->
         {:error, :parse_failed}
@@ -308,7 +373,7 @@ defmodule Elzoo.DocumentParse do
   end
 
   # The tail of an improper list, or a tree that is not a list.
-  defp walk([{:nodes, _not_a_list, _context, _previous} | _stack], _tokens, _declarations),
+  defp walk([{:nodes, _not_a_list, _context, _previous} | _stack], _tokens, _declarations, _aside),
     do: {:error, :parse_failed}
 
   # `title` and `textarea` are raw text to the bundled parser (no character reference is
@@ -351,8 +416,9 @@ defmodule Elzoo.DocumentParse do
 
   ## Rule 6: charset declarations of `meta` elements
 
-  defp meta_declarations("meta", attributes, declarations) do
+  defp meta_declarations("meta", attributes, declarations, aside) do
     pairs = attribute_pairs(attributes, [])
+    pairs = if aside, do: for({name, value} <- pairs, do: {name, put_back(value)}), else: pairs
     charsets = for {"charset", value} <- pairs, do: value
 
     contents =
@@ -365,7 +431,7 @@ defmodule Elzoo.DocumentParse do
     charsets ++ contents ++ declarations
   end
 
-  defp meta_declarations(_tag, _attributes, declarations), do: declarations
+  defp meta_declarations(_tag, _attributes, declarations, _aside), do: declarations
 
   # The parser gives binary names and values; anything else is skipped, and an improper list
   # ends the read instead of raising.
