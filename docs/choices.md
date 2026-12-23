@@ -80,11 +80,13 @@ and the postures in
   per-tenant) keys and crypto-shredding. Command, event and audit logs carry
   opaque IDs, and no row is rewritten or deleted to erase a subject.
 - **Why.** No log has an API that removes one subject's rows. The only
-  deletion in `assembly/checked-command` is retention: when the host calls
-  `maintain/3`, the rows that a confirmed checkpoint covers are deleted and
-  `low_water` rises; a host that never calls it keeps every row. That is not
-  erasure of a subject. Carbonite `state/audit-log` captures mutations
-  immutably (posture 3).
+  deletion in `assembly/checked-command` is retention, and only when the host
+  asks for it: `maintain/3` (a tenant stream) or `maintain/4` (a resource
+  stream) may delete a prefix of the stream, up to the confirmed checkpoint
+  and never past the row before the first pending outbox item. A call can
+  therefore succeed and delete nothing; a host that never calls it keeps
+  every row. That is not erasure of a subject. Carbonite `state/audit-log`
+  captures mutations immutably (posture 3).
 - **For you.** Keep personal data in `state/retention-erasure`, with only refs
   in logs (`integration/pii-redaction` puts them in place of the data). Erasing a subject destroys
   its key and its entries in one transaction. Dead tuples, WAL and backups keep
@@ -110,8 +112,8 @@ and the postures in
   original data. Recheck globally before destruction and account for
   required restores.
 - **To change.** There is no API that rewrites log rows or deletes them by
-  subject (the retention of `assembly/checked-command` above deletes by
-  checkpoint, not by subject). Another vault shape goes in your copy, or in
+  subject (the retention of `assembly/checked-command` above deletes an
+  eligible prefix, not a subject's rows). Another vault shape goes in your copy, or in
   an Elzoo task under the ID rule.
 
 ### Only an agent's permissions are capped by its allowed scopes and spaces
@@ -1194,13 +1196,16 @@ no Piece ID; only a change of a Piece follows the ID rule.
   records, and each Run of a pinned version appends a pin and an unpin. A
   full generation is followed by the next one, which begins with a carry of
   the live state; a settled pin and unpin pair is not carried. The bound is
-  therefore the live state, not the number of Runs over time: a carry above
-  5,000 records (stored versions and live pins) is `{:error, :stream_full}`.
+  therefore the carry, not the number of Runs over time: a carry above 5,000
+  records is `{:error, :stream_full}`. Every version ever stored stays in the
+  carry with its marks, a deleted one too, so the bound on versions is over
+  the tenant's life; a pin counts only while it is live.
 - **Why.** The ELZ-349 acceptance ran before `state/recipe-store` had
   generations; issue #821 (no compaction, Runs run out at about 5,000) is
   closed by them.
-- **For you.** Bound the versions you store and the Runs that hold a pin at
-  one time, not the rollovers and child Runs of a tenant's life.
+- **For you.** Bound the versions a tenant stores over its life (deleting a
+  version does not free its records) and the Runs that hold a pin at one
+  time, not the rollovers and child Runs of a tenant's life.
 - **To change.** A larger carry is a change of `state/recipe-store`, under
   the ID rule.
 
