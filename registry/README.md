@@ -3,8 +3,10 @@
 `catalogue.json` accounts for every stable capability ID. A ready entry names
 `pieces/<id>/piece.json`; a planned/deferred entry names its reason and has no
 installable implementation. `providers.json` records direct provider
-identities, upstream references, licenses and baseline pins. Transitive
-package resolution belongs to Mix and the consuming project's lockfile.
+identities, licenses and baseline pins. A provider's documentation root is
+derived from its package, version, revision or platform tool; a declared
+`reference` is refused. Transitive package resolution belongs to Mix and the
+consuming project's lockfile.
 
 A ready `piece.json` has schema_version 1 and these fields:
 
@@ -25,8 +27,10 @@ A ready `piece.json` has schema_version 1 and these fields:
 - `files`: every file under the bundle's lib/, cure/, test/ and examples/;
 - `grounding`: individual claims, each with `kind` and `claim`. Proof/type/test/
   monitor references name a bundled file; proof also names its equality-law
-  function. Upstream claims name a declared provider and HTTPS reference.
-  Assumptions are explicit statements, not evidence of correctness.
+  function. Upstream claims name a declared provider and may add `page`, a
+  path below that provider's derived documentation root; a full URL is
+  refused, and the receipt records the composed URL. Assumptions are explicit
+  statements, not evidence of correctness.
 
 Every ready bundle includes a README and executable test evidence. The root
 Mix harness compiles each bundle's lib/ and cure/ sources and discovers tests
@@ -51,6 +55,6 @@ receipt; ordinary Mix resolves packages after the developer merges that list.
 
 Inventory phase `demand-led` identifies deferred capability handles from the
 cross-domain coverage study. It establishes no dependency or execution order;
-the published task DAG does that. C1–C8 references in inventory reasons refer
+GitHub issues do that. C1–C8 references in inventory reasons refer
 to docs/capability-coverage.md. Broad family entries remain stable research
 handles, not duplicate implementations of their narrower responsibilities.

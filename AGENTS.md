@@ -102,7 +102,7 @@ Hosted CI on GitHub (`check-hosted` and `gleam-hosted`) is the required merge
 gate. `scripts/ci-change-class.py` routes each PR automatically:
 
 - **Docs only** (`docs/**` excluding `docs/consuming.md`, `tasks/**`,
-  `README.md`, `GOAL.md`, `PLAN.md`, `AGENTS.md`, `CLAUDE.md`, or strictly
+  `README.md`, `GOAL.md`, `AGENTS.md`, `CLAUDE.md`, or strictly
   planned-only catalogue additions): fast docs check (~1 minute).
 - **Piece only** (`pieces/<family>/<name>/**`, `registry/catalogue.json`,
   `LEDGER.md`, and docs): `check-piece` small gate on the PR; the full 5-part

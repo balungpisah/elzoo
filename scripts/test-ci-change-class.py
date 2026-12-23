@@ -37,8 +37,8 @@ def file_entry(path, status="M"):
 
 
 class Allowlist(unittest.TestCase):
-    ALLOWED = ["docs/a.md", "docs/work/ELZ-010.md", "docs/plans/release-plan.json", "docs/deep/a/b/c/d.md",
-               "tasks/ELZ-071-docs-only-fast-path.md", "tasks/x", "README.md", "GOAL.md", "PLAN.md", "AGENTS.md",
+    ALLOWED = ["docs/a.md", "docs/work/ELZ-010.md", "docs/plans/roadmap.md", "docs/deep/a/b/c/d.md",
+               "tasks/ELZ-071-docs-only-fast-path.md", "tasks/x", "README.md", "GOAL.md", "AGENTS.md",
                "CLAUDE.md", "docs/consuming.md.bak", "docs/Consuming.md"]
     DENIED = [
         # code and configuration of every kind
@@ -47,6 +47,8 @@ class Allowlist(unittest.TestCase):
         "pieces/core/selection/README.md", "pieces/core/selection/piece.json", "pieces/x/y/docs/a.md",
         "config/config.exs", "registry/catalogue.json", "mix.exs", "mix.lock", "LEDGER.md",
         "LICENSE", "NOTICE", ".gitignore", ".formatter.exs", "spikes/gleam_ui/README.md",
+        # root files of the removed bootstrap records: no longer documentation by name
+        "PLAN.md", "GATES.md",
         # files that code reads
         "docs/consuming.md",
         # look-alikes
@@ -443,7 +445,7 @@ class PlannedPublication(unittest.TestCase):
         GitRepository.setUp(self)
         self.catalogue([READY, DEFERRED])
         self.write("LEDGER.md", LEDGER_HEAD + READY_ROW + "\n" + DEFERRED_ROW + "\n")
-        self.write("docs/plans/release-plan.json", "{}\n")
+        self.write("docs/plans/roadmap.md", "{}\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "index")
 
@@ -455,7 +457,7 @@ class PlannedPublication(unittest.TestCase):
             self.catalogue(entries)
             self.write("LEDGER.md", LEDGER_HEAD + "\n".join(rows) + "\n")
             self.write("tasks/ELZ-9-x.md", "- Dependencies: ELZ-1\n")
-            self.write("docs/plans/release-plan.json", '{"jobs": []}\n')
+            self.write("docs/plans/roadmap.md", '{"jobs": []}\n')
             for path, text in extra:
                 self.write(path, text)
         self.branch(change)
@@ -816,9 +818,6 @@ REVIEWED = {
     ("test/support/cure_consumer_case_test_helper.exs", 'Path.wildcard(Path.join([@root, "_build", "test", "lib", "*", "ebin"]))'):
         "compiled beams below _build, not documentation",
     ("test/export_test.exs", 'assert File.ls!(ctx.destination) == ["mix.exs"]'): "lists the temporary export destination, not the root",
-    ("lib/elzoo/check_selection.ex",
-     "# docs/plans/release-plan.json, docs/plans/views.md and docs/plans/dependencies.mmd are read by no ExUnit test:"):
-        "comment (the small gate names the plan files that no root test reads), not a read",
     ("test/elz099_streaming_provider_test.exs", 'for entry <- File.ls!(source), entry not in ["_build", "ebin", ".git"] do'):
         "lists the two installed provider source directories from Mix.Project.deps_paths(), not repository documentation",
     ("test/piece_planning_references_test.exs", '@forbidden ~r{(?<![A-Za-z0-9_.-])(?:docs/(?:work|plans)(?![A-Za-z0-9_.-])|(?:PLAN|GATES)\\.md(?![A-Za-z0-9_-])|gates/)}'):
@@ -910,7 +909,7 @@ class AllowlistGuard(unittest.TestCase):
         scratch = Path(tempfile.mkdtemp(prefix="elzoo-class-scratch-"))
         self.addCleanup(shutil.rmtree, scratch, True)
         reads = {
-            "test/a_test.exs": 'File.read!("docs/plans/release-plan.json")\n',
+            "test/a_test.exs": 'File.read!("docs/plans/roadmap.md")\n',
             "pieces/a/b/test/b_test.exs": "File.read!('tasks/ELZ-071-docs-only-fast-path.md')\n",
             "lib/c.ex": 'File.read!(Path.join(["docs", "x.md"]))\n',
             "test/d_test.exs": 'File.read!("GOAL.md")\n',
@@ -1100,13 +1099,12 @@ class PieceOnly(unittest.TestCase):
                                  cc.piece_only([file_entry("pieces/core/port/lib/x.ex"), file_entry(extra)]))
 
     def test_the_index_files_are_exactly_these(self):
-        self.assertEqual({"registry/catalogue.json", "docs/plans/release-plan.json", "LEDGER.md",
-                          "docs/plans/views.md", "docs/plans/dependencies.mmd"}, cc.INDEX_FILES)
+        self.assertEqual({"registry/catalogue.json", "LEDGER.md"}, cc.INDEX_FILES)
 
     def test_without_a_piece_path_it_is_not_piece_only(self):
         # Negative control: index and documentation files alone are not a Piece change (docs_only decides those).
         for entries in ([], [file_entry("LEDGER.md")], [file_entry("docs/a.md")],
-                        [file_entry("registry/catalogue.json"), file_entry("docs/plans/release-plan.json")]):
+                        [file_entry("registry/catalogue.json"), file_entry("docs/plans/roadmap.md")]):
             with self.subTest(entries=entries):
                 self.assertEqual((False, []), cc.piece_only(entries))
 
@@ -1288,14 +1286,12 @@ class PieceCommandLine(unittest.TestCase):
 
 
 class SpikeClass(unittest.TestCase):
-    def test_spikes_with_docs_and_plan_files(self):
+    def test_spikes_with_documentation_files(self):
         for path, ash in (("spikes/ash_foundation/mix.lock", True),
                           ("spikes/gleam_ui/src/main.gleam", False)):
             self.assertEqual((True, ash), cc.spike_only([file_entry(path)]))
             self.assertEqual((True, ash), cc.spike_only([
-                file_entry(path), file_entry("tasks/ELZ-158.md"),
-                file_entry("docs/plans/release-plan.json"), file_entry("docs/plans/views.md"),
-                file_entry("docs/plans/dependencies.mmd")]))
+                file_entry(path), file_entry("tasks/ELZ-158.md"), file_entry("docs/plans/roadmap.md")]))
 
     def test_root_and_piece_paths_are_not_spike_only(self):
         spike = file_entry("spikes/ash_foundation/mix.lock")
@@ -1331,7 +1327,7 @@ class SpikeClass(unittest.TestCase):
 class AmendedTaskText(unittest.TestCase):
     """ELZ-544: a task pull request that amends its own task text (its task file and its plan row) is classified by its
     code, never as documentation only: full for code outside the Pieces, Piece-only for code of a Piece."""
-    TEXT = [file_entry("tasks/ELZ-100-own-task.md"), file_entry("docs/plans/release-plan.json")]
+    TEXT = [file_entry("tasks/ELZ-100-own-task.md"), file_entry("docs/plans/roadmap.md")]
 
     def test_root_code_with_its_own_task_file_and_the_plan_is_not_docs_only_and_keeps_the_full_check(self):
         entries = [file_entry("lib/elzoo/x.ex")] + self.TEXT
@@ -1351,7 +1347,7 @@ class AmendedTaskText(unittest.TestCase):
             git("init", "-q", "-b", "main")
             for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
                 git("config", key, value)
-            for path in ("tasks/ELZ-100-own-task.md", "docs/plans/release-plan.json", "lib/elzoo/x.ex",
+            for path in ("tasks/ELZ-100-own-task.md", "docs/plans/roadmap.md", "lib/elzoo/x.ex",
                          "pieces/family/name/lib/x.ex"):
                 Path(temp, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(temp, path).write_text("old\n")
@@ -1361,7 +1357,7 @@ class AmendedTaskText(unittest.TestCase):
             for code, piece in (("lib/elzoo/x.ex", (False, [])), ("pieces/family/name/lib/x.ex", (True, ["family/name"]))):
                 with self.subTest(code=code):
                     git("checkout", "-q", "-B", "task", base)
-                    for path in ("tasks/ELZ-100-own-task.md", "docs/plans/release-plan.json", code):
+                    for path in ("tasks/ELZ-100-own-task.md", "docs/plans/roadmap.md", code):
                         Path(temp, path).write_text("new\n")
                     git("commit", "-q", "-am", "head")
                     head = git("rev-parse", "HEAD")
