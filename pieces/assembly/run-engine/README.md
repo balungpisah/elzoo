@@ -3336,17 +3336,29 @@ fail). Listed finite scenarios, not a proof.
   is now kept, once per input ID, in the memory of the engine process, as the
   2026-12-14 entry states for pre-write failures. Previously the engine dropped
   the one-shot outcome. Protocol version 1 is unchanged.
-  - **What retries it:** the next `input/4` or `control/4`, the next outbox
-    offer, and the next local-work outcome or Unit-delivered input that the
+  - **What retries it:** a call or message that reaches the engine's
+    reconciliation: an `input/4` or `control/4` that passes its own checks, an
+    outbox offer, and a local-work outcome or Unit-delivered input that the
     engine takes from its mailbox. Each looks the kept outcome up again and
-    commits it before its own work. `status/1`, `deadlines/1`, `result/3`,
-    `transcript/3` and `event_waits/3` do not retry it, and no timer does.
-  - **Owner first:** every retry reconciles the owner's Run view before it
-    commits a kept outcome; an outbox offer and a Unit-delivered input did not
-    before. An Attempt that the owner began meanwhile closes the old work
-    first, so the kept outcome commits as a late one and does not complete
-    the slot. When the owner cannot be read, the engine halts
-    `:run_unavailable`, as on every call, and commits nothing of the outcome.
+    commits it before its own work. A call that is answered before the
+    reconciliation retries nothing: one that is refused as invalid, and a
+    protocol version 2 `outside_event` whose ID is already recorded (a paired
+    replay answers `{:ok, :unchanged}`; an unpaired one fences the Unit).
+    `status/1`, `deadlines/1`, `result/3`, `transcript/3` and `event_waits/3`
+    do not retry it, and no timer does.
+  - **Owner first:** every retry reads the owner's Run view and records a
+    changed one before it commits a kept outcome; an outbox offer and a
+    Unit-delivered input did not before. An Attempt that the owner began
+    before that read closes the old work first, so the kept outcome commits
+    as a late one and does not complete the slot. The read is one snapshot,
+    not a fence: an Attempt change after it is not seen, and the kept outcome
+    can then still complete the old slot. Keeping such a change apart from
+    the engine's admission stays the host's duty (Host construction).
+  - **Owner not read:** the retry halts the engine and commits nothing of the
+    kept outcome. An owner process that is dead, or whose call exits on its
+    limit, gives `:ownership_unknown`. An owner that answers anything but a
+    Run view (`{:error, :not_found}` for an unknown Run, for one) gives
+    `:run_unavailable`. Both are the halts of every call in the same case.
   - **Limit:** the kept outcome survives a Unit replacement but not the engine
     process. A halted engine takes nothing, and a restart of the engine loses
     what it kept: the slot is then recorded as lost (`local_restart`). Until

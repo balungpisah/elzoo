@@ -2551,7 +2551,10 @@ defmodule Elzoo.RunEngineReadFailureTest do
       assert %{phase: :settled} = view.slots[{1, 0}]
       refute view.slots[{1, 0}].outcome == "completed"
       assert :sys.get_state(engine).pending_local == []
-      assert input_sequence(c, "run:#{revision}") < input_sequence(c, local_id)
+      view_sequence = input_sequence(c, "run:#{revision}")
+      local_sequence = input_sequence(c, local_id)
+      assert is_integer(view_sequence) and is_integer(local_sequence)
+      assert view_sequence < local_sequence
     end
 
     # The engine's answer to an owner that cannot be read is its `:run_unavailable` halt,
