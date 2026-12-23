@@ -124,21 +124,12 @@ the listed keys.
   `{:error, :unknown_invoice}`, or `{:error, :unknown_payment}` when the invoice has no
   application under that `payment_ref`. It does not say what of the application is reversed
   or still applied: no column stores that, and the Piece returns no list of reversals.
-- `reversal(inv, tenant, %{invoice_id, reversal_id})`: one payment reversal of the tenant by
-  its key, `{:ok, %{invoice_id, reversal_id, payment_ref, requested, amount}}`. `requested` is
-  what `reverse_payment/3` was asked for, `:remaining` or an amount, and `amount` the amount
-  taken back. A reversal of an explicit 40 and one of `:remaining` with 40 still applied take
-  back the same `amount` and differ only in `requested`; a retry of the key is `:duplicate`
-  only for the same `payment_ref` and `requested`, so a caller that compares a reversal with
-  its own request compares both. `{:error, :unknown_invoice}`, or
-  `{:error, :unknown_reversal}` when the invoice has no reversal under that `reversal_id`.
 
-  Both reads write nothing and take no lock. Each is one statement that binds every column
-  of the invoice's primary key and of the application's or reversal's primary key, so it
-  reads at most one row whatever the invoice holds. Each is one statement snapshot: an absent
-  application or reversal says only that none was committed when the statement ran. An
-  `apply_payment/3` or `reverse_payment/3` still in flight can commit after it, so a caller
-  must not take absence as final. `get/3` is unchanged.
+  It writes nothing and takes no lock. It is one statement that binds every column of the
+  invoice's primary key and of the application's primary key, so it reads at most one row
+  whatever the invoice holds. It is one statement snapshot: an absent application says only
+  that none was committed when the statement ran. An `apply_payment/3` still in flight can
+  commit after it, so a caller must not take absence as final. `get/3` is unchanged.
 - `verify(inv)`: `:ok` or the first table's `{:error, reason}` from
   `Elzoo.TenantIsolation.verify/3`.
 
@@ -160,8 +151,8 @@ UTF-8 without NUL. Times are integers 0..2^63−1 that the Piece only compares.
 Errors are `{:error, reason}` with a fixed atom that never echoes an ID or amount: `:invalid`,
 `:in_transaction`, `:isolation`, `:conflict`, `:unknown_invoice`, `{:state, state}`,
 `:currency`, `:incomplete_charge`, `:invalid_total`, `:over_payment`, `:over_reversal`,
-`:nothing_applied`, `:unknown_payment`, `:unknown_reversal`, `:paid_amount`, `:credited`,
-`:over_credit`, `:stale_revision`, `:unavailable`. The line kind, state and error sets and the returned maps
+`:nothing_applied`, `:unknown_payment`, `:paid_amount`, `:credited`, `:over_credit`,
+`:stale_revision`, `:unavailable`. The line kind, state and error sets and the returned maps
 may gain members and keys in a later in-place version (tax and discount lines, an
 issue-with-incomplete option); match on the members and keys you use.
 
@@ -252,13 +243,11 @@ PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 ## Changes
 
 - **2026-12-23:** adds `application/3`, a read of one payment application by
-  `(invoice_id, payment_ref)` with its amount, and `reversal/3`, a read of one payment
-  reversal by `(invoice_id, reversal_id)` with its `payment_ref`, what was requested and the
-  amount taken back. Read-only, at most one row each by primary key, under the same tenant
-  scope and grants as `get/3`; no schema change and no change to an existing function or to
-  `get/3`'s result. `reversal/3` answers the new error atom `:unknown_reversal`; no existing
-  function returns it. One statement snapshot: absence does not rule out a write still in
-  flight. Not breaking.
+  `(invoice_id, payment_ref)` with its amount. Read-only, at most one row by primary key,
+  under the same tenant scope and grants as `get/3`; no schema change and no change to an
+  existing function or to `get/3`'s result. It returns no reversals and no amount still
+  applied. One statement snapshot: absence does not rule out a write still in flight. Not
+  breaking.
 - **2026-12-15:** Runtime SQL array casts in `Elzoo.Invoice` now qualify `pg_catalog` types
   (`::pg_catalog.text[]` and `::pg_catalog.int4[]`) so `pg_temp` domains on the default
   `search_path` cannot shadow them. Request digests (`elzoo-invoice/create/2`,
