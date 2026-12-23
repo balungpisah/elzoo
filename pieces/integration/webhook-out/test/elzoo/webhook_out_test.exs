@@ -1443,6 +1443,24 @@ defmodule Elzoo.WebhookOutTest do
 
       assert WebhookOut.verify(stopped) == {:error, :unavailable}
     end
+
+    test "a clock Need that raises, throws, exits or answers out of range is {:error, :unavailable} and writes nothing",
+         %{ctx: ctx, b: b} do
+      assert {:ok, :applied} = register(b, endpoint("clock-ep"))
+
+      for clock <- [
+            fn -> raise "clock down" end,
+            fn -> throw(:clock_down) end,
+            fn -> exit(:clock_down) end,
+            fn -> -1 end
+          ] do
+        {:ok, broken} = hooks(ctx, clock: clock)
+        assert enqueue(broken, "evt-clock", %{"ok" => true}) == {:error, :unavailable}
+        assert claim(broken) == {:error, :unavailable}
+      end
+
+      assert Harness.truth(ctx.prefix, "elzoo_webhook_deliveries") == []
+    end
   end
 
   describe "issue #1743: budgeted JSON walk/encode, raw Req, and IP-pinned transport" do

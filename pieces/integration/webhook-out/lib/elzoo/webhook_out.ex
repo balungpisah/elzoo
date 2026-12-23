@@ -772,7 +772,8 @@ defmodule Elzoo.WebhookOut do
   rescue
     _ -> {:error, :unavailable}
   catch
-    :exit, _ -> {:error, :unavailable}
+    # A throw too: the clock Need runs inside `fun`.
+    _, _ -> {:error, :unavailable}
   end
 
   defp binding?(%__MODULE__{repo: repo, prefix: prefix}),
