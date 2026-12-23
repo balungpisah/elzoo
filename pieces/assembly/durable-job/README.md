@@ -161,21 +161,32 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
     (9,007,199,254,740,992) with `{:error, {:invalid, :deadline_ms}}`, and a
     `base_backoff_ms` or `max_backoff_ms` above 2^53 with
     `{:error, {:invalid, :backoff}}`; nothing is stored. Before, any integer was
-    taken. A value of about 3,900 digits gave a `requested` record within the
-    Store's 4,096-byte record limit whose `accepted` record (the request and its
-    submission key) was over it: `submit/5` answered `{:ok, %{phase: :submitted}}`,
-    every Relay pass skipped the item with `{:rejected, :record_too_large}`, and
-    the job stayed `:submitted` until a `cancel/3`. With the bound, the `accepted`
-    record of every request that `submit/5` takes fits the limit.
+    taken, and `submit/5` answered `{:ok, %{phase: :submitted}}` for two kinds of
+    request that could never be accepted:
+    - one with an integer of more than 1,024 digits, which the JSON decoder
+      refuses: the stored `requested` record cannot be decoded, so the Relay
+      skips its item with `:malformed` and a read of that job key answers
+      `{:error, :damaged}`;
+    - one whose integers decode and whose `accepted` record (the request and its
+      submission key) is over the Store's 4,096-byte record limit while its
+      `requested` record is within it (backoffs and a deadline of 1,000 digits
+      each with 51 inputs, for one): every Relay pass skipped the item with
+      `{:rejected, :record_too_large}`, and the job stayed `:submitted`.
+
+    With the bound and a clock within it (below), the `accepted` record of a
+    request that `submit/5` takes is at most 2,408 bytes.
+  - The `now_ms` clock is a Need: it returns an integer of magnitude at most
+    2^53. Its value is stored as `submitted_ms` and is not checked.
   - `start_link/1` raises `ArgumentError` for a `writer_timeout_ms` that is not an
     integer in `1..1_431_654_098`. Before, a larger value started, and `submit/5`
     and `cancel/3` then raised on a wait above the runtime's 4,294,967,295 ms
     timer limit, `submit/5` after its request was already sent.
   - **What breaks:** such a submit or start is refused where it was accepted.
   - **To move:** pass a deadline and backoffs within 2^53 ms and a
-    `writer_timeout_ms` within the range. A request stored earlier with a larger
-    value is still read; one whose `accepted` record does not fit stays
-    `:submitted` and is ended with `cancel/3`.
+    `writer_timeout_ms` within the range. Requests stored earlier are read as
+    before: one of the second kind above stays `:submitted` until a `cancel/3`,
+    and one of the first kind stays a damaged record of the submission stream,
+    which this change does not repair.
 - **2026-12-24:** `piece.json` no longer says that a timed-out `cancel/3` can
   leave a reply in the caller's mailbox (it cannot since 2026-12-13) and lists
   `{:error, :replay_too_long}` among the results of `cancel/3`. No code or API

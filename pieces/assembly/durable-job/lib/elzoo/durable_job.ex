@@ -51,7 +51,7 @@ defmodule Elzoo.DurableJob do
   `Run.limits/0`), `:repo` (the Ecto Repo Oban uses), `:oban` (Oban instance
   name), `:handler` (`(input -> {:ok, integer} | {:error, :transient | :permanent})`,
   default `Elzoo.DurableJob.Tally.run/1`), `:now_ms` (default
-  `System.os_time(:millisecond)`), `:provider_slack` (default 2),
+  `System.os_time(:millisecond)`; an integer of magnitude at most 2^53, a Need), `:provider_slack` (default 2),
   `:snooze_s` (default 1), `:relay_limit` (default 100), `:relay_interval_ms`
   (default 1000 or `:manual`), `:writer_timeout_ms` (default
   `writer_timeout_ms/0`; an integer in `1..1_431_654_098`, so that the longest wait

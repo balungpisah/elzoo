@@ -67,8 +67,9 @@ defmodule Elzoo.DurableJob.Run do
 
   `deadline_ms` must be an integer of magnitude at most 2^53 here; its comparison
   with `now_ms` belongs to the Submitter, which makes it only for a job key that is
-  not stored. The backoffs have the same bound: with it, the `accepted` record of
-  every request that this function returns fits `limits/0`.
+  not stored. The backoffs have the same bound: with it, and a `now_ms` of that
+  magnitude (a Need of the clock, not checked here), the `accepted` record of a
+  request that this function returns fits `limits/0`.
   """
   def request(job_key, input, policy, deadline_ms, now_ms) do
     cond do
