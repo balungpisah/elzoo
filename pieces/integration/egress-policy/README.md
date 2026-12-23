@@ -119,8 +119,9 @@ Elzoo.EgressPolicy.resolve("https://api.example.com/v1", policy, resolver)
 
 These belong to the transport, not to this Piece:
 
-- connect only to one returned address, with SNI and the `Host` header set to
-  the returned `host`;
+- connect only to one returned address, using the returned `host` for SNI and
+  certificate verification and the original authority, including any
+  nondefault port, for the `Host` header;
 - treat a redirect as a new URL and pass it through `resolve/3` again;
 - bound the response body and the connect and read time.
 

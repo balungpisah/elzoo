@@ -120,8 +120,9 @@ transport Need returns an IP-pinned `url` (with a host) or `base_url` targeting 
 path and query, and sets the `Host` header to `host` (or `host:port` for non-443 ports) when the
 transport did not already set it; setting `connect_options: [hostname: host]` alone without
 pinning `url`, `base_url`, or a custom adapter configures TLS SNI only while Finch still resolves
-the URL hostname via DNS. The host connects only to the given `addresses`, with SNI and the
-`Host` header set to `host`. The POST runs through `runtime/bounded-call`, whose deadline
+the URL hostname via DNS. The host connects only to the given `addresses`, using `host` for SNI and
+certificate verification and the original authority, including any nondefault port, for the
+`Host` header. The POST runs through `runtime/bounded-call`, whose deadline
 `send_timeout_ms` starts the stop; a stop without a reply is a timeout (`timed_out`), and the
 deadline also bounds the connect. The POST process is killed when bounded-call's guard acts on
 the stop, so the call normally returns just after the deadline, and at the latest
@@ -384,11 +385,14 @@ proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads a
 - **2026-12-15 (breaking; entry added 2026-12-23):** the transport Need's `url` and `base_url`
   are checked strictly, and an answer that fails the check is a not-sent failure
   (`{:not_sent, :unavailable}`) with no request. Refused now and accepted before:
-  - a `url` or `base_url` whose port is not a canonical decimal number in 1..65,535 (`:0`,
-    `:65536`, `:abc`, `:008443`, or a `%URI{}` with such a port);
+  - a `url` or `base_url` whose integer port is outside 1..65,535 (`:0`, `:65536`, or a
+    `%URI{}` with such a port);
   - a `url` with no host (for example `"/relative-only"`);
-  - a binary `url` or `base_url` that `URI.new/1` refuses;
+  - a binary `url` or `base_url` that `URI.new/1` fails to parse (`:abc` and `:008443` as a
+    port are tested cases);
   - more than one `url` entry in the keyword list, also when the entries are equal or one is
     `nil`.
-  How to move: use canonical decimal ports 1–65535. A host-bearing `url` takes precedence over
+  How to move: write ports in canonical decimal form, 1–65535; that spelling is advice, and
+  the check itself is only the parse failure and the integer range above (`:08443` parses
+  and is accepted as 8443). A host-bearing `url` takes precedence over
   `base_url`. Omit both to use the endpoint, with independent address pinning.

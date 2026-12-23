@@ -77,7 +77,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "A compatible endpoint answers in the documented Chat Completions shape and its usage object follows CompletionUsage; 503 means overload and a 429 or 503 is a rejection that authorizes no redispatch; the host's transport Need connects only to the given addresses with SNI and Host set to host; the host keeps the key Need truthful."
+      "claim": "A compatible endpoint answers in the documented Chat Completions shape and its usage object follows CompletionUsage; 503 means overload and a 429 or 503 is a rejection that authorizes no redispatch; the host's transport Need connects only to the given addresses and uses the original hostname for SNI and verification and the original authority, including any nondefault port, for Host; the host keeps the key Need truthful."
     }
   ],
   "operations": {
