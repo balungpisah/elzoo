@@ -279,6 +279,20 @@ controls (see [piece.json](piece.json)), not a proof.
 
 ## Changes
 
+- 2026-12-15 (breaking, two changed replies; entry added 2026-12-23):
+  1. `rollover/3` of a link whose Run ended failed (the engine's result is `{:failed, map}`)
+     now restarts the link as step 1 of "The result" states: it returns
+     `{:ok, %{carry_kind: :restarted}}`, writes the successor link and closes the old one with
+     outcome `"failed"`. Before, it returned `{:error, {:engine, {:failed, map}}}`, wrote
+     nothing, and the chain could not roll over.
+  2. An engine reply of a shape this Piece does not name is now
+     `{:error, {:engine, :unexpected_reply}}` wherever the room calls the engine. Before, it was
+     `{:error, {:engine, reply}}` and carried the reply, payload included, to the caller.
+  How to move: on successful rollover, match `{:ok, %{seq: seq, carry_kind: :restarted}}` and
+  read the predecessor via `DurableMailbox.chain/3`; the restart's own checks can still
+  refuse. A host that matched or logged the raw reply matches
+  `{:engine, :unexpected_reply}`.
+
 - 2026-12-13: the room takes the `delivery/durable-mailbox` revision whose `settle/3` names
   the claim it answers (`claim_seq`); the room passes it from each `claim/3` result. No room
   API change. Migration: a host whose mailbox schema an earlier `install/1` made runs

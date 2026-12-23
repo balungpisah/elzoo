@@ -32,6 +32,18 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
 
 ## Changes
 
+- **2026-12-14** (upgrade note added 2026-12-23): the trigger function
+  `elzoo_record_job_completion()` that `Elzoo.Jobs.Migration` installs is now
+  `SECURITY INVOKER` with `SET search_path = pg_catalog, pg_temp`, and its
+  casts and `now()` are qualified with `pg_catalog`. No reply changes. A
+  database that ran the migration before this revision keeps the older
+  function: taking the new source does not replace it, and nothing in the
+  Piece checks which one is installed. How to move: call
+  `Elzoo.Jobs.Migration.install_completions/1` in a new consumer migration,
+  with the Oban prefix. It replaces the function and the trigger, keeps the
+  `elzoo_job_completions` table and its rows, and backfills missing matching
+  Worker completions.
+
 - **2026-12-13 (breaking)**: Three changed replies and one refused setup.
   1. `enqueue/2` of a `changeset/4` key whose finished job Oban already
      pruned now answers `{:ok, completed_id}` from `elzoo_job_completions`

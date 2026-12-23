@@ -85,10 +85,27 @@ and the postures in
 - **For you.** Keep personal data in `state/retention-erasure`, with only refs
   in logs (`integration/pii-redaction` puts them in place of the data). Erasing a subject destroys
   its key and its entries in one transaction. Dead tuples, WAL and backups keep
-  wrapped keys until the database reclaims them; destroying an old KEK version
-  after the backup retention period finishes the erasure, and that is your
-  duty. No artifact or object tombstones and no retention schedule
+  wrapped keys until the database reclaims them, and a restored backup can
+  open an erased subject's entries while the KEK version that wrapped its key
+  exists. No artifact or object tombstones and no retention schedule
   ([ELZ-279](../tasks/ELZ-279-retention-erasure.md)).
+- **Warning: destroying a KEK version also removes live data.** A subject key
+  is wrapped once, under the KEK version that was current at the subject's
+  first `put`, and is never re-wrapped. Destroying that KEK version makes
+  every live subject first stored under it unreadable as well as the erased
+  ones: `fetch` and `put` answer `:unavailable` for them, and nothing
+  recovers the data. The end of a backup retention period does not make the
+  destruction safe. Elzoo provides no re-wrap, no inventory of which KEK
+  version wraps which key, and no tested way to move a live subject to
+  another version. A tenant-scoped query sees only its own tenant's keys
+  under row security, so an empty result does not show that a version is
+  unused. Before destroying a version, all of this is yours: rotate and drain
+  old writers first. Inventory every vault and tenant sharing the KEK with
+  complete visibility. Stop on unreadable headers. Freeze writes and erasure
+  during migration, verify every replacement and durably redirect references
+  before erasing. Keep the key if immutable references still require the
+  original data. Recheck globally before destruction and account for
+  required restores.
 - **To change.** There is no API that deletes or rewrites log rows. Another
   vault shape goes in your copy, or in an Elzoo task under the ID rule.
 
@@ -135,8 +152,9 @@ and the postures in
 - **Why.** A Req-based guard would start one Finch instance per distinct
   hostname and never stop it, so it would grow without bound on
   tenant-supplied hosts.
-- **For you.** Your transport connects only to a returned address, with SNI
-  and `Host` set to the host, treats a redirect as a new URL through
+- **For you.** Your transport connects only to a returned address, uses the
+  hostname for SNI and certificate verification and the original authority,
+  including any nondefault port, for `Host`, treats a redirect as a new URL through
   `resolve/3`, and bounds the body. For `integration/mcp-runtime`, redirect
   refusal and the response cap are duties of ex_mcp and
   `integration/mcp-client` ([ELZ-283](../tasks/ELZ-283-mcp-runtime.md)).
@@ -860,8 +878,11 @@ no Piece ID; only a change of a Piece follows the ID rule.
   a subject, and the markers in them stop opening. Tombstones keep opaque
   IDs, including the subject's ID. Dead tuples and WAL keep deleted content
   and wrapped keys until PostgreSQL reclaims them; backups keep them for the
-  host's backup retention, and `state/retention-erasure` leaves destroying an
-  old KEK version after that retention to the host. `log: false`
+  host's backup retention. `state/retention-erasure` leaves destroying an
+  old KEK version to the host, and elapsed retention alone does not make that
+  safe: it requires no remaining live or restore dependency across all
+  tenants and vaults (see the warning under
+  [erasure by per-subject keys](#erasure-by-per-subject-keys-logs-never-rewritten)). `log: false`
   silences only the Logger: the Repo's query telemetry still receives
   tenants, IDs, content and vectors as parameters.
 - **Why.** Crypto-shredding covers only the values that redaction found

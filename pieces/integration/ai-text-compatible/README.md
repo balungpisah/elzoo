@@ -55,11 +55,36 @@ the two lists are separate.
 - **The transport Need**: the host's pinning of the checked addresses
   (production `connect_options` or the host's own `finch` pool, or a `Req.Test`
   plug in tests), as in `integration/webhook-out`. The host connects only to the
-  given `addresses`, with SNI and the `Host` header set to `host`. This Piece
+  given `addresses`, and uses the original hostname for SNI and verification,
+  and the original authority including any nondefault port for `Host`. This Piece
   checks only that the answer is a keyword list that Req accepts: an answer
   with no connection options (for example `{:ok, []}`) is not pinned, and Req
   then connects through its default pool after its own DNS lookup. The Piece
   cannot detect that; the pinning is the host's.
+
+  `connect_options: [hostname: host]` alone does not pin either. It sets the
+  name used for TLS SNI and certificate verification; the connection target
+  still comes from the request URL, which carries the endpoint's hostname, so
+  Finch resolves that name through DNS again at connect time and the answer
+  need not be one of the checked `addresses`. A host `finch` pool by itself
+  changes the pool, not the target. Unlike `integration/webhook-out`, this
+  Piece does not rewrite the URL to a pinned address and does not set the
+  `Host` header: it merges the Need's options as given. What the host must do:
+  - return options under which the connection target is one of `addresses`.
+    With Req's Finch transport that is a `base_url` whose host is one of the
+    addresses, with the given `port` and the base path of the endpoint (the
+    Need receives only `host`, `port` and `addresses`, so the host supplies
+    the path from its own base URL; the Need's `base_url` replaces the
+    endpoint's), together with `connect_options: [hostname: host]` so that TLS
+    still verifies the certificate for `host`, and a `host` header carrying
+    the original authority: `host`, or `host:port` for a nondefault port. An
+    `adapter` of the host's that connects only to those addresses is the
+    other way;
+  - test its own transport Need against a listener, and show that the
+    connection goes to a given address and not to a fresh lookup of `host`.
+    This Piece's tests do not show that: the `connect_options` test uses the
+    hostname-only form with a recording adapter and shows only that the option
+    reaches the request.
 - **`config :req_llm, load_dotenv: false`** in every consumer's configuration,
   declared in `install_configuration` (`piece.json`), as for
   `integration/ai-text-openai`: without it `req_llm` loads a `.env` file from

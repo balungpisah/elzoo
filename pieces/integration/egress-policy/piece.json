@@ -11,7 +11,7 @@
   "dependencies": [],
   "contract": "Outbound URL policy for tenant- or model-supplied URLs: policy/1 takes exactly 1..256 unique lowercase DNS names and 1..16 unique ports or raises one fixed ArgumentError; pure check/2 admits only a valid UTF-8, 1..2048-byte https URL without userinfo or fragment whose lowercased host satisfies the name rule (no IP literal, numeric or hex last label, percent-encoding or trailing dot), is exactly allowlisted and uses an allowlisted port, in fixed refusal order; resolve/3 then calls the injected resolver Need once and returns the distinct sorted addresses only when every one of 1..32 answered addresses is public under the Piece's fixed IPv4, IPv4-mapped and IPv6 table. Fixed error atoms never echo the URL or host; no clock, socket, telemetry, log, HTTP client, redirect following or response bound.",
   "limits": [
-    "No HTTP client, redirect following, response bound, DNS timeout or DNS cache: the transport connects only to a returned address with SNI and Host set to host, passes each redirect through resolve/3 and bounds the body; the resolver Need bounds itself.",
+    "No HTTP client, redirect following, response bound, DNS timeout or DNS cache: the transport connects only to a returned address, uses the original hostname for SNI and verification and the original authority, including any nondefault port, for Host, passes each redirect through resolve/3 and bounds the body; the resolver Need bounds itself.",
     "No wildcard or suffix host, no IP-literal allowlist and no private-network opt-in.",
     "Addresses are only as fresh as the resolver's answer; the address table is fixed and no wider than the globally reachable set of the IANA special-purpose registries, and also refuses multicast and NAT64."
   ],

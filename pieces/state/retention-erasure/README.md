@@ -214,8 +214,20 @@ database or driver failure is `:unavailable`; nothing raised reaches the caller.
 
 - Dead tuples, WAL and backups keep wrapped keys until the database reclaims them. A restored
   backup can open old envelopes only while its KEK version still exists (a wrapped key's key ID
-  is `"elzoo-vault-kek"`, not the subject), so destroying an old KEK version after the backup
-  retention period finishes the erasure. That is the host's duty.
+  is `"elzoo-vault-kek"`, not the subject).
+- Destroying a KEK version also makes live data unreadable. A subject key is wrapped once,
+  under the KEK version current at the subject's first `put`, and is never re-wrapped, so every
+  live subject first stored under a destroyed version answers `:unavailable` from `fetch` and
+  `put` from then on (the scoped KEK rotation test shows it for `fetch`). The end of a backup
+  retention period does not make the destruction safe. The Piece provides no re-wrap, no
+  inventory of which KEK version wraps which key, and no tested way to move a live subject to
+  another version; a `scoped_vault/1` query sees only its own tenant's keys, so an empty result
+  does not show that a version is unused. Before destroying a version, the host must: rotate
+  and drain old writers first. Inventory every vault and tenant sharing the KEK with complete
+  visibility. Stop on unreadable headers. Freeze writes and erasure during migration, verify
+  every replacement and durably redirect references before erasing. Keep the key if immutable
+  references still require the original data. Recheck globally before destruction and account
+  for required restores.
 - No subject-key rotation (one key version should seal fewer than 2^32 envelopes, as
   `integration/encryption` states), no KEK re-wrap, no artifact or object tombstones, no
   retention schedule, and no migration or reseal path from legacy unscoped rows to scoped
