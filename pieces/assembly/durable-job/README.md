@@ -36,8 +36,8 @@ record and the relay acks it without a job).
 > deadline that is not later than the clock, is
 > `{:error, {:invalid, :deadline_ms}}` and stores nothing.
 
-Every other field and a `deadline_ms` that is not an integer are checked before
-the Submitter is asked; the comparison of `deadline_ms` with the clock happens
+Every other field and a `deadline_ms` that is not an integer of magnitude at most
+2^53 are checked before the Submitter is asked; the comparison of `deadline_ms` with the clock happens
 only for a key that is not stored. So a late submit reaches the Submitter and can
 get the results of that call (`{:error, :unavailable}` and other Submitter errors,
 and `{:indeterminate, info}` when the call exits), although a late submit of a new
@@ -48,7 +48,7 @@ key appends nothing.
 - **Schema evolution is deferred.** Only `schema_version` 1 exists. Any other record version is refused as damaged (`{:cancel, :damaged}`, `status/2` → `{:error, :damaged}`) and any other job-args version is refused with `{:cancel, :unsupported_version}`; nothing is upcast. `state/schema-evolution` stays planned. The first format change must meet ELZ-010's R6/R9 requirements in full under a new task (golden corpora written by each version, pinned bytes, mix check failing on missing/changed/unpinned corpora, a frozen older reader, `unwritable_version`), and changed accepted inputs follow the Piece-ID evolution rule. Mixed-version rolling deploys are unsupported.
 - No exactly-once execution: a Lifeline rescue can run a live attempt concurrently; its results are fenced by the Store CAS and attempt identity, and the rescue consumes Run budget (a Run can reach `exhausted` without a failed attempt).
 - A stalled Run (non-terminal, provider job terminal or gone) is reported by `status/2` (`stalled: true`), never repaired; its deadline is not recorded. Deadlines use the worker node's clock and are evaluated only when a worker runs.
-- Writer calls are bounded by `writer_timeout_ms` (default 35_000 = the PostgreSQL Store's 30_000 ms write timeout + 5_000 margin). A call that exits is a snooze in the worker and `{:indeterminate, info}` from `submit`/`cancel`; a write blocked longer than Lifeline's `rescue_after` gets the live execution rescued (one Oban attempt each), so repeated blocked writes can discard the job and stall the Run.
+- Writer calls are bounded by `writer_timeout_ms` (default 35_000 = the PostgreSQL Store's 30_000 ms write timeout + 5_000 margin; an integer in `1..1_431_654_098`, any other value makes `start_link/1` raise `ArgumentError`). A call that exits is a snooze in the worker and `{:indeterminate, info}` from `submit`/`cancel`; a write blocked longer than Lifeline's `rescue_after` gets the live execution rescued (one Oban attempt each), so repeated blocked writes can discard the job and stall the Run.
 - Submits per queue are serialized through one Submitter and one CAS row; submission and Run streams are not retained. Job-key uniqueness is the Store's lookup key index (ELZ-455): each requested record carries its job_key as its lookup_key, a submit, known? or status of an unstarted Run is one indexed lookup, and the Store refuses a second record with the same key; the submission Writer starts at the head (start: :head) and keeps no per-key or per-record state, so neither per-call cost nor Submitter memory nor a Submitter start grows with the number of keys (a Writer start reads the head and the row above it, re-reading a bounded number of times while other writers commit, then the guard reads the head, the last record and one lookup).
 - Lookup keys are a required Need (ELZ-455): the Store must implement Elzoo.DurableLog lookup/3 (Memory, or integration/sql after Elzoo.DurableLog.Postgres.LookupMigration). Records written before this change carry no key: run Elzoo.DurableJob.LookupBackfill (after LookupMigration) before starting the new code. At each start of the Submitter's Writer, the last record of the stream must be a version-1 requested record whose job_key the lookup finds at that record's own sequence; the guard passes when that record is found at its own sequence; a key absent or found at another sequence, or a Store without lookup keys, makes submit, known? (status of an unstarted Run, cancel before the relay) return {:error, :unmigrated}; a last record that is missing, fails validation, is of another kind or version, or has no valid job_key, or a lookup reply that is damaged, gives {:error, :damaged}; a Store read that fails gives {:error, :unavailable}. Nothing is appended unless it passes. The guard reads only the last record, so it certifies a stream only with intact history and a whole backfill: an unkeyed record before a keyed last one (a partial backfill, which LookupBackfill's single statement does not leave) is not detected. Once the guard passes on a healthy queue, an empty job_key given to known? is {:ok, false} and to status or cancel (with a valid requester) {:error, :not_found}, as before; other invalid keys are not promised that answer (a Run-stream read or the guard may answer first). The Submitter detects damage only in the records it reads: a record found by lookup that fails validation, is not a version-1 requested record, or whose payload names another job key, and the last record at a Submitter start, give {:error, :damaged}; damage elsewhere in the submission stream is not detected by submits (before, any damaged record refused every submit). Run.submission_fold/0 keeps no state (model nil).
 - Entry points refuse with `{:error, :caller_transaction}` before any I/O only for the **configured Repo**; Store use inside a caller transaction is ELZ-032 ([#52](https://github.com/balungpisah/elzoo/issues/52)).
@@ -124,7 +124,7 @@ a Run that was not accepted yet).
 
 | Call | Results |
 | --- | --- |
-| `submit(queue, job_key, input, policy, deadline_ms)` | `{:error, {:invalid, :job_key \| :input \| :max_attempts \| :backoff \| :deadline_ms}}` (first failing field; `:deadline_ms` here when it is not an integer); `{:ok, %{phase: :submitted}}` when the `requested` record and its `jobs` outbox item commit; `{:duplicate, status}` for a stored key with the same request, `status` being what `status/2` returns; `{:error, :job_key_conflict}` for a stored key with another request; `{:error, {:invalid, :deadline_ms}}` for a key that is not stored and a deadline not later than the clock (nothing stored); `{:error, {:rejected, reason}}` for a Store refusal; `{:error, :contended}` after three conflicting rounds; `{:error, :unavailable}` when no Submitter receives the call; `{:indeterminate, info}` when the call exits or the append is indeterminate |
+| `submit(queue, job_key, input, policy, deadline_ms)` | `{:error, {:invalid, :job_key \| :input \| :max_attempts \| :backoff \| :deadline_ms}}` (first failing field; `:deadline_ms` here when it is not an integer of magnitude at most 2^53, `:backoff` also for a backoff above 2^53); `{:ok, %{phase: :submitted}}` when the `requested` record and its `jobs` outbox item commit; `{:duplicate, status}` for a stored key with the same request, `status` being what `status/2` returns; `{:error, :job_key_conflict}` for a stored key with another request; `{:error, {:invalid, :deadline_ms}}` for a key that is not stored and a deadline not later than the clock (nothing stored); `{:error, {:rejected, reason}}` for a Store refusal; `{:error, :contended}` after three conflicting rounds; `{:error, :unavailable}` when no Submitter receives the call; `{:indeterminate, info}` when the call exits or the append is indeterminate |
 | `cancel(queue, job_key, requested_by)` | `{:error, {:invalid, :requested_by}}` unless `requested_by` is 1..200 bytes of UTF-8 without NUL; `{:ok, :cancelled}` when the `cancelled` record commits (the Oban job is then cancelled best-effort); `{:error, :not_found}` for a key that was never submitted; `{:error, {:terminal, phase}}`; `{:error, :damaged}` for a damaged Run stream; `{:error, :replay_too_long}` when the Run stream outgrew the Writer's replay bound; `{:error, :unavailable}` when the Run Writer cannot start otherwise or the task supervisor is gone; `{:error, {:rejected, reason}}`; `{:error, :contended}` after three conflicting rounds; `{:indeterminate, info}` when the start or the result of the cancel task times out or exits, or the write is indeterminate |
 | `status(queue, job_key)` | `{:ok, %{phase, attempts_made, deadline_ms, result, stalled}}`, with `phase: :submitted`, `attempts_made: 0`, `deadline_ms: nil`, `result: nil` and `stalled: false` for a stored key whose Run is not accepted yet; `{:error, :not_found}`; `{:error, :damaged}`; `{:error, :replay_too_long}` when the Run stream outgrew the replay bound; `{:error, :unavailable}` for a failed Store read |
 
@@ -155,6 +155,31 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
 `{:skip, {:insert, reason}}` otherwise.
 
 ## Changes
+
+- **2026-12-24 (breaking):**
+  - `submit/5` refuses a `deadline_ms` whose magnitude is above 2^53
+    (9,007,199,254,740,992) with `{:error, {:invalid, :deadline_ms}}`, and a
+    `base_backoff_ms` or `max_backoff_ms` above 2^53 with
+    `{:error, {:invalid, :backoff}}`; nothing is stored. Before, any integer was
+    taken. A value of about 3,900 digits gave a `requested` record within the
+    Store's 4,096-byte record limit whose `accepted` record (the request and its
+    submission key) was over it: `submit/5` answered `{:ok, %{phase: :submitted}}`,
+    every Relay pass skipped the item with `{:rejected, :record_too_large}`, and
+    the job stayed `:submitted` until a `cancel/3`. With the bound, the `accepted`
+    record of every request that `submit/5` takes fits the limit.
+  - `start_link/1` raises `ArgumentError` for a `writer_timeout_ms` that is not an
+    integer in `1..1_431_654_098`. Before, a larger value started, and `submit/5`
+    and `cancel/3` then raised on a wait above the runtime's 4,294,967,295 ms
+    timer limit, `submit/5` after its request was already sent.
+  - **What breaks:** such a submit or start is refused where it was accepted.
+  - **To move:** pass a deadline and backoffs within 2^53 ms and a
+    `writer_timeout_ms` within the range. A request stored earlier with a larger
+    value is still read; one whose `accepted` record does not fit stays
+    `:submitted` and is ended with `cancel/3`.
+- **2026-12-24:** `piece.json` no longer says that a timed-out `cancel/3` can
+  leave a reply in the caller's mailbox (it cannot since 2026-12-13) and lists
+  `{:error, :replay_too_long}` among the results of `cancel/3`. No code or API
+  change.
 
 - **2026-12-15:**
   - `DurableJob.start_link/1` now validates keyword options and required `:queue`, `:store`, `:repo`, `:oban` keys upfront and addresses children via the supervisor pid (`child_pid/2`) instead of allocating 4 dynamic `String.to_atom/1` atoms per queue.
