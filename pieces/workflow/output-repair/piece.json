@@ -62,7 +62,7 @@
       "kind": "proof",
       "file": "cure/elzoo/output_repair.cure",
       "symbol": "invalid_at_bound",
-      "claim": "An answered stop output with neither A nor B and no repair left is invalid_at_bound."
+      "claim": "An answered stop output with neither A nor B and no repair left is invalid_at_bound. Fixed case, not a quantified law: every operand of the Cure decide/5 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",

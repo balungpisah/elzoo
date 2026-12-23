@@ -4,8 +4,8 @@ defmodule Elzoo.Skill do
 
   `read/4` turns a map of relative paths to file bytes into the skill entry of a
   recipe package and the other files of the folder. It reads no file system,
-  starts no process and checks nothing of the entry that `Elzoo.RecipePackage`
-  checks. `sources/3` gives the tool-registry sources of the skills of a checked
+  keeps no process (the YAML reader runs in a short-lived bounded worker) and
+  checks nothing of the entry that `Elzoo.RecipePackage` checks. `sources/3` gives the tool-registry sources of the skills of a checked
   package and the host descriptors of the tools that they declare, and `load/4`
   and `read_file/3` answer one call of each of its tools.
   Refusals are fixed atoms that hold no path, file byte, frontmatter value or

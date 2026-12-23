@@ -216,8 +216,8 @@ secondary, machine-bound evidence, not a service-level guarantee or proof of
 
 ## Copying and operations
 
-Copy the manifest dependency closure using the catalogue exporter after registry
-integration. Tests also compile exact copied source into a separate VM without the
+Copy the manifest dependency closure with `mix elzoo.take` (see
+[consuming](../../../docs/consuming.md)). Tests also compile exact copied source into a separate VM without the
 root Application, then rename both modules/MFAs **and** `ContextSelection` record/
 constructor tags. A redistributing library must use its own namespace and retest;
 distinct Piece IDs alone do not prevent erased BEAM tag collisions. `local fn`
@@ -228,6 +228,4 @@ Config: supported trusted per-call policy/window/reservations/caps; no hot updat
 state revision or configuration persistence. Control: not applicable; no lifecycle,
 business drain, delivery guarantee, storage or durable receipt is supplied.
 
-The manifest records scoped grounding. Registry/ledger integration, full public
-setup/check, exporter aggregate checks and independent final review remain
-coordinator gates before task acceptance.
+The manifest records scoped grounding.

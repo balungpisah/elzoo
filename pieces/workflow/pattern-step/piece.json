@@ -49,6 +49,11 @@
       "claim": "Named v2 selector/version, preserved v1-kind, exact wait/outside-event schema and bounds, ID validation, mixed-version refusal, outcome compatibility, independent/first/late settlement and opaque-payload scenarios pass; finite tests, not runtime or durability proof."
     },
     {
+      "kind": "test",
+      "file": "test/elzoo/pattern_step_fixture_test.exs",
+      "claim": "The frozen neutral maps of test/fixtures/pattern-step/v1.json and v2.json keep their recorded SHA-256, and each map passes decode/2 for its version and comes back unchanged from encode/1. Finite fixtures; no claim about maps outside the two files."
+    },
+    {
       "kind": "upstream",
       "provider": "cure",
       "claim": "Relies on pinned Cure compilation, Boolean decisions and equality checking; compiler soundness is not locally proved."

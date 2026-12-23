@@ -5,8 +5,11 @@ module, `Elzoo.GraphRun`, supplies two functions: `new/1` and `step/2`. State
 and one recorded input give a new state and zero or one request, in the shape
 of `workflow/pattern-step`. The step decides which nodes are ready and asks for
 their actions. It calls no model, tool or callable, reads no clock, stores
-nothing and starts no process. It checks neither budget nor authority: the
-engine does that for each action.
+nothing and keeps no process. `step/2` starts none; `new/1` builds the registry
+snapshot with `Elzoo.ToolRegistry.snapshot/1`, whose schema builds run in the
+short-lived bounded workers of `Elzoo.PayloadSchema.Untrusted` (with a
+wall-clock backstop). It checks neither budget nor authority: the engine does
+that for each action.
 
 ## Interface
 
@@ -227,7 +230,7 @@ or iterations, and 65,536 bytes of state. Arguments of a tool and inputs of a
 callable are not validated against a schema here: the engine checks the payload
 of each action. The step verifies no person. The gives of skipped nodes do not
 exist. No retry, timeout, agent or decision logic, Lua, scheduling, clock,
-storage, process or I/O. Telemetry, Config and Control are not applicable: pure
+storage, process or I/O in `step/2`; `new/1` uses the bounded workers named above. Telemetry, Config and Control are not applicable: pure
 functions over intrinsic operands. No input fragment appears in an error, a log
 or a telemetry event; the only reasons are fixed atoms.
 

@@ -3,8 +3,9 @@ defmodule Elzoo.GraphRun do
   @moduledoc """
   One `graph` callable of a recipe as one pure pattern step: recorded outcomes give the
   nodes that are ready, and the step asks for their actions. It calls no model, tool or
-  callable, reads no clock, stores nothing and starts no process. See the bundle README
-  for the payload shapes and the state form.
+  callable, reads no clock and stores nothing; `step/2` starts no process, `new/1` builds
+  the registry snapshot in the bounded workers of `Elzoo.PayloadSchema.Untrusted`. See the
+  bundle README for the payload shapes and the state form.
   """
   alias Elzoo.{NodeOutcome, PatternStep, RecipeGraph, ToolRegistry}
 

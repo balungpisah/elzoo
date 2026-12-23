@@ -121,13 +121,13 @@
       "kind": "proof",
       "file": "cure/elzoo/approval.cure",
       "symbol": "prune_drops_unused_superseded",
-      "claim": "prune/2: a superseded request entry that is not the newest of its line and has no surviving release record is dropped."
+      "claim": "prune/2: a superseded request entry that is not the newest of its line and has no surviving release record is dropped. Fixed case, not a quantified law: every operand of the Cure prune_keeps_request/3 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",
       "file": "cure/elzoo/approval.cure",
       "symbol": "prune_drops_unused_released",
-      "claim": "prune/2: a released request entry that is not the newest of its line and has no surviving release record is dropped."
+      "claim": "prune/2: a released request entry that is not the newest of its line and has no surviving release record is dropped. Fixed case, not a quantified law: every operand of the Cure prune_keeps_request/3 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",
@@ -157,25 +157,25 @@
       "kind": "proof",
       "file": "cure/elzoo/approval.cure",
       "symbol": "retire_drops_line_entry",
-      "claim": "retire/2: a request entry or release record on a retired line is dropped."
+      "claim": "retire/2: a request entry or release record on a retired line is dropped. Fixed case, not a quantified law: every operand of the Cure retire_keeps_entry/1 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",
       "file": "cure/elzoo/approval.cure",
       "symbol": "retire_keeps_other_entry",
-      "claim": "retire/2: a request entry or release record of another line is kept."
+      "claim": "retire/2: a request entry or release record of another line is kept. Fixed case, not a quantified law: every operand of the Cure retire_keeps_entry/1 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",
       "file": "cure/elzoo/approval.cure",
       "symbol": "retire_drops_run_consent",
-      "claim": "retire/2: a :run consent of a retired line is dropped."
+      "claim": "retire/2: a :run consent of a retired line is dropped. Fixed case, not a quantified law: every operand of the Cure retire_keeps_consent/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",
       "file": "cure/elzoo/approval.cure",
       "symbol": "retire_keeps_other_run_consent",
-      "claim": "retire/2: a :run consent of another line is kept."
+      "claim": "retire/2: a :run consent of another line is kept. Fixed case, not a quantified law: every operand of the Cure retire_keeps_consent/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",
@@ -187,7 +187,7 @@
       "kind": "proof",
       "file": "cure/elzoo/approval.cure",
       "symbol": "retire_drops_orphaned_key",
-      "claim": "retire/2: a consumed or revoked key that a record dropped by the call named and no surviving record names is dropped."
+      "claim": "retire/2: a consumed or revoked key that a record dropped by the call named and no surviving record names is dropped. Fixed case, not a quantified law: every operand of the Cure retire_keeps_key/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",

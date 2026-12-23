@@ -147,7 +147,7 @@
       "kind": "proof",
       "file": "cure/elzoo/dependency_graph.cure",
       "symbol": "completed_never_ready",
-      "claim": "Law 4: a non-open (completed) item is never ready, by reduction."
+      "claim": "Law 4: a completed item is never ready, by reduction. The law fixes the lifecycle to completed; no named law covers a cancelled, closed or external item."
     },
     {
       "kind": "proof",

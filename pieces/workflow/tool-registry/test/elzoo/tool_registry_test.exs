@@ -427,8 +427,7 @@ defmodule Elzoo.ToolRegistryTest do
 
   test "a_build_over_the_budget_is_invalid_descriptor" do
     # The bounded build exceeds the checker's heap budget, so the descriptor is
-    # refused before PayloadSchema.build/2 would build it without a bound in
-    # the caller.
+    # refused; no descriptor schema is built in the caller.
     heavy =
       Map.new(1..20_000, fn i ->
         {"p#{i}", %{"type" => "object", "properties" => %{"a" => %{"minimum" => i}}}}
@@ -454,8 +453,8 @@ defmodule Elzoo.ToolRegistryTest do
   end
 
   test "payload_schema_build_still_narrows" do
-    # PayloadSchema.build/2 stays after the untrusted build, so the accepted set
-    # only narrows: draft-07 and the 2020-12 spelling with `#`, which the
+    # The dialect check before the untrusted build narrows the accepted set:
+    # draft-07 and the 2020-12 spelling with `#`, which the
     # untrusted checker accepts, are refused; the exact 2020-12 URI is accepted.
     for dialect <- [
           "http://json-schema.org/draft-07/schema#",

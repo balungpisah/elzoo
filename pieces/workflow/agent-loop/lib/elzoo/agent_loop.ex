@@ -4,7 +4,9 @@ defmodule Elzoo.AgentLoop do
   The agent loop as one pure pattern step: a model proposes tool calls, the step
   resolves them through its registry snapshot, puts all calls of one model turn in
   one request, bounds each result and builds each model request. No model call,
-  tool call, clock, storage or process. See the bundle README for the state form.
+  tool call or storage, and no process or clock of its own: the schema checks of
+  `Elzoo.ToolRegistry` run in the bounded workers of `Elzoo.PayloadSchema.Untrusted`.
+  See the bundle README for the state form.
   """
   alias Elzoo.{PatternStep, PromptAssembly, ToolRegistry, ToolResultLimit}
 

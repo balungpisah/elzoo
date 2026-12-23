@@ -185,7 +185,7 @@
       "kind": "proof",
       "file": "cure/elzoo/job_run.cure",
       "symbol": "exhausted_never_begins",
-      "claim": "exhausted_never_begins: selected step/4 table law over supplied inputs, proved by reduction; not a property of the shell, folds, CAS or providers."
+      "claim": "exhausted_never_begins: one fixed row of the step/4 table (phase, input, expiry and retry decision are all constants), checked by reduction, not a quantified law; not a property of the shell, folds, CAS or providers."
     },
     {
       "kind": "proof",
@@ -197,7 +197,7 @@
       "kind": "proof",
       "file": "cure/elzoo/job_run.cure",
       "symbol": "permanent_not_retried",
-      "claim": "permanent_not_retried: selected step/4 table law over supplied inputs, proved by reduction; not a property of the shell, folds, CAS or providers."
+      "claim": "permanent_not_retried: one fixed row of the step/4 table (phase, input, expiry and retry decision are all constants), checked by reduction, not a quantified law; not a property of the shell, folds, CAS or providers."
     },
     {
       "kind": "type",

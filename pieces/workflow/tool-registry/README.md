@@ -23,10 +23,10 @@ exactly `"trust"` (must be `"untrusted"`), `"name"` (1 to 128 bytes of
 `[A-Za-z0-9_.-]`, unique in its source), `"description"` (nil or valid UTF-8
 text of at most 65,536 bytes),
 `"annotations"` (nil or a JSON object) and `"input_schema"` (a JSON object that
-both `Elzoo.PayloadSchema.Untrusted.build/1` and `Elzoo.PayloadSchema.build/2`
-accept for the argument Port; the bounded untrusted build runs first, so a
-cyclic or over-budget schema is refused `invalid_descriptor` before JSV builds
-it in the caller). Because `build/2` stays, the accepted dialect is draft
+`Elzoo.PayloadSchema.Untrusted.build/1` accepts; the build runs only in that
+bounded worker, so a cyclic or over-budget schema is refused
+`invalid_descriptor` and no descriptor schema is built in the caller). The
+dialect is checked before the build and is draft
 2020-12 only: no `$schema`, or exactly
 `https://json-schema.org/draft/2020-12/schema`; a draft-07 schema, which the
 untrusted checker alone would accept, is `invalid_descriptor`. Description and

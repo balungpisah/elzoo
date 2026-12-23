@@ -5,9 +5,15 @@ state and one recorded input give a new state and zero or one request. A model
 proposes tool calls; the step resolves each one through the registry snapshot in
 its state (`workflow/tool-registry`), puts all calls of one model turn in one
 request, bounds each result (`workflow/tool-result-limit`) and builds each model
-request with `Elzoo.PromptAssembly.build/2`. It calls no model and no tool, reads
-no clock, stores nothing and starts no process. It checks neither budget nor
-authority: the engine does that for every action.
+request with `Elzoo.PromptAssembly.build/2`. It calls no model and no tool, stores
+nothing and keeps no process or clock of its own. Each schema build and argument
+check that it takes from `workflow/tool-registry` (`new/1`, an accepted listing,
+each resolved proposal) runs in the short-lived bounded workers of
+`Elzoo.PayloadSchema.Untrusted`, which have a wall-clock backstop; a check that
+ends at that backstop is a refusal (`validator_disagreement` for a proposal), so
+a refold of recorded inputs gives the same state only while each check ends
+inside it. It checks neither budget nor authority: the engine does that for
+every action.
 
 ## Interface
 
@@ -305,7 +311,7 @@ not make are outside the Contract.
   classifications only.
 - Type: the pinned Cure compiler checks that source; the source audit finds no
   axioms, holes or unproved-total definitions.
-- Test: `mix test pieces/workflow/agent-loop/test` runs the twenty-eight named groups
+- Test: `mix test pieces/workflow/agent-loop/test` runs the thirty-five named groups
   `final_answer`, `one_turn_one_request`, `unknown_tool`, `malformed_proposals`,
   `listing_changes_snapshot`, `outside_set_listing`, `declarations_by_source_kind`,
   `instruction_bound`, `proposal_without_id`, `engine_refusal_as_content`,
