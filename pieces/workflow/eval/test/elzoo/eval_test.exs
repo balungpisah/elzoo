@@ -531,6 +531,20 @@ defmodule Elzoo.EvalTest do
                  ]
                }
       end
+
+      # Alone, such an action is no call at all.
+      for payload <- ["read", 7, true, ["alias"], nil] do
+        action = %{"kind" => "tool_call", "payload" => payload}
+        steps = [%{step: :action, occurrence: {0, 0}, action: action}]
+
+        assert Eval.score(%{outcome: :failed, steps: steps}, checks) == %{
+                 status: :failed,
+                 checks: [
+                   %{kind: :tool_called, status: :failed, reason: :tool_count},
+                   %{kind: :tool_not_called, status: :passed, reason: nil}
+                 ]
+               }
+      end
     end
   end
 
