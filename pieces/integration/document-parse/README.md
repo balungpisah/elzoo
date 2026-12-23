@@ -63,7 +63,8 @@ it takes the text after `</>` up to the next `>` as a tag, so each would silentl
 `</floki>`, which only an unclosed one at the end of the input gives, since it takes in the
 parser's own closing wrapper (coordinator decision, option B); the parse gives `{:error, _}`,
 raises, throws or exits, or gives a node of another shape; or text that goes into `text` is not
-valid UTF-8. The shape check reads only the form of each node (text binary, `{tag, attributes,
+valid UTF-8; or the parse work of the input is above 134 217 728 units (see
+[Bounds and time](#bounds-and-time)). The shape check reads only the form of each node (text binary, `{tag, attributes,
 children}`, `{:comment, _}`, `{:pi, _, _}`); names and attributes can be charlists or bytes
 that are not UTF-8.
 
@@ -136,10 +137,39 @@ grow; a caller matches on those it uses.
 
 ## Bounds and time
 
-CPU time is bounded only through the 8 MiB input bound. Observations on one shared host, not a
-guarantee: 8 MiB of nested `<div>` (1.7 million) in about 7.5 s, 8 MiB of nested `<b>` in about
-10 s, an 8 MiB comment document in about 0.14 s. The tests print their own as `ELZOO OBSERVATION document-parse ...`. Keep large documents
-off request paths (a bounded job, for example).
+Two things are bounded before the parse: the input size (`max_bytes`, at most 8 MiB) and, for
+HTML, the **parse work**, a count of the reads that the bundled parser repeats over bytes it has
+already read. The Piece counts it in one pass over the bytes after the BOM and refuses an input
+above 134 217 728 units as `:parse_failed`:
+
+- Each `&` counts the bytes after it up to and including the next U+0009, U+000A, U+000D,
+  U+0020, `"`, `'`, `/`, `>` or `;`, or up to the end of the input. The parser reads that far
+  from every `&` to look for a character reference.
+- Each end tag of a void element other than `br` counts the `<` bytes before it: `</`, then
+  `area`, `base`, `col`, `embed`, `hr`, `img`, `input`, `keygen`, `link`, `meta`, `param`,
+  `source`, `track` or `wbr` in any ASCII case, then U+0009, U+000A, U+000D, U+0020, `>`, `/` or
+  `=`. For each, the parser searches every open element and the children of the innermost one,
+  which are at most two per `<` read so far.
+
+The count reads the bytes without their context, so a `&` or such an end tag inside a comment,
+a `script` or an attribute value counts as well: the count leaves out no read of these two
+kinds, and can be above what the parser does. Ordinary documents stay far below the bound: a `&`
+in text or in a URL ends at the next space, quote, `/` or `>`. What the bound refuses: more than
+16 384 `&` in one run without such a byte, and a document with many void-element end tags after
+many tags, since the units are the sum of the `<` counts before each (100 000 tags with 2 700
+`</img>` spread evenly, or 400 000 tags with 670). Write void elements without an end tag
+(`<img>` or `<img/>`) to stay out of this count.
+
+No time limit is applied: the Piece is a pure function without a process or a clock. With both
+bounds, the two known repeated reads are limited to a fixed amount of work. Other inputs that
+make the parser slower than linear are not known and are not claimed absent; the parse of
+deeply nested input is not linear in every case. Observations on one shared host under load,
+not a guarantee: inputs at the parse-work bound in about 2.5 to 7.5 s, 8 MiB of nested `<div>`
+(1.7 million) in about 10 s, 8 MiB of nested `<b>` in about 15 s, 8 MiB of `<` in about 22 s,
+an 8 MiB comment document in about 0.7 s, and an input far above the parse-work bound refused
+in under 0.1 s. The tests print their own as
+`ELZOO OBSERVATION document-parse ...`. Keep large documents off request paths (a bounded job,
+for example), and give that job its own deadline.
 
 ## Needs and operations
 
@@ -155,7 +185,8 @@ Elixir, OTP `crypto`.
 - Proof: none. Type check: none (typespecs are documentation).
 - Tests (`test/elzoo/document_parse_test.exs`): acceptance groups 1–12 with hand-written
   expected texts, seeded generators for left-out text and for the never-raise case, the
-  `__parse__/4` seam for every parse failure, the `:floki` setting check, an import-table audit.
+  `__parse__/4` seam for every parse failure, the `:floki` setting check, an import-table audit,
+  and group 13: the parse-work bound at its edge on both counts, with ordinary input accepted.
   These call the real `Floki.parse_document/2` with the bundled parser: the runtime check that
   adopts `floki`.
 - Upstream: `floki` tree shapes, wrapper, whitespace and entity behaviour as pinned by
@@ -168,6 +199,18 @@ Elixir, OTP `crypto`.
   before it is no element (`<?x<style>s</style>` gives `s`); an unclosed attribute value at the end
   takes in the parser's wrapper and can change a charset declaration either way (`<meta
   charset=utf-8` is refused); the bundled parser is not HTML5-compliant and no claim is made that
-  it is safe for hostile HTML beyond the listed and generated cases; Markdown passes through as source,
+  it is safe for hostile HTML beyond the listed and generated cases; the parse-work bound covers
+  the two repeated reads named above, counts bytes without their context and so can refuse a
+  large document that the parser would read quickly, and is no time limit; Markdown passes through as source,
   HTML inside it untouched; UTF-8 only, `meta` declarations only; no PDF, DOCX, fetch, storage or
   chunking. Parsing grants no authority and prevents no injection.
+
+## Changes
+
+- 2026-12-23: HTML input has a parse-work bound of 134 217 728 units (see
+  [Bounds and time](#bounds-and-time)). What breaks: an HTML input above the bound, which was
+  parsed before, is now `{:error, :parse_failed}`; every other input gives the same result as
+  before. The interface, the options and the error set do not change. How to move: a caller
+  that already handles `:parse_failed` needs no change. A producer whose documents are refused
+  writes void elements without an end tag, and writes a literal `&` in long unbroken runs as
+  `&amp;`.

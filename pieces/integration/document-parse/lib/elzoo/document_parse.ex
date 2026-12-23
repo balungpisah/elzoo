@@ -6,7 +6,7 @@ defmodule Elzoo.DocumentParse do
   valid UTF-8 text of 1..1,048,576 bytes that `integration/text-chunking` takes as its source,
   with the raw SHA-256 of the input and of the text and a parser identity. HTML is parsed by
   `Floki.parse_document/2` (`floki` 0.38.5) with the bundled `Floki.HTMLParser.Mochiweb`
-  named in the call.
+  named in the call, after a count of its parse work that refuses an input above a fixed bound.
 
   No I/O, clock, process, storage, network, transcoding or model call; the Piece reads no
   application environment itself. The output is untrusted content: the caller marks it. See
@@ -31,6 +31,9 @@ defmodule Elzoo.DocumentParse do
              pre section summary table tbody td tfoot th thead title tr ul)
   # ASCII whitespace of the text rules: U+0009, U+000A, U+000C, U+000D and U+0020.
   @whitespace ["\t", "\n", "\f", "\r", " "]
+  # The parse-work bound of an HTML input, and the void elements whose end tags count in it.
+  @work_max 134_217_728
+  @voids ~w(area base col embed hr img input keygen link meta param source track wbr)
 
   @type result :: %{
           text: String.t(),
@@ -150,6 +153,7 @@ defmodule Elzoo.DocumentParse do
 
   defp extract("text/html", html, parse_fun) do
     with :ok <- check_cut_short(html),
+         :ok <- check_work(html),
          {:ok, tree} <- run_parse(parse_fun, html),
          {:ok, tokens, declarations} <- walk([{:nodes, tree, :normal, :text}], [], []),
          :ok <- check_charsets(declarations) do
@@ -188,6 +192,48 @@ defmodule Elzoo.DocumentParse do
   defp amp_name?(<<c, _::binary>>) when c in ~c"\t\n\f\r >/=", do: false
   defp amp_name?(<<_, rest::binary>>), do: amp_name?(rest)
   defp amp_name?(<<>>), do: false
+
+  # The bundled parser repeats two reads, and this one pass counts both without reading the
+  # bytes in context, so the count leaves out no read of these two kinds. From each `&`
+  # it reads up to the next tab, LF, CR, space, quote, `/`, `>` or `;` (or the end) for a
+  # character reference: `open` is the number of `&` since the last such byte, and every byte
+  # is read once for each. For each end tag of a void element other than `br` it searches its
+  # open elements and the children of the innermost one, at most two nodes per `<` before it:
+  # `tags` is that number of `<`. An input above the bound is refused before the parse.
+  defp check_work(html), do: work(html, 0, 0, 0)
+
+  defp work(_rest, _open, _tags, work) when work > @work_max, do: {:error, :parse_failed}
+  defp work(<<?&, rest::binary>>, open, tags, work), do: work(rest, open + 1, tags, work + open)
+
+  defp work(<<?<, rest::binary>>, open, tags, work) do
+    work = if void_end?(rest), do: work + tags, else: work
+    work(rest, open, tags + 1, work + open)
+  end
+
+  defp work(<<c, rest::binary>>, open, tags, work) when c in ~c"\t\n\r \"'/>;",
+    do: work(rest, 0, tags, work + open)
+
+  defp work(<<_, rest::binary>>, open, tags, work), do: work(rest, open, tags, work + open)
+  defp work(<<>>, _open, _tags, _work), do: :ok
+
+  # `/`, a void element name in any ASCII case, then a byte that ends a name for the parser.
+  defp void_end?(<<?/, rest::binary>>), do: void_name?(rest, 2)
+  defp void_end?(_rest), do: false
+
+  defp void_name?(rest, size) when size <= 6 do
+    case rest do
+      <<name::binary-size(^size), c, _::binary>> when c in ~c"\t\n\r >/=" ->
+        String.downcase(name, :ascii) in @voids
+
+      <<_::binary-size(^size), _, _::binary>> ->
+        void_name?(rest, size + 1)
+
+      _short ->
+        false
+    end
+  end
+
+  defp void_name?(_rest, _size), do: false
 
   defp floki_parse(html),
     do: Floki.parse_document(html, html_parser: Floki.HTMLParser.Mochiweb)

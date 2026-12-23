@@ -1,6 +1,6 @@
 defmodule Elzoo.DocumentParseTest do
   @moduledoc """
-  Acceptance groups 1-12 of `integration/document-parse` (ELZ-333). Finite tests over listed
+  Acceptance groups 1-13 of `integration/document-parse` (ELZ-333). Finite tests over listed
   and seeded generated inputs; no proof is claimed. Expected texts are written out by hand.
   Not async: group 11 changes the `:floki` application environment.
   """
@@ -11,6 +11,8 @@ defmodule Elzoo.DocumentParseTest do
   @bom <<0xEF, 0xBB, 0xBF>>
   @mib 1_048_576
   @max 8_388_608
+  @work_max 134_217_728
+  @voids ~w(area base col embed hr img input keygen link meta param source track wbr)
   @media_types ["text/plain", "text/markdown", "text/html"]
   @reasons [
     {:invalid_option, :bytes},
@@ -762,6 +764,81 @@ defmodule Elzoo.DocumentParseTest do
                parser: %{id: "integration/document-parse", version: 1, library: "floki 0.38.5"},
                chunks: [text]
              }
+    end
+  end
+
+  describe "13 parse work" do
+    @tag timeout: 300_000
+    test "character references: the bound and its edge" do
+      # n `&` with no end byte after them are n(n-1)/2 units.
+      assert div(16_384 * 16_383, 2) <= @work_max
+      assert div(16_385 * 16_384, 2) > @work_max
+
+      at = String.duplicate("&", 16_384)
+      {micros, result} = :timer.tc(fn -> html(at) end)
+      assert {:ok, %{text: ^at}} = result
+      fits!(result)
+
+      assert html(at <> "&") == {:error, :parse_failed}
+      assert html(String.duplicate("&", 100_000)) == {:error, :parse_failed}
+      assert html(String.duplicate("&a", 50_000)) == {:error, :parse_failed}
+      assert html("<p>" <> String.duplicate("&", 100_000) <> ";</p>") == {:error, :parse_failed}
+
+      assert html("<a b=\"" <> String.duplicate("&", 100_000) <> "\">x</a>") ==
+               {:error, :parse_failed}
+
+      assert html(String.duplicate("&", @max)) == {:error, :parse_failed}
+
+      IO.puts(
+        "ELZOO OBSERVATION document-parse work-bound references input=#{byte_size(at)} bytes " <>
+          "wall_ms=#{div(micros, 1000)} schedulers=#{System.schedulers_online()}"
+      )
+    end
+
+    @tag timeout: 300_000
+    test "end tags of void elements: the bound and its edge" do
+      deep = String.duplicate("<b>", 8_192)
+      # The j-th end tag (from 0) has 8_192 + j `<` before it.
+      units = fn m -> 8_192 * m + div(m * (m - 1), 2) end
+      assert units.(10_126) <= @work_max
+      assert units.(10_127) > @work_max
+
+      at = deep <> String.duplicate("</img>", 10_126) <> "x"
+      {micros, result} = :timer.tc(fn -> html(at) end)
+      assert {:ok, %{text: "x"}} = result
+      assert html(deep <> String.duplicate("</img>", 10_127) <> "x") == {:error, :parse_failed}
+
+      for name <- @voids,
+          close <- ["</#{name}>", "</#{String.upcase(name)}>", "</#{name} >", "</#{name}\n/>"] do
+        assert html(deep <> String.duplicate(close, 20_000) <> "x") == {:error, :parse_failed},
+               close
+      end
+
+      assert html("<hr>" <> String.duplicate("x</hr>", 100_000)) == {:error, :parse_failed}
+
+      assert html(String.duplicate("<img>", 50_000) <> String.duplicate("</hr>", 50_000)) ==
+               {:error, :parse_failed}
+
+      IO.puts(
+        "ELZOO OBSERVATION document-parse work-bound void-end-tags input=#{byte_size(at)} bytes " <>
+          "wall_ms=#{div(micros, 1000)} schedulers=#{System.schedulers_online()}"
+      )
+    end
+
+    test "ordinary references and end tags stay accepted" do
+      assert html!("<p>AT&T &amp; R&D; a&b</p><p>x &lt; y &#38; z</p>") ==
+               "AT&T & R&D; a&b\n\nx < y & z"
+
+      assert html!("<a href=\"/q?a=1&b=2&c=3\">l&m</a>") == "l&m"
+
+      page = String.duplicate("<p>a&b <img src=\"i?x=1&y=2\"></img></p>", 2_000)
+      assert html!(page) == Enum.map_join(1..2_000, "\n\n", fn _ -> "a&b" end)
+
+      deep = String.duplicate("<b>", 8_192)
+
+      for close <- ["</br>", "</colgroup>", "</imgs>", "</i>", "</b>"] do
+        assert html!(deep <> String.duplicate(close, 20_000) <> "x") == "x", close
+      end
     end
   end
 
