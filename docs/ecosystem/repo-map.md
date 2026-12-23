@@ -88,13 +88,12 @@ consumer's own lockfile duty.
 
 | Repository | Elzoo provides | Elzoo needs | Interface | Label |
 | --- | --- | --- | --- | --- |
-| BotBrigade | Pieces as copied source | Reports of defects and missing capabilities | Copy receipt | Working. Every receipted file was compared with its source commit and none differed |
+| Private consumers | Pieces as copied source | Reports of defects and missing capabilities | Copy receipt | Working |
 | RataHQ | Nothing today | Nothing today | None. Elzoo's [research](../research/ai-orchestrated-org/README.md) proposes a possible later adapter; RataHQ does not mention Elzoo | Unclear |
 | Two further private sibling repositories | Nothing directly | Nothing | None. No copied Elzoo code was found in either | No boundary |
 
 The copy search in the other repositories was by name and exact content, so a rewritten
-copy would be missed. BotBrigade is private, so its version and use of each Piece are
-reported to the owner separately.
+copy would be missed. Details of private consumers are reported to the owner separately.
 
 ## What it should not do
 
@@ -153,10 +152,9 @@ means traced in source. No open issue or pull request was found for any of these
 - **Promise:** "Bounded UTF-8 text from untrusted document bytes"
   (`pieces/integration/document-parse/README.md:3`). Lines 139-142 say CPU time is bounded
   only by the 8 MiB limit and quote about 10 seconds.
-- **Evidence (run):** certain HTML far below the limit takes quadratic time in the locked
-  parser. About 100 KB took 83 seconds; ordinary input of that size took under 40 ms.
-- **Impact:** a small upload can occupy a scheduler for minutes. A caller needs its own time
-  limit, and the README does not say so. **Confidence:** high.
+- **Evidence (run):** the input limit alone is not a sufficient time bound.
+- **Impact:** set your own time limit around parsing of untrusted documents; the README does
+  not say so. **Confidence:** high.
 
 ### 3. Run engine protocol version 2 can lose a finished local result
 
@@ -245,7 +243,7 @@ siblings. The webhook and AI text fixes both left a sibling behind.
 
 ## Questions only the owner can answer
 
-1. Is Elzoo a general public catalogue, or mainly the supplier for BotBrigade? This decides
+1. Is Elzoo a general public catalogue, or mainly a supplier for private consumers? This decides
    how much compatibility and release work is worth doing.
 2. What is the next goal after hardening?
 3. Is a green commit enough as a version, or are tags and a stable line wanted?
