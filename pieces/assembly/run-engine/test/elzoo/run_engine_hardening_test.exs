@@ -641,6 +641,19 @@ defmodule Elzoo.RunEngineHardeningTest do
       GenServer.stop(nil_named)
     end
 
+    test "refuses a start without the required evidence fact, before starting a Unit" do
+      c = fixture()
+      base = Keyword.delete(c.opts, :name)
+
+      # A completion stop appends its evidence row through `evidence.writer` on
+      # `evidence.stream`: an engine without them could not deliver `:completed` or `:failed`.
+      for bad_opts <- [Keyword.delete(base, :evidence), Keyword.put(base, :evidence, nil)] do
+        assert {:error, :invalid_options_or_recovery} = RunEngine.start_link(bad_opts)
+        assert {:stop, :invalid_options_or_recovery} = Elzoo.RunEngine.Coordinator.init(bad_opts)
+        assert DynamicUnits.find(c.directory, c.prefix) == :not_found
+      end
+    end
+
     test "rejects struct map options and unexpected option exceptions without crashing supervisor or caller" do
       c = fixture()
       base = Keyword.delete(c.opts, :name)

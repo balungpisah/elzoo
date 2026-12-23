@@ -642,7 +642,8 @@ selected completion source may be a directly completed `wait_event` or later
 `local_work` after an outside event. In either case, the reader cross-checks the
 activation record and accepted event receipt against the paired input/result
 history and completion evidence. The ordinary reader scans committed Unit rows from
-sequence 1 one row per Store page, folds
+sequence 1 in Store pages of up to 64 rows (fewer when the record budget has less
+room left), folds
 recorded input/result pairs with
 `DurableUnit.fold/1`, and cross-checks the first accepted settlement of the
 exact completion source occurrence, Run, Attempt, operation, action, slot and
@@ -651,7 +652,9 @@ canonical completion-evidence row referenced by the Run owner. It returns
 schema_version, payload, evidence_ref}}` with the original outcome payload and
 schema identity. The evidence row and every Unit row share the same record and canonical-byte
 budgets, including rows already verified; the 16,777,216-byte per-record limit still
-applies.
+applies. A row is charged after its page is read: a read that ends in `:read_limit` on
+the byte budget may first have loaded one whole page, up to 64 rows of at most
+16,777,216 bytes each, so `max_bytes` bounds what a read accepts, not what it holds.
 
 For live `result/3` and `transcript/3`, an optional Store prefix identity
 allows the engine to retain a verified fold, its provenance candidates,
@@ -3380,3 +3383,17 @@ fail). Listed finite scenarios, not a proof.
   affected; a stream without a checkpoint was not. **To move:** copy the
   updated source; `{:error, :unavailable}` remains the answer when the recovery
   read itself fails.
+- **2026-12-24:** breaking. `start_link/1` refuses options without
+  `evidence: %{writer: writer, stream: stream}` (or with `evidence: nil`) with
+  `{:error, :invalid_options_or_recovery}`, before it starts a Unit. Host
+  construction always listed `evidence` as a required fact, but the option check
+  accepted its absence: such an engine ran until its first `:completed` or
+  `:failed` stop and then stopped with a `KeyError` while it built the completion
+  evidence row, at every restart again, and the Run owner never recorded the
+  outcome. **What breaks:** a start without `evidence` is refused where it was
+  accepted. **To move:** pass the evidence Writer and stream, as Host construction
+  states; a host that already does sees no change. The cold readers
+  (`read_result/3`, `read_transcript/3`) keep their optional `:evidence`.
+- **2026-12-24:** the README states the reader's page size as it is since
+  2026-12-10 (up to 64 rows per Store page, each row charged after its page is
+  read); it still said one row per page. No code or API change.
