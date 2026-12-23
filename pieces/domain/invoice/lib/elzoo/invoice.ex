@@ -44,6 +44,7 @@ defmodule Elzoo.Invoice do
     :over_reversal,
     :nothing_applied,
     :unknown_payment,
+    :unknown_reversal,
     :paid_amount,
     :credited,
     :over_credit,
@@ -816,10 +817,11 @@ defmodule Elzoo.Invoice do
 
   @doc """
   `{:ok, application}` for `%{invoice_id, payment_ref}`: one payment application by its key, as
-  `%{invoice_id, payment_ref, amount, remaining, reversals}`. `amount` is the amount applied,
-  `reversals` its `%{reversal_id, amount}` in byte order of `reversal_id`, and `remaining` the
-  amount minus those reversals. `{:error, :unknown_invoice}`, or `{:error, :unknown_payment}`
-  when the invoice has no application under that `payment_ref`. Read-only.
+  `%{invoice_id, payment_ref, amount}` with the amount applied. `{:error, :unknown_invoice}`,
+  or `{:error, :unknown_payment}` when the invoice has no application under that
+  `payment_ref`. It does not say what of it is reversed: `reversal/3` reads one reversal by its
+  key. Read-only, at most one row, one statement snapshot: an absent application can still be
+  committed after the read.
   """
   def application(inv, tenant, request) do
     shape =
@@ -836,38 +838,63 @@ defmodule Elzoo.Invoice do
          {:ok, {id, ref}} <- shape,
          :ok <- outside(b) do
       run(b, tenant, fn ->
-        # One statement, so the application and its reversals are one snapshot. Each join
-        # follows a primary key: the invoice, the application by (tenant, invoice_id,
-        # payment_ref), the reversals of that invoice by (tenant, invoice_id).
+        # At most one row: the invoice and the application are each one primary key value.
         case rows(
                b,
-               "SELECT a.amount, r.reversal_id, r.amount FROM #{t(b, :invoices)} i LEFT JOIN #{t(b, :applications)} a ON a.tenant = i.tenant AND a.invoice_id = i.invoice_id AND a.payment_ref = $3 LEFT JOIN #{t(b, :reversals)} r ON r.tenant = a.tenant AND r.invoice_id = a.invoice_id AND r.payment_ref = a.payment_ref WHERE i.tenant = $1 AND i.invoice_id = $2",
+               "SELECT a.amount FROM #{t(b, :invoices)} i LEFT JOIN #{t(b, :applications)} a ON a.tenant = i.tenant AND a.invoice_id = i.invoice_id AND a.payment_ref = $3 WHERE i.tenant = $1 AND i.invoice_id = $2",
                [tenant, id, ref]
+             ) do
+          [] -> {:error, :unknown_invoice}
+          [[nil]] -> {:error, :unknown_payment}
+          [[bytes]] -> {:ok, %{invoice_id: id, payment_ref: ref, amount: decode!(bytes)}}
+        end
+      end)
+    end
+  end
+
+  @doc """
+  `{:ok, reversal}` for `%{invoice_id, reversal_id}`: one payment reversal by its key, as
+  `%{invoice_id, reversal_id, payment_ref, requested, amount}`. `requested` is what
+  `reverse_payment/3` was asked for, `:remaining` or an amount, and `amount` the amount it took
+  back. `{:error, :unknown_invoice}`, or `{:error, :unknown_reversal}` when the invoice has no
+  reversal under that `reversal_id`. Read-only, at most one row, one statement snapshot: an
+  absent reversal can still be committed after the read.
+  """
+  def reversal(inv, tenant, request) do
+    shape =
+      case request do
+        %{invoice_id: id, reversal_id: rid} when map_size(request) == 2 ->
+          if text?(id, 100) and text?(rid, 256), do: {:ok, {id, rid}}, else: invalid()
+
+        _ ->
+          invalid()
+      end
+
+    with {:ok, b} <- bound(inv),
+         true <- text?(tenant, 128) || invalid(),
+         {:ok, {id, rid}} <- shape,
+         :ok <- outside(b) do
+      run(b, tenant, fn ->
+        # At most one row: the invoice and the reversal are each one primary key value.
+        case rows(
+               b,
+               "SELECT r.payment_ref, r.requested, r.amount FROM #{t(b, :invoices)} i LEFT JOIN #{t(b, :reversals)} r ON r.tenant = i.tenant AND r.invoice_id = i.invoice_id AND r.reversal_id = $3 WHERE i.tenant = $1 AND i.invoice_id = $2",
+               [tenant, id, rid]
              ) do
           [] ->
             {:error, :unknown_invoice}
 
-          [[nil | _] | _] ->
-            {:error, :unknown_payment}
+          [[nil, _, _]] ->
+            {:error, :unknown_reversal}
 
-          [[bytes | _] | _] = found ->
-            amount = decode!(bytes)
-
-            reversals =
-              for(
-                [_, reversal_id, reversed] <- found,
-                reversal_id != nil,
-                do: %{reversal_id: reversal_id, amount: decode!(reversed)}
-              )
-              |> Enum.sort_by(& &1.reversal_id)
-
+          [[ref, requested, bytes]] ->
             {:ok,
              %{
                invoice_id: id,
+               reversal_id: rid,
                payment_ref: ref,
-               amount: amount,
-               remaining: Enum.reduce(reversals, amount, &sub!(&2, &1.amount)),
-               reversals: reversals
+               requested: if(requested == "remaining", do: :remaining, else: decode!(requested)),
+               amount: decode!(bytes)
              }}
         end
       end)

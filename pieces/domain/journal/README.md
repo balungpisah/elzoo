@@ -112,11 +112,14 @@ journal = Elzoo.Journal.new(repo: MyApp.Repo, prefix: "ledger")
   `postings` is its 2..64 `%{account_id, amount}` in byte order of `account_id`; `reverses` is
   the operation it reverses (`nil` for a post) and `reversed_by` the operation that reverses
   it (`nil` when none does). No operation under that key, another tenant's included, is
-  `{:error, :unknown_operation}`. It writes nothing and takes no lock: one statement that
-  follows the operation key, the reversal key, the postings' operation index and the account
-  key, so its cost is bounded by the 64 postings of one operation. A caller that must know
-  whether an operation under a key is its own request compares `actor_ref`, `reason`,
-  `reverses` and every posting; the request digest is not returned.
+  `{:error, :unknown_operation}`. It writes nothing and takes no lock: one statement by the
+  unique operation key and the unique reversal key, so it returns one operation, at most one
+  reversal and the 2..64 postings of that operation. A caller that must know whether an
+  operation under a key is its own request compares `actor_ref`, `reason`, `reverses` and
+  every posting; the request digest is not returned. The read is one statement snapshot:
+  `:unknown_operation`, or a `nil` `reversed_by`, says only that no such operation was
+  committed when the statement ran. A `post/3` or `reverse/3` still in flight can commit
+  after it, so a caller must not take absence as final.
 
 Every returned amount is built under the newest held registry version whose entry has the
 stored identity; when the journal's registry holds the identity in no version, `balance/3`,
@@ -239,7 +242,8 @@ only when present, so existing digests, and the duplicates they decide, stay equ
 - **2026-12-23:** adds `operation/3`, a read of one operation by its key with its postings,
   `actor_ref`, `reason`, `reverses` and `reversed_by`. Read-only, under the same tenant scope,
   grants and Needs as `balance/3` and `history/3`; no schema change and no change to an
-  existing function. Not breaking.
+  existing function. One statement snapshot: absence does not rule out a write still in
+  flight. Not breaking.
 - **2026-12-15:** Runtime SQL array and scalar casts in `Elzoo.Journal` now qualify
   `pg_catalog` types (`::pg_catalog.text[]`, `::pg_catalog.numeric[]`, `::pg_catalog.int8[]`,
   and `::pg_catalog.text`) so `pg_temp` domains on the default `search_path` cannot shadow

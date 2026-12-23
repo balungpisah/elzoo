@@ -1255,9 +1255,9 @@ defmodule Elzoo.JournalTest do
     assert {{:ok, _}, [sql]} = statements(fn -> operation(j, "op") end)
     assert {{:error, :unknown_operation}, [^sql]} = statements(fn -> operation(j, "nothing") end)
 
-    # That statement needs no sequential scan: with them disabled the plan reads the four
-    # relations through the operation key, the reversal key, the postings' operation index and
-    # the account key, all created by install/1.
+    # That statement needs no sequential scan of any of its four relations: with sequential
+    # scans disabled PostgreSQL still plans one for a relation that has no usable index, and
+    # this plan has none. Which index it picks is the planner's choice and is not asserted.
     {:ok, plan} =
       OwnerRepo.transaction(fn ->
         Harness.q!(OwnerRepo, "SET LOCAL enable_seqscan = off")
@@ -1265,11 +1265,20 @@ defmodule Elzoo.JournalTest do
       end)
 
     plan = Enum.map_join(plan, "\n", &hd/1)
-    refute plan =~ "Seq Scan"
+    refute plan =~ "Seq Scan", plan
 
-    for index <- ~w(elzoo_journal_operations_identity elzoo_journal_operations_reverses
-                    elzoo_journal_postings_operation elzoo_journal_accounts_pkey),
-        do: assert(plan =~ index, "#{index} not in the plan:\n#{plan}")
+    # The rows are bounded by the schema, not by a plan: one operation per (tenant,
+    # operation_id), at most one reversal per (tenant, reverses), both unique, and the
+    # operation's postings, which post/3 bounds.
+    unique =
+      Harness.q!(
+        OwnerRepo,
+        "SELECT ARRAY(SELECT a.attname::text FROM pg_catalog.unnest(x.indkey::int2[]) WITH ORDINALITY k(attnum, n) JOIN pg_catalog.pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum ORDER BY k.n) FROM pg_catalog.pg_index x WHERE x.indrelid = pg_catalog.to_regclass($1) AND x.indisunique",
+        [~s("#{p}".elzoo_journal_operations)]
+      )
+
+    assert [~w(tenant operation_id)] in unique
+    assert [~w(tenant reverses)] in unique
   end
 
   test "13 operation/3 with a registry that does not hold the stored identity gives registry",
