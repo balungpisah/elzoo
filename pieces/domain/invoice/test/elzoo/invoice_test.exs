@@ -394,6 +394,220 @@ defmodule Elzoo.InvoiceTest do
 
   # ------------------------------------------------------------ 6 void and credit notes
 
+  defp application(inv, id, ref, tenant \\ "T1"),
+    do: Invoice.application(inv, tenant, %{invoice_id: id, payment_ref: ref})
+
+  defp reversal(inv, id, rid, tenant \\ "T1"),
+    do: Invoice.reversal(inv, tenant, %{invoice_id: id, reversal_id: rid})
+
+  @doc false
+  def forward(_event, _measurements, metadata, pid), do: send(pid, {:app_query, metadata.query})
+
+  # The statements `fun` sent to AppRepo that name an invoice table, from the Repo's query
+  # telemetry: without transaction control and the tenant scope of TenantIsolation.transact/3.
+  defp reads(fun) do
+    :ok =
+      :telemetry.attach(
+        "invoice-reads",
+        [:elzoo, :invoice_test, :app_repo, :query],
+        &__MODULE__.forward/4,
+        self()
+      )
+
+    try do
+      fun.()
+    after
+      :telemetry.detach("invoice-reads")
+    end
+
+    Stream.repeatedly(fn ->
+      receive do
+        {:app_query, sql} -> sql
+      after
+        0 -> nil
+      end
+    end)
+    |> Enum.take_while(& &1)
+    |> Enum.filter(&(&1 =~ "elzoo_invoice"))
+  end
+
+  test "5 application/3 reads one application by its key", %{inv: inv, p: p} do
+    open!(inv, "i", 100)
+    open!(inv, "other", 100)
+    assert create(inv, "d") == {:ok, :applied}
+    assert pay(inv, "i", "p1", 60) == {:ok, :applied}
+    assert pay(inv, "i", "p2", 40) == {:ok, :applied}
+    assert pay(inv, "other", "p1", 5) == {:ok, :applied}
+
+    assert application(inv, "i", "p1") ==
+             {:ok, %{invoice_id: "i", payment_ref: "p1", amount: money(60)}}
+
+    # The same payment_ref on another invoice is another application.
+    assert application(inv, "other", "p1") ==
+             {:ok, %{invoice_id: "other", payment_ref: "p1", amount: money(5)}}
+
+    # Absent keys: no invoice, a draft or open invoice without that application, exact bytes.
+    assert application(inv, "nope", "p1") == {:error, :unknown_invoice}
+    assert application(inv, "i", "p3") == {:error, :unknown_payment}
+    assert application(inv, "i", "P1") == {:error, :unknown_payment}
+    assert application(inv, "d", "p1") == {:error, :unknown_payment}
+
+    # A reversal does not change what the application read answers: the amount applied.
+    assert reverse(inv, "i", "r-b", "p1", 20) == {:ok, :applied}
+    assert reverse(inv, "i", "r-a", "p1", :remaining) == {:ok, :applied}
+
+    assert application(inv, "i", "p1") ==
+             {:ok, %{invoice_id: "i", payment_ref: "p1", amount: money(60)}}
+
+    # A key of another kind: a reversal_id is no payment_ref, and a refused payment left none.
+    assert application(inv, "i", "r-a") == {:error, :unknown_payment}
+    refused(p, :over_payment, fn -> pay(inv, "i", "big", 1000) end)
+    assert application(inv, "i", "big") == {:error, :unknown_payment}
+
+    # Read-only.
+    before = Harness.truth(p)
+    assert {:ok, _} = application(inv, "i", "p2")
+    assert Harness.truth(p) == before
+  end
+
+  test "5 reversal/3 reads one reversal by its key with what was requested", %{inv: inv, p: p} do
+    open!(inv, "i", 100)
+    open!(inv, "other", 100)
+    assert pay(inv, "i", "p1", 60) == {:ok, :applied}
+    assert pay(inv, "i", "p2", 40) == {:ok, :applied}
+    assert pay(inv, "other", "p1", 5) == {:ok, :applied}
+    assert reversal(inv, "i", "r-b") == {:error, :unknown_reversal}
+
+    assert reverse(inv, "i", "r-b", "p1", 20) == {:ok, :applied}
+    assert reverse(inv, "i", "r-other", "p2", 1) == {:ok, :applied}
+    assert reverse(inv, "other", "r-b", "p1", 5) == {:ok, :applied}
+
+    assert reversal(inv, "i", "r-b") ==
+             {:ok,
+              %{
+                invoice_id: "i",
+                reversal_id: "r-b",
+                payment_ref: "p1",
+                requested: money(20),
+                amount: money(20)
+              }}
+
+    # An explicit 40 and :remaining with 40 left take back the same amount; `requested` tells
+    # them apart.
+    assert reverse(inv, "i", "r-a", "p1", :remaining) == {:ok, :applied}
+
+    assert reversal(inv, "i", "r-a") ==
+             {:ok,
+              %{
+                invoice_id: "i",
+                reversal_id: "r-a",
+                payment_ref: "p1",
+                requested: :remaining,
+                amount: money(40)
+              }}
+
+    # The same reversal_id on another invoice is another reversal; another payment's too.
+    assert {:ok, %{payment_ref: "p1", amount: five}} = reversal(inv, "other", "r-b")
+    assert five == money(5)
+    assert {:ok, %{payment_ref: "p2"}} = reversal(inv, "i", "r-other")
+
+    # Absent keys: no invoice, another case, a payment_ref used as a reversal_id, a refused
+    # reversal.
+    assert reversal(inv, "nope", "r-a") == {:error, :unknown_invoice}
+    assert reversal(inv, "i", "R-a") == {:error, :unknown_reversal}
+    assert reversal(inv, "i", "p1") == {:error, :unknown_reversal}
+    refused(p, :over_reversal, fn -> reverse(inv, "i", "r-late", "p1", 1) end)
+    assert reversal(inv, "i", "r-late") == {:error, :unknown_reversal}
+
+    # Read-only.
+    before = Harness.truth(p)
+    assert {:ok, _} = reversal(inv, "i", "r-a")
+    assert Harness.truth(p) == before
+  end
+
+  # Review of the first revision: a read that loads a payment's reversals has no row bound.
+  test "5 application/3 and reversal/3 read at most one row each, whatever the invoice holds",
+       %{inv: inv, p: p} do
+    open!(inv, "i", 1000)
+    assert pay(inv, "i", "p1", 500) == {:ok, :applied}
+    assert pay(inv, "i", "p2", 300) == {:ok, :applied}
+    for n <- 1..300, do: assert(reverse(inv, "i", "r#{n}", "p1", 1) == {:ok, :applied})
+    for n <- 1..50, do: assert(reverse(inv, "i", "q#{n}", "p2", 1) == {:ok, :applied})
+
+    # One statement each on the invoice tables, with every column of the invoice's and of the
+    # application's or reversal's primary key bound by equality, and no other table read.
+    assert [app_sql] = reads(fn -> assert {:ok, %{amount: _}} = application(inv, "i", "p1") end)
+    assert app_sql =~ "a.tenant = i.tenant AND a.invoice_id = i.invoice_id AND a.payment_ref = $3"
+    assert app_sql =~ "WHERE i.tenant = $1 AND i.invoice_id = $2"
+    refute app_sql =~ "elzoo_invoice_reversals"
+
+    assert [rev_sql] = reads(fn -> assert {:ok, %{amount: _}} = reversal(inv, "i", "r7") end)
+    assert rev_sql =~ "r.tenant = i.tenant AND r.invoice_id = i.invoice_id AND r.reversal_id = $3"
+    assert rev_sql =~ "WHERE i.tenant = $1 AND i.invoice_id = $2"
+    refute rev_sql =~ "elzoo_invoice_applications"
+
+    # Those columns are the primary keys, so each result has at most one row by the keys
+    # alone, with no dependence on a plan, and the lookup needs no scan of other rows.
+    for {table, key} <- [
+          {"elzoo_invoices", ["tenant", "invoice_id"]},
+          {"elzoo_invoice_applications", ["tenant", "invoice_id", "payment_ref"]},
+          {"elzoo_invoice_reversals", ["tenant", "invoice_id", "reversal_id"]}
+        ] do
+      assert Harness.q!(
+               OwnerRepo,
+               "SELECT a.attname::text FROM pg_catalog.pg_index x JOIN pg_catalog.pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = ANY(x.indkey) WHERE x.indrelid = pg_catalog.to_regclass($1) AND x.indisprimary ORDER BY pg_catalog.array_position(x.indkey::int2[], a.attnum)",
+               [~s("#{p}".#{table})]
+             ) == Enum.map(key, &[&1])
+    end
+  end
+
+  test "5 application/3 and reversal/3 bounds, tenant isolation and a caller transaction",
+       %{inv: inv} do
+    open!(inv, "i", 100)
+    assert pay(inv, "i", "p1", 60) == {:ok, :applied}
+    assert reverse(inv, "i", "r1", "p1", 10) == {:ok, :applied}
+    assert create(inv, "t2", tenant: "T2") == {:ok, :applied}
+
+    # Another tenant sees neither the invoice nor its application nor its reversal.
+    assert application(inv, "i", "p1", "T2") == {:error, :unknown_invoice}
+    assert application(inv, "t2", "p1") == {:error, :unknown_invoice}
+    assert reversal(inv, "i", "r1", "T2") == {:error, :unknown_invoice}
+    assert reversal(inv, "t2", "r1") == {:error, :unknown_invoice}
+
+    for {fun, key} <- [{&Invoice.application/3, :payment_ref}, {&Invoice.reversal/3, :reversal_id}] do
+      for bad <- [
+            %{},
+            %{invoice_id: "i"},
+            %{:invoice_id => "i", key => "k", :extra => 1},
+            %{:invoice_id => "", key => "k"},
+            %{:invoice_id => String.duplicate("x", 101), key => "k"},
+            %{:invoice_id => "i", key => ""},
+            %{:invoice_id => "i", key => String.duplicate("x", 257)},
+            %{:invoice_id => "i", key => <<0xFF>>},
+            %{:invoice_id => "i", key => :k},
+            nil
+          ],
+          do: assert(fun.(inv, "T1", bad) == {:error, :invalid})
+
+      assert fun.(inv, "", %{:invoice_id => "i", key => "k"}) == {:error, :invalid}
+
+      assert fun.(%{inv | prefix: "Bad"}, "T1", %{:invoice_id => "i", key => "k"}) ==
+               {:error, :invalid}
+    end
+
+    # The other function's request is not this one's.
+    assert Invoice.application(inv, "T1", %{invoice_id: "i", reversal_id: "r1"}) ==
+             {:error, :invalid}
+
+    assert Invoice.reversal(inv, "T1", %{invoice_id: "i", payment_ref: "p1"}) == {:error, :invalid}
+
+    assert {:ok, {:error, :in_transaction}} =
+             AppRepo.transaction(fn -> application(inv, "i", "p1") end)
+
+    assert {:ok, {:error, :in_transaction}} =
+             AppRepo.transaction(fn -> reversal(inv, "i", "r1") end)
+  end
+
   test "6 void with nothing paid, with a payment and after a credit note", %{inv: inv, p: p} do
     assert create(inv, "d") == {:ok, :applied}
     assert void(inv, "d") == {:ok, :applied}
