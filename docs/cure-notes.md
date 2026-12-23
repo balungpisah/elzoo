@@ -111,6 +111,11 @@ mailbox a WAL.
 
 ## Present versus target
 
+The right column records the open work when this table was written. Since
+then `core/wiring`, `integration/jobs` and `delivery/effect-intent` have
+become ready (subset), so those entries are no longer open. The
+[Piece Ledger](../LEDGER.md) states what is present now.
+
 | Area | Present in this repository | Target / open work |
 | --- | --- | --- |
 | Pure decisions | Generic Cure operators and nested assembly | More operators only when a working assembly needs them |

@@ -195,7 +195,9 @@ Capability IDs: `domain/authorization`, `domain/quota`, `domain/metering`,
 `integration/ai-model`, `integration/secrets`, `state/outbox`, `state/audit-log`,
 `delivery/data-stream`, `delivery/idempotency`, `delivery/effect-intent` and
 `delivery/retry-timeout`.
-These responsibilities are deferred, not a ready endpoint/billing product.
+When this case was written these responsibilities were deferred. Every ID
+listed above is ready (subset) in the [Piece Ledger](../LEDGER.md) now; the
+case is still a design case, not a ready endpoint/billing product.
 
 Metering records unit-tagged usage and provenance: input/output/cached tokens,
 requests, image units or audio duration. Tokenizer estimates used for admission
@@ -231,6 +233,15 @@ only after this case's contract and failure scenarios are accepted.
 
 ## Reuse map and limits
 
+The "Existing usable subset" column records the catalogue at the time of the
+study, before the handles named in the last column were built. Most of them
+are ready (subset) now, among them `domain/principal`, `domain/membership`,
+`domain/authorization`, `domain/quota`, `workflow/budget`, `domain/money`,
+`domain/journal`, `workflow/approval`, `workflow/work-item`, `workflow/run`,
+`state/lease`, `state/scheduler`, `state/artifact`, `state/audit-log` and
+`integration/ai-model`. Read the [Piece Ledger](../LEDGER.md) for what is
+usable today; the rows below are kept as the study's record.
+
 | Responsibility | Shared cases | Existing usable subset | Missing contract / reuse direction |
 | --- | --- | --- | --- |
 | Pure composition and duplicate decisions | C1–C8 as needed | core/operator; volatile exact-key delivery/idempotency | Durable operation/attempt identities and replay policy; no universal exactly-once claim |
@@ -251,9 +262,10 @@ The umbrella handles domain/value-types, domain/saas-controls and
 integration/auth-policy retain their existing IDs; they group or translate the
 narrower contracts rather than authorizing duplicate engines.
 
-C9 adds separately deferred `domain/metering`, `domain/pricing` and
-`delivery/model-routing` handles. The C9 design tests must be resolved before
-any billing or model-routing implementation task is dispatched.
+C9 added the `domain/metering`, `domain/pricing` and `delivery/model-routing`
+handles as separately deferred; all three are ready (subset) now. The C9
+design tests were to be resolved before any billing or model-routing
+implementation task was dispatched.
 
 ## Choosing the next build slice
 
