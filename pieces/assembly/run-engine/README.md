@@ -1191,9 +1191,11 @@ Reports replay: the hold is part of the fold of the expiring input and the give 
 engine dies after the expiring input committed and before its reports were given,
 the startup drain gives them before any new input, in the same order, under the same
 IDs and with the same pattern inputs. A record that another owner writes at startup
-(a Resource cursor, an intent change) comes first; a local-work loss that recovery
-finds while a held report can already be given is kept and recorded after it
-("Input and controls"). After the
+(a Resource cursor, an intent change) comes first. A loss that recovery finds
+(`local_restart`, or the `lost_outcome` of a tried model or tool call) is recorded at
+once, before the held reports, unless the drain can give a held report or retained
+input first (no stop pending, the Run not paused, its generation open): then it is
+kept and recorded after them ("Input and controls"). After the
 reports are given, a host input with a report ID is `{:error, :input_id_conflict}`;
 a host input with the ID `"expire:" <> occurrence` is ordinary. The readers that
 rerun pure engine code, `transcript/3` and `event_waits/3`, project a `:resume_input`
@@ -1375,10 +1377,12 @@ than sending the same ID again, no bound on how long the engine then continues,
 and no time guarantee: the measured 4.2 to 5.0 s of an input at the bounds is one
 observation on one shared worker host, not a bound.
 
-A journal lookup reads the engine's own stream: one read of the Store's lookup
-key index when the Store has `lookup/3` and the stream's records carry keys, and
-otherwise a scan from the first record (a stream written before the keys, or a
-Store without the index). The lookups are the
+A journal lookup reads the engine's own stream: through the Store's lookup key
+index, without a scan, when the Store has `lookup/3` and the stream's records
+carry keys (the head and the ID's key; for an ID the index does not hold, also the
+first record and its key, which show that the stream is keyed), and otherwise a
+scan from the first record (a stream written before the keys, or a Store without
+the index). The lookups are the
 lookup of the ID of an input or control before it is committed, the lookup of
 the admission of a settled occurrence when an outcome recorded for it is sent
 again, and the read of the winner when the Unit's completed-ID check refuses an
@@ -1494,8 +1498,9 @@ retain their dependency-local scope; no new Cure proof is claimed.
 Statements that the sections above do not make:
 
 - A pause control sent twice with equal bytes gives `{:ok, :applied}` twice.
-- Public ingress refuses an encoded record above 262,144 bytes with
-  `{:error, :input_too_large}`, before its room check.
+- `input/4` refuses an encoded record above 262,144 bytes with
+  `{:error, :input_too_large}`, before the room check. A fresh outside event of
+  that size is `{:error, :invalid_payload}` ("Input and controls").
 - A wake at the pause deadline of a paused Run, with the Run deadline ahead, ends
   the Run `:out_of_time`.
 - The owner's reason of a stop: `:out_of_time` and a monetary `:out_of_budget`
@@ -1739,8 +1744,9 @@ hold is shown on a crafted state through `step/2`, not on a reachable Run; the s
 of its own. A slot past its deadline counts as active until its report is given. A Run
 with the option keeps up to 113 control bytes more per reported slot, so a later
 admission can be refused `record_size` where the same Run without it fits. After a
-restart, a record that another owner writes at startup comes before the held reports,
-except a local-work loss, which is recorded after them.
+restart, a record that another owner writes at startup comes before the held reports;
+a loss that recovery finds comes before or after them by the rule under "Reports
+replay" above.
 The 60,000 ms call limit covers the extra drain work (at most one pattern call and its
 admission per expired slot); no time bound is claimed. The report ID is in the
 engine's stable-ID space: a host that uses such an ID for an unrelated input before the
@@ -2246,8 +2252,9 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
   "Grounding and limits" (about 1,150 lines): `piece.json` `grounding` holds
   that narration, per test file, and was the more complete copy. Statements of
   behaviour that only the narration made are kept as a list at the head of that
-  section; the "Limits of ..." paragraphs are unchanged. Three statements are
-  corrected to the code: a journal lookup uses the Store's key index where there
-  is one (since 2026-12-10), a recovered local-work loss is recorded after a held
-  report that can already be given, and an unpaired replay also stops the live
+  section; the "Limits of ..." paragraphs are kept, one of them corrected. Three
+  statements are corrected to the code: a journal lookup uses the Store's key
+  index where there is one (since 2026-12-10), a loss that recovery finds is
+  recorded after the held reports only when the drain can give one of them first
+  (otherwise before them), and an unpaired replay also stops the live
   `EffectIntent` owners before it replies. No code or API change.
