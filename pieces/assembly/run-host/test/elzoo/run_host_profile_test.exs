@@ -883,8 +883,7 @@ defmodule Elzoo.RunHostProfileTest do
 
       assert :ok = RunHost.start_run(host, ref, spec)
       assert {:ok, :applied} = RunHost.input(host, ref, "start", start_input(), verified(spec))
-      assert_receive {:local_work_started, work_pid}, 5_000
-      {env, host, spec, work_pid}
+      {env, host, spec}
     end
 
     defp slow_slot(host, ref) do
@@ -894,11 +893,13 @@ defmodule Elzoo.RunHostProfileTest do
 
     test "the outcome of local work that a request-cap stop retains reaches the engine and settles its slot" do
       # Each outcome makes the pattern ask again: over the request cap of 1.
-      {_env, host, _spec, work_pid} =
+      {_env, host, _spec} =
         run_with_slow_local_work(:local_capped, "local-capped", {:capped, %{phase: :new}}, %{
           request_cap: 1
         })
 
+      # The stop cancels nothing, so the retained task does start.
+      assert_receive {:local_work_started, work_pid}, 5_000
       assert_receive {:terminal, :local_capped, :out_of_budget}, 5_000
 
       # The stop retains the running local work: its slot is still open.
@@ -917,7 +918,7 @@ defmodule Elzoo.RunHostProfileTest do
     test "the late offer of local work that an ordinary end of the Run closed reaches the engine and changes nothing" do
       # The refusal of "deny" makes the pattern finish while "slow" is running; the Run
       # ends failed, since that refused action was part of its first request.
-      {env, host, spec, work_pid} =
+      {env, host, spec} =
         run_with_slow_local_work(
           :local_closed,
           "local-closed",
@@ -925,12 +926,11 @@ defmodule Elzoo.RunHostProfileTest do
           %{}
         )
 
-      monitor = Process.monitor(work_pid)
       assert_receive {:terminal, :local_closed, :failed}, 5_000
 
-      # The end of the Run closes the slot and cancels the task.
+      # The end of the Run closes the slot and cancels the task. The cancel can come
+      # before the task's body runs, so nothing here waits for its startup message.
       assert %{phase: :settled, outcome: "failed"} = closed = slow_slot(host, :local_closed)
-      assert_receive {:DOWN, ^monitor, :process, ^work_pid, _}, 5_000
 
       # The task's one late offer is an engine input, which the engine commits and
       # classifies late: the slot and the result stay as the end of the Run left them.

@@ -30,6 +30,9 @@ teardown of every per-Run process. Apache-2.0.
   reach `on_terminal` promptly. A completion that arrives after the Run is terminal is
   forwarded the same way: it settles local work that a request-cap stop retains, and the
   engine classifies the late offer of a slot that the end of the Run closed as late.
+  Limit: the keep-alive and the 200 ms refresh stop at the worker's terminal observation,
+  so nothing holds the Unit awake for local work that a request-cap stop retains. Such a
+  task can outlive the idle Unit, and its offer can then wake a replacement Unit.
 - `control/5` forwards every engine control, `:begin_attempt` and
   `:approval_evidence` included, through lease admission and Attempt refresh.
 
