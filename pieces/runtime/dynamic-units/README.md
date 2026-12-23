@@ -132,8 +132,9 @@ route wakes only after confirmed termination or refuses before send. No idle
 expiry acts on an identity with an outstanding route barrier; an expiry that
 came meanwhile acts when the route process reports. A stop's
 `terminate_child/2` and the directory's supervisor reads may still wait for a
-Unit whose own start runs inside the supervisor (today `DurableUnit.init/1`
-recovers there); there is no throughput or exact wall-clock sleep guarantee. A
+Unit whose own start runs inside the supervisor (`DurableUnit` is not one: its
+`init/1` checks the options and its recovery runs afterwards, in the started
+Unit, which a stop then waits for as for any busy Unit); there is no throughput or exact wall-clock sleep guarantee. A
 cancelled start, or one whose per-start process died while its child start may
 have been in flight, is remembered by generation: a child it produces later is
 stopped, never left without an entry.
@@ -254,6 +255,10 @@ diagnostics remain caller Logger policy and may include payloads. Copied source
 is Apache-2.0; rerun/adapt evidence after customization.
 
 ## Changes
+
+- **2026-12-24:** the README no longer says that `DurableUnit.init/1` recovers
+  inside the supervisor; `runtime/durable-unit` moved its recovery behind the
+  start. No code or API change.
 
 - **2026-12-15 (breaking):** `start_link/1` now rejects duplicate keyword keys and
   boolean atoms (`true`, `false`) for `:name`, `:registry`, and `:supervisor`,

@@ -22,8 +22,6 @@ defmodule Elzoo.OsProcess.Owner do
   @doc "Ask the owner to stop its run through the provider. Asynchronous; acceptance only."
   def cancel(owner), do: GenServer.cast(owner, :cancel)
 
-  def caller_down(owner), do: GenServer.cast(owner, :caller_down)
-
   @impl true
   def init(args) do
     run_hook_config(args.config, :before_claim)
@@ -178,8 +176,6 @@ defmodule Elzoo.OsProcess.Owner do
   end
 
   def handle_cast(:cancel, state), do: {:noreply, state}
-
-  def handle_cast(:caller_down, state), do: {:noreply, caller_down_state(state)}
 
   @impl true
   def handle_info({:stdout, os_pid, data}, %{os_pid: os_pid} = state),

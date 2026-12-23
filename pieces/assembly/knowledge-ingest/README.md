@@ -82,9 +82,13 @@ Need).
 
 ## Interface
 
-No public function raises for any term in any argument, except `Migration.install/1`, which
-raises `ArgumentError` with the fixed message `"invalid knowledge ingest prefix"` before any DDL
-for a prefix outside `^[a-z_][a-z0-9_]{0,62}$`. Apart from `runner/1` and `verify/1`, each
+No public function raises for any term in any argument, with two exceptions.
+`Migration.install/1` raises `ArgumentError` with the fixed message
+`"invalid knowledge ingest prefix"` before any DDL for a prefix outside
+`^[a-z_][a-z0-9_]{0,62}$`. And `submit/3`, `status/3`, `attempts/3`, `cancel/3` and `resubmit/3`
+let through what the configured Repo's `in_transaction?/0` raises, unless it is the error of a
+stopped or not started Repo or an exit, which are `{:error, :unavailable}` (Changes, 2026-12-14).
+Apart from `runner/1` and `verify/1`, each
 returns `{:ok, value}` or `{:error, reason}`.
 
 - `new(opts)`: exactly the keys above (`max_attempts` 1..5, default 3); `{:error, :invalid}`
@@ -311,6 +315,11 @@ attempt. The actor and the caller are host-vouched, not authenticated. Ingesting
 authority and prevents no injection.
 
 ## Changes
+
+- **2026-12-24:** the Interface section and the module documentation name the second case in
+  which a public function raises (an exception of the configured Repo's `in_transaction?/0`
+  that is not a stopped Repo, let through since 2026-12-14); they still said that only
+  `Migration.install/1` raises. No code or API change.
 
 - **2026-12-15 (breaking):** Static config shape validation is now separated from live Oban
   availability checks in `submit/3`, `status/3`, `attempts/3`, `cancel/3`, `resubmit/3`, and

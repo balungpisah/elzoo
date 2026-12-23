@@ -96,7 +96,7 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Start-time placement, lookups, window/max_senders, capacity, policy, timeout, sink, now_ms and caller-supervised Task.Supervisor; no hot updates.",
+      "contract": "Start-time placement, lookups, window/max_senders (checked only; the effective window is the state of the caller-started Units), capacity, policy, timeout, sink, now_ms and caller-supervised Task.Supervisor; no hot updates.",
       "evidence": [
         "test/elzoo/request_route_retry_test.exs"
       ]

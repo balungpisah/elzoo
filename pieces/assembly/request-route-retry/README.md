@@ -33,8 +33,10 @@ states["dedup"]}` and accumulate with `{:"Cure.Elzoo.Core", :accumulate, 0}`.
 Caller owns Unit and Task.Supervisor lifetimes; root Application is unnecessary.
 
 `start_link/1` returns the unchanged Runner pid. Pass `placement`, `units`
-(exactly worker or dedup/accumulate lookup map), `window`, `max_senders`,
-`capacity`, validated `policy` from `Elzoo.RetryTimeout.policy/1`,
+(exactly worker or dedup/accumulate lookup map), `window`, `max_senders`
+(both required and checked as `initial_state/3` checks them, and not used
+otherwise: the window that decides is the one in the state of the Units that
+the caller started, and `start_link/1` does not compare the two), `capacity`, validated `policy` from `Elzoo.RetryTimeout.policy/1`,
 `attempt_timeout_ms`, `task_supervisor`, `dead_letter`, optional `now_ms`.
 Lookups are pids, zero-arity functions, nil, :undefined or :restarting.
 Config is fixed at start; there is no hot reconfiguration. Validation starts
@@ -103,6 +105,10 @@ Control planned (OTP start/stop only, no business drain; stop leaves open operat
 
 ## Changes
 
+- **2026-12-24:** the README and `piece.json` say that `start_link/1` only
+  checks `window` and `max_senders`; they listed both as start-time Config
+  although the window in force is the state of the caller-started Units. No
+  code or API change.
 - **2026-12-15 (breaking):** `start_link/1` now rejects duplicate or unknown
   keyword keys (including passing `:attempt` directly) with
   `{:error, :invalid_options}`. **To move:** pass unique allowlisted keyword
