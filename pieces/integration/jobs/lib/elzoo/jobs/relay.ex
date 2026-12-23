@@ -94,6 +94,10 @@ defmodule Elzoo.Jobs.Relay do
 
   def handle_info({:EXIT, _, _}, state), do: {:noreply, state}
 
+  # `handle` and `dead_letter` run in this process, so a reply they stopped
+  # waiting for, a monitor's :DOWN or any other term can arrive here later.
+  def handle_info(_message, state), do: {:noreply, state}
+
   defp schedule(%{interval: :manual} = state), do: state
 
   defp schedule(state) do

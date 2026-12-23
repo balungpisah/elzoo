@@ -697,6 +697,45 @@ defmodule Elzoo.JobsTest do
     assert {:ok, _} = Relay.start_link(opts ++ [dead_letter_reasons: []])
   end
 
+  test "relay stays up when a message it does not know reaches it: a late reply left by handle, or any stray term" do
+    store = memory_with_items(1)
+    parent = self()
+
+    # handle runs in the Relay process. A reply it stopped waiting for arrives
+    # in the Relay's mailbox after the pass.
+    handle = fn _item ->
+      relay = self()
+      ref = make_ref()
+
+      spawn(fn ->
+        receive do
+          :go -> send(relay, {ref, :late_reply})
+        end
+
+        send(parent, :late_reply_sent)
+      end)
+      |> then(&send(parent, {:helper, &1}))
+
+      :done
+    end
+
+    {:ok, relay} =
+      Relay.start_link(store: store, stream: "jobs/r", handle: handle, interval_ms: :manual)
+
+    Process.unlink(relay)
+    monitor = Process.monitor(relay)
+    assert {:ok, %{acked: ["jobs/r/1/1"]}} = Relay.run_once(relay)
+    assert_received {:helper, helper}
+    send(helper, :go)
+    assert_receive :late_reply_sent, 1_000
+    send(relay, :stray)
+    send(relay, {:DOWN, make_ref(), :process, self(), :normal})
+
+    assert {:ok, %{acked: [], skipped: [], dead_lettered: []}} = Relay.run_once(relay)
+    refute_received {:DOWN, ^monitor, :process, _, _}
+    GenServer.stop(relay)
+  end
+
   test "relay without a dead_letter sink keeps a {:dead_letter, reason} item pending, never acks it" do
     store = memory_with_items(2)
 
