@@ -170,6 +170,19 @@ defmodule Elzoo.RunHostProfileTest.ProfilePattern do
 
   def step(state, _), do: {:Transition, state, :none}
 
+  # The start asks for `actions`; each later outcome asks once more, which a request cap
+  # of 1 answers with the request-cap stop.
+  def capped(%{phase: :new, actions: actions} = state, %{"kind" => "start"}) do
+    {:Transition, %{state | phase: :asked},
+     {:some, %{"type" => "request", "version" => 1, "actions" => actions}}}
+  end
+
+  def capped(%{phase: :asked, actions: actions} = state, %{"kind" => "action_outcome"}) do
+    {:Transition, state, {:some, %{"type" => "request", "version" => 1, "actions" => actions}}}
+  end
+
+  def capped(state, _), do: {:Transition, state, :none}
+
   def blocked_work(test, payload) do
     send(test, {:local_work_started, self()})
 
@@ -820,6 +833,122 @@ defmodule Elzoo.RunHostProfileTest do
                RunHost.result(host, :local_e2e, scope(spec), limits())
 
       assert :ok = RunHost.reap(host, :local_e2e)
+    end
+
+    # A Run whose first request holds the local work "slow", which blocks, and "deny", which
+    # the gate denies: that refusal gives the pattern its next turn while "slow" is running.
+    defp run_with_slow_local_work(ref, name, pattern, extra) do
+      env = memory()
+      test = self()
+      {host, _} = host(env, notify())
+      base = spec(name, stub([]))
+
+      local_binding = %{
+        id: "local",
+        version: 1,
+        effect_class: "compute",
+        result: {"result", 1},
+        proposal: proposal(base.tenant),
+        facts: fn _ -> %{estimate: 5, unit: "tokens", deadline_ms: clock() + 600_000} end,
+        work: fn action -> {ProfilePattern, :blocked_work, [test, action["payload"]]} end
+      }
+
+      actions =
+        for id <- ["slow", "deny"] do
+          %{
+            "id" => id,
+            "kind" => "local_work",
+            "schema_id" => "result",
+            "schema_version" => 1,
+            "payload" => %{"computed" => 42}
+          }
+        end
+
+      gate = %{
+        id: "gate",
+        version: 1,
+        call: fn {:PatternStep, m}, _ ->
+          if hd(m["actions"])["id"] == "deny", do: {:deny, "restricted"}, else: :allow
+        end
+      }
+
+      {function, state} = pattern
+
+      spec =
+        base
+        |> Map.put(:pattern, {ProfilePattern, function, Map.put(state, :actions, actions)})
+        |> Map.put(:bindings, Map.put(base.bindings, "local_work", local_binding))
+        |> Map.put(:gate, gate)
+        |> Map.merge(extra)
+
+      assert :ok = RunHost.start_run(host, ref, spec)
+      assert {:ok, :applied} = RunHost.input(host, ref, "start", start_input(), verified(spec))
+      {env, host, spec}
+    end
+
+    defp slow_slot(host, ref) do
+      {:ok, %{phase: :terminal} = view} = RunHost.status(host, ref)
+      Enum.find_value(view.slots, fn {_, slot} -> if slot.action_id == "slow", do: slot end)
+    end
+
+    test "the outcome of local work that a request-cap stop retains reaches the engine and settles its slot" do
+      # Each outcome makes the pattern ask again: over the request cap of 1.
+      {_env, host, _spec} =
+        run_with_slow_local_work(:local_capped, "local-capped", {:capped, %{phase: :new}}, %{
+          request_cap: 1
+        })
+
+      # The stop cancels nothing, so the retained task does start.
+      assert_receive {:local_work_started, work_pid}, 5_000
+      assert_receive {:terminal, :local_capped, :out_of_budget}, 5_000
+
+      # The stop retains the running local work: its slot is still open.
+      assert slow_slot(host, :local_capped).phase == :running
+      assert Process.alive?(work_pid)
+
+      # Its own outcome settles it (run-engine: "its task runs on and its own outcome
+      # settles it"), so the worker still hands that outcome to the engine.
+      send(work_pid, :finish)
+      eventually(fn -> slow_slot(host, :local_capped).phase == :settled end)
+      assert slow_slot(host, :local_capped).outcome == "completed"
+
+      assert :ok = RunHost.reap(host, :local_capped)
+    end
+
+    test "the late offer of local work that an ordinary end of the Run closed reaches the engine and changes nothing" do
+      # The refusal of "deny" makes the pattern finish while "slow" is running; the Run
+      # ends failed, since that refused action was part of its first request.
+      {env, host, spec} =
+        run_with_slow_local_work(
+          :local_closed,
+          "local-closed",
+          {:step, %{phase: :new, terminal_on: "deny"}},
+          %{}
+        )
+
+      assert_receive {:terminal, :local_closed, :failed}, 5_000
+
+      # The end of the Run closes the slot and cancels the task. The cancel can come
+      # before the task's body runs, so nothing here waits for its startup message.
+      assert %{phase: :settled, outcome: "failed"} = closed = slow_slot(host, :local_closed)
+
+      # The task's one late offer is an engine input, which the engine commits and
+      # classifies late: the slot and the result stay as the end of the Run left them.
+      late = fn ->
+        for {"local:" <> _, %{input: %{"action_id" => "slow"} = input}} <-
+              protocol_inputs(env, spec),
+            do: {input["outcome"], input["payload"]["reason"]}
+      end
+
+      eventually(fn -> late.() != [] end)
+      assert late.() == [{"failed", "local_lost"}]
+      assert slow_slot(host, :local_closed) == closed
+
+      assert {:failed, %{payload: %{"finished_on" => "deny", "outcome" => "refused"}}} =
+               RunHost.result(host, :local_closed, scope(spec), limits())
+
+      refute_received {:terminal, :local_closed, _}
+      assert :ok = RunHost.reap(host, :local_closed)
     end
 
     test "a local_work outcome's lease admission is taken on the host's node_time (ELZ-506)" do
