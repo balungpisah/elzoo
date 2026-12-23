@@ -3333,12 +3333,33 @@ fail). Listed finite scenarios, not a proof.
     processes alive.
 - **2026-12-23:** A protocol version 2 local-work outcome whose delivery lookup
   cannot read the journal (an unavailable, malformed, pruned or low-water read)
-  is now kept, once per input ID, and looked up again at the next call, as the
+  is now kept, once per input ID, in the memory of the engine process, as the
   2026-12-14 entry states for pre-write failures. Previously the engine dropped
-  the one-shot outcome, and the slot later settled by expiry or loss instead of
-  by the outcome of its task. A halted engine still takes nothing. Protocol
-  version 1 is unchanged. **To move:** copy the updated source; no call, stored
-  format or option changes.
+  the one-shot outcome. Protocol version 1 is unchanged.
+  - **What retries it:** the next `input/4` or `control/4`, the next outbox
+    offer, and the next local-work outcome or Unit-delivered input that the
+    engine takes from its mailbox. Each looks the kept outcome up again and
+    commits it before its own work. `status/1`, `deadlines/1`, `result/3`,
+    `transcript/3` and `event_waits/3` do not retry it, and no timer does.
+  - **Owner first:** every retry reconciles the owner's Run view before it
+    commits a kept outcome; an outbox offer and a Unit-delivered input did not
+    before. An Attempt that the owner began meanwhile closes the old work
+    first, so the kept outcome commits as a late one and does not complete
+    the slot. When the owner cannot be read, the engine halts
+    `:run_unavailable`, as on every call, and commits nothing of the outcome.
+  - **Limit:** the kept outcome survives a Unit replacement but not the engine
+    process. A halted engine takes nothing, and a restart of the engine loses
+    what it kept: the slot is then recorded as lost (`local_restart`). Until
+    one of the retries above reaches the engine, the slot stays running, and
+    an Attempt or Run that the owner closes in that time makes the outcome
+    late. A retry also commits what it takes before the kept outcome (a
+    Resource outcome in `input/4` or `control/4`, the recovery records of a
+    replacement Unit); one of these at or past the slot's deadline expires
+    the slot first. Finished local work can therefore still end as expired,
+    lost or late, without its result.
+  - **To move:** copy the updated source; no call, stored format or option
+    changes. A host that needs a kept outcome delivered sends the engine an
+    input (a `wake`, for one); polling `status/1` is not enough.
 - **2026-12-23:** `status/1` and `deadlines/1` now answer the last committed
   state while the Unit is stopped and a checkpoint of its stream exists. The
   recovery read did not take the model out of the version tag that the Unit
