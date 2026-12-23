@@ -127,7 +127,12 @@ Each fun is a 1-arity function of its branch id returning an Envelope
 result map; each pair is invoked at most once per runner call, with
 `:brutal_kill` shutdown and no retries. A new runner call can invoke the
 same functions again, including with a restored or closed join; callers
-own admission and deduplication across calls.
+own admission and deduplication across calls. For that reason the child
+spec of `{Elzoo.Aggregation.Runner, opts}` is `restart: :temporary`: a
+supervisor does not start an exited runner again, because a restart would
+invoke every branch function again from the start options. `start_link/1`
+validates the options in the calling process, so a refusal is the return
+value `{:error, :invalid_options}` and no process starts or exits.
 Branch ids must be binaries present in the join declaration — duplicates,
 undeclared ids, non-binary ids, non-functions, empty declarations, missing
 supervisors and invalid join states are refused with
@@ -232,6 +237,20 @@ Apache-2.0 covers this copied source; upstream packages retain their licenses.
 Evidence concerns these recorded bytes and named claims, not downstream edits.
 
 ## Changes
+
+- **2026-12-24 (breaking):** the child spec of `Elzoo.Aggregation.Runner` is
+  now `restart: :temporary`. Before, it was the `use GenServer` default
+  `:permanent`, so a supervisor restarted an exited runner (also after a
+  normal stop) and every branch function was invoked again with the original
+  join, against "invoked at most once per runner call, no retries".
+  `Runner.start_link/1` now validates the options in the caller and returns
+  `{:error, :invalid_options}`; before, the refusal came from `init/1` as an
+  exit signal that killed a linked caller that does not trap exits.
+  **To move:** a consumer that wants a restart overrides the spec with
+  `Supervisor.child_spec({Elzoo.Aggregation.Runner, opts}, restart: ...)`
+  and owns the repeated branch calls. A caller that trapped exits to read
+  the refusal now reads the return value; no `{:EXIT, _, :invalid_options}`
+  message arrives.
 
 - **2026-12-15 (breaking):** `Runner.init/1` now rejects duplicate or unknown
   keyword keys and invalid `:task_supervisor` references (including booleans)

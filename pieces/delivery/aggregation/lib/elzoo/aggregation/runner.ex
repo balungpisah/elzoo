@@ -52,7 +52,24 @@ defmodule Elzoo.Aggregation.Runner do
   @clock_retry_ms 50
   @max_timer_ms 4_294_967_295
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  @doc """
+  One-shot child: `restart: :temporary`. A restart would invoke every branch
+  function again from the start options, so a supervisor never restarts it.
+  """
+  def child_spec(opts) do
+    %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, restart: :temporary}
+  end
+
+  @doc """
+  Validates the options in the caller, before any process or task exists, and
+  returns `{:error, :invalid_options}` for a refusal; nothing exits.
+  """
+  def start_link(opts) do
+    case validate_options(opts) do
+      {:ok, validated} -> GenServer.start_link(__MODULE__, {:validated, validated})
+      {:error, :invalid_options} -> {:error, :invalid_options}
+    end
+  end
 
   @doc "Run `Aggregation.decision/2` against the runner's live join state."
   def decision(runner, now), do: GenServer.call(runner, {:decision, now})
@@ -69,7 +86,31 @@ defmodule Elzoo.Aggregation.Runner do
   @allowed_options [:join, :branches, :task_supervisor]
 
   @impl true
+  def init({:validated, {join, branches, supervisor}}) do
+    Process.flag(:trap_exit, true)
+
+    state = %{
+      join: join,
+      supervisor: supervisor,
+      branches: %{},
+      tasks: %{},
+      timer: nil,
+      launched: 0,
+      accepted: 0,
+      refused: 0
+    }
+
+    {:ok, arm_deadline(launch_all(state, branches))}
+  end
+
   def init(opts) do
+    case validate_options(opts) do
+      {:ok, validated} -> init({:validated, validated})
+      {:error, :invalid_options} -> {:stop, :invalid_options}
+    end
+  end
+
+  defp validate_options(opts) do
     with true <- valid_keyword_opts?(opts, @allowed_options),
          join when is_map(join) <- Keyword.get(opts, :join),
          true <- Aggregation.valid_state?(join),
@@ -78,22 +119,9 @@ defmodule Elzoo.Aggregation.Runner do
          :ok <- failure_capacity(join, branches),
          supervisor <- Keyword.get(opts, :task_supervisor),
          true <- valid_supervisor?(supervisor) do
-      Process.flag(:trap_exit, true)
-
-      state = %{
-        join: join,
-        supervisor: supervisor,
-        branches: %{},
-        tasks: %{},
-        timer: nil,
-        launched: 0,
-        accepted: 0,
-        refused: 0
-      }
-
-      {:ok, arm_deadline(launch_all(state, branches))}
+      {:ok, {join, branches, supervisor}}
     else
-      _ -> {:stop, :invalid_options}
+      _ -> {:error, :invalid_options}
     end
   end
 
