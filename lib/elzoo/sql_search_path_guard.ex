@@ -42,6 +42,17 @@ defmodule Elzoo.SqlSearchPathGuard do
   objects and exercised statements against the harness's shadow families and are not an
   exhaustive proof of every runtime branch.
 
+  Further limits of this pass. A string is taken for SQL only when it holds one of the listed
+  statement forms or is the statement argument of a recognized query runner; other statement
+  forms (`CALL`, `MERGE`, `VALUES`, `UPDATE ONLY`, temporary tables, constraint triggers), other
+  runner functions and the string expressions of Ecto index or constraint definitions are not
+  roots. The function list is a list of names to refuse, not a list of names to allow, and a
+  quoted function name (`"lower"(x)`) is not matched. A helper reached through `import` is
+  followed, but a fragment passed to it as an argument is not traced into it. The pin check
+  below requires the pin statement in executable code of the declared file; it does not
+  establish that a declared function runs after it. That is reviewed by hand when the
+  declaration changes.
+
   Only the specific functions that execute strictly inside an enforced
   `SET LOCAL search_path = pg_catalog, pg_temp` boundary (`audit_log.ex`: `catalog/3`,
   `trigger_sql/1`, `probe/3`; `tenant_isolation.ex`: `reader_facts/2`, `tree_facts/4`) and
@@ -53,7 +64,8 @@ defmodule Elzoo.SqlSearchPathGuard do
   `audit_log/definitions.ex`) remain checked.
   """
 
-  @search_path_pin "SET LOCAL search_path = pg_catalog, pg_temp"
+  # The pin statement itself: a path that goes on with another schema is not the pin.
+  @search_path_pin_re ~r/SET LOCAL search_path = pg_catalog, pg_temp(?!\s*,)/
 
   # Function-level (not whole-file) exemptions for catalog-inspection helpers that execute
   # strictly after `SET LOCAL search_path = pg_catalog, pg_temp`.
@@ -258,21 +270,21 @@ defmodule Elzoo.SqlSearchPathGuard do
           if MapSet.member?(@non_code_attrs, attr), do: {nil, false}, else: {node, false}
 
         {:<>, _, _} = node, false ->
-          if String.contains?(flatten_concat(node), @search_path_pin),
+          if flatten_concat(node) =~ @search_path_pin_re,
             do: {nil, true},
             else: {node, false}
 
         {:<<>>, _, parts} = node, false when is_list(parts) ->
           found =
             case flatten_interpolated(parts) do
-              {:ok, text} -> String.contains?(text, @search_path_pin)
+              {:ok, text} -> text =~ @search_path_pin_re
               :skip -> false
             end
 
           if found, do: {nil, true}, else: {node, false}
 
         str, false when is_binary(str) ->
-          {str, String.contains?(str, @search_path_pin)}
+          {str, str =~ @search_path_pin_re}
 
         node, false ->
           {node, false}
@@ -295,7 +307,7 @@ defmodule Elzoo.SqlSearchPathGuard do
   # --- Module / function / attribute graph extraction ---
 
   defp extract_units(ast, file, exempt_funs) do
-    {units, top_nodes} = collect_modules(ast, [], file, exempt_funs, [], [])
+    {units, top_nodes} = collect_modules(ast, [], file, exempt_funs, [], [], %{})
 
     case top_nodes do
       [] ->
@@ -308,10 +320,10 @@ defmodule Elzoo.SqlSearchPathGuard do
     end
   end
 
-  defp collect_modules({:__block__, _meta, exprs}, prefix, file, exempt, units, top_acc)
+  defp collect_modules({:__block__, _meta, exprs}, prefix, file, exempt, units, top_acc, outer)
        when is_list(exprs) do
     Enum.reduce(exprs, {units, top_acc}, fn expr, {u, t} ->
-      collect_modules(expr, prefix, file, exempt, u, t)
+      collect_modules(expr, prefix, file, exempt, u, t, outer)
     end)
   end
 
@@ -321,12 +333,20 @@ defmodule Elzoo.SqlSearchPathGuard do
          file,
          exempt,
          units,
-         top_acc
+         top_acc,
+         outer
        ) do
     mod_parts = alias_parts(mod_ast)
     full_mod = prefix ++ mod_parts
     body_exprs = block_exprs(body)
-    aliases = collect_aliases(body_exprs, %{})
+    own_body = Enum.reject(body_exprs, &match?({:defmodule, _, _}, &1))
+
+    # An alias of the enclosing module is visible here. An alias written inside a function body
+    # is taken for the whole module: that can only add helper edges, never remove one.
+    aliases =
+      outer
+      |> Map.merge(collect_aliases(nested_alias_nodes(own_body), %{}, full_mod))
+      |> Map.merge(collect_aliases(body_exprs, %{}, full_mod))
 
     {nested_units, own_exprs, nested_aliases} =
       Enum.reduce(body_exprs, {[], [], %{}}, fn expr, {nu, oe, na} ->
@@ -337,7 +357,9 @@ defmodule Elzoo.SqlSearchPathGuard do
             na2 =
               if sub_parts == [], do: na, else: Map.put(na, hd(sub_parts), full_mod ++ sub_parts)
 
-            {u2, _} = collect_modules(expr, full_mod, file, exempt, nu, [])
+            # A declared exemption names functions of the file's outer module, not a function
+            # of the same name and arity in a module nested in it.
+            {u2, _} = collect_modules(expr, full_mod, file, MapSet.new(), nu, [], aliases)
             {u2, oe, na2}
 
           other ->
@@ -346,12 +368,45 @@ defmodule Elzoo.SqlSearchPathGuard do
       end)
 
     merged_aliases = Map.merge(nested_aliases, aliases)
-    unit = build_unit(full_mod, file, merged_aliases, Enum.reverse(own_exprs), exempt)
+
+    unit =
+      full_mod
+      |> build_unit(file, merged_aliases, Enum.reverse(own_exprs), exempt)
+      |> Map.put(:imports, collect_imports(own_body, full_mod, merged_aliases))
+
     {nested_units ++ [unit | units], top_acc}
   end
 
-  defp collect_modules(other, _prefix, _file, _exempt, units, top_acc) do
+  defp collect_modules(other, _prefix, _file, _exempt, units, top_acc, _outer) do
     {units, [other | top_acc]}
+  end
+
+  defp nested_alias_nodes(exprs) do
+    {_, found} =
+      Macro.prewalk(exprs, [], fn
+        {:alias, _, args} = node, acc when is_list(args) -> {node, [node | acc]}
+        other, acc -> {other, acc}
+      end)
+
+    Enum.reverse(found)
+  end
+
+  # Modules named by `import` anywhere in the module's own code (`only:`/`except:` are not
+  # applied: an edge to a helper that is not imported finds no node and adds nothing).
+  defp collect_imports(exprs, mod, aliases) do
+    {_, found} =
+      Macro.prewalk(exprs, [], fn
+        {:import, _, [target | _]} = node, acc ->
+          case resolve_target_mod(target, mod, aliases) do
+            parts when is_list(parts) -> {node, [parts | acc]}
+            _ -> {node, acc}
+          end
+
+        other, acc ->
+          {other, acc}
+      end)
+
+    Enum.uniq(found)
   end
 
   defp block_exprs({:__block__, _meta, exprs}) when is_list(exprs), do: exprs
@@ -361,7 +416,33 @@ defmodule Elzoo.SqlSearchPathGuard do
   defp alias_parts(atom) when is_atom(atom), do: [atom]
   defp alias_parts(_), do: []
 
-  defp collect_aliases(exprs, acc) do
+  # `alias __MODULE__.Child` names a module below the one being defined.
+  defp own_module_parts([{:__MODULE__, _, ctx} | rest], mod) when is_atom(ctx) and is_list(mod),
+    do: mod ++ rest
+
+  defp own_module_parts(parts, _mod), do: parts
+
+  defp collect_aliases(exprs, acc, mod) do
+    exprs
+    |> Enum.map(fn
+      {:alias, meta, [{:__aliases__, ameta, parts} | rest]} ->
+        {:alias, meta, [{:__aliases__, ameta, own_module_parts(parts, mod)} | rest]}
+
+      {:alias, meta, [{{:., dmeta, [{:__aliases__, ameta, base}, :{}]}, cmeta, subs}]} ->
+        {:alias, meta,
+         [{{:., dmeta, [{:__aliases__, ameta, own_module_parts(base, mod)}, :{}]}, cmeta, subs}]}
+
+      other ->
+        other
+    end)
+    |> Enum.filter(fn
+      {:alias, _, [{:__aliases__, _, parts} | _]} -> Enum.all?(parts, &is_atom/1)
+      _ -> true
+    end)
+    |> collect_plain_aliases(acc)
+  end
+
+  defp collect_plain_aliases(exprs, acc) do
     Enum.reduce(exprs, acc, fn
       {:alias, _meta, [{:__aliases__, _, parts}]}, map ->
         Map.put(map, List.last(parts), parts)
@@ -1461,6 +1542,13 @@ defmodule Elzoo.SqlSearchPathGuard do
 
   defp resolve_target_mod({:__MODULE__, _, _}, mod, _aliases), do: mod
 
+  defp resolve_target_mod({:__aliases__, _, [{:__MODULE__, _, ctx} | rest]}, mod, _aliases)
+       when is_atom(ctx) and is_list(mod),
+       do: mod ++ rest
+
+  defp resolve_target_mod({:__aliases__, _, [first | _]}, _mod, _aliases) when not is_atom(first),
+    do: nil
+
   defp resolve_target_mod({:__aliases__, _, [first | rest]}, _mod, aliases) do
     case Map.get(aliases, first) do
       nil -> [first | rest]
@@ -1575,6 +1663,8 @@ defmodule Elzoo.SqlSearchPathGuard do
         end)
       end)
 
+    node_index = add_import_edges(node_index, units)
+
     literal_roots =
       for {full_key, entry} <- node_index,
           Enum.any?(entry.strings, fn {_line, str} -> sql_literal?(str) end),
@@ -1628,6 +1718,34 @@ defmodule Elzoo.SqlSearchPathGuard do
     (node_violations ++ caller_violations)
     |> Enum.uniq()
     |> Enum.sort_by(fn v -> {v.file, v.line, v.rule, v.detail} end)
+  end
+
+  # A call without a module that the module does not define itself is a call of an imported
+  # function when an imported module defines that name and arity.
+  defp add_import_edges(node_index, units) do
+    imports =
+      Enum.reduce(units, %{}, fn unit, acc ->
+        case Map.get(unit, :imports, []) do
+          [] -> acc
+          mods -> Map.update(acc, unit.module, mods, &Enum.uniq(&1 ++ mods))
+        end
+      end)
+
+    if imports == %{} do
+      node_index
+    else
+      Map.new(node_index, fn {{mod, _key} = full_key, entry} ->
+        edges =
+          for imported <- Map.get(imports, mod, []),
+              {name, arity} <- entry.local_calls,
+              not Map.has_key?(node_index, {mod, {:fun, name, arity}}),
+              Map.has_key?(node_index, {imported, {:fun, name, arity}}),
+              into: MapSet.new(),
+              do: {imported, name, arity}
+
+        {full_key, %{entry | string_remote_calls: MapSet.union(entry.string_remote_calls, edges)}}
+      end)
+    end
   end
 
   defp propagate_caller_fragments(node_index, reachable, sql_params, arg_strings) do

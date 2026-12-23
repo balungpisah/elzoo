@@ -643,6 +643,114 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
              ] = SqlSearchPathGuard.scan_root(tmp_root)
     end
 
+    test "a helper reached through import, a __MODULE__ alias, an outer alias or an alias in a function body is checked" do
+      helper = """
+      defmodule Fix.H do
+        def clause, do: "lower(name) = $1"
+      end
+      """
+
+      query = ~S|Ecto.Adapters.SQL.query!(repo, "SELECT id FROM t WHERE " <> |
+
+      callers = [
+        # Positive control: the form that was already followed.
+        "defmodule Fix.A do\n  alias Fix.H\n  def run(repo), do: #{query}H.clause(), [])\nend\n",
+        "defmodule Fix.A do\n  import Fix.H\n  def run(repo), do: #{query}clause(), [])\nend\n",
+        "defmodule Fix.A do\n  import Fix.H, only: [clause: 0]\n" <>
+          "  def run(repo), do: #{query}clause(), [])\nend\n",
+        "defmodule Fix.A do\n  alias Fix.H\n  defmodule Inner do\n" <>
+          "    def run(repo), do: #{query}H.clause(), [])\n  end\nend\n",
+        "defmodule Fix.A do\n  def run(repo) do\n    alias Fix.H\n" <>
+          "    #{query}H.clause(), [])\n  end\nend\n"
+      ]
+
+      for caller <- callers do
+        assert [%{line: 2, rule: :unqualified_hijackable_function}] =
+                 SqlSearchPathGuard.scan_source(helper <> caller, "fix.ex"),
+               caller
+      end
+
+      child = "  defmodule K do\n    def clause, do: \"lower(name) = $1\"\n  end\n"
+
+      for caller <- [
+            "defmodule Fix.A do\n  alias __MODULE__.K\n#{child}" <>
+              "  def run(repo), do: #{query}K.clause(), [])\nend\n",
+            "defmodule Fix.A do\n#{child}" <>
+              "  def run(repo), do: #{query}__MODULE__.K.clause(), [])\nend\n"
+          ] do
+        assert [%{rule: :unqualified_hijackable_function}] =
+                 SqlSearchPathGuard.scan_source(caller, "fix.ex"),
+               caller
+      end
+
+      # An import alone adds no edge: the helper is checked only where it is called.
+      assert [] =
+               SqlSearchPathGuard.scan_source(
+                 helper <>
+                   "defmodule Fix.A do\n  import Fix.H\n" <>
+                   "  def run(repo), do: #{query}\"id = $1\", [])\nend\n",
+                 "fix.ex"
+               )
+    end
+
+    test "an exemption names a function of the outer module, not one in a nested module" do
+      source = """
+      defmodule Fix.Outer do
+        def catalog(repo, a, b), do: Ecto.Adapters.SQL.query!(repo, "SELECT lower(x) FROM pg_class", [a, b])
+        defmodule Inner do
+          def catalog(repo, a, b), do: Ecto.Adapters.SQL.query!(repo, "SELECT lower(x) FROM user_table", [a, b])
+        end
+      end
+      """
+
+      assert [%{line: 4, rule: :unqualified_hijackable_function}] =
+               SqlSearchPathGuard.scan_source(source, "fix.ex",
+                 exempt_functions: MapSet.new([{:catalog, 3}])
+               )
+    end
+
+    test "scan_root/1 does not take a search_path that goes on after pg_temp for the pin" do
+      tmp_root =
+        Path.join(
+          System.tmp_dir!(),
+          "elzoo_sql_wide_pin_#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
+        )
+
+      tenant_dir = Path.join(tmp_root, "pieces/state/tenant-isolation/lib/elzoo")
+      File.mkdir_p!(tenant_dir)
+      on_exit(fn -> File.rm_rf!(tmp_root) end)
+
+      write = fn statement ->
+        File.write!(
+          Path.join(tenant_dir, "tenant_isolation.ex"),
+          """
+          defmodule Elzoo.TenantIsolation do
+            defp pin(repo), do: Ecto.Adapters.SQL.query!(repo, #{inspect(statement)}, [])
+            defp reader_facts(_repo, _p), do: "SELECT lower(x)"
+          end
+          """
+        )
+      end
+
+      for wide <- [
+            "SET LOCAL search_path = pg_catalog, pg_temp, public",
+            "SET LOCAL search_path = pg_catalog, pg_temp , \"$user\""
+          ] do
+        write.(wide)
+
+        assert [%{rule: :missing_search_path_pin}] = SqlSearchPathGuard.scan_root(tmp_root),
+               wide
+      end
+
+      for exact <- [
+            "SET LOCAL search_path = pg_catalog, pg_temp",
+            "SET LOCAL search_path = pg_catalog, pg_temp;"
+          ] do
+        write.(exact)
+        assert [] = SqlSearchPathGuard.scan_root(tmp_root), exact
+      end
+    end
+
     test "scan_root/1 narrows audit_log/definitions.ex exemption to listed DDL functions only" do
       tmp_root =
         Path.join(
