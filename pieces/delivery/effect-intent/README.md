@@ -169,8 +169,10 @@ retained. Retained evidence is a bounded event/attempt/time plus SHA-256 summary
 the raw result, not the raw provider value. The consumer retains authenticated
 source material if its audit/reconciliation obligations require it.
 
-The production codec uses canonical deterministic **uncompressed ETF**, rejects
-compressed input before decoding, uses safe decoding and checks a roundtrip.
+The production codec is the canonical `EZC1` framing (`Model.binary/1`,
+`Model.decode_term/2`; see the 2026-12-10 entry under Changes), not ETF. It
+refuses raw or compressed ETF, non-canonical integers and lengths, unknown
+atoms, nesting above 64 and trailing bytes.
 It validates the model/history and replays the actual Cure policy for event folds.
 Startup checks trust the limits declared in the Store tuple; the host must
 keep that declaration consistent with what the Adapter enforces. An enforcement

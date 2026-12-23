@@ -12,7 +12,11 @@ are recorded in the [research study](research/orchestration-references.md).
 “Coverage” means we can identify the responsibilities, shared contracts and
 missing evidence for a representative workflow. It does not mean the product
 can already be built from ready Pieces or that all regulatory/product needs
-are covered. In particular, money and identity remain unimplemented contracts.
+are covered. The Ledger now lists `domain/money`, `domain/pricing`,
+`domain/payment-lifecycle`, `domain/invoice`, `domain/principal` and
+`integration/token-verify` as ready (subset); the provider integrations
+`integration/identity` and `integration/payments` remain deferred, with no
+source.
 
 ## Representative assemblies and dangerous failures
 

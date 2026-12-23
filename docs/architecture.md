@@ -65,8 +65,9 @@ making its source delivery independent of a central host.
 
 Named/versioned Port descriptors and one-input/one-output outer interfaces now
 live in `core/port` and `core/assembly`. They check declared compatibility only;
-Cure compilation separately checks Cure function types. Delivery/wiring remains
-ELZ-003 work and live foreign payload validation remains ELZ-004 work. The
+Cure compilation separately checks Cure function types. Delivery and wiring
+were ELZ-003 work and live foreign payload validation was ELZ-004 work; both
+issues are closed, and the [Piece Ledger](../LEDGER.md) lists what is ready. The
 existing `core/operator` transition and its laws are unchanged.
 
 ## Present versus target
@@ -415,11 +416,13 @@ adopted merely because its documentation exists. The historical spike that
 motivated this design is commit `ffd64a4` of the consumer repository,
 not a dependency of this repository.
 
-## Open design tasks
+## Design tasks named above (all closed)
 
-These are the workflow's existing task keys, not a second task system. Until
-each issue closes, its row remains unresolved and is not an implementation
-claim:
+These are the workflow's task keys, not a second task system. They were open
+when this section was written. All six issues are now closed (#3, #6, #7, #9,
+#10 and #11, between 2026-11-05 and 2026-11-08), so no row below is an open
+task. Each row is kept as the record of what its task was to settle; the
+[Piece Ledger](../LEDGER.md) and each Piece's README state what is implemented:
 
 * `ELZ-003`: specify the canonical envelope encoding and schema-version
   compatibility rules for a hop.
@@ -433,11 +436,11 @@ claim:
 * `ELZ-009`: the durable-state boundary and its PostgreSQL (Ecto SQL/Postgrex)
   Store selection are recorded in [ELZ-009](work/ELZ-009.md), with K1–K11
   conformance and crash/recovery scenarios. Disk/fsync semantics remain
-  upstream; this row closes with the issue.
+  upstream.
 * `ELZ-010`: Oban 2.24.2 selected (`adapt`) by executable comparisons with
   AshOban and Reactor; transaction scope (submission stream, Run-stream CAS,
   caller-transaction refusal), idempotency and the schema-upcast deferral are
-  recorded in [ELZ-010](work/ELZ-010.md); this row closes with the issue.
+  recorded in [ELZ-010](work/ELZ-010.md).
 
 P4 OS-process isolation, telemetry redaction, and generated manifest are
 deferred catalogue work. If a product pulls one forward, the workflow must

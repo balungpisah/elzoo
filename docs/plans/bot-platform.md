@@ -1,5 +1,13 @@
 # Bot platform track (P13)
 
+> **Correction, 2026-12-23.** Where this page says that a breaking change to a
+> ready Piece needs a new Piece ID, that rule was replaced on 2026-11-26. A
+> ready Piece keeps its ID through a breaking change and records a dated entry
+> in the `## Changes` section of its README; a new ID is only for a new
+> capability or a split ([AGENTS.md section 3](../../AGENTS.md#3-build-standards),
+> [choices](../choices.md#a-ready-piece-improves-in-place-2026-11-26)). The text below
+> is kept as written.
+
 Owner priority, 2026-11-11: the owner selected a recipe-driven bot platform as
 a concrete product aim and asked that the catalogue serve it first. This page
 is the plan for that aim. It is planning input. It publishes no task, admits no
