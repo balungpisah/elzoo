@@ -110,7 +110,10 @@ Connect as a non-owner, non-`BYPASSRLS` role at READ COMMITTED.
   `:compensated` or `:needs_operator`; `wait` is `nil` or `%{step, for, admission}` with `for`
   `:charge_intent` or `:refund_intent` (with the intent's admission), `:retry` or `:busy`
   (admission `nil`). A checkout with an allowance resumed through a binding without the Needs
-  is `{:error, :invalid}` with nothing called.
+  is `{:error, :invalid}` with nothing called. On a `:compensated` checkout that has a `failed`
+  `invoice`, `settle` or `wallet` step, `resume/3` asks that Piece for a late effect (see "A
+  late effect whose holder is gone"): it can answer `:compensated` with `wait` `:retry`, or
+  `:needs_operator`.
 - `get(b, tenant, %{checkout_id})` returns `{:ok, %{checkout_id, kind, state, failure,
   revision, steps}}`, each step `%{step, position, group, state, result, failure,
   compensation}` in position order. A step's `state` is `:started`, `:succeeded`, `:failed`,
@@ -226,6 +229,33 @@ already reached `:needs_operator` while the stalled step was recorded `failed`, 
 is recorded `succeeded` with its result and compensation for operator inspection and the checkout
 stays `:needs_operator` with no further compensation run.
 
+**A late effect whose holder is gone.** The paragraph above needs the stale holder alive and
+its own writes to succeed. A stale holder that dies right after its call commits (or whose
+database is unavailable then) records nothing, and the checkout cannot prevent that commit: the
+reused Pieces run their own transactions and refuse a caller's, so no checkout lease or state
+is checked in the transaction of the effect. The checkout asks for the effect instead. For
+each `failed` `invoice`, `settle` or `wallet` step, every `resume/3` that finds the checkout
+`:compensated` or makes it so runs that step's compensation by its key before it returns.
+
+- The Piece knows nothing under the key (the journal's `:unknown_operation`; the invoice's
+  `:unknown_payment`, `:unknown_invoice` or `:nothing_applied`): nothing is written.
+- The effect was there and is reversed now, or was reversed before (the journal's
+  `:already_reversed`, the invoice's `:duplicate`): the step is `compensated` with result
+  `:applied` and its compensation, and the checkout stays or becomes `:compensated`.
+- The effect is there and its reversal is refused (a spent wallet's `:insufficient_funds`):
+  the step is `compensation_failed` with that reason and the checkout `:needs_operator`, so
+  `list_running/3` lists it.
+- The Piece is `:unavailable`: nothing is written and `resume/3` returns the stored state with
+  `wait: %{step, for: :retry, admission: nil}`, for a `:compensated` checkout too; its
+  `:in_transaction` or `:isolation`, and a stale journal value's `:invalid`, are `resume/3`'s
+  own error.
+
+A step that failed with `:conflict` is not asked: its key holds another request, which is not
+the checkout's to reverse. The `charge` and `allowance` steps are not asked either: a payment's
+state is final in payment-lifecycle, and a grant after a refusal is against the Need's rule.
+A credit that commits after the last check stays in the wallet with the step `failed` until the
+next `resume/3` of that checkout (see "Limits").
+
 ## The host's side
 
 - **Intents.** The checkout drives no intent. A `:charge_intent` or `:refund_intent` wait
@@ -275,6 +305,17 @@ stays `:needs_operator` with no further compensation run.
   over after expiry; the stale holder's checkout writes are fenced (`{:error, :unavailable}`),
   though the in-flight Need's side effect remains subject to the Need's idempotency contract.
   Choose `lease_ms` to exceed the host's Need time bound.
+- A stale holder's effect can commit after the checkout is `:compensated`, and the checkout
+  cannot prevent it: no lease is checked in the reused Piece's transaction. While that holder
+  lives and its writes succeed it compensates at once. If it dies at its commit, the wallet
+  keeps the credit (or the invoice the payment) and the checkout reads `:compensated` with the
+  step `failed` until a later `resume/3` of that checkout finds and reverses it; nothing lists
+  it before, because `list_running/3` lists no `:compensated` checkout. The host resumes a
+  checkout once more after `resume/3` returned `:compensated`, later than its longest stall
+  (a paused process, a Need or statement timeout), and keeps the IDs to do so. A stale holder
+  paused longer than that is found only by a still later `resume/3`. A checkout already
+  `:needs_operator` is not checked. A late grant after a refusal is the allowance Need's to
+  prevent.
 - `:compensated` covers the checkout's own refund, not a host refund still pending.
 - A failed compensation stops the checkout for an operator, and no operator API is supplied.
   No inventory reservation, per-step timeout, quota adjustment or tax.
@@ -286,6 +327,23 @@ own; the host owns the intents, the Needs and when to resume.
 
 ## Changes
 
+- **2026-12-23 (breaking):** a stale holder's effect that committed with nobody left to
+  reconcile it (the holder died at its commit, or its own writes failed) is now found. Before,
+  the wallet kept the credit, or the invoice the payment, while the checkout read
+  `:compensated` with the step `failed`, and no call recorded it. Now `resume/3` runs the
+  compensation of each `failed` `invoice`, `settle` or `wallet` step by its key whenever it
+  finds the checkout `:compensated` or makes it so, and records what it finds (see "A late effect whose holder is gone"). What breaks: a
+  `resume/3` of a `:compensated` checkout with such a step is no longer free of Piece calls
+  (one refused `reverse/3` or `reverse_payment/3` per call when nothing is there); it can
+  return `:compensated` with `wait: %{for: :retry}` when that Piece is unavailable, a Piece's
+  `:in_transaction` or `:isolation`, or `:needs_operator` when a found effect cannot be
+  reversed; a step can move from `failed` to `compensated` or `compensation_failed` and the
+  checkout from `:compensated` to `:needs_operator`; and reaching `:compensated` takes one
+  more Piece call per such step. The commit itself is still not prevented. **To move:** after
+  `resume/3` returns `:compensated`, resume that checkout once more later than the host's
+  longest stall, and once every checkout that an earlier revision left `:compensated` with a
+  `failed` `invoice`, `settle` or `wallet` step; handle a `:retry` wait on a `:compensated`
+  checkout by resuming again. No schema change.
 - **2026-12-13 (breaking):** a stale holder's late effect on a `:compensated` checkout is now
   recorded on its step. Before, a compensation that completed left the step `failed` with no
   result, and a compensation that waited for a `:refund_intent` or answered `:retry` (a

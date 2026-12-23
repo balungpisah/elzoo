@@ -34,6 +34,9 @@ defmodule Elzoo.LedgerCheckoutTest do
   @refunded {:ok, %{provider_ref: "re_1", state: :succeeded}}
   @steps_insert ~r/INSERT INTO "[a-z0-9_]+"\.elzoo_checkout_steps/
   @steps_update ~r/UPDATE "[a-z0-9_]+"\.elzoo_checkout_steps/
+  @journal_insert ~r/INSERT INTO "[a-z0-9_]+"\.elzoo_journal_operations/
+  # A resume/3 held right after verify_step_lease commits for :wallet, before the journal post.
+  @before_wallet_post [@steps_insert, @steps_insert, "commit", "commit"]
 
   setup_all do
     if Enum.any?(
@@ -378,6 +381,51 @@ defmodule Elzoo.LedgerCheckoutTest do
     end)
   end
 
+  # A resume/3 in its own unlinked process, held at a query by the gate, so a test can kill it.
+  defp held_unlinked(b, id, patterns) do
+    pid = spawn(fn -> receive(do: (:go -> resume(b, id))) end)
+    Log.gate!(patterns, pid)
+    send(pid, :go)
+    assert_receive {:gated, ^pid}, 5_000
+    pid
+  end
+
+  # A top-up to an account not yet open whose stale holder is held before the wallet post while
+  # a replacement takes the expired lease, is refused the post (:unknown_account), refunds the
+  # charge and ends :compensated. The account opens after. Returns the held stale process.
+  defp late_wallet!(ctx, id) do
+    short = %{ctx.b | lease_ms: 150}
+    open!(short, top_up(id, to: "wallet:bob"))
+    charged!(%{ctx | b: short}, id)
+    stale = held_unlinked(short, id, @before_wallet_post)
+    await_lease_free!(ctx.p, id)
+
+    assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+             resume(ctx.b, id)
+
+    refund!(ctx, id, a)
+    assert resume(ctx.b, id) == {:ok, %{state: :compensated, wait: nil}}
+    assert %{state: :failed, failure: :unknown_account} = step(ctx.b, id, :wallet)
+
+    {:ok, :applied} =
+      Journal.open_account(ctx.journal, "T1", %{
+        account_id: "wallet:bob",
+        currency: eur_currency(),
+        allow_negative: false
+      })
+
+    stale
+  end
+
+  # Lets the held stale holder run its journal post and kills it right after the post's commit:
+  # the effect is durable and the holder reconciles nothing.
+  defp commit_and_die!(stale) do
+    Log.gate!([@journal_insert, "commit"], stale)
+    send(stale, :open)
+    assert_receive {:gated, ^stale}, 5_000
+    Process.exit(stale, :kill)
+  end
+
   # A top-up with an allowance whose stale holder is held inside the grant Need while a
   # replacement takes the expired lease, is refused the grant and compensates the checkout to
   # :compensated. Returns the stale resume/3 task and the process holding the grant.
@@ -603,13 +651,18 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert operations(ctx) == []
       assert %{"cash" => 0, "receivable" => 0} = balances(ctx)
 
-      # Running resume/3 again after :compensated changes nothing.
+      # Running resume/3 again after :compensated changes nothing: its only Piece call is the
+      # late-effect check of the failed settle step, a reversal that the journal refuses
+      # (:unknown_operation) and rolls back.
       revision = get!(ctx.b, "c2").revision
       mark = Log.mark()
       assert resume(ctx.b, "c2") == {:ok, %{state: :compensated, wait: nil}}
       assert get!(ctx.b, "c2").revision == revision
-      assert effects(mark, [:refund, :reverse_payment, :journal, :apply_payment]) == []
-      assert Log.piece_calls(self(), mark) == []
+      assert effects(mark, [:refund, :reverse_payment, :journal, :apply_payment]) == [:journal]
+      calls = Log.piece_calls(self(), mark)
+      assert calls != [] and Enum.all?(calls, fn {:query, _, sql} -> sql =~ "elzoo_journal" end)
+      assert operations(ctx) == []
+      assert %{"cash" => 0, "receivable" => 0} = balances(ctx)
       assert_rows!(ctx)
     end
   end
@@ -1323,6 +1376,177 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert resume(ctx.b, "c-stale-wallet") == {:ok, %{state: :compensated, wait: nil}}
       assert get!(ctx.b, "c-stale-wallet").revision == after_revision
       assert_rows!(ctx)
+    end
+
+    test "a stale wallet post that commits after :compensated and whose holder dies at the commit is reversed and recorded by the next resume/3",
+         ctx do
+      stale = late_wallet!(ctx, "c-late-dead")
+      commit_and_die!(stale)
+
+      # The holder is dead: the credit is in the wallet, the checkout reads :compensated with the
+      # step failed, and no list names it.
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {100, -100}
+      assert [["checkout/c-late-dead/wallet", nil]] = operations(ctx)
+      assert %{state: :compensated, revision: revision} = get!(ctx.b, "c-late-dead")
+      assert %{state: :failed, failure: :unknown_account} = step(ctx.b, "c-late-dead", :wallet)
+      assert list(ctx.b, :open) == {:ok, %{checkout_ids: [], more: false}}
+      assert list(ctx.b, :needs_operator) == {:ok, %{checkout_ids: [], more: false}}
+
+      # The next resume/3 asks the journal by the step's key, reverses the credit and records it.
+      assert resume(ctx.b, "c-late-dead") == {:ok, %{state: :compensated, wait: nil}}
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
+
+      assert %{
+               state: :compensated,
+               result: :applied,
+               failure: nil,
+               compensation: %{
+                 kind: :reverse,
+                 operation_id: "checkout/c-late-dead/c/wallet",
+                 reverses: "checkout/c-late-dead/wallet"
+               }
+             } = step(ctx.b, "c-late-dead", :wallet)
+
+      assert %{state: :compensated, failure: :unknown_account, revision: after_revision} =
+               get!(ctx.b, "c-late-dead")
+
+      assert after_revision == revision + 1
+
+      assert operations(ctx) == [
+               ["checkout/c-late-dead/c/wallet", "checkout/c-late-dead/wallet"],
+               ["checkout/c-late-dead/wallet", nil]
+             ]
+
+      # Once more: one reversal, nothing written again.
+      assert resume(ctx.b, "c-late-dead") == {:ok, %{state: :compensated, wait: nil}}
+      assert get!(ctx.b, "c-late-dead").revision == after_revision
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
+      assert_rows!(ctx)
+    end
+
+    test "a stale wallet post that commits while the replacement holds its refusal, its holder dead at the commit, is reversed by the resume/3 that compensates",
+         ctx do
+      short = %{ctx.b | lease_ms: 150}
+      open!(short, top_up("c-late-mirror", to: "wallet:bob"))
+      charged!(%{ctx | b: short}, "c-late-mirror")
+      stale = held_unlinked(short, "c-late-mirror", @before_wallet_post)
+      await_lease_free!(ctx.p, "c-late-mirror")
+
+      # The replacement is held with the journal's refusal (:unknown_account) not yet recorded.
+      replacement = held(ctx.b, "c-late-mirror", [@journal_insert, "rollback"])
+      assert %{state: :started} = step(ctx.b, "c-late-mirror", :wallet)
+
+      {:ok, :applied} =
+        Journal.open_account(ctx.journal, "T1", %{
+          account_id: "wallet:bob",
+          currency: eur_currency(),
+          allow_negative: false
+        })
+
+      # The stale post commits and its holder dies before it reconciles anything.
+      commit_and_die!(stale)
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {100, -100}
+      assert %{state: :started} = step(ctx.b, "c-late-mirror", :wallet)
+
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               release(replacement)
+
+      assert %{state: :failed, failure: :unknown_account} = step(ctx.b, "c-late-mirror", :wallet)
+      refund!(ctx, "c-late-mirror", a)
+
+      # The resume/3 that compensates checks before it returns: no further host call is needed.
+      assert resume(ctx.b, "c-late-mirror") == {:ok, %{state: :compensated, wait: nil}}
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
+
+      assert %{state: :compensated, result: :applied, compensation: %{kind: :reverse}} =
+               step(ctx.b, "c-late-mirror", :wallet)
+
+      assert refunds(ctx, "c-late-mirror") == [{"comp/charge", 100, :succeeded}]
+      assert_rows!(ctx)
+    end
+
+    test "a late wallet credit already spent when resume/3 finds it stops the checkout :needs_operator and listed",
+         ctx do
+      stale = late_wallet!(ctx, "c-late-spent")
+      commit_and_die!(stale)
+
+      {:ok, :applied} =
+        Journal.post(ctx.journal, "T1", %{
+          operation_id: "spend-late",
+          actor_ref: "svc:shop",
+          reason: "spend",
+          postings: [
+            %{account_id: "wallet:bob", amount: eur(-60)},
+            %{account_id: "shop", amount: eur(60)}
+          ]
+        })
+
+      assert resume(ctx.b, "c-late-spent") == {:ok, %{state: :needs_operator, wait: nil}}
+
+      assert %{
+               state: :compensation_failed,
+               result: :applied,
+               failure: :insufficient_funds,
+               compensation: %{kind: :reverse, reverses: "checkout/c-late-spent/wallet"}
+             } = step(ctx.b, "c-late-spent", :wallet)
+
+      assert list(ctx.b, :needs_operator) ==
+               {:ok, %{checkout_ids: ["c-late-spent"], more: false}}
+
+      assert balance(ctx, "wallet:bob") == 40
+      assert_rows!(ctx)
+    end
+
+    test "the late-effect check never reverses an operation of another request under the step's key",
+         ctx do
+      # The host posted another operation under the wallet step's key: the step fails :conflict.
+      foreign = %{
+        operation_id: "checkout/c-late-foreign/wallet",
+        actor_ref: "svc:shop",
+        reason: "another request",
+        postings: [
+          %{account_id: "cash", amount: eur(7)},
+          %{account_id: "shop", amount: eur(-7)}
+        ]
+      }
+
+      {:ok, :applied} = Journal.post(ctx.journal, "T1", foreign)
+      open!(ctx.b, top_up("c-late-foreign"))
+      charged!(ctx, "c-late-foreign")
+
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(ctx.b, "c-late-foreign")
+
+      refund!(ctx, "c-late-foreign", a)
+      mark = Log.mark()
+      assert resume(ctx.b, "c-late-foreign") == {:ok, %{state: :compensated, wait: nil}}
+      assert resume(ctx.b, "c-late-foreign") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :failed, failure: :conflict} = step(ctx.b, "c-late-foreign", :wallet)
+      assert effects(mark, [:journal]) == []
+      assert operations(ctx) == [["checkout/c-late-foreign/wallet", nil]]
+      assert %{"cash" => 7, "shop" => -7} = balances(ctx)
+    end
+
+    test "a late-effect check that the journal cannot answer waits :retry on the :compensated checkout with nothing written",
+         ctx do
+      {:ok, b} =
+        binding(AppRepo, ctx.p, ctx.lc, ctx.inv, Journal.new(repo: FaultRepo, prefix: ctx.p))
+
+      stale = late_wallet!(%{ctx | b: b}, "c-late-retry")
+      commit_and_die!(stale)
+      revision = get!(b, "c-late-retry").revision
+
+      Faults.script(FaultRepo, [:raise_before])
+
+      assert resume(b, "c-late-retry") ==
+               {:ok, %{state: :compensated, wait: %{step: :wallet, for: :retry, admission: nil}}}
+
+      assert get!(b, "c-late-retry").revision == revision
+      assert balance(ctx, "wallet:bob") == 100
+
+      assert resume(b, "c-late-retry") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :compensated, result: :applied} = step(b, "c-late-retry", :wallet)
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
     end
 
     test "a stale wallet post that lands after the checkout reached :needs_operator is recorded :succeeded with its compensation and keeps :needs_operator",

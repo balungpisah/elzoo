@@ -365,15 +365,24 @@ defmodule Elzoo.LedgerCheckout do
          do: {:ok, %{state: c.state, wait: %{step: current(c), for: :busy, admission: nil}}}
   end
 
-  # The holder's loop: each pass records progress or returns.
+  # The holder's loop: each pass records progress or returns. A checkout that is :compensated,
+  # found so or just made so, is checked for a late effect (late/4) before the call returns.
   defp drive(b, tenant, id, token) do
     with {:ok, c} <- load(b, tenant, id),
          :ok <- if(needs?(b, c.declaration), do: :ok, else: {:error, :invalid}) do
       outcome =
         case c.state do
-          :running -> forward(b, tenant, c, token)
-          :compensating -> backward(b, tenant, c, token)
-          state -> {:done, state}
+          :running ->
+            forward(b, tenant, c, token)
+
+          :compensating ->
+            backward(b, tenant, c, token)
+
+          :compensated ->
+            with :clear <- late(b, tenant, c, token), do: {:done, :compensated}
+
+          state ->
+            {:done, state}
         end
 
       case outcome do
@@ -478,13 +487,7 @@ defmodule Elzoo.LedgerCheckout do
            amount: d.amount
          }) do
       {:ok, result} when result in [:applied, :duplicate] ->
-        {:ok, result,
-         %{
-           kind: :reverse_payment,
-           reversal_id: "checkout/" <> d.checkout_id <> "/c/invoice",
-           payment_ref: ref,
-           amount: :remaining
-         }}
+        {:ok, result, compensation(d, :invoice)}
 
       other ->
         piece(other)
@@ -502,12 +505,7 @@ defmodule Elzoo.LedgerCheckout do
            postings: [%{account_id: d.to, amount: d.amount}, %{account_id: d.from, amount: minus}]
          }) do
       {:ok, result} when result in [:applied, :duplicate] ->
-        {:ok, result,
-         %{
-           kind: :reverse,
-           operation_id: "checkout/" <> d.checkout_id <> "/c/" <> Atom.to_string(name),
-           reverses: op
-         }}
+        {:ok, result, compensation(d, name)}
 
       other ->
         journal_piece(b, other)
@@ -526,6 +524,22 @@ defmodule Elzoo.LedgerCheckout do
       _ -> :retry
     end
   end
+
+  # The compensation of an invoice, settle or wallet step, fixed by the declaration.
+  defp compensation(d, :invoice),
+    do: %{
+      kind: :reverse_payment,
+      reversal_id: "checkout/" <> d.checkout_id <> "/c/invoice",
+      payment_ref: "checkout/" <> d.checkout_id,
+      amount: :remaining
+    }
+
+  defp compensation(d, name) when name in [:settle, :wallet],
+    do: %{
+      kind: :reverse,
+      operation_id: "checkout/" <> d.checkout_id <> "/c/" <> Atom.to_string(name),
+      reverses: operation_id(d, name)
+    }
 
   # The charge (coordinator decision on #902): create/3 with the approved terms first, so a
   # payment of other approved terms is create/3's :conflict; then by the payment's state, after
@@ -644,6 +658,107 @@ defmodule Elzoo.LedgerCheckout do
           end
         end
     end
+  end
+
+  # ── late effects ────────────────────────────────────────────────────────
+
+  # A failed invoice, settle or wallet step can still hold an effect: a stale holder's call that
+  # committed after another holder read the Piece's refusal, when the stale holder died (or its
+  # own writes failed) before reconcile_stale_effect/6 recorded it. The reused Pieces run their
+  # own transactions, so the checkout cannot fence that commit; it asks for it instead. Every
+  # resume/3 that finds or makes the checkout :compensated runs the compensation of each such
+  # step by its key before it returns:
+  # - the Piece knows no effect under the key: nothing is written (:clear when none has one);
+  # - the effect was there and is reversed now or was before: the step :compensated;
+  # - the effect is there and its reversal is refused: the step :compensation_failed and the
+  #   checkout :needs_operator;
+  # - :unavailable, :in_transaction, :isolation or a stale journal value: nothing is written and
+  #   resume/3 answers the wait or the error.
+  # A step failed :conflict is not asked: its key holds another request, which is not the
+  # checkout's to reverse. The charge and the allowance are not asked either: a payment's state
+  # is final in payment-lifecycle, and a grant after a refusal is against the Need's rule.
+  defp late(b, tenant, c, token) do
+    c.steps
+    |> Enum.filter(
+      &(&1.state == :failed and &1.step in [:invoice, :settle, :wallet] and
+          &1.failure != "conflict")
+    )
+    |> Enum.sort_by(& &1.position, :desc)
+    |> Enum.reduce_while(:clear, fn step, :clear ->
+      compensation = compensation(c.declaration, step.step)
+
+      case late_effect(b, tenant, c.declaration, compensation) do
+        :absent ->
+          {:cont, :clear}
+
+        :compensated ->
+          {:halt, record_late(b, tenant, c, step.step, compensation, :compensated, token)}
+
+        {:fail, _} = failed ->
+          {:halt, record_late(b, tenant, c, step.step, compensation, failed, token)}
+
+        other ->
+          {:halt, outcome(step.step, other)}
+      end
+    end)
+  end
+
+  defp late_effect(b, tenant, d, %{kind: :reverse_payment} = comp) do
+    case Invoice.reverse_payment(b.invoices, tenant, %{
+           invoice_id: d.invoice_id,
+           reversal_id: comp.reversal_id,
+           payment_ref: comp.payment_ref,
+           amount: :remaining
+         }) do
+      {:ok, _} -> :compensated
+      {:error, e} when e in [:unknown_invoice, :unknown_payment, :nothing_applied] -> :absent
+      other -> piece(other)
+    end
+  end
+
+  defp late_effect(b, tenant, d, %{kind: :reverse} = comp) do
+    case compensate(b, tenant, d, %{compensation: comp}) do
+      {:fail, :unknown_operation} -> :absent
+      other -> other
+    end
+  end
+
+  # One lease-fenced checkout transaction records a late effect on its step, only while the
+  # checkout is still :compensated and the step still :failed.
+  defp record_late(b, tenant, c, name, compensation, outcome, token) do
+    id = c.declaration.checkout_id
+
+    {step_state, failure, next} =
+      case outcome do
+        :compensated -> {"compensated", nil, :compensated}
+        {:fail, reason} -> {"compensation_failed", reason_text(reason), :needs_operator}
+      end
+
+    with :ok <-
+           transact(b, tenant, fn ->
+             with {:ok, state, steps} <- locked(b, tenant, id, token) do
+               if state == :compensated and
+                    match?(%{state: :failed}, Enum.find(steps, &(&1.step == name))) do
+                 query(
+                   b,
+                   "UPDATE #{table(b, :steps)} SET state = $4, result = 'applied', compensation = $5, failure = $6, revision = revision + 1 WHERE tenant = $1 AND checkout_id = $2 AND step = $3",
+                   [
+                     tenant,
+                     id,
+                     Atom.to_string(name),
+                     step_state,
+                     encode_compensation(compensation),
+                     failure
+                   ]
+                 )
+
+                 bump(b, tenant, id, next, :keep, token)
+               end
+
+               {:ok, :recorded}
+             end
+           end),
+         do: :next
   end
 
   # Verifies lease ownership, expected checkout state, and expected step state right
