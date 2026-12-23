@@ -1,5 +1,13 @@
 # Wave 9 — More tools, doors, models and money
 
+> **Correction, 2026-12-23.** Where this page says that a breaking change to a
+> ready Piece needs a new Piece ID, that rule was replaced on 2026-11-26. A
+> ready Piece keeps its ID through a breaking change and records a dated entry
+> in the `## Changes` section of its README; a new ID is only for a new
+> capability or a split ([AGENTS.md section 3](../../AGENTS.md#3-build-standards),
+> [choices](../choices.md#a-ready-piece-improves-in-place-2026-11-26)). The text below
+> is kept as written.
+
 ## Status and scope
 
 This document is planning input for Wave 9 (`More tools, doors, models and money`) of the P13 track in [bot-platform.md](bot-platform.md). It promotes nothing to ready and publishes no Piece task. [release-plan.json](release-plan.json) remains the one canonical planning source; handles are provisional until publication, and the coordinator assigns the ELZ IDs then. The owner answered Q1–Q12 on 2026-11-24 ("All recommended for Q1–Q12"); the answers are recorded in "Owner answers (2026-11-24)" below, and Level 1 is published as [ELZ-357](../../tasks/ELZ-357-retry-delay-from-failure.md), [ELZ-358](../../tasks/ELZ-358-recipe-store-generations.md) and ELZ-361 to ELZ-367, and Level 2 as ELZ-369 to ELZ-378 (below; `integration/payments` waits under Q9 D), and Level 3 as [ELZ-379](../../tasks/ELZ-379-wave9-tools-doors-models-money-acceptance.md), with the Wave 9 defect follow-ups ELZ-380 to ELZ-383. Each published task is the Contract of its Piece; where it differs from a sketch below, the task wins.

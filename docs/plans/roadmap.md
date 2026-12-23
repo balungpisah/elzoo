@@ -6,6 +6,14 @@
 > and pull requests; live catalogue state lives in `registry/catalogue.json`,
 > each Piece's `piece.json`, and `LEDGER.md`.
 
+> **Correction, 2026-12-23.** Where this page says that a breaking change to a
+> ready Piece needs a new Piece ID, that rule was replaced on 2026-11-26. A
+> ready Piece keeps its ID through a breaking change and records a dated entry
+> in the `## Changes` section of its README; a new ID is only for a new
+> capability or a split ([AGENTS.md section 3](../../AGENTS.md#3-build-standards),
+> [choices](../choices.md#a-ready-piece-improves-in-place-2026-11-26)). The text below
+> is kept as written.
+
 ELZ-033 adopts planning policy and scope accounting. It does not implement the
 release plan. The dedicated roadmap coordinator retains independent review,
 GitHub merge, acceptance, cleanup and issue closure; this worker's delivery

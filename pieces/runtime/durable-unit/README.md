@@ -160,10 +160,12 @@ with a fresh 16-byte nonce **after the dispatcher's documented commit point**.
 Pending offers keep their derived idempotency key until ack CAS commits.
 No timer, queue, retry scheduler, ack wrapper or external-effect confirmation.
 
-Input retention does **not** bound log/witness memory or recovery time. Ready
-recovery accumulates its 1,000-row pages, and checkpoints preserve the complete
-cursor/seen witnesses. Nothing prunes the log or trims witnesses to the input
-window. Oversize checkpoints refuse without truncation; ordinary log recovery
+Input retention does **not** bound the log or recovery time. Ready
+recovery accumulates its 1,000-row pages. A checkpoint preserves the complete
+cursor and one boundary `seen` witness (`%{applied => digest}`, or `%{}` at
+sequence 0: `state/event-log` checkpoint format 2), not a witness per record;
+its size grows with the folded model. Nothing prunes the log.
+Oversize checkpoints refuse without truncation; ordinary log recovery
 remains usable. Persistence inherits Store guarantees: Memory demonstrates
 process restart, not disk durability. No exactly-once effects or delivery claim.
 Destination idempotency, acknowledgement and availability remain external.

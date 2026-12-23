@@ -179,14 +179,18 @@ and the postures in
   NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`), granted to `elzoo_test` for
   `SET ROLE` only; `elzoo_test` gains no attribute
   ([ELZ-285](../tasks/ELZ-285-test-app-role.md)).
-- **Why.** The hosted `elzoo_test` owns its database, so the non-owner
-  row-security boundary prints `NOT EXERCISED` in every hosted run, and
-  giving it `CREATEROLE` would widen the test role for every test.
+- **Why.** The hosted `elzoo_test` owns its database, so without a second
+  role the non-owner row-security boundary could not be exercised in a hosted
+  run, and giving `elzoo_test` `CREATEROLE` would widen the test role for
+  every test.
 - **For you.** The Wave 5 root acceptance (ELZ-286) runs as this role, so it
   shows the production posture: an application role that neither owns the
-  protected tables nor bypasses row security. The `state/tenant-isolation` and
-  `state/audit-log` tests still print `NOT EXERCISED`; switching them to this
-  role is its own later task if wanted. For a local run, export `ELZOO_TEST_APP_ROLE=elzoo_app` beside
+  protected tables nor bypasses row security. The `state/tenant-isolation`
+  tests now exercise the non-owner, non-bypass boundary with this role, and
+  the `state/audit-log` role-boundary cases run in every hosted PostgreSQL
+  job, which supplies the admin connection and fails setup without it. Only a
+  local run without `ELZOO_TEST_ADMIN_DATABASE_URL` prints `NOT EXERCISED` for
+  those audit-log cases. For a local run, export `ELZOO_TEST_APP_ROLE=elzoo_app` beside
   `ELZOO_TEST_DATABASE_URL`.
 - **To change.** It is CI and shared setup: its own task with the full gate,
   never a documents change. No Piece ID is involved.
