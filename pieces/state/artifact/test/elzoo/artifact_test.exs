@@ -822,6 +822,9 @@ defmodule Elzoo.ArtifactTest do
     TestClock.advance(clock, 1_000)
     assert {:error, :expired} = Artifact.get(art, alice, aid, 1)
     assert {:error, :expired} = Artifact.commit(art, alice, aid, 1)
+    # deny precedes expiry, as on the reads
+    assert {:error, :access_denied} = Artifact.get(art, bob, aid, 1)
+    assert {:error, :access_denied} = Artifact.commit(art, bob, aid, 1)
   end
 
   test "ELZ-531 folds confirmed absence without changing the deleted version" do

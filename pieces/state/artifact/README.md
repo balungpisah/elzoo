@@ -618,15 +618,16 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   record. Before, any caller of the tenant got `{:ok, record}` (access
   terms, object key, hashes and metadata) for a version `get/4`, `head/4`,
   `versions/3` and `status/3` refuse to it. **What breaks:** a caller the
-  version's terms deny now gets `{:error, :access_denied}`, and any caller
-  gets `{:error, :expired}` once `access_expires_at_unix_ms` has passed. The
+  version's terms deny now gets `{:error, :access_denied}`, before and after
+  the expiry (deny precedes expiry), and a caller the terms admit gets
+  `{:error, :expired}` once `access_expires_at_unix_ms` has passed. The
   first `staging → committed` commit is unchanged, also for a writer whose
   own declared terms exclude it. **To migrate:** treat the first `{:ok, _}`
-  as the commit result; where a retry of `commit/4` confirms an earlier
-  commit, repeat it as a caller the version's terms admit, or read
-  `{:error, :access_denied}` and `{:error, :expired}` on a retry as "a
-  committed version exists that this caller may not read". No stored data
-  changes.
+  as the commit result. A refusal on a repeated `commit/4` confirms nothing
+  about the target version: the head gate gives the same `:access_denied`
+  and `:expired` while the target is still staging. To learn whether an
+  earlier commit landed, read the version with `status/3` or `get/4` as a
+  caller its terms admit. No stored data changes.
 
 - **2026-12-10:** When `seed_index/6` hits `:pruned_child` on an incremental membership read and position-tree recovery exceeds the `2,048`-child `recover_index/1` cap, it now bubbles `:pruned_child` to `load_stream/6`'s anchor fallback at `head.low_water` instead of returning `{:error, :index_repair_limit}` (which remains reserved for `:invalid` membership damage).
 
