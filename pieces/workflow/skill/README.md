@@ -118,7 +118,8 @@ begins with `*` or with `? `, a `*` after `: ` in a trailing comment, `<<` in
 quoted text or in a comment of a flow collection, a double-quoted scalar with an
 escape that decodes to `<`). `&` and `*` in quoted text
 of a flow collection are literal and are accepted. It does not refuse a
-duplicate key below the top level, one in a flow-style top level, or two
+duplicate key below the top level, one in a flow-style top level, one in a
+top level whose keys are indented by one or more spaces, or two
 double-quoted keys equal only after their escapes: the reader keeps the first
 value. A skill frontmatter needs no complex key, so `?` as an explicit key is
 refused; text that is not an alias or a key, such as `Use for *.xlsx files`,
