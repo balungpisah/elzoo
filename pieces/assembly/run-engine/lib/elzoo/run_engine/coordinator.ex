@@ -395,6 +395,15 @@ defmodule Elzoo.RunEngine.Coordinator do
             do: accept_local_work_input(s, id, record),
             else: {:noreply, s}
 
+        # The lookup could not read the journal. A local-work task reports its outcome
+        # once, so the outcome is kept (once per ID, as every kept outcome) and the next
+        # current/1 looks it up again (flush_pending_local/1). A halted engine keeps its
+        # halt and takes nothing.
+        {:error, _} ->
+          if is_nil(s.halted) and local_work_protocol_record?(id, record),
+            do: {:noreply, queue_local_work(s, id, record)},
+            else: {:noreply, s}
+
         _ ->
           {:noreply, s}
       end
@@ -1876,13 +1885,27 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp current_unit(s) do
     case checked_unit(s) do
-      {:same, s} -> flush_pending_local(s)
+      {:same, s} -> flush_kept_local(s)
       replaced -> replaced
     end
   catch
     :exit, _ ->
       {:error, :ownership_unknown, %{s | halted: :ownership_unknown, state: nil, decoded: %{}}}
   end
+
+  # The flush of current_unit/1 on the same Unit. A kept v2 outcome is committed only
+  # after the owner's Run view is reconciled (sync_run/1), as current/1 and a replacement's
+  # recovery do before their flush: an Attempt that the owner began meanwhile closes the
+  # old work first, so the kept outcome commits as a late one. When the owner cannot be
+  # read, sync_run/1 halts `:run_unavailable`, as it does in current/1: the outcome is
+  # not committed. Protocol version 1 flushes as before.
+  defp flush_kept_local(%{pending_local: []} = s), do: {:ok, s}
+
+  defp flush_kept_local(%{opts: %{protocol_version: 2}} = s) do
+    with {:ok, s} <- sync_run(s), do: flush_pending_local(s)
+  end
+
+  defp flush_kept_local(s), do: flush_pending_local(s)
 
   # Every path that can drain checks the engine's Unit first. A replacement Unit (one that
   # started after the engine's Unit stopped) is recovered in the order of a start: the
@@ -4466,9 +4489,14 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp recover_snapshot(s) do
     {_, %{fold: fold}} = s.opts.store
 
+    # The Unit writes its checkpoint model under its version tag, `{1, model}`: the read
+    # takes the model out as the Unit's own recovery does.
     case Elzoo.Checkpoint.recover(s.opts.store, s.opts.identity, fold, 1, fn bytes ->
            try do
-             {:ok, :erlang.binary_to_term(bytes, [:safe])}
+             case :erlang.binary_to_term(bytes, [:safe]) do
+               {1, model} -> {:ok, model}
+               _ -> {:error, :corrupt}
+             end
            rescue
              ArgumentError -> {:error, :corrupt}
            end

@@ -157,6 +157,22 @@ defmodule Elzoo.RunEngineReadFailureTest.RunStatusFaultProxy do
   end
 end
 
+defmodule Elzoo.RunEngineReadFailureTest.RunStatusGate do
+  # The Run owner behind a switch: while it is closed, a status read answers unavailable.
+  # Every other call is forwarded.
+  use GenServer
+
+  def init(state), do: {:ok, state}
+
+  def handle_call({:status, _run_id} = req, _from, state) do
+    if Agent.get(state.closed, & &1),
+      do: {:reply, {:error, :unavailable}, state},
+      else: {:reply, GenServer.call(state.target, req), state}
+  end
+
+  def handle_call(req, _from, state), do: {:reply, GenServer.call(state.target, req), state}
+end
+
 defmodule Elzoo.RunEngineReadFailureTest.KeyedCorruptLookupStore do
   @behaviour Elzoo.DurableLog.Store
 
@@ -2463,6 +2479,194 @@ defmodule Elzoo.RunEngineReadFailureTest do
       assert %{reconciliation: nil} = view(engine)
       assert input_ids(c) == before_ids
     end
+  end
+
+  describe "local_work_delivery_lookup_fails" do
+    # The task of local work reports its outcome once. A delivery whose journal lookup
+    # cannot read the history keeps that outcome for the next call instead of dropping it.
+    test "a v2 local-work outcome whose journal lookup fails once is kept and committed at the next call" do
+      parent = self()
+
+      for fault <- @faults do
+        c =
+          fixture(
+            protocol_version: 2,
+            pattern: {TestPattern, :step, %{requests: [request_v2([action("slow")])]}}
+          )
+
+        bindings =
+          Map.update!(
+            c.opts[:bindings],
+            "local_work",
+            &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+          )
+
+        {engine, store} = start_faulty(c, bindings: bindings)
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+        assert_receive {:local_started, task}, 5_000
+        assert view(engine).slots[{1, 0}].phase == :running
+        monitor = Process.monitor(task)
+
+        ReadFaultStore.fail_next_scan(store, fault)
+        send(task, :finish)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :normal}, 5_000
+        wait_for_condition(fn -> not ReadFaultStore.armed?(store) end)
+
+        assert %{reconciliation: nil} = view(engine)
+        assert Process.alive?(engine)
+
+        assert {:ok, :applied} =
+                 RunEngine.input(engine, "next", Map.put(wake(), "version", 2), verified())
+
+        assert %{phase: :settled, outcome: "completed"} = view(engine).slots[{1, 0}]
+        assert [_] = Enum.filter(input_ids(c), &String.starts_with?(&1, "local:"))
+        assert :sys.get_state(engine).pending_local == []
+        GenServer.stop(engine)
+      end
+    end
+  end
+
+  describe "kept_local_result_and_owner" do
+    # A kept v2 local-work outcome is flushed by an outbox offer too, on the same Unit. The
+    # owner is reconciled first: an Attempt that the owner began meanwhile closes the old
+    # work, so the kept outcome commits as a late one and does not complete the slot.
+    test "an outbox offer syncs a newer owner Attempt before it flushes a kept v2 local-work outcome" do
+      {c, engine, item, local_id, head_fault, _closed} = kept_v2_local_result()
+      {:ok, owner} = Run.status(c.run, "run")
+
+      assert {:ok, revision, _} =
+               Run.command(c.run, %{
+                 kind: :begin_attempt,
+                 run_id: "run",
+                 attempt_id: "second",
+                 expected_revision: owner.revision
+               })
+
+      Agent.update(head_fault, fn _ -> :ok end)
+      send(engine, item)
+      view = view(engine)
+
+      assert view.reconciliation == nil
+      assert view.attempt_id == "second"
+      assert %{phase: :settled} = view.slots[{1, 0}]
+      refute view.slots[{1, 0}].outcome == "completed"
+      assert :sys.get_state(engine).pending_local == []
+      view_sequence = input_sequence(c, "run:#{revision}")
+      local_sequence = input_sequence(c, local_id)
+      assert is_integer(view_sequence) and is_integer(local_sequence)
+      assert view_sequence < local_sequence
+    end
+
+    # The engine's answer to an owner that cannot be read is its `:run_unavailable` halt,
+    # here as in every call. The kept outcome is not committed under it.
+    test "an outbox offer does not commit a kept v2 local-work outcome while the owner cannot be read" do
+      {c, engine, item, local_id, head_fault, closed} = kept_v2_local_result()
+      Agent.update(head_fault, fn _ -> :ok end)
+      Agent.update(closed, fn _ -> true end)
+      before = input_ids(c)
+
+      send(engine, item)
+      assert %{reconciliation: :run_unavailable} = view(engine)
+      assert [{^local_id, _}] = :sys.get_state(engine).pending_local
+      assert input_ids(c) == before
+      assert view(engine).slots[{1, 0}].phase == :running
+      assert Process.alive?(engine)
+    end
+  end
+
+  describe "stopped_unit_after_checkpoint" do
+    test "status/1 and deadlines/1 answer the last committed state after a checkpoint while the Unit is stopped" do
+      for version <- [1, 2] do
+        frame =
+          if version == 2,
+            do: request_v2([action("ask", "ask_person")]),
+            else: request([action("ask", "ask_person")])
+
+        c =
+          fixture(protocol_version: version, pattern: {TestPattern, :step, %{requests: [frame]}})
+
+        engine = start(c)
+        start = if version == 2, do: start_input_v2(), else: start_input()
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start, verified())
+        {:ok, unit} = DynamicUnits.find(c.directory, c.prefix)
+        assert {:committed, _} = DurableUnit.checkpoint(unit)
+
+        # One record after the checkpoint: the recovery read replays it over the seed.
+        wake = Map.put(wake(), "version", version)
+        assert {:ok, :applied} = RunEngine.input(engine, "after", wake, verified())
+        assert {:ok, live} = RunEngine.status(engine)
+        assert {:ok, live_deadlines} = RunEngine.deadlines(engine)
+        assert %{reconciliation: nil, slots: %{{1, 0} => %{action_id: "ask"}}} = live
+
+        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        assert {:ok, ^live} = RunEngine.status(engine)
+        assert {:ok, ^live_deadlines} = RunEngine.deadlines(engine)
+        assert Process.alive?(engine)
+        GenServer.stop(engine)
+      end
+    end
+  end
+
+  # A v2 engine on its first Unit that keeps one local-work outcome (its delivery lookup
+  # failed once) and has one pending outbox item (the drain stopped at the wait_event's
+  # source). The owner is read through a gate that the test can close.
+  defp kept_v2_local_result do
+    parent = self()
+    head_fault = start_supervised!({Agent, fn -> :fail end}, id: make_ref())
+    closed = start_supervised!({Agent, fn -> false end}, id: make_ref())
+
+    source = %{
+      id: "events",
+      version: 1,
+      head: fn _ ->
+        case Agent.get(head_fault, & &1) do
+          :ok -> {:ok, %{revision: 0, low_water: 0}}
+          :fail -> {:error, :unavailable}
+        end
+      end,
+      read: fn _, _ -> {:error, :not_found} end
+    }
+
+    c =
+      fixture(
+        protocol_version: 2,
+        event_source: source,
+        pattern:
+          {TestPattern, :step,
+           %{requests: [request_v2([action("slow"), action("w2", "wait_event")])]}}
+      )
+
+    bindings =
+      Map.update!(
+        c.opts[:bindings],
+        "local_work",
+        &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+      )
+
+    {:ok, gate} =
+      GenServer.start_link(
+        Elzoo.RunEngineReadFailureTest.RunStatusGate,
+        %{target: c.run, closed: closed}
+      )
+
+    {engine, store} = start_faulty(c, bindings: bindings, run_owner: gate)
+
+    assert {:error, :source_unavailable} =
+             RunEngine.input(engine, "start", start_input_v2(), verified())
+
+    assert_receive {:local_started, task}, 5_000
+    assert view(engine).slots[{1, 0}].phase == :running
+    {:ok, [pending | _]} = Elzoo.Outbox.pending(c.store, c.prefix, 64)
+    item = struct(Elzoo.Outbox.Item, pending)
+
+    local_id = stable_id("local:", {1, "run", {1, 0}})
+    monitor = Process.monitor(task)
+    ReadFaultStore.fail_next_scan(store, :unavailable)
+    send(task, :finish)
+    assert_receive {:DOWN, ^monitor, :process, ^task, :normal}, 5_000
+    wait_for_buffered_local(engine, local_id)
+    refute local_id in input_ids(c)
+    {c, engine, item, local_id, head_fault, closed}
   end
 
   def gated_local_work(parent) do
