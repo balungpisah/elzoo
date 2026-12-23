@@ -693,6 +693,26 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
                )
     end
 
+    test "an alias inside one function does not hide a helper that another function calls" do
+      source = """
+      defmodule H do
+        def clause, do: "lower(name) = $1"
+      end
+
+      defmodule Fix.A do
+        def run(repo), do: Ecto.Adapters.SQL.query!(repo, "SELECT id FROM t WHERE " <> H.clause(), [])
+
+        def other do
+          alias Elsewhere.H
+          H.other()
+        end
+      end
+      """
+
+      assert [%{line: 2, rule: :unqualified_hijackable_function}] =
+               SqlSearchPathGuard.scan_source(source, "fix.ex")
+    end
+
     test "an exemption names a function of the outer module, not one in a nested module" do
       source = """
       defmodule Fix.Outer do
@@ -734,12 +754,34 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
 
       for wide <- [
             "SET LOCAL search_path = pg_catalog, pg_temp, public",
-            "SET LOCAL search_path = pg_catalog, pg_temp , \"$user\""
+            "SET LOCAL search_path = pg_catalog, pg_temp , \"$user\"",
+            "SET LOCAL search_path = pg_catalog, pg_temp /* note */, public",
+            "SET LOCAL search_path = pg_catalog, pg_temp_other",
+            "SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL search_path = public"
           ] do
         write.(wide)
 
         assert [%{rule: :missing_search_path_pin}] = SqlSearchPathGuard.scan_root(tmp_root),
                wide
+      end
+
+      # A pin that is only the first part of a built string is not the pin either.
+      for built <- [
+            ~S|"SET LOCAL search_path = pg_catalog, pg_temp" <> ", public"|,
+            ~S|"SET LOCAL search_path = pg_catalog, pg_temp#{extra}"|
+          ] do
+        File.write!(
+          Path.join(tenant_dir, "tenant_isolation.ex"),
+          """
+          defmodule Elzoo.TenantIsolation do
+            defp pin(repo, extra), do: {extra, Ecto.Adapters.SQL.query!(repo, #{built}, [])}
+            defp reader_facts(_repo, _p), do: "SELECT lower(x)"
+          end
+          """
+        )
+
+        assert [%{rule: :missing_search_path_pin}] = SqlSearchPathGuard.scan_root(tmp_root),
+               built
       end
 
       for exact <- [

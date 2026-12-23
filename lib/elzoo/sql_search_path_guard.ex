@@ -49,7 +49,8 @@ defmodule Elzoo.SqlSearchPathGuard do
   roots. The function list is a list of names to refuse, not a list of names to allow, and a
   quoted function name (`"lower"(x)`) is not matched. A helper reached through `import` is
   followed, but a fragment passed to it as an argument is not traced into it. The pin check
-  below requires the pin statement in executable code of the declared file; it does not
+  below requires the complete pin statement as one string in executable code of the declared
+  file; it does not
   establish that a declared function runs after it. That is reviewed by hand when the
   declaration changes.
 
@@ -64,8 +65,10 @@ defmodule Elzoo.SqlSearchPathGuard do
   `audit_log/definitions.ex`) remain checked.
   """
 
-  # The pin statement itself: a path that goes on with another schema is not the pin.
-  @search_path_pin_re ~r/SET LOCAL search_path = pg_catalog, pg_temp(?!\s*,)/
+  # The pin is the complete statement: one string that holds nothing else but surrounding
+  # whitespace and an optional final semicolon. Text after `pg_temp` (another schema, a longer
+  # name, a comment) is not the pin.
+  @search_path_pin_re ~r/\A\s*SET LOCAL search_path = pg_catalog, pg_temp\s*;?\s*\z/
 
   # Function-level (not whole-file) exemptions for catalog-inspection helpers that execute
   # strictly after `SET LOCAL search_path = pg_catalog, pg_temp`.
@@ -270,18 +273,17 @@ defmodule Elzoo.SqlSearchPathGuard do
           if MapSet.member?(@non_code_attrs, attr), do: {nil, false}, else: {node, false}
 
         {:<>, _, _} = node, false ->
-          if flatten_concat(node) =~ @search_path_pin_re,
-            do: {nil, true},
-            else: {node, false}
+          # A built string is judged as a whole; its parts are not looked at one by one.
+          {nil, flatten_concat(node) =~ @search_path_pin_re}
 
-        {:<<>>, _, parts} = node, false when is_list(parts) ->
+        {:<<>>, _, parts}, false when is_list(parts) ->
           found =
             case flatten_interpolated(parts) do
               {:ok, text} -> text =~ @search_path_pin_re
               :skip -> false
             end
 
-          if found, do: {nil, true}, else: {node, false}
+          {nil, found}
 
         str, false when is_binary(str) ->
           {str, str =~ @search_path_pin_re}
@@ -341,12 +343,9 @@ defmodule Elzoo.SqlSearchPathGuard do
     body_exprs = block_exprs(body)
     own_body = Enum.reject(body_exprs, &match?({:defmodule, _, _}, &1))
 
-    # An alias of the enclosing module is visible here. An alias written inside a function body
-    # is taken for the whole module: that can only add helper edges, never remove one.
-    aliases =
-      outer
-      |> Map.merge(collect_aliases(nested_alias_nodes(own_body), %{}, full_mod))
-      |> Map.merge(collect_aliases(body_exprs, %{}, full_mod))
+    # An alias of the enclosing module is visible here. An alias written inside a function
+    # body belongs to that function only (`build_unit/5`).
+    aliases = Map.merge(outer, collect_aliases(body_exprs, %{}, full_mod))
 
     {nested_units, own_exprs, nested_aliases} =
       Enum.reduce(body_exprs, {[], [], %{}}, fn expr, {nu, oe, na} ->
@@ -488,6 +487,8 @@ defmodule Elzoo.SqlSearchPathGuard do
             here = Keyword.get(meta, :line, 1)
             {name, min_arity, max_arity} = def_head_arities(head)
             {param_specs, default_indices} = def_head_param_specs(head)
+            # An alias written in this function body holds in this function, not in the others.
+            aliases = Map.merge(aliases, collect_aliases(nested_alias_nodes(body), %{}, mod))
 
             {add_fun_clause(
                nodes_acc,
