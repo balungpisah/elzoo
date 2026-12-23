@@ -134,7 +134,7 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
   `:rearm`); exactly one provider `submit/2` with
   **exactly those bytes** and the manifest's provider metadata (no translation
   or encoding happens here: the body was prepared once at admission); the
-  volatile sink; the envelope. A missing or mismatched body is `adapter_error`
+  envelope; the volatile sink. A missing or mismatched body is `adapter_error`
   before the credential is read (nothing is sent, but the batch Adapter has no
   no-send tag for it, so the result is conservatively unknown). The Adapter
   never retries.
@@ -291,6 +291,8 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
     # The provider answered but the result cannot be built or sealed: unknown,
     # with the provider's orphans kept. Nothing has reached the sink yet.
     _ -> finish({:failure, :adapter_error, %{orphans: orphans}}, c, key, attempt_id, count)
+  catch
+    _, _ -> finish({:failure, :adapter_error, %{orphans: orphans}}, c, key, attempt_id, count)
   end
 
   defp finish({:failure, tag, meta}, c, key, attempt_id, _count) do
@@ -335,7 +337,7 @@ defmodule Elzoo.AiBatch.CancelAdapter do
   argument checks; the credential Need (a failure is `credentials_unavailable`,
   the only result of the attested no-send set `Elzoo.AiText.Outcome.no_send/0`
   that the batch path reaches, retried after `:rearm`);
-  exactly one provider `cancel/2`; the volatile sink; the envelope. Delivered
+  exactly one provider `cancel/2`; the envelope; the volatile sink. Delivered
   outcomes: `{:cancelled, job_state}` (the provider acknowledged the request),
   `{:refused, reason, %{retry_after}}`, `{:unknown, reason}`. A later status
   observation of `:ending` or `{:ended, _}` is not a ground for this attempt.

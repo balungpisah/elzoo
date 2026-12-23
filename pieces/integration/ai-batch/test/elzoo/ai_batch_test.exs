@@ -1395,4 +1395,57 @@ defmodule Elzoo.AiBatchTest do
     assert_received {AiBatch, ^key, {:outcome, "att-seal", {:unknown, :provider_error}}}
     refute_received {AiBatch, ^key, _}
   end
+
+  test "W3 a submit the provider accepted keeps its orphans when capabilities/0 then raises, throws or exits: one unknown delivery (SubmitAdapter send_effect)",
+       ctx do
+    alias Elzoo.AiBatch.{Binding, FailingCapsProvider, SubmitAdapter}
+    orphan = %{kind: "file", provider_ref: "file-abc"}
+    on_exit(&FailingCapsProvider.reset/0)
+
+    for mode <- [:raise, :throw, :exit] do
+      FailingCapsProvider.reset()
+
+      {:ok, c} =
+        AiBatch.configure(
+          submit_binding: Elzoo.AiBatch.TestSubmitBinding,
+          cancel_binding: Elzoo.AiBatch.TestCancelBinding,
+          tenant: "tenant-a",
+          provider: FailingCapsProvider,
+          provider_config: %{
+            parent: self(),
+            respond: fn :submit, _ ->
+              FailingCapsProvider.fail(mode)
+              {:ok, %{provider_job_id: "job-1", orphans: [orphan]}}
+            end
+          },
+          credentials: fn -> {:ok, @secret} end,
+          submissions: {Staging, ctx.staging},
+          models: [@model],
+          max_output_tokens: 1000,
+          sink: Sink.to_pid(self())
+        )
+
+      {:ok, a} = admit(c, submission(), "w3-#{mode}")
+      :ok = Staging.put(ctx.staging, a)
+      {:ok, sb} = Binding.load(c.submit_binding, :submit)
+      flush()
+
+      assert {:error, :adapter_error, :ai_batch} =
+               SubmitAdapter.send_effect(%{
+                 context: c,
+                 binding: sb.digest,
+                 key: a.key,
+                 attempt_id: "att-caps",
+                 arguments: a.arguments
+               })
+
+      key = a.key
+      assert calls(:submit) == 1
+
+      assert_received {AiBatch, ^key,
+                       {:outcome, "att-caps", {:unknown, :provider_error, %{orphans: [^orphan]}}}}
+
+      refute_received {AiBatch, ^key, _}
+    end
+  end
 end

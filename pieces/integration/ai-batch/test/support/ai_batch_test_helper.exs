@@ -89,6 +89,38 @@ defmodule Elzoo.AiBatch.TestProvider do
   end
 end
 
+# The scripted batch provider, except that `capabilities/0` raises, throws or
+# exits once the test sets a mode: used to show that a submit the provider
+# accepted keeps its orphans when the result cannot be built.
+defmodule Elzoo.AiBatch.FailingCapsProvider do
+  @behaviour Elzoo.AiBatch.Provider
+  alias Elzoo.AiBatch.TestProvider
+
+  def fail(mode), do: :persistent_term.put(__MODULE__, mode)
+  def reset, do: :persistent_term.erase(__MODULE__)
+
+  @impl true
+  def capabilities do
+    case :persistent_term.get(__MODULE__, nil) do
+      nil -> TestProvider.capabilities()
+      :raise -> raise "capabilities"
+      :throw -> throw(:capabilities)
+      :exit -> exit(:capabilities)
+    end
+  end
+
+  @impl true
+  defdelegate prepare(submission, cfg), to: TestProvider
+  @impl true
+  defdelegate submit(wire, opts), to: TestProvider
+  @impl true
+  defdelegate status(id, opts), to: TestProvider
+  @impl true
+  defdelegate cancel(id, opts), to: TestProvider
+  @impl true
+  defdelegate results(id, page, opts), to: TestProvider
+end
+
 # A host store that returns whatever bytes its Agent holds: used to show that a
 # substituted create body is refused before the credential is read.
 defmodule Elzoo.AiBatch.TamperingStore do
