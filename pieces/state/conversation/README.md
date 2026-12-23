@@ -37,8 +37,10 @@ Elzoo.Conversation.import_v1(store, reference, v1_snapshot)
 `conversation_id`; the module's `child_spec/1` starts it under the caller's
 supervisor. The DTOs are exact plain maps with exactly these keys; the host
 vouches for every field. `completed` is the host's boolean fact that the Run
-completed. Each owner call takes an optional last argument, a positive
-timeout in milliseconds (default 30,000).
+completed. Each owner call takes an optional last argument, a timeout of
+1..4,294,967,295 milliseconds (default 30,000; the upper bound is the largest
+timeout an OTP receive takes). Any other value raises `FunctionClauseError`
+in the caller, before anything is sent to the owner.
 
 ### Write results
 
@@ -386,6 +388,18 @@ behavior. Memory is volatile; PostgreSQL durability settings are the
 consumer's.
 
 ## Changes
+
+- **2026-12-23 (breaking):** the timeout of `append_input/3`, `associate_run/3`,
+  `append_answer/3` and `check/3` is bounded at 4,294,967,295 ms, the largest
+  timeout an OTP receive takes. A larger integer passed the guard and raised
+  `ErlangError` (`:timeout_value`) inside the owner call, after the request
+  had been sent, so a write could commit while its caller crashed. It now
+  raises `FunctionClauseError` in the caller before anything is sent, as zero,
+  a negative number and a non-integer already did. What breaks: a call with
+  such a timeout that never reached the owner call used to return its result
+  (a malformed DTO `{:refused, "invalid_request"}`, a malformed check list
+  `{:error, :invalid_request}`, a check whose preparation used up the excess)
+  and now raises too. **To move:** pass a timeout of at most 4,294,967,295.
 
 - ELZ-571: both Wave 4 channel profiles expose a `conversation_window` in
   `view/2` and JSON GET. Its inclusive sequences cover the newest 32
