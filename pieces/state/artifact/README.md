@@ -156,7 +156,9 @@ recorded terms and `access_expires_at_unix_ms` through the law-covered pure tabl
 (deny before expiry); mutating operations (`stage`, `commit`, `abort`,
 `delete`, `reap`) require `caller.tenant == record.tenant`, which the
 tenant-scoped stream makes structural — plus the recorded terms for
-`delete`. A content hash never grants access. Cross-tenant `artifact_id`
+`delete`, and for a repeated `commit` of an already committed version,
+which writes nothing and returns the record only to a caller that version's
+own terms and expiry admit. A content hash never grants access. Cross-tenant `artifact_id`
 lookup returns `:not_found`, never `:access_denied`.
 
 **Appending to an artifact with a committed head enforces that head's
@@ -183,7 +185,9 @@ Results: `{:ok, value}` or `{:error, reason}` with `reason ∈ :not_found |
 field} | {:integrity_mismatch, info} | {:commit_failed, info} |
 :staging_expired | :store_unavailable | :caller_transaction |
 {:store_damaged, info} | {:object_store_refused, reason} |
-{:object_store_absent} | {:object_store_unknown, reason}`. Object-store
+:object_store_absent | {:object_store_unknown, reason}`, plus `:contended`
+from `compact/3` and `compact_index/2` when another retention or write wins
+and `:index_repair_limit` from `list` (below). Object-store
 `unknown` outcomes are never converted to absent and never blind-retried;
 `reconcile_put`/`commit` resolves them by verification.
 
@@ -534,7 +538,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   committed version, due or not, steps to `VDeleted`); checked by the pinned
   Cure. The production integer comparison is finite-test-grounded
   (same scoped claim as `state/lease`).
-- `test/elzoo/artifact_test.exs`: 37 scenarios (A1–A3, L1–L34) on the volatile
+- `test/elzoo/artifact_test.exs`: 38 scenarios (A1–A3, L1–L35) on the volatile
   Memory Store, the disposable MinIO (`ELZOO_TEST_S3_*`, fail closed) and
   loopback stubs — construction/segment/bounds validation, roundtrip,
   cross-tenant `:not_found`, recorded-terms denial, expiry, integrity
@@ -601,6 +605,28 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   Jason encoding; `telemetry` synchronous `execute/3`.
 
 ## Changes
+
+- **2026-12-24:** `status/3` now emits the declared
+  `[:elzoo, :artifact, :integrity_failure]` event with `via: :status` when it
+  reports `object: :mismatch`. The event and that `via` value were declared
+  but never emitted from `status/3`; its result is unchanged. The result
+  vocabulary names `:object_store_absent` as the atom the code returns (the
+  text said `{:object_store_absent}`) and lists `:contended` and
+  `:index_repair_limit`. Nothing to migrate.
+- **2026-12-24, breaking:** `commit/4` on an already committed version now
+  applies that version's own recorded terms and expiry before it returns the
+  record. Before, any caller of the tenant got `{:ok, record}` (access
+  terms, object key, hashes and metadata) for a version `get/4`, `head/4`,
+  `versions/3` and `status/3` refuse to it. **What breaks:** a caller the
+  version's terms deny now gets `{:error, :access_denied}`, and any caller
+  gets `{:error, :expired}` once `access_expires_at_unix_ms` has passed. The
+  first `staging → committed` commit is unchanged, also for a writer whose
+  own declared terms exclude it. **To migrate:** treat the first `{:ok, _}`
+  as the commit result; where a retry of `commit/4` confirms an earlier
+  commit, repeat it as a caller the version's terms admit, or read
+  `{:error, :access_denied}` and `{:error, :expired}` on a retry as "a
+  committed version exists that this caller may not read". No stored data
+  changes.
 
 - **2026-12-10:** When `seed_index/6` hits `:pruned_child` on an incremental membership read and position-tree recovery exceeds the `2,048`-child `recover_index/1` cap, it now bubbles `:pruned_child` to `load_stream/6`'s anchor fallback at `head.low_water` instead of returning `{:error, :index_repair_limit}` (which remains reserved for `:invalid` membership damage).
 

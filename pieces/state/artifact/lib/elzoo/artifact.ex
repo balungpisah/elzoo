@@ -30,7 +30,7 @@ defmodule Elzoo.Artifact do
   :invalid | {:invalid, field} | {:integrity_mismatch, info} |
   {:commit_failed, info} | :staging_expired | :store_unavailable |
   :caller_transaction | {:object_store_refused, reason} |
-  {:object_store_absent} | {:object_store_unknown, reason}`.
+  :object_store_absent | {:object_store_unknown, reason}`.
 
   `{:commit_failed, %{expected, observed}}` is the Store CAS conflict (the
   losing commit changes nothing); `{:commit_failed, :indeterminate}` is the
@@ -380,7 +380,9 @@ defmodule Elzoo.Artifact do
   Verifies object presence and size/hash evidence through `reconcile_put`
   (the recorded transport checksum and size, never blind re-put) before the
   Store write flips `staging → committed`. Re-committing a committed version
-  is idempotent (`{:ok, record}`).
+  is idempotent: it writes nothing and returns `{:ok, record}` to a caller
+  the version's own recorded terms and expiry admit, and the typed read
+  refusal (`:access_denied`, `:expired`) to any other caller of the tenant.
   """
   def commit(art, caller, artifact_id, version) do
     with :ok <- check_caller(caller),
@@ -390,8 +392,10 @@ defmodule Elzoo.Artifact do
          {:ok, rec} <- fetch(view, artifact_id, version),
          {:ok, now} <- read_clock(art) do
       cond do
+        # No transition happens here: the answer is a read of the record, so
+        # it passes the record's own terms like get/4 and status/3.
         rec.state == :committed ->
-          {:ok, rec}
+          access(rec, caller, now)
 
         rec.state == :deleted ->
           {:error, :deleted}
@@ -1277,9 +1281,12 @@ defmodule Elzoo.Artifact do
            non_put_object_opts(art.object_opts)
          ) do
       %{status: :found, metadata: meta} ->
-        if meta.sha256 == rec.object_sha256 and meta.size == rec.size_bytes,
-          do: :verified,
-          else: :mismatch
+        if meta.sha256 == rec.object_sha256 and meta.size == rec.size_bytes do
+          :verified
+        else
+          Telemetry.integrity_failure(rec, :status)
+          :mismatch
+        end
 
       %{status: :absent} ->
         :absent
