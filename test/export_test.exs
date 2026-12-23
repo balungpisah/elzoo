@@ -572,6 +572,95 @@ defmodule Elzoo.ExportTest do
     end
   end
 
+  test "a failed install file leaves no receipt, and the retake completes the copy", ctx do
+    plan = Elzoo.Export.plan!(ctx.registry, ["runtime/unit"], ctx.destination)
+    # Every source can be written; the install file, the last file before the receipt, cannot.
+    blocked = Path.join(ctx.destination, Path.dirname(plan.instructions))
+    File.mkdir_p!(blocked)
+    File.chmod!(blocked, 0o555)
+    on_exit(fn -> File.chmod(blocked, 0o755) end)
+
+    if File.mkdir(Path.join(blocked, "probe")) == :ok do
+      File.rmdir!(Path.join(blocked, "probe"))
+    else
+      assert_raise File.Error, fn -> Elzoo.Export.write!(plan) end
+
+      for {path, bytes} <- Map.drop(plan.files, [plan.instructions, plan.receipt]) do
+        assert File.read!(Path.join(ctx.destination, path)) == bytes
+      end
+
+      refute File.exists?(Path.join(ctx.destination, plan.instructions))
+      refute File.exists?(Path.join(ctx.destination, plan.receipt))
+
+      File.chmod!(blocked, 0o755)
+      :ok = Elzoo.Export.write!(plan)
+      assert File.read!(Path.join(ctx.destination, plan.receipt)) == plan.files[plan.receipt]
+    end
+  end
+
+  test "a receipt that cannot be written whole does not appear, and nothing temporary stays",
+       ctx do
+    receipt = ".elzoo/receipts/limit.json"
+    install = ".elzoo/install/limit.md"
+
+    plan = %{
+      destination: ctx.destination,
+      instructions: install,
+      receipt: receipt,
+      files: %{
+        "lib/limit.ex" => "# source\n",
+        install => "install\n",
+        receipt => String.duplicate("r", 262_144)
+      }
+    }
+
+    # A second VM writes the same plan under a file-size limit below the receipt's size. The
+    # ignored signal makes the write fail with an error instead of stopping the VM.
+    code = """
+    {plan, []} = Code.eval_string(System.fetch_env!("ELZOO_LIMIT_PLAN"))
+
+    try do
+      Elzoo.Export.write!(plan)
+      IO.puts("written")
+    rescue
+      error in File.Error -> IO.puts("refused " <> Atom.to_string(error.reason))
+    end
+    """
+
+    paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
+
+    {output, 0} =
+      System.cmd(
+        "sh",
+        ["-c", ~s(trap "" XFSZ; ulimit -f 16; exec elixir "$@"), "sh"] ++ paths ++ ["-e", code],
+        env: [{"ELZOO_LIMIT_PLAN", inspect(plan, limit: :infinity, printable_limit: :infinity)}],
+        stderr_to_stdout: true
+      )
+
+    assert output =~ "refused efbig", output
+    assert File.read!(Path.join(ctx.destination, install)) == "install\n"
+    refute File.exists?(Path.join(ctx.destination, receipt))
+    stray = Path.join([ctx.destination, Path.dirname(receipt), "*"])
+    assert Path.wildcard(stray, match_dot: true) == []
+
+    :ok = Elzoo.Export.write!(plan)
+    assert File.read!(Path.join(ctx.destination, receipt)) == plan.files[receipt]
+  end
+
+  test "a completed write leaves no temporary file and keeps the ordinary file mode", ctx do
+    plan = Elzoo.Export.plan!(ctx.registry, ["runtime/unit"], ctx.destination)
+    :ok = Elzoo.Export.write!(plan)
+    plain = Path.join(ctx.destination, "plain-write")
+    File.write!(plain, "x")
+
+    for {path, _bytes} <- plan.files do
+      written = Path.join(ctx.destination, path)
+      temporary = Path.join(Path.dirname(written), ".*.elzoo-tmp-*")
+      assert Path.wildcard(temporary, match_dot: true) == []
+      assert File.stat!(written).mode == File.stat!(plain).mode
+    end
+  end
+
   @tag timeout: 120_000
   test "an OTP-only piece runs in a normal independent Mix project", ctx do
     plan = Elzoo.Export.plan!(ctx.registry, ["runtime/unit"], ctx.destination)

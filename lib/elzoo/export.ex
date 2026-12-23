@@ -140,14 +140,14 @@ defmodule Elzoo.Export do
   end
 
   def write!(plan) do
-    # Recheck every path before writing any file. Exclusive creates also avoid
-    # replacing a file created after preflight. This is not a multi-file filesystem
+    # Recheck every path before writing any file. This is not a multi-file filesystem
     # transaction: do not run concurrent writers against the destination.
     preflight_all!(plan.destination, plan.files)
 
-    # The install file and then the receipt are written last. A write that stops part-way
-    # therefore leaves no receipt: a receipt in the destination means that every file it
-    # hashes was written (or was already there with the same bytes).
+    # The install file and then the receipt are written last, and every file appears under
+    # its name only complete (`publish!/2`). A receipt that this call creates therefore means
+    # that every file it hashes was written (or was already there with the same bytes). A
+    # receipt that was there before the call is left as it is.
     last = [plan.instructions, plan.receipt]
     sources = plan.files |> Map.drop(last) |> Enum.sort()
     records = Enum.map(last, &{&1, Map.fetch!(plan.files, &1)})
@@ -157,11 +157,41 @@ defmodule Elzoo.Export do
 
       if not File.exists?(path) do
         File.mkdir_p!(Path.dirname(path))
-        File.write!(path, bytes, [:exclusive])
+        publish!(path, bytes)
       end
     end)
 
     :ok
+  end
+
+  # The bytes go to a temporary name in the same directory and get the final name only when they
+  # are complete, so a write that stops part-way leaves no cut-short file under the final name.
+  # The final name is given by a hard link, which refuses an existing name: a file created after
+  # the preflight is not replaced. Where the file system has no hard links, the temporary file is
+  # renamed. The temporary file is removed on every path; only a killed VM can leave one behind.
+  defp publish!(path, bytes) do
+    random = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    temporary = Path.join(Path.dirname(path), ".#{Path.basename(path)}.elzoo-tmp-#{random}")
+
+    try do
+      File.write!(temporary, bytes, [:exclusive])
+
+      case File.ln(temporary, path) do
+        :ok ->
+          :ok
+
+        {:error, :eexist} ->
+          raise File.Error, reason: :eexist, action: "write to file", path: path
+
+        {:error, _no_hard_link} ->
+          if File.exists?(path),
+            do: raise(File.Error, reason: :eexist, action: "write to file", path: path)
+
+          File.rename!(temporary, path)
+      end
+    after
+      File.rm(temporary)
+    end
   end
 
   # Containment is decided by file identity, not by path text. The walk starts at the destination
