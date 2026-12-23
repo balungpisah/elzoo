@@ -161,10 +161,13 @@ Every function takes the binding, the tenant and one request map, except `new/2`
   live tip `planned_pin`: the tip's `pin` when `change` is `nil`, else `change.pin`.
   `{:ok, %{planned_pin: pin, previous: earlier_planned_pin_or_nil}}`, so a caller that plans
   another version knows the pin record it must remove. `previous` is what the row held when
-  this call ran: if an earlier call with the same request committed and its reply was lost
-  (`{:error, :unavailable}`), the retry returns `previous` equal to `planned_pin` and the
-  plan it replaced is not reported again. A caller that must remove that record reads the
-  tip's `planned_pin` with `chain/3` before it plans.
+  this call ran, not what the caller last saw. If an earlier call with the same request
+  committed and its reply was lost (`{:error, :unavailable}`), a retry on an unchanged live
+  tip and plan returns `previous` equal to `planned_pin`, and the plan the first call
+  replaced is not reported again. If another writer planned or rolled over in between, the
+  retry returns that writer's plan as `previous`, or `:not_tip`. The lock spans one call
+  only, so a `chain/3` read before planning tells which record to remove only when the
+  caller serializes its own planners for the chain.
 - `rollover(mailbox, tenant, %{chain_id, link_seq, outcome, successor, change})`: `outcome` is
   the host-vouched terminal outcome code of the link's Run (1..64 bytes of `[a-z0-9_]`),
   `successor` is `%{run_id, unit_identity, carry, carry_kind: :finished | :restarted}`,
