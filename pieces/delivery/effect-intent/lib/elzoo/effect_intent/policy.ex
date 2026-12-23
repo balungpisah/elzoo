@@ -72,20 +72,6 @@ defmodule Elzoo.EffectIntent.Policy do
     end
   end
 
-  def valid_config?(
-        {:Config, now, deadline, anchor, horizon, flight, allowance, cap, recovery, rev}
-      ) do
-    Enum.all?([now, deadline, anchor, horizon, flight, allowance], &Binding.uint?/1) and
-      cap in [:NoReplay, :ReplaySafe] and is_boolean(rev) and
-      (recovery == :NoRecovery or
-         match?(
-           {:RecoveryAt, n} when is_integer(n) and n >= 0 and n <= 9_223_372_036_854_775_807,
-           recovery
-         ))
-  end
-
-  def valid_config?(_), do: false
-
   def valid?({:State, phase, d, q, dep, ever, r, h}) do
     is_boolean(d) and is_boolean(q) and is_boolean(dep) and is_boolean(ever) and
       is_integer(r) and r in 0..256 and is_list(h) and length(h) <= 256 and

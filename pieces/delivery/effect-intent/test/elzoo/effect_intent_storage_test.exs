@@ -114,7 +114,7 @@ defmodule Elzoo.EffectIntent.StorageTest do
     assert {:error, :capacity} = Model.apply_delta(m, Model.transition(:Pending, 1, 100), b)
   end
 
-  test "maximum production layout and complete witness index fit; reported sizes are actual ETF bytes" do
+  test "maximum production layout and complete witness index fit; reported sizes are actual codec bytes" do
     base = descriptor() |> Map.delete(:digest)
 
     b =

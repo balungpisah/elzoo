@@ -34,14 +34,12 @@ defmodule Elzoo.DataStream.Session do
     :token,
     :secret,
     :seal_generation,
-    :cleanup_timer,
     allow_volatile: false,
     phase: :preparing,
     terminal: %Terminal{},
     workers: %{},
     supervisor_down: false,
     cleaning: false,
-    http_down: false,
     settling: false
   ]
 
@@ -266,7 +264,7 @@ defmodule Elzoo.DataStream.Session do
             s =
               case kind do
                 :http ->
-                  http_down(%{s | http_down: true}, reason)
+                  http_down(s, reason)
 
                 :sink ->
                   sink_down(s, reason)
