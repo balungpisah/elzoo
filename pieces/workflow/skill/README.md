@@ -13,9 +13,12 @@ value or body.
 `Elzoo.Skill.read(name, version, tools, files)` reads a skill folder that the
 caller gives as data. `files` maps a relative path to the bytes of that file.
 It gives `{:ok, %{entry: entry, files: rest}}` or `{:error, reason}`. It reads no
-file system, stores nothing and keeps no process: the YAML reader runs in a
-short-lived guard and worker, bounded in heap and in time, that end before
-`read/4` returns (see Changes, 2026-12-10).
+file system, stores nothing and keeps no process. `read/4` starts two
+processes for the YAML reader: a worker with a heap cap, and a guard that
+kills the worker after 5,000 ms. `read/4` waits for the guard to end. The
+guard waits for the worker after a result; on its time limit it sends the kill
+and ends without waiting, so `read/4` can return before that worker is gone
+(see Changes, 2026-12-10).
 
     entry = %{"name" => name, "version" => version, "tools" => tools,
               "frontmatter" => map, "body" => body}
