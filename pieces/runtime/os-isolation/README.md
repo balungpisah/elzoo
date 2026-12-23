@@ -87,9 +87,10 @@ Config (construction, no hot update): `max_concurrent`, `queue_limit`,
 default 2), `observe_timeout_ms` (default 3000), `max_output_bytes` (default
 1 MiB), `pgrep_path`, `now_unix_ms`, `name`. Per call: `deadline_unix_ms`
 and/or `max_run_ms` (at least one; the earlier wins), `cwd`, `env`, `request`
-(a map of the string keys `message_id`, `correlation_id`, `attempt_id` with
-non-empty string values; it is checked and nothing else reads it: the delivery
-result echoes the `request` passed to `to_delivery_result/2`).
+(a map with any subset, also none, of the string keys `message_id`,
+`correlation_id`, `attempt_id`, each with a non-empty binary value; it is
+checked and nothing else reads it: the delivery result echoes the `request`
+passed to `to_delivery_result/2`).
 
 ## Deadline
 
