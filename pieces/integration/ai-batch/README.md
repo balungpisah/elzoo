@@ -363,6 +363,33 @@ the socket closed by the client). The kit keeps no stub server and no process.
 
 ## Changes
 
+- **2026-12-24 (breaking):** three changes in `SubmitAdapter.send_effect/1`
+  and `CancelAdapter.send_effect/1`.
+  1. An attempt that ends with the tag `adapter_error` through an exception
+     outside the provider exchange (for example a request without its
+     `binding`) now gives the sink its one delivery: for submit
+     `{:outcome, attempt_id, {:unknown, :provider_error, %{orphans: []}}}`,
+     for cancel `{:outcome, attempt_id, {:unknown, :provider_error}}`. Before,
+     the sink got nothing for it. The return value and the settlement are
+     unchanged.
+  2. A provider answer whose result cannot be built or sealed is one
+     `unknown{provider_error}` delivery; for submit it keeps the orphans the
+     provider reported. Before, the sink received the completed outcome
+     (`submitted` or `cancelled`) and the attempt still returned
+     `adapter_error`, so the sink and the settlement disagreed. A completed
+     outcome now reaches the sink only after its envelope is built.
+  3. `key` and `attempt_id` must be binaries. **What breaks:** a direct call
+     of `send_effect/1` with a `key` or an `attempt_id` that is not a binary
+     returns `{:error, :adapter_error, :ai_batch}` with no sink delivery, no
+     store fetch, no credential read and no provider call. Before, such a
+     call ran on and delivered to the sink under that key.
+
+  **To move:** pass a binary `key` and a binary `attempt_id`;
+  `delivery/effect-intent` already does, so a host that sends through it has
+  nothing to change. A sink that assumed an `adapter_error` attempt can be
+  silent must accept its `unknown` delivery, and a sink must no longer expect
+  a completed outcome for an attempt that settles `adapter_error`.
+
 - **2026-12-15 (breaking):** Hardened `configure/1` and `Completion` (#1737, #1757):
   - `configure/1` now rejects duplicate keyword keys with `{:error, :configuration}` and caps `:max_line_bytes` to the provider's optional `capabilities.max_line_bytes` ceiling (when declared, e.g. `4_194_304` for `integration/ai-batch-anthropic`).
   - `Completion` now marks tool proposals with a missing or invalid `id` as `malformed: :invalid_id` (`arguments: nil`) instead of returning `id: nil, malformed: nil`.

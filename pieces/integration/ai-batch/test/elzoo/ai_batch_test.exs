@@ -1276,4 +1276,123 @@ defmodule Elzoo.AiBatchTest do
     assert {:error, :configuration} = AiBatch.configure(base ++ [tenant: "tenant-b"])
     assert {:error, :configuration} = AiBatch.configure(base ++ [max_output_tokens: 500])
   end
+
+  test "W1 an adapter_error outside the exchange is one unknown sink delivery, no credential read, no provider call; no sink address, no delivery (both Adapters)",
+       ctx do
+    alias Elzoo.AiBatch.{Binding, CancelAdapter, SubmitAdapter}
+    parent = self()
+
+    c =
+      config(ctx,
+        credentials: fn ->
+          send(parent, :credential_read)
+          {:ok, @secret}
+        end,
+        respond: fn _, _ -> raise "never" end
+      )
+
+    {:ok, a} = admit(c, submission(), "w1")
+    :ok = Staging.put(ctx.staging, a)
+    flush()
+    {:ok, sb} = Binding.load(c.submit_binding, :submit)
+    {:ok, cb} = Binding.load(c.cancel_binding, :cancel)
+    {:ok, ca} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, "w1-cancel", 10_000))
+
+    cases = [
+      {SubmitAdapter, %{binding: sb.digest, arguments: a.arguments},
+       {:unknown, :provider_error, %{orphans: []}}},
+      {CancelAdapter, %{binding: cb.digest, arguments: ca.arguments}, {:unknown, :provider_error}}
+    ]
+
+    for {adapter, good, unknown} <- cases do
+      # A binding digest that does not match, arguments that do not decode, and
+      # a request without its :binding key (a KeyError inside the send).
+      for {name, req} <- [
+            {"digest", %{good | binding: "wrong-digest"}},
+            {"decode", %{good | arguments: "not-json"}},
+            {"raise", Map.delete(good, :binding)}
+          ] do
+        key = "w1-#{inspect(adapter)}-#{name}"
+        req = Map.merge(req, %{context: c, key: key, attempt_id: "att-" <> name})
+        assert {:error, :adapter_error, :ai_batch} = adapter.send_effect(req)
+        attempt = "att-" <> name
+        assert_received {AiBatch, ^key, {:outcome, ^attempt, ^unknown}}
+        refute_received {AiBatch, ^key, _}
+      end
+
+      # No sink address: the tag is returned and nothing is delivered.
+      for req <- [
+            %{context: :not_a_config, key: "k", attempt_id: "a"},
+            %{context: c, key: nil, attempt_id: "a"},
+            %{context: c, key: "k", attempt_id: :a},
+            :not_a_request
+          ] do
+        req = if is_map(req), do: Map.merge(good, req), else: req
+        assert {:error, :adapter_error, :ai_batch} = adapter.send_effect(req)
+      end
+
+      refute_received {AiBatch, _, _}
+
+      # A sink that raises does not escape the error path.
+      raising = %{c | sink: fn _, _ -> raise "sink down" end}
+      req = Map.merge(good, %{context: raising, binding: "wrong-digest", key: "k", attempt_id: "a"})
+      assert {:error, :adapter_error, :ai_batch} = adapter.send_effect(req)
+    end
+
+    refute_received :credential_read
+    assert calls(:submit) == 0 and calls(:cancel) == 0
+  end
+
+  test "W2 an answer that cannot be sealed is one unknown delivery, never completed and unknown; submit keeps the orphans (both Adapters)",
+       ctx do
+    alias Elzoo.AiBatch.{Binding, CancelAdapter, SubmitAdapter}
+    orphan = %{kind: "file", provider_ref: "file-abc"}
+
+    c =
+      config(ctx,
+        respond: fn
+          :submit, _ -> {:ok, %{provider_job_id: "job-1", orphans: [orphan]}}
+          :cancel, _ -> {:ok, :ending}
+        end
+      )
+
+    {:ok, a} = admit(c, submission(), "w2")
+    :ok = Staging.put(ctx.staging, a)
+    flush()
+    {:ok, sb} = Binding.load(c.submit_binding, :submit)
+    {:ok, cb} = Binding.load(c.cancel_binding, :cancel)
+    {:ok, ca} = AiBatch.admit_cancel(c, Conformance.cancel_declaration(@job, "w2-cancel", 10_000))
+    unsealable = %{c | seal_key: nil}
+
+    assert {:error, :adapter_error, :ai_batch} =
+             SubmitAdapter.send_effect(%{
+               context: unsealable,
+               binding: sb.digest,
+               key: a.key,
+               attempt_id: "att-seal",
+               arguments: a.arguments
+             })
+
+    key = a.key
+    assert calls(:submit) == 1
+
+    assert_received {AiBatch, ^key,
+                     {:outcome, "att-seal", {:unknown, :provider_error, %{orphans: [^orphan]}}}}
+
+    refute_received {AiBatch, ^key, _}
+
+    assert {:error, :adapter_error, :ai_batch} =
+             CancelAdapter.send_effect(%{
+               context: unsealable,
+               binding: cb.digest,
+               key: ca.key,
+               attempt_id: "att-seal",
+               arguments: ca.arguments
+             })
+
+    key = ca.key
+    assert calls(:cancel) == 1
+    assert_received {AiBatch, ^key, {:outcome, "att-seal", {:unknown, :provider_error}}}
+    refute_received {AiBatch, ^key, _}
+  end
 end

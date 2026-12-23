@@ -28,10 +28,9 @@ defmodule Elzoo.AiBatch.Adapter do
 
   @doc false
   def completed(c, key, attempt_id, reference, outcome, value_schema) do
-    _ = Sink.deliver(c.sink, key, attempt_id, outcome)
     digest = digest(outcome)
 
-    %{
+    envelope = %{
       "version" => 1,
       "message_id" => key,
       "correlation_id" => key,
@@ -46,6 +45,11 @@ defmodule Elzoo.AiBatch.Adapter do
       "value_schema_id" => value_schema,
       "value_schema_version" => 1
     }
+
+    # The sink is told last, so a digest or seal that cannot be built never
+    # leaves a completed and an unknown delivery for one attempt.
+    _ = Sink.deliver(c.sink, key, attempt_id, outcome)
+    envelope
   end
 
   @doc false
@@ -156,7 +160,8 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
   def validate(_, _), do: {:error, :schema}
 
   def send_effect(req) do
-    with %{context: %Config{} = c, key: key, attempt_id: attempt_id} <- req,
+    with %{context: %Config{} = c, key: key, attempt_id: attempt_id}
+         when is_binary(key) and is_binary(attempt_id) <- req,
          {:ok, b} <- Binding.load(c.submit_binding, :submit),
          true <- b.digest == req.binding,
          true <- is_binary(req.arguments),
@@ -179,9 +184,9 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
       _ -> local_failure(req)
     end
   rescue
-    _ -> Adapter.failure(:adapter_error)
+    _ -> local_failure(req)
   catch
-    _, _ -> Adapter.failure(:adapter_error)
+    _, _ -> local_failure(req)
   end
 
   # The store fetch runs through `runtime/bounded-call` in the plain form
@@ -213,13 +218,18 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
     _, _ -> :error
   end
 
-  # A failure before the credential was read (binding, manifest, lookup,
-  # digest or checks): nothing was sent, but the outcome is reported unknown
-  # because the batch Adapter has no no-send tag for it.
-  defp local_failure(%{context: %Config{} = c, key: key, attempt_id: attempt_id}) do
+  # A failure outside the exchange (binding, manifest, lookup, digest or
+  # checks, or an exception in the send): the outcome is reported unknown
+  # because the batch Adapter has no no-send tag for it, and the sink still
+  # gets its one delivery for the attempt. Without a Config and a binary key
+  # and attempt id there is no sink address, and only the tag is returned.
+  defp local_failure(%{context: %Config{} = c, key: key, attempt_id: attempt_id})
+       when is_binary(key) and is_binary(attempt_id) do
     finish({:failure, :adapter_error, %{}}, c, key, attempt_id, 0)
   rescue
     _ -> Adapter.failure(:adapter_error)
+  catch
+    _, _ -> Adapter.failure(:adapter_error)
   end
 
   defp local_failure(_), do: Adapter.failure(:adapter_error)
@@ -277,6 +287,10 @@ defmodule Elzoo.AiBatch.SubmitAdapter do
 
     outcome = {:submitted, %{job_ref: job_ref, item_count: count, orphans: orphans}}
     Adapter.completed(c, key, attempt_id, id, outcome, @value_schema)
+  rescue
+    # The provider answered but the result cannot be built or sealed: unknown,
+    # with the provider's orphans kept. Nothing has reached the sink yet.
+    _ -> finish({:failure, :adapter_error, %{orphans: orphans}}, c, key, attempt_id, count)
   end
 
   defp finish({:failure, tag, meta}, c, key, attempt_id, _count) do
@@ -344,7 +358,8 @@ defmodule Elzoo.AiBatch.CancelAdapter do
   def validate(_, _), do: {:error, :schema}
 
   def send_effect(req) do
-    with %{context: %Config{} = c, key: key, attempt_id: attempt_id} <- req,
+    with %{context: %Config{} = c, key: key, attempt_id: attempt_id}
+         when is_binary(key) and is_binary(attempt_id) <- req,
          {:ok, b} <- Binding.load(c.cancel_binding, :cancel),
          true <- b.digest == req.binding,
          {:ok, job_ref, canonical} <- Elzoo.AiBatch.cancel_arguments(c, req.arguments),
@@ -360,15 +375,20 @@ defmodule Elzoo.AiBatch.CancelAdapter do
       _ -> local_failure(req)
     end
   rescue
-    _ -> Adapter.failure(:adapter_error)
+    _ -> local_failure(req)
   catch
-    _, _ -> Adapter.failure(:adapter_error)
+    _, _ -> local_failure(req)
   end
 
-  defp local_failure(%{context: %Config{} = c, key: key, attempt_id: attempt_id}) do
+  # As in the submit Adapter: a failure outside the exchange still owes the
+  # sink its one delivery when the request names a sink address.
+  defp local_failure(%{context: %Config{} = c, key: key, attempt_id: attempt_id})
+       when is_binary(key) and is_binary(attempt_id) do
     finish({:failure, :adapter_error, %{}}, c, key, attempt_id, nil)
   rescue
     _ -> Adapter.failure(:adapter_error)
+  catch
+    _, _ -> Adapter.failure(:adapter_error)
   end
 
   defp local_failure(_), do: Adapter.failure(:adapter_error)
