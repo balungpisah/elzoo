@@ -449,9 +449,13 @@ refuses it.
      decode, a failed dispatch-time check, or an exception in the send) now
      gives the sink its one delivery,
      `{:outcome, attempt_id, {:unknown, :provider_error}}`; before, the sink
-     got nothing for it. The return value and the settlement are unchanged,
-     and such a failure still reads no credential and calls no provider. A
-     completed outcome reaches the sink only after its envelope is built.
+     got nothing for it. The return value and the settlement are unchanged.
+     A failure of the checks before the credential is read still reads no
+     credential and calls no provider. An exception can also come after the
+     provider call (a completion whose envelope cannot be built or sealed):
+     that attempt is the same `unknown` delivery, and the provider may
+     already have acted. A completed outcome reaches the sink only after its
+     envelope is built.
   2. `key` and `attempt_id` must be binaries. **What breaks:** a direct call
      of `send_effect/1` with a `key` or an `attempt_id` that is not a binary
      returns `{:error, :adapter_error, :ai_text}` with no sink delivery, no
