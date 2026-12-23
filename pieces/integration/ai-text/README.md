@@ -442,6 +442,26 @@ refuses it.
 
 ## Changes
 
+- **2026-12-19 (breaking; entry added 2026-12-24):** two changes in
+  `Elzoo.AiText.Adapter.send_effect/1`.
+  1. An attempt that ends with the tag `adapter_error` outside the provider
+     exchange (a binding digest that does not match, arguments that do not
+     decode, a failed dispatch-time check, or an exception in the send) now
+     gives the sink its one delivery,
+     `{:outcome, attempt_id, {:unknown, :provider_error}}`; before, the sink
+     got nothing for it. The return value and the settlement are unchanged,
+     and such a failure still reads no credential and calls no provider. A
+     completed outcome reaches the sink only after its envelope is built.
+  2. `key` and `attempt_id` must be binaries. **What breaks:** a direct call
+     of `send_effect/1` with a `key` or an `attempt_id` that is not a binary
+     returns `{:error, :adapter_error, :ai_text}` with no sink delivery, no
+     credential read and no provider call; before, such a call ran on.
+
+  **To move:** pass a binary `key` and a binary `attempt_id`;
+  `delivery/effect-intent` already does, so a host that sends through it has
+  nothing to change. A sink that assumed an `adapter_error` attempt is silent
+  must now accept its `unknown` delivery.
+
 - **2026-12-14 (breaking):** `Elzoo.AiText.Request.decode/2,3` now checks
   `"version"` with strict integer equality (`=== 1`) instead of `== 1`,
   refusing JSON float `"version": 1.0` with `{:error, :invalid_request}`.

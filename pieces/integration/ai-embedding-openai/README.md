@@ -182,6 +182,22 @@ failed/dispatched/retryable and not redispatched by default.
 
 ## Changes
 
+- **2026-12-14 (breaking; entry added 2026-12-24):** `total_tokens` is
+  compared with `prompt_tokens` by strict equality. **What breaks:** a usage
+  object whose `total_tokens` is a JSON float equal in value to an integer
+  `prompt_tokens` (`5.0` beside `5`) now reports the input count as
+  `:unknown`; before, it reported the integer. The documented format carries
+  integers, so a conforming response is unaffected. **To move:** nothing for
+  a conforming provider; a caller that saw a count for such a response must
+  accept `:unknown`.
+
+- **2026-12-10 (breaking; entry added 2026-12-24):** the response body is
+  collected under a fixed bound of 268,435,456 bytes (256 MiB) of wire bytes.
+  **What breaks:** a response above the bound, whatever its status, is now
+  `malformed_response` (unknown) and the transfer stops there; before, the
+  whole body was read and decoded. **To move:** nothing for responses within
+  the bound; the bound is not configurable.
+
 - ELZ-479 (#1114, non-breaking): the provider is now tested against the
   interface's total deadline, which starts stopping the call (the kit's
   deadline scenario and a loopback drip). The code is unchanged. Take this revision together with the
