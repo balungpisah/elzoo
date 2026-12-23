@@ -204,8 +204,8 @@ again to complete a copy that stopped. A receipt that was already there
 before the command is not touched: if you deleted copied files and the repair
 then stopped, that earlier receipt still lists the missing files, so compare
 its `sha256` entries with the files or run the command again until it
-succeeds. A stopped process (not a failed write) can leave a temporary file
-behind; delete it. No existing code is force-replaced.
+succeeds. A stopped process, or a temporary file that could not be removed
+after a failed write, can leave a temporary file behind; delete it. No existing code is force-replaced.
 
 A ready Piece keeps its Piece ID when it improves: a raised or removed limit, a
 new optional input or output, a new operation, a new storage design, a faster

@@ -602,22 +602,37 @@ defmodule Elzoo.ExportTest do
        ctx do
     receipt = ".elzoo/receipts/limit.json"
     install = ".elzoo/install/limit.md"
+    size = 262_144
 
-    plan = %{
-      destination: ctx.destination,
-      instructions: install,
-      receipt: receipt,
-      files: %{
-        "lib/limit.ex" => "# source\n",
-        install => "install\n",
-        receipt => String.duplicate("r", 262_144)
+    build = fn destination ->
+      %{
+        destination: destination,
+        instructions: install,
+        receipt: receipt,
+        files: %{
+          "lib/limit.ex" => "# source\n",
+          install => "install\n",
+          receipt => String.duplicate("r", size)
+        }
       }
-    }
+    end
+
+    plan = build.(ctx.destination)
 
     # A second VM writes the same plan under a file-size limit below the receipt's size. The
-    # ignored signal makes the write fail with an error instead of stopping the VM.
+    # ignored signal makes the write fail with an error instead of stopping the VM. The child
+    # builds the large receipt itself: only the destination travels in the environment.
     code = """
-    {plan, []} = Code.eval_string(System.fetch_env!("ELZOO_LIMIT_PLAN"))
+    plan = %{
+      destination: System.fetch_env!("ELZOO_LIMIT_DESTINATION"),
+      instructions: #{inspect(install)},
+      receipt: #{inspect(receipt)},
+      files: %{
+        "lib/limit.ex" => "# source\\n",
+        #{inspect(install)} => "install\\n",
+        #{inspect(receipt)} => String.duplicate("r", #{size})
+      }
+    }
 
     try do
       Elzoo.Export.write!(plan)
@@ -633,7 +648,7 @@ defmodule Elzoo.ExportTest do
       System.cmd(
         "sh",
         ["-c", ~s(trap "" XFSZ; ulimit -f 16; exec elixir "$@"), "sh"] ++ paths ++ ["-e", code],
-        env: [{"ELZOO_LIMIT_PLAN", inspect(plan, limit: :infinity, printable_limit: :infinity)}],
+        env: [{"ELZOO_LIMIT_DESTINATION", ctx.destination}],
         stderr_to_stdout: true
       )
 

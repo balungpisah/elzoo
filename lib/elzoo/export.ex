@@ -168,7 +168,8 @@ defmodule Elzoo.Export do
   # are complete, so a write that stops part-way leaves no cut-short file under the final name.
   # The final name is given by a hard link, which refuses an existing name: a file created after
   # the preflight is not replaced. Where the file system has no hard links, the temporary file is
-  # renamed. The temporary file is removed on every path; only a killed VM can leave one behind.
+  # renamed. Removal of the temporary file is attempted on every path and its result is not
+  # checked: a removal that fails, or a killed VM, can leave one behind.
   defp publish!(path, bytes) do
     random = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
     temporary = Path.join(Path.dirname(path), ".#{Path.basename(path)}.elzoo-tmp-#{random}")
