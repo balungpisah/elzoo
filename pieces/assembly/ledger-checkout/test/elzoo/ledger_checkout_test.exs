@@ -210,6 +210,15 @@ defmodule Elzoo.LedgerCheckoutTest do
     Enum.map(refunds, &{&1.refund_id, &1.amount.minor_units, &1.state})
   end
 
+  # The stored declaration bytes of the given checkouts, in the order of their IDs.
+  defp declarations(ctx, ids),
+    do:
+      Harness.scoped(
+        "T1",
+        ~s{SELECT checkout_id, declaration FROM "#{ctx.p}".elzoo_checkout_checkouts WHERE checkout_id = ANY($1) ORDER BY checkout_id COLLATE "C"},
+        [ids]
+      )
+
   # Every step row of every checkout of the tenant: a result always has its compensation.
   defp assert_rows!(ctx) do
     for [step, state, result, compensation] <-
@@ -2728,6 +2737,36 @@ defmodule Elzoo.LedgerCheckoutTest do
         after_ = balances(%{ctx | journal: journal})
         assert after_["wallet:alice"] == before["wallet:alice"] + 100
         assert after_["float"] == before["float"] - 100
+      end)
+    end
+
+    test "open/3 of an equal declaration whose amounts resolve under the newer version is a duplicate",
+         ctx do
+      earlier = invoice_payment("cv")
+      open!(ctx.b, earlier)
+      open!(ctx.b, top_up("cw"))
+      stored = declarations(ctx, ["cv", "cw"])
+
+      registry_upgrade(fn ->
+        journal = Journal.new(repo: AppRepo, prefix: ctx.p)
+        {:ok, b} = binding(AppRepo, ctx.p, ctx.lc, ctx.inv, journal)
+
+        later = invoice_payment("cv")
+        refute later.amount.currency.version == earlier.amount.currency.version
+        assert later.amount.currency.alpha == earlier.amount.currency.alpha
+
+        assert LC.open(b, "T1", later) == {:ok, :duplicate}
+        assert LC.open(b, "T1", top_up("cw")) == {:ok, :duplicate}
+
+        # Another amount, approved amount or other field is a conflict, as under one version.
+        assert LC.open(b, "T1", invoice_payment("cv", units: 99)) == {:error, :conflict}
+        assert LC.open(b, "T1", top_up("cw", to: "wallet:bob")) == {:error, :conflict}
+
+        assert LC.open(b, "T1", put_in(later.approved.amount, eur(101))) ==
+                 {:error, :conflict}
+
+        # A duplicate stores nothing: the rows keep the bytes of the first open/3.
+        assert declarations(ctx, ["cv", "cw"]) == stored
       end)
     end
 
