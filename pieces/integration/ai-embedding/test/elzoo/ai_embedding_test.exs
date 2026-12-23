@@ -831,4 +831,121 @@ defmodule Elzoo.AiEmbeddingTest do
     assert Descriptor.normalization([["bad"]]) == :none
     assert Descriptor.normalization(:not_a_list) == :none
   end
+
+  test "pre-exchange adapter_error delivers unknown{provider_error} to the volatile sink once, without reading credentials or calling the provider (Adapter.send_effect)" do
+    parent = self()
+
+    c =
+      config(
+        credentials: fn ->
+          send(parent, :credential_read)
+          {:ok, @secret}
+        end
+      )
+
+    {:ok, binding} = Elzoo.AiEmbedding.Binding.load(c.binding)
+    arguments = Jason.encode!(request())
+
+    # 1. Arguments that fail Request.decode.
+    assert {:error, :adapter_error, :ai_embedding} =
+             Adapter.send_effect(%{
+               context: c,
+               binding: binding.digest,
+               key: "pre-exchange-decode",
+               attempt_id: "att-decode",
+               arguments: "not-json"
+             })
+
+    assert_received {Elzoo.AiEmbedding, "pre-exchange-decode",
+                     {:outcome, "att-decode", {:unknown, :provider_error}}}
+
+    # 2. Binding digest mismatch.
+    assert {:error, :adapter_error, :ai_embedding} =
+             Adapter.send_effect(%{
+               context: c,
+               binding: "wrong-digest",
+               key: "pre-exchange-binding",
+               attempt_id: "att-binding",
+               arguments: arguments
+             })
+
+    assert_received {Elzoo.AiEmbedding, "pre-exchange-binding",
+                     {:outcome, "att-binding", {:unknown, :provider_error}}}
+
+    # 3. A model outside the configured set fails the dispatch-time check.
+    assert {:error, :adapter_error, :ai_embedding} =
+             Adapter.send_effect(%{
+               context: c,
+               binding: binding.digest,
+               key: "pre-exchange-model",
+               attempt_id: "att-model",
+               arguments: Jason.encode!(request(%{"model" => "unknown-model"}))
+             })
+
+    assert_received {Elzoo.AiEmbedding, "pre-exchange-model",
+                     {:outcome, "att-model", {:unknown, :provider_error}}}
+
+    # 4. Rescued exception (a missing :binding key raises KeyError).
+    assert {:error, :adapter_error, :ai_embedding} =
+             Adapter.send_effect(%{
+               context: c,
+               key: "pre-exchange-rescue",
+               attempt_id: "att-rescue",
+               arguments: arguments
+             })
+
+    assert_received {Elzoo.AiEmbedding, "pre-exchange-rescue",
+                     {:outcome, "att-rescue", {:unknown, :provider_error}}}
+
+    refute_received {Elzoo.AiEmbedding, _, _}
+
+    # 5. Without a Config, or with a non-binary key or attempt_id, there is no
+    # sink address: the tag is returned and nothing is delivered or raised.
+    for req <- [
+          %{context: :not_a_config, key: "k", attempt_id: "a"},
+          %{context: c, key: nil, attempt_id: "a"},
+          %{context: c, key: "k", attempt_id: :a},
+          :not_a_request
+        ] do
+      req =
+        if is_map(req),
+          do: Map.merge(req, %{binding: binding.digest, arguments: arguments}),
+          else: req
+
+      assert {:error, :adapter_error, :ai_embedding} = Adapter.send_effect(req)
+    end
+
+    refute_received {Elzoo.AiEmbedding, _, _}
+    refute_received :credential_read
+    refute_received {:translate, _}
+    refute_received {:call, _, _}
+
+    # 6. A sink that raises does not escape the error path.
+    raising = %{c | sink: fn _, _ -> raise "sink down" end}
+
+    assert {:error, :adapter_error, :ai_embedding} =
+             Adapter.send_effect(%{
+               context: raising,
+               binding: "wrong-digest",
+               key: "k",
+               attempt_id: "a",
+               arguments: arguments
+             })
+
+    # 7. A completed call whose envelope cannot be sealed fails closed with one
+    # sink delivery, never a completed and an unknown outcome for one attempt.
+    assert {:error, :adapter_error, :ai_embedding} =
+             Adapter.send_effect(%{
+               context: %{c | seal_key: nil},
+               binding: binding.digest,
+               key: "bad-seal-key",
+               attempt_id: "att-seal",
+               arguments: arguments
+             })
+
+    assert_received {Elzoo.AiEmbedding, "bad-seal-key",
+                     {:outcome, "att-seal", {:unknown, :provider_error}}}
+
+    refute_received {Elzoo.AiEmbedding, "bad-seal-key", _}
+  end
 end

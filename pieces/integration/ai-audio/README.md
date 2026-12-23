@@ -51,4 +51,29 @@ Elixir bit syntax and Jason ordered JSON decoding.
 
 ## Changes
 
+- **2026-12-23 (breaking):** two changes in `Adapter.send_effect/1`.
+  1. An attempt that ends with the tag `adapter_error` outside the provider
+     exchange (a binding digest that does not match, arguments that do not
+     decode, or an exception in the send) now gives the sink its one
+     delivery, `{:outcome, attempt_id, {:unknown, :provider_error}}`; before,
+     the sink got nothing for it. The return value and the settlement are
+     unchanged, and a failure before the exchange still reads no credential
+     and calls no provider. A completed outcome reaches the sink only after
+     its envelope is built, so one attempt never delivers both a completed and
+     an unknown outcome.
+  2. `key` and `attempt_id` must be binaries. **What breaks:** a direct call
+     of `send_effect/1` with a `key` or an `attempt_id` that is not a binary
+     (`nil` or an atom, for example) is now refused first: it returns
+     `{:error, :adapter_error, _}` with no sink delivery, no credential read
+     and no provider call. Before, such a call ran on: with the credential
+     unavailable it returned `credentials_unavailable` and delivered that
+     refusal, and with a provider that answered the sink received the
+     completed outcome before the envelope failed to seal. A request without
+     a Config returns the tag with no delivery, as before.
+
+  **To move:** pass a binary `key` and a binary `attempt_id`;
+  `delivery/effect-intent` already does, so a host that sends through it has
+  nothing to change. A sink that assumed an `adapter_error` attempt is silent
+  must now accept its `unknown` delivery.
+
 - **2026-12-15 (breaking):** `Elzoo.AiAudio.configure/1` now rejects non-keyword lists, duplicate keyword keys, and caller-supplied `:seal_key` with `{:error, :config}` (#1737, #1757). **To move:** pass a keyword list with unique keys (omitting `:seal_key`) to `configure/1`.

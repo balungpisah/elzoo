@@ -41,7 +41,8 @@ defmodule Elzoo.AiEmbedding.Adapter do
   def validate(_, _), do: {:error, :schema}
 
   def send_effect(req) do
-    with %{context: %Config{} = c, key: key, attempt_id: attempt_id} <- req,
+    with %{context: %Config{} = c, key: key, attempt_id: attempt_id}
+         when is_binary(key) and is_binary(attempt_id) <- req,
          {:ok, b} <- Binding.load(c.binding),
          true <- b.digest == req.binding,
          true <- is_binary(req.arguments),
@@ -56,13 +57,27 @@ defmodule Elzoo.AiEmbedding.Adapter do
           finish(c, key, attempt_id, {:failure, :credentials_unavailable, %{}})
       end
     else
-      _ -> failure(:adapter_error)
+      _ -> deliver_adapter_error(req)
     end
+  rescue
+    _ -> deliver_adapter_error(req)
+  catch
+    _, _ -> deliver_adapter_error(req)
+  end
+
+  # A failure outside the exchange still owes the sink its one delivery for
+  # the attempt. Without a Config and a binary key and attempt id there is no
+  # sink address, and only the tag is returned.
+  defp deliver_adapter_error(%{context: %Config{} = c, key: key, attempt_id: attempt_id})
+       when is_binary(key) and is_binary(attempt_id) do
+    finish(c, key, attempt_id, {:failure, :adapter_error, %{}})
   rescue
     _ -> failure(:adapter_error)
   catch
     _, _ -> failure(:adapter_error)
   end
+
+  defp deliver_adapter_error(_req), do: failure(:adapter_error)
 
   # The injected Need: {:ok, binary} of 1..1024 printable ASCII bytes, without
   # whitespace or control characters. Anything else, or a raise/throw/exit, is
@@ -228,10 +243,9 @@ defmodule Elzoo.AiEmbedding.Adapter do
   end
 
   defp finish(c, key, attempt_id, {:completed, _} = outcome) do
-    _ = Sink.deliver(c.sink, key, attempt_id, outcome)
     digest = digest(outcome)
 
-    %{
+    envelope = %{
       "version" => 1,
       "message_id" => key,
       "correlation_id" => key,
@@ -242,6 +256,11 @@ defmodule Elzoo.AiEmbedding.Adapter do
       "value_schema_id" => @value_schema,
       "value_schema_version" => 1
     }
+
+    # The sink is told last, so a digest or seal that cannot be built never
+    # leaves a completed and an unknown delivery for one attempt.
+    _ = Sink.deliver(c.sink, key, attempt_id, outcome)
+    envelope
   end
 
   defp finish(c, key, attempt_id, {:failure, tag, meta}) do

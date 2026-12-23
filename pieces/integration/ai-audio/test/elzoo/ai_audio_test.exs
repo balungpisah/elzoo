@@ -327,4 +327,68 @@ defmodule Elzoo.AiAudioTest do
     assert {:error, :config} = AiAudio.configure(%{})
     assert {:error, :config} = AiAudio.configure([{:tenant, "t"} | :improper])
   end
+
+  test "pre-exchange adapter_error delivers unknown{provider_error} to the sink once, before staging, credentials or provider",
+       ctx do
+    {:ok, a} = admit(ctx.c, reference(ctx.stage))
+    {:ok, b} = Binding.load(ctx.c.binding)
+    assert_received :resolved
+
+    base = %{binding: b.digest, arguments: a.arguments, context: ctx.c}
+
+    # 1. Arguments that fail Request.decode.
+    assert {:error, :adapter_error, :ai_audio} =
+             Adapter.send_effect(%{base | arguments: "not-json"} |> address("decode"))
+
+    assert_received {AiAudio, "key-decode", {:outcome, "att-decode", {:unknown, :provider_error}}}
+
+    # 2. Binding digest mismatch.
+    assert {:error, :adapter_error, :ai_audio} =
+             Adapter.send_effect(%{base | binding: "wrong-digest"} |> address("binding"))
+
+    assert_received {AiAudio, "key-binding", {:outcome, "att-binding", {:unknown, :provider_error}}}
+
+    # 3. Caught exception (a missing :binding key raises KeyError).
+    assert {:error, :adapter_error, :ai_audio} =
+             Adapter.send_effect(base |> Map.delete(:binding) |> address("raise"))
+
+    assert_received {AiAudio, "key-raise", {:outcome, "att-raise", {:unknown, :provider_error}}}
+    refute_received {AiAudio, _, _}
+
+    # 4. Without a Config, or with a non-binary key or attempt_id, there is no
+    # sink address: the tag is returned and nothing is delivered or raised.
+    for req <- [
+          %{base | context: :not_a_config} |> address("x"),
+          %{(base |> address("x")) | key: nil},
+          %{(base |> address("x")) | attempt_id: :a},
+          :not_a_request
+        ] do
+      assert {:error, :adapter_error, :ai_audio} = Adapter.send_effect(req)
+    end
+
+    refute_received {AiAudio, _, _}
+    refute_received :resolved
+    refute_received :read
+    refute_received {:called, _, _}
+
+    # 5. A sink that raises does not escape the error path.
+    raising = %{ctx.c | sink: fn _, _ -> raise "sink down" end}
+
+    assert {:error, :adapter_error, :ai_audio} =
+             Adapter.send_effect(
+               %{base | context: raising, binding: "wrong-digest"}
+               |> address("sink")
+             )
+
+    # 6. A completed call whose envelope cannot be sealed fails closed with one
+    # sink delivery, never a completed and an unknown outcome for one attempt.
+    assert {:error, :adapter_error, :ai_audio} =
+             Adapter.send_effect(%{base | context: %{ctx.c | seal_key: nil}} |> address("seal"))
+
+    assert_received {:called, _, _}
+    assert_received {AiAudio, "key-seal", {:outcome, "att-seal", {:unknown, :provider_error}}}
+    refute_received {AiAudio, "key-seal", _}
+  end
+
+  defp address(req, name), do: Map.merge(req, %{key: "key-" <> name, attempt_id: "att-" <> name})
 end

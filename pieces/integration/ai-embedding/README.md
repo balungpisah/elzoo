@@ -328,6 +328,32 @@ no stub server and no process.
 
 ## Changes
 
+- **2026-12-23 (breaking):** two changes in `Adapter.send_effect/1`.
+  1. An attempt that ends with the tag `adapter_error` outside the provider
+     exchange (a binding digest that does not match, arguments that do not
+     decode, a failed dispatch-time check, or an exception in the send) now
+     gives the sink its one delivery,
+     `{:outcome, attempt_id, {:unknown, :provider_error}}`; before, the sink
+     got nothing for it. The return value and the settlement are
+     unchanged, and a failure before the exchange still reads no credential
+     and calls no provider. A completed outcome reaches the sink only after
+     its envelope is built, so one attempt never delivers both a completed and
+     an unknown outcome.
+  2. `key` and `attempt_id` must be binaries. **What breaks:** a direct call
+     of `send_effect/1` with a `key` or an `attempt_id` that is not a binary
+     (`nil` or an atom, for example) is now refused first: it returns
+     `{:error, :adapter_error, _}` with no sink delivery, no credential read
+     and no provider call. Before, such a call ran on: with the credential
+     unavailable it returned `credentials_unavailable` and delivered that
+     refusal, and with a provider that answered the sink received the
+     completed outcome before the envelope failed to seal. A request without
+     a Config returns the tag with no delivery, as before.
+
+  **To move:** pass a binary `key` and a binary `attempt_id`;
+  `delivery/effect-intent` already does, so a host that sends through it has
+  nothing to change. A sink that assumed an `adapter_error` attempt is silent
+  must now accept its `unknown` delivery.
+
 - **2026-12-15 (breaking):** `configure/1` now rejects duplicate keyword keys with `{:error, :configuration}`, and `Elzoo.AiEmbedding.Descriptor.normalization/1` short-circuits extreme component/sum magnitudes with conservative overflow-safe cutoffs (`abs(x) > 2.0` / partial sum `> 4.0`) and validates proper lists so extreme float64 magnitudes (e.g. `1.0e200`) or improper lists return `:none` instead of raising (#1737, #1757). **To move:** pass unique keyword keys to `configure/1`.
 
 - **2026-12-14 (breaking):** `Elzoo.AiEmbedding.Request.decode/2` now checks
