@@ -375,12 +375,20 @@ is checked in the transaction of the effect. The checkout therefore does not bec
   recorded, not what the owning Piece holds now. Before acting by hand, an operator takes the
   step's `compensation` from `get/3` and reads the owning Piece for it: journal `operation/3`
   with its `operation_id`, the invoice, or the payment's refunds from payment-lifecycle
-  `get/3`. If it is not applied, the operator applies that same compensation (the reversal of
-  the same operation, a `:remaining` reversal of the same `payment_ref`, a `:remaining`
-  refund of the same payment) and not a separate movement of the amount: a paused call that
-  lands afterwards then gets `:already_reversed`, `:nothing_applied` or `:nothing_to_refund`
-  from the owning Piece, or is the same request again, where a separate movement would be
-  doubled by it. A revoke is the allowance Need's to make safe to repeat.
+  `get/3`. For a journal or invoice step that is not applied, the operator applies that same
+  compensation (the reversal of the same operation, a `:remaining` reversal of the same
+  `payment_ref`) and not a separate movement of the amount: a paused call that lands
+  afterwards then gets `:already_reversed` or `:nothing_applied` from the owning Piece, or is
+  the same request again, where a separate movement would be doubled by it. A refund has no
+  such answer to rely on. Issue refunds only through payment-lifecycle and its intent owner.
+  Reconcile pending or unknown outcomes under the original provider key. A repeated refund ID
+  returns the original admission, even after final failure. After confirmed failure use a
+  fresh refund ID for `:remaining`. A different ID can reserve newly released funds: while
+  another refund holds part of the payment, `:remaining` covers only the rest, and when that
+  held refund fails, a later call under another ID (a paused `comp/charge` call too) can
+  refund what it released. Never refund independently at the provider: payment-lifecycle
+  does not record such a refund, so its limit on the total does not count it. A revoke is
+  the allowance Need's to make safe to repeat.
 - `:compensated` covers the checkout's own refund, not a host refund still pending.
 - A failed compensation stops the checkout for an operator, and no operator API is supplied.
   No inventory reservation, per-step timeout, quota adjustment or tax.
