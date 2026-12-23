@@ -10,9 +10,9 @@ defmodule Elzoo.ProviderStream do
   that is never linked to the caller (`runtime/bounded-call`); the HTTP worker
   is linked to that process, and each sink call runs through
   `runtime/bounded-call` from it. No reply, `:DOWN` or `:EXIT` message is left
-  in the caller. Both workers are dead before it returns, except on the
-  backstop path, where the HTTP worker ends through its link to the killed
-  process. The result is `{:complete, result}`, `{:incomplete, reason}`,
+  in the caller. Both workers are dead before it returns, on every path: the
+  scope is ended after every outcome of the bounded call. The result is
+  `{:complete, result}`, `{:incomplete, reason}`,
   `{:refused, reason}` or `{:error, :configuration}`; each reason is a fixed
   atom and no result holds provider text other than the assembled output.
   """

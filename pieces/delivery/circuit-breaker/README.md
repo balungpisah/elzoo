@@ -190,7 +190,8 @@ bound follows from a health permit or its retirement.
 Four selected **production Cure decision laws**:
 `stale_observation_cannot_change_health`, `busy_probe_never_admits`,
 `open_before_target_never_admits` (explicit comparison hypothesis),
-`neutral_probe_never_closes`. Audit, false-law, hole and four production
+`neutral_probe_never_closes` (one closed case with no quantified variable: a
+current Neutral observation of the held half-open probe keeps HalfOpen). Audit, false-law, hole and four production
 mutations run with the shipped tests. These laws do not prove token identity,
 time arithmetic, concurrency, fuse or complete runtime invariants.
 

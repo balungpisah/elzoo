@@ -61,7 +61,7 @@
       "kind": "proof",
       "file": "cure/elzoo/effect_intent.cure",
       "symbol": "dispatch_only_after_arm",
-      "claim": "Dispatched provenance comes from Intended on Arm or an existing dispatched state."
+      "claim": "A Dispatch action carries an origin only from an unquarantined Intended state on a permitted Arm, and that origin is the Intended origin; every other case of the checked table carries none."
     },
     {
       "kind": "proof",
@@ -109,7 +109,7 @@
       "kind": "proof",
       "file": "cure/elzoo/effect_intent.cure",
       "symbol": "revision_only_on_permitted_revision",
-      "claim": "Revision count changes only on permitted Revise; history is preserved."
+      "claim": "Revision count changes only on permitted Revise. The law covers the count only, not history."
     },
     {
       "kind": "type",
@@ -155,8 +155,8 @@
     {
       "kind": "upstream",
       "provider": "otp",
-      "page": "apps/erts/erl_ext_dist.html",
-      "claim": "OTP deterministic ETF safe decoding and crypto SHA-256; no local serialization or cryptographic soundness proof."
+      "page": "apps/crypto/crypto.html",
+      "claim": "OTP crypto SHA-256 and strong random bytes; no cryptographic soundness proof."
     },
     {
       "kind": "assumption",

@@ -83,8 +83,8 @@ GRANT SELECT, INSERT, UPDATE ON prefix.elzoo_mailbox_messages TO app_role;
 ```
 
 No `DELETE`: the application role cannot remove a chain, a link or a message (SQLSTATE 42501).
-The floor also needs the PUBLIC defaults: `CONNECT` and `TEMP` on the database (`verify/1`
-rebuilds the floor on a temporary table) and `EXECUTE` on `prefix.elzoo_tenant_id()`. Connect
+The floor also needs `CONNECT` on the database and `EXECUTE` on `prefix.elzoo_tenant_id()`
+(`verify/1` reads the catalogue and creates no temporary table, so `TEMP` is not needed). Connect
 the application as a non-owner role that does not bypass row security, and call `verify/1`,
 connected as that role, before serving.
 
@@ -160,7 +160,11 @@ Every function takes the binding, the tenant and one request map, except `new/2`
   `%{pin, ref}` (`ref` 1..256 bytes, the host's authorised, recorded action). Records on the
   live tip `planned_pin`: the tip's `pin` when `change` is `nil`, else `change.pin`.
   `{:ok, %{planned_pin: pin, previous: earlier_planned_pin_or_nil}}`, so a caller that plans
-  another version knows the pin record it must remove.
+  another version knows the pin record it must remove. `previous` is what the row held when
+  this call ran: if an earlier call with the same request committed and its reply was lost
+  (`{:error, :unavailable}`), the retry returns `previous` equal to `planned_pin` and the
+  plan it replaced is not reported again. A caller that must remove that record reads the
+  tip's `planned_pin` with `chain/3` before it plans.
 - `rollover(mailbox, tenant, %{chain_id, link_seq, outcome, successor, change})`: `outcome` is
   the host-vouched terminal outcome code of the link's Run (1..64 bytes of `[a-z0-9_]`),
   `successor` is `%{run_id, unit_identity, carry, carry_kind: :finished | :restarted}`,

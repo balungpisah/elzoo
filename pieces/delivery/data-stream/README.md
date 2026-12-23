@@ -170,7 +170,7 @@ final usage. Before valid source stop incurred_usage is unknown. At source stop
 it freezes as provider_reported, surviving later finish/cleanup/settlement failure.
 This is provider observation, not an invoice, price, metering or Budget receipt.
 
-Terminals contain only the 16 declared fields. IDs, core provenance, usage and
+Terminals contain only the 15 declared fields. IDs, core provenance, usage and
 correlation are bounded; their recursively struct-stripped, uncompressed,
 deterministic ETF size is at most 4,096 bytes. Construction preflights a maximal
 schema representation. Inspect/format_status hide payloads, keys, IDs, closures,
@@ -256,7 +256,7 @@ the catalogue namespace and provenance rules.
     of `{:refused, :expired}`, while a valid request whose monotonic deadline expires during
     validation returns `{:refused, :expired}` instead of `{:refused, :invalid_request}`.
   - `start/3` refuses struct effects and struct command maps instead of crashing the shared owner
-    process; `Config.validate/2` requires integer `store` limit values (`is_integer(val) and val >= v`)
+    process; `Config.load/2` requires integer `store` limit values (`is_integer(val) and val >= v`)
     and non-struct store/limits maps; `Session` samples monotonic time once in `:ack_timeout` to
     prevent negative `Process.send_after/3` delays.
   - **How to move:** handle `{:refused, :invalid_request}` for malformed requests regardless of

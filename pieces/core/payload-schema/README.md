@@ -371,7 +371,7 @@ test-backed and was removed when the untrusted checker was added.
 | `{"type":"string","format":"email"}` | `"not-an-email"` | valid | invalid |
 | `{"$id":"urn:example:payload","type":"object"}` | `{}` | valid | valid |
 
-Integer control `3.0` validates in all three; JSV returns integer `3`, which this
+Integer control `3.0` validates in both; JSV returns integer `3`, which this
 Piece discards. String `"3"` is refused, not coerced. Dialect differs at build;
 unevaluated properties/prefix items omit `$schema` to expose defaults; JSV
 disables format assertions. These finite
@@ -407,7 +407,7 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
 - ELZ-416 (2026-11-26): updated the JSV validator pin (from 0.27.0; see
   `registry/providers.json` for the current pinned version) with the same
   options; the Piece's tests pass on it. No code or API change.
-- ELZ-470 (#1113): new additive operation `Elzoo.PayloadSchema.Untrusted`
+- ELZ-470 (#1113, 2026-12-02): new additive operation `Elzoo.PayloadSchema.Untrusted`
   (`build/1,2`, `check/2,3`, `limits/0`; the optional argument is
   `backstop_ms`): bounded checking of schemas the caller does not own, under
   the governing rule, the refusal rules and the work, heap and backstop bounds
@@ -415,7 +415,7 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   nothing changes for an existing caller, so there is nothing to move. A
   consumer that takes this revision copies the new file
   `lib/elzoo/payload_schema/untrusted.ex` with it.
-- ELZ-538 (#1285): Untrusted.build/1,2 refuses a schema with an x-jsv-cast or
+- ELZ-538 (#1285, 2026-12-03): Untrusted.build/1,2 refuses a schema with an x-jsv-cast or
   jsv-cast key anywhere ({:error, :invalid_schema}, class :refs), including
   as a map key inside literal data such as `const`, `enum`, `default` or
   `examples` (a `$ref` into that data makes JSV build it); the key's name as a
@@ -425,7 +425,7 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   to move: nothing for JSON Schemas; note that as of 2026-12-10 (see below),
   `Elzoo.PayloadSchema.build/2` also refuses `x-jsv-cast` and `jsv-cast`, so
   remove cast keys from JSON Schemas passed to either checker.
-- ELZ-539 (#1286, #1287, #1288): Untrusted.build/1,2 newly refuses
+- ELZ-539 (#1286, #1287, #1288, 2026-12-03): Untrusted.build/1,2 newly refuses
   ({:error, :invalid_schema}) a $ref that resolves to the root member named
   "", a draft-07 additionalItems that has a $id beside a list-valued items, a
   $id inside examples data, a member named $id or $ref of a name map
@@ -451,7 +451,7 @@ upstream licenses are recorded in the catalogue. See [consuming](../../../docs/c
   inside const, enum, default or examples data under $defs or definitions,
   point the $ref there, and keep the annotation data as it was.
 
-- ELZ-540 (#1289–#1294): The worker's input copy now counts toward
+- ELZ-540 (#1289–#1294, 2026-12-04): The worker's input copy now counts toward
   `heap_words` from the start. In particular, a value passed to `check/3`
   or a schema passed to `build/1` whose copy exceeds a third of the worker's
   heap cap (1,398,101 words) can now return `{:error, :budget_exceeded}` where
