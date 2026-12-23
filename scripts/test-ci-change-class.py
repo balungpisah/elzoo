@@ -896,7 +896,7 @@ class AllowlistGuard(unittest.TestCase):
                          "pieces/assembly/durable-job/lib/elzoo/durable_job.ex",
                          "pieces/delivery/effect-intent/examples/effect_intent.exs",
                          "spikes/ash_foundation/test/elz010_job_provider_test.exs",
-                         "scripts/check.sh"):
+                         "scripts/run-ci-check.sh"):
             with self.subTest(expected=expected):
                 self.assertIn(expected, files)
         self.assertTrue([f for f in files if f.endswith(".cure")])
