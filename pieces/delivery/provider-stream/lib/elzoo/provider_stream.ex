@@ -15,6 +15,12 @@ defmodule Elzoo.ProviderStream do
   process. The result is `{:complete, result}`, `{:incomplete, reason}`,
   `{:refused, reason}` or `{:error, :configuration}`; each reason is a fixed
   atom and no result holds provider text other than the assembled output.
+
+  One exception to both: a refusal by a provider status is
+  `{:refused, reason, %{status: status, error_type: error_type}}`, where
+  `error_type` is `nil` or the `error.type` of the error body, kept only as 1
+  to 64 bytes of `[a-z][a-z0-9_]*`. The message text of that body is never
+  returned.
   """
   alias Elzoo.DataStream.{Framer, Transport}
   alias Elzoo.ProviderStream.{Frame, Protocol, Request}
@@ -41,6 +47,7 @@ defmodule Elzoo.ProviderStream do
     :overloaded
   ]
   @max_received 4_194_304
+  @max_error_body 16_384
 
   def run(payload, sink, settings), do: run(payload, sink, settings, :production)
 
@@ -351,7 +358,7 @@ defmodule Elzoo.ProviderStream do
       {^tag, ^http, {:headers, status, headers}} ->
         case Transport.headers(status, headers) do
           {:ok, request_id, _} -> reply(%{s | request_id: request_id}, :ok)
-          {:error, reason, _} when reason in @refused -> close(s, {:refused, reason})
+          {:error, reason, _} when reason in @refused -> refusal(s, reason, status)
           {:error, reason, _} -> close(s, {:incomplete, reason})
         end
 
@@ -382,6 +389,43 @@ defmodule Elzoo.ProviderStream do
     send(s.http, {s.tag, message})
     loop(s)
   end
+
+  # A refusing status: nothing was streamed and nothing will be. The worker
+  # reads the error body, at most @max_error_body bytes, inside the call's
+  # deadline; only the error type of that body is kept, never its text. A
+  # body that is missing, slow, too large or not the expected JSON leaves
+  # `error_type: nil` and the refusal stands with its status.
+  defp refusal(%{tag: tag, http: http, monitor: monitor} = s, reason, status) do
+    send(http, {tag, :error_body})
+
+    receive do
+      {^tag, ^http, {:done, {:error_body, body}}} ->
+        close(s, refused(reason, status, error_type(body)))
+
+      {^tag, ^http, _} ->
+        close(s, refused(reason, status, nil))
+
+      {:DOWN, ^monitor, :process, _, _} ->
+        flush(tag)
+        refused(reason, status, nil)
+    after
+      remaining(s) -> close(s, refused(reason, status, nil))
+    end
+  end
+
+  defp refused(reason, status, error_type),
+    do: {:refused, reason, %{status: status, error_type: error_type}}
+
+  defp error_type(body) when is_binary(body) do
+    with {:ok, %{"error" => %{"type" => type}}} when is_binary(type) <- Jason.decode(body),
+         true <- Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, type) do
+      :binary.copy(type)
+    else
+      _ -> nil
+    end
+  end
+
+  defp error_type(_), do: nil
 
   defp done(%{protocol: %{phase: :stopped}} = s, :source_stop) do
     monitor = s.monitor
@@ -504,12 +548,19 @@ defmodule Elzoo.ProviderStream do
       end
     end
 
-    headers = fn resp -> :ok = ask.({:headers, resp.status, resp.headers}) end
-    Process.put(tag, %{framer: Framer.new(), called: false, received: 0, halted: false})
+    # :ok for a stream to read, :error_body for a refusing status whose body
+    # is collected instead of framed.
+    headers = fn resp -> ask.({:headers, resp.status, resp.headers}) end
 
-    into = fn {:data, bytes}, {req, resp} ->
-      st = Process.get(tag)
-      if not st.called, do: headers.(resp)
+    Process.put(tag, %{
+      framer: Framer.new(),
+      called: false,
+      received: 0,
+      halted: false,
+      error: nil
+    })
+
+    stream = fn bytes, st, {req, resp} ->
       received = st.received + byte_size(bytes)
       if received > @max_received, do: ask.({:fail, :receive_limit})
 
@@ -527,6 +578,32 @@ defmodule Elzoo.ProviderStream do
       end
     end
 
+    collect = fn bytes, st, acc ->
+      if is_binary(st.error) and byte_size(st.error) + byte_size(bytes) <= @max_error_body do
+        Process.put(tag, %{st | error: st.error <> bytes})
+        {:cont, acc}
+      else
+        Process.put(tag, %{st | error: :oversized})
+        {:halt, acc}
+      end
+    end
+
+    into = fn {:data, bytes}, acc ->
+      st = Process.get(tag)
+
+      st =
+        if st.called do
+          st
+        else
+          case headers.(elem(acc, 1)) do
+            :ok -> %{st | called: true}
+            :error_body -> %{st | called: true, error: ""}
+          end
+        end
+
+      if st.error == nil, do: stream.(bytes, st, acc), else: collect.(bytes, st, acc)
+    end
+
     response =
       Transport.request(body, key, %{receive_timeout_ms: c.receive_timeout_ms}, into, seam)
       |> Req.request()
@@ -534,6 +611,12 @@ defmodule Elzoo.ProviderStream do
     st = Process.delete(tag)
 
     case response do
+      {:ok, _} when is_binary(st.error) ->
+        {:error_body, st.error}
+
+      _ when st.error != nil ->
+        {:error_body, nil}
+
       {:error, %Req.TransportError{reason: :timeout}} ->
         :timeout
 
@@ -544,12 +627,16 @@ defmodule Elzoo.ProviderStream do
         :source_stop
 
       {:ok, resp} ->
-        if not st.called, do: headers.(resp)
+        case if(st.called, do: :ok, else: headers.(resp)) do
+          :error_body ->
+            {:error_body, nil}
 
-        case Framer.eof(st.framer, nil, block) do
-          {:halt, _, _} -> :source_stop
-          {:error, reason, _, _} -> reason
-          {:ok, _, _} -> :missing_completion
+          :ok ->
+            case Framer.eof(st.framer, nil, block) do
+              {:halt, _, _} -> :source_stop
+              {:error, reason, _, _} -> reason
+              {:ok, _, _} -> :missing_completion
+            end
         end
     end
   end

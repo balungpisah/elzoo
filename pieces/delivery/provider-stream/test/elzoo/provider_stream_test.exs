@@ -213,7 +213,7 @@ defmodule Elzoo.ProviderStreamTest do
         )
 
       error = assert_raise RuntimeError, fn -> Fixture.release(task, 1, fn _ -> 20 end) end
-      assert error.message =~ "{:refused, :overloaded}"
+      assert error.message =~ "{:refused, :overloaded, %{"
     end
   end
 
@@ -447,8 +447,188 @@ defmodule Elzoo.ProviderStreamTest do
           origin
         )
 
-      assert Task.await(task) == {:refused, :overloaded}
+      assert Task.await(task) == {:refused, :overloaded, %{status: 529, error_type: nil}}
       assert Fixture.offered() == []
+    end
+  end
+
+  describe "refusal_detail" do
+    @secret_text "never-returned provider message text"
+
+    defp error_json(type),
+      do: Jason.encode!(%{type: "error", error: %{type: type, message: @secret_text}})
+
+    defp refuse(status, body_writer, settings \\ []) do
+      origin = Peer.start(fn s -> body_writer.(s, status) end)
+
+      Fixture.run(
+        Fixture.read("text.ai-text.json"),
+        Fixture.acking_sink(),
+        Fixture.settings(settings),
+        origin
+      )
+      |> Task.await()
+    end
+
+    defp whole_body(body) do
+      fn s, status ->
+        :gen_tcp.send(
+          s,
+          "HTTP/1.1 #{status} Refused\r\ncontent-type: application/json\r\n" <>
+            "content-length: #{byte_size(body)}\r\n\r\n" <> body
+        )
+      end
+    end
+
+    for {status, reason, type} <- [
+          {400, :provider_invalid_request, "invalid_request_error"},
+          {401, :authentication_failed, "authentication_error"},
+          {402, :billing_error, "billing_error"},
+          {403, :permission_denied, "permission_error"},
+          {404, :not_found, "not_found_error"},
+          {409, :conflict, "conflict_error"},
+          {413, :provider_too_large, "request_too_large"},
+          {429, :throttled, "rate_limit_error"},
+          {529, :overloaded, "overloaded_error"}
+        ] do
+      test "status #{status} returns the status and the error type, never the message" do
+        {status, reason, type} = {unquote(status), unquote(reason), unquote(type)}
+        result = refuse(status, whole_body(error_json(type)))
+
+        assert result == {:refused, reason, %{status: status, error_type: type}}
+        refute inspect(result, limit: :infinity) =~ "never-returned"
+        assert Fixture.offered() == []
+      end
+    end
+
+    test "an error body split over chunks is read whole" do
+      body = error_json("authentication_error")
+      {a, b} = String.split_at(body, 11)
+
+      writer = fn s, status ->
+        :gen_tcp.send(
+          s,
+          "HTTP/1.1 #{status} Refused\r\ncontent-type: application/json\r\n" <>
+            "transfer-encoding: chunked\r\n\r\n"
+        )
+
+        Peer.chunk(s, a)
+        Peer.chunk(s, b)
+        Peer.finish(s)
+      end
+
+      assert refuse(401, writer) ==
+               {:refused, :authentication_failed,
+                %{status: 401, error_type: "authentication_error"}}
+    end
+
+    for {name, body} <- [
+          {"not JSON", "<html>refused</html>"},
+          {"a JSON value that is no object", "[1,2]"},
+          {"no error member", ~s({"type":"error"})},
+          {"an error type that is no string", ~s({"error":{"type":7}})},
+          {"an error type with unsafe characters", ~s({"error":{"type":"Bad type: <b>"}})},
+          {"an error type with a capital", ~s({"error":{"type":"Authentication_error"}})},
+          {"an empty error type", ~s({"error":{"type":""}})},
+          {"an error type of 65 bytes", ~s({"error":{"type":"#{String.duplicate("a", 65)}"}})},
+          {"a truncated JSON body", ~s({"error":{"type":"authentication_error")}
+        ] do
+      test "#{name} leaves error_type nil and the refusal stands" do
+        assert refuse(401, whole_body(unquote(body))) ==
+                 {:refused, :authentication_failed, %{status: 401, error_type: nil}}
+      end
+    end
+
+    test "an error type of 64 bytes is the longest accepted" do
+      type = String.duplicate("a", 64)
+
+      assert refuse(401, whole_body(~s({"error":{"type":"#{type}"}}))) ==
+               {:refused, :authentication_failed, %{status: 401, error_type: type}}
+    end
+
+    test "a body over the size limit is not kept, also when its start names a type" do
+      pad = String.duplicate(" ", 16_384)
+      body = ~s({"error":{"type":"authentication_error"},"pad":"#{pad}"})
+
+      assert refuse(401, whole_body(body)) ==
+               {:refused, :authentication_failed, %{status: 401, error_type: nil}}
+    end
+
+    test "a body of exactly the size limit is read" do
+      head = ~s({"error":{"type":"authentication_error"},"pad":")
+      body = head <> String.duplicate("p", 16_384 - byte_size(head) - 2) <> ~s("})
+      assert byte_size(body) == 16_384
+
+      assert refuse(401, whole_body(body)) ==
+               {:refused, :authentication_failed,
+                %{status: 401, error_type: "authentication_error"}}
+    end
+
+    test "a body that never arrives ends at the deadline as the refusal with its status" do
+      writer = fn s, status ->
+        :gen_tcp.send(
+          s,
+          "HTTP/1.1 #{status} Refused\r\ncontent-type: application/json\r\n" <>
+            "content-length: 60\r\n\r\n" <> ~s({"error":{"type":"auth)
+        )
+      end
+
+      assert refuse(401, writer, total_timeout_ms: 300, receive_timeout_ms: 300) ==
+               {:refused, :authentication_failed, %{status: 401, error_type: nil}}
+    end
+
+    test "a peer that closes inside the body gives the refusal with its status" do
+      writer = fn s, status ->
+        :gen_tcp.send(
+          s,
+          "HTTP/1.1 #{status} Refused\r\ncontent-type: application/json\r\n" <>
+            "content-length: 60\r\n\r\n" <> ~s({"error":{"type":"auth)
+        )
+
+        :gen_tcp.shutdown(s, :write)
+      end
+
+      assert refuse(401, writer) ==
+               {:refused, :authentication_failed, %{status: 401, error_type: nil}}
+    end
+
+    test "a refusal before any send keeps the two-element form" do
+      result =
+        Elzoo.ProviderStream.run(
+          Fixture.read("text.ai-text.json"),
+          Fixture.acking_sink(),
+          Fixture.settings(credentials: fn -> :error end)
+        )
+
+      assert result == {:refused, :credentials_unavailable}
+    end
+
+    test "an error event after the stream began is incomplete, not a refusal" do
+      origin =
+        Peer.start(fn s ->
+          Peer.head(s)
+
+          Peer.chunk(
+            s,
+            "event: error\ndata: " <> error_json("overloaded_error") <> "\n\n"
+          )
+
+          Peer.finish(s)
+        end)
+
+      task =
+        Fixture.run(
+          Fixture.read("text.ai-text.json"),
+          Fixture.acking_sink(),
+          Fixture.settings(),
+          origin
+        )
+
+      assert Task.await(task) == {:incomplete, :stream_error}
+    end
+
+    test "a status outside the nine stays incomplete without detail" do
+      assert refuse(500, whole_body(error_json("api_error"))) == {:incomplete, :provider_error}
     end
   end
 

@@ -96,6 +96,7 @@ complete result.
               finish: finish, usage: usage, provenance: provenance}}
 {:incomplete, reason}
 {:refused, reason}
+{:refused, reason, %{status: status, error_type: error_type}}
 ```
 
 `:complete` needs a valid `message_stop`, an HTTP worker that ended normally
@@ -118,9 +119,23 @@ tool call. Reasons: `:missing_completion`, `:transport`, `:timeout`,
 `:provider_timeout`, `:provider_error`, `:stream_error`, `:malformed_response`,
 `:unsupported_response`, `:receive_limit`, `:block_limit`, `:event_limit`,
 `:result_limit`, `:sink_timeout`, `:sink_failed`, `:caller_cancelled`,
-`:disconnected`, `:adapter_error`. `:refused` means not sent (the request
-reasons, `:credentials_unavailable`) or answered with one of nine statuses
-(400, 401, 402, 403, 404, 409, 413, 429, 529). Each reason is a fixed atom.
+`:disconnected`, `:adapter_error`. Each reason is a fixed atom.
+
+`:refused` has two forms. `{:refused, reason}` means not sent: the request
+reasons and `:credentials_unavailable`. `{:refused, reason, %{status: status,
+error_type: error_type}}` means the provider answered with one of nine
+statuses (400, 401, 402, 403, 404, 409, 413, 429, 529) before any stream:
+`status` is that integer and `error_type` is the `error.type` member of the
+JSON error body, or `nil`. No frame was offered. The error body is read up to
+16,384 bytes inside the call's deadline; its message text and raw bytes are
+never returned or logged. `error_type` is kept only when it is a string of 1
+to 64 bytes matching `[a-z][a-z0-9_]*`; a body that is missing, slow, cut,
+larger than the limit, not JSON, or without such a member gives `nil`, and
+the refusal stands with its status. `error_type` is the provider's word, not
+checked against the status. Any other non-200 status stays
+`{:incomplete, reason}` with no detail, and an `error` event after the stream
+began is `{:incomplete, :stream_error}`: a failure after the start never has
+the refused form.
 
 ## Protocol and flow
 
@@ -165,7 +180,9 @@ providers: Req, Jason, server_sent_events, Elixir, OTP.
 
 - Test: `test/elzoo/provider_stream_test.exs`, the eight groups `text_only`,
   `tool_call_split`, `cut_in_tool_call`, `slow_consumer`, `result_over_bound`,
-  `provider_error_mid_stream`, `equals_non_stream` and `direct_recording`, plus
+  `provider_error_mid_stream`, `equals_non_stream` and `direct_recording`, the
+  group `refusal_detail` (each of the nine statuses with a hand-built error
+  body, and the bodies that give `error_type: nil`), plus
   a table of protocol order and type rules. Finite loopback scenarios over real
   HTTP/1.1 on the recorded files and on bytes the test cuts or adds. The
   `error` event is hand-built in the documented format and labelled so.
@@ -219,3 +236,17 @@ assembled result. Tool arguments are not checked against the tool's schema;
 delivery durability or billing claim. Reading stops at `message_stop`, as in
 `delivery/data-stream`: bytes after it in the same receive chunk are not read,
 so they do not change a `:complete` result.
+
+## Changes
+
+- **2026-12-24 (breaking):** a call the provider answers with one of the nine
+  refusing statuses now returns `{:refused, reason, %{status: status,
+  error_type: error_type}}` instead of `{:refused, reason}`. Before, the
+  status was dropped and the error body was not read, so a caller could not
+  tell which status refused the call. `{:refused, reason}` remains for a
+  request that was not sent. The reasons are unchanged.
+  **To move:** a match on `{:refused, reason}` that must cover a provider
+  refusal adds a clause for the three-element form, for example
+  `{:refused, reason, %{status: _, error_type: _}}`. A match on the reason
+  alone for the request reasons and `:credentials_unavailable` needs no
+  change.
