@@ -787,6 +787,67 @@ defmodule Elzoo.AggregationRunnerTest do
     end
   end
 
+  test "start_link/1 returns the refusal to a caller that does not trap exits" do
+    sup = start_supervised!({Task.Supervisor, name: sup_name()})
+    join = new_join(["a"])
+    parent = self()
+
+    for bad <- [
+          [join: join, branches: [], task_supervisor: sup],
+          [join: join, branches: [{"a", fn id -> ok_result(id) end}]],
+          :not_a_keyword
+        ] do
+      {caller, monitor} =
+        spawn_monitor(fn ->
+          send(parent, {:start_link_returned, self(), Runner.start_link(bad)})
+        end)
+
+      assert_receive {:DOWN, ^monitor, :process, ^caller, reason}, 1_000
+      assert reason == :normal
+      assert_received {:start_link_returned, ^caller, {:error, :invalid_options}}
+    end
+  end
+
+  test "a supervised runner that exits is not restarted, so no branch runs twice" do
+    sup = start_supervised!({Task.Supervisor, name: sup_name()})
+    parent = self()
+
+    assert %{restart: :temporary} = Runner.child_spec([])
+
+    for reason <- [:normal, :crash] do
+      {:ok, tree} = Supervisor.start_link([], strategy: :one_for_one)
+
+      {:ok, runner} =
+        Supervisor.start_child(
+          tree,
+          {Runner,
+           join: new_join(["a"]),
+           branches: [
+             {"a",
+              fn id ->
+                send(parent, {:invoked, reason, self()})
+                ok_result(id)
+              end}
+           ],
+           task_supervisor: sup}
+        )
+
+      assert_receive {:invoked, ^reason, _task}, 1_000
+      await_settled(runner)
+      monitor = Process.monitor(runner)
+
+      case reason do
+        :normal -> GenServer.stop(runner, :normal)
+        :crash -> Process.exit(runner, :kill)
+      end
+
+      assert_receive {:DOWN, ^monitor, :process, ^runner, _}, 1_000
+      refute_receive {:invoked, ^reason, _task}, 200
+      assert Supervisor.which_children(tree) == []
+      Supervisor.stop(tree)
+    end
+  end
+
   test "closing a join cancels state.timer and never re-arms on clock errors" do
     sup = start_supervised!({Task.Supervisor, name: sup_name()})
     clock = start_supervised!({Agent, fn -> 1_000 end})
