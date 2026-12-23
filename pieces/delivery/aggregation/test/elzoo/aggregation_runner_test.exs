@@ -808,6 +808,24 @@ defmodule Elzoo.AggregationRunnerTest do
     end
   end
 
+  test "init/1 validates what it is given; a pre-validated tuple launches nothing" do
+    sup = start_supervised!({Task.Supervisor, name: sup_name()})
+    parent = self()
+    join = new_join(["x"])
+    pair = {"x", fn _ -> send(parent, :invoked) end}
+
+    for bad <- [
+          {:validated, {join, [pair, pair], sup}},
+          {:validated, {%{closed: false, deadline_unix_ms: :unbounded}, [pair, pair], sup}},
+          {join, [pair], sup}
+        ] do
+      assert {:error, :invalid_options} = GenServer.start(Runner, bad)
+    end
+
+    refute_receive :invoked, 200
+    assert Task.Supervisor.children(sup) == []
+  end
+
   test "a supervised runner that exits is not restarted, so no branch runs twice" do
     sup = start_supervised!({Task.Supervisor, name: sup_name()})
     parent = self()

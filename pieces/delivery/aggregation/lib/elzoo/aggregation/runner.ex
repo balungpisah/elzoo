@@ -62,11 +62,13 @@ defmodule Elzoo.Aggregation.Runner do
 
   @doc """
   Validates the options in the caller, before any process or task exists, and
-  returns `{:error, :invalid_options}` for a refusal; nothing exits.
+  returns `{:error, :invalid_options}` for a refusal; nothing exits. `init/1`
+  validates the same options again before any launch, so a direct
+  `GenServer.start/2` gets the same refusal.
   """
   def start_link(opts) do
     case validate_options(opts) do
-      {:ok, validated} -> GenServer.start_link(__MODULE__, {:validated, validated})
+      {:ok, _validated} -> GenServer.start_link(__MODULE__, opts)
       {:error, :invalid_options} -> {:error, :invalid_options}
     end
   end
@@ -86,7 +88,14 @@ defmodule Elzoo.Aggregation.Runner do
   @allowed_options [:join, :branches, :task_supervisor]
 
   @impl true
-  def init({:validated, {join, branches, supervisor}}) do
+  def init(opts) do
+    case validate_options(opts) do
+      {:ok, validated} -> launch(validated)
+      {:error, :invalid_options} -> {:stop, :invalid_options}
+    end
+  end
+
+  defp launch({join, branches, supervisor}) do
     Process.flag(:trap_exit, true)
 
     state = %{
@@ -101,13 +110,6 @@ defmodule Elzoo.Aggregation.Runner do
     }
 
     {:ok, arm_deadline(launch_all(state, branches))}
-  end
-
-  def init(opts) do
-    case validate_options(opts) do
-      {:ok, validated} -> init({:validated, validated})
-      {:error, :invalid_options} -> {:stop, :invalid_options}
-    end
   end
 
   defp validate_options(opts) do
