@@ -14,7 +14,7 @@ missing evidence for a representative workflow. It does not mean the product
 can already be built from ready Pieces or that all regulatory/product needs
 are covered. The Ledger now lists `domain/money`, `domain/pricing`,
 `domain/payment-lifecycle`, `domain/invoice`, `domain/principal` and
-`integration/token-verify` as ready; the provider integrations
+`integration/token-verify` as ready (subset); the provider integrations
 `integration/identity` and `integration/payments` remain deferred, with no
 source.
 

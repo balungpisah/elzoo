@@ -186,11 +186,10 @@ and the postures in
 - **For you.** The Wave 5 root acceptance (ELZ-286) runs as this role, so it
   shows the production posture: an application role that neither owns the
   protected tables nor bypasses row security. The `state/tenant-isolation`
-  tests now exercise the non-owner, non-bypass boundary with this role, and
-  the `state/audit-log` role-boundary cases run in every hosted PostgreSQL
-  job, which supplies the admin connection and fails setup without it. Only a
-  local run without `ELZOO_TEST_ADMIN_DATABASE_URL` prints `NOT EXERCISED` for
-  those audit-log cases. For a local run, export `ELZOO_TEST_APP_ROLE=elzoo_app` beside
+  tests now exercise the non-owner, non-bypass boundary with this role. When
+  a hosted run selects the `state/audit-log` role-boundary cases, their setup
+  requires the admin connection and fails if it is missing. Locally, those
+  cases print `NOT EXERCISED` without it. For a local run, export `ELZOO_TEST_APP_ROLE=elzoo_app` beside
   `ELZOO_TEST_DATABASE_URL`.
 - **To change.** It is CI and shared setup: its own task with the full gate,
   never a documents change. No Piece ID is involved.
