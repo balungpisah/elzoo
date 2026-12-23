@@ -211,16 +211,18 @@ whose compensation runs first.
 - `:revoke`: the `revoke` Need, `%{tenant, checkout_id, grant_id}`; `:ok` is compensated,
   `{:error, :refused}` fails it.
 
-A failed compensation is recorded as that step's `compensation_failed` with its reason; no
-further compensation runs and the checkout is `:needs_operator`, with the compensations not run
-still recorded. When every compensation is done the checkout is `:compensated` (also when the
-first step failed, with none to run). All steps succeeded makes it `:completed`.
+A failed compensation is recorded as that step's `compensation_failed` with its reason and the
+checkout is `:needs_operator`, with the compensations not run still recorded. That `resume/3`
+and every later one start no further compensation; a compensation call that an earlier
+holder verified its lease for can still arrive (see "Limits"). When every compensation is
+done the checkout is `:compensated` (also when the first step failed, with none to run). All
+steps succeeded makes it `:completed`.
 
 **A late effect of a live stale holder.** A stale holder (see "One holder per checkout") whose
 step's effect lands after its lease was taken over cannot record it under its lease. It
 records it in one transaction under the checkout's row lock instead, and calls no
-compensation itself: the compensation pass of a `resume/3` that holds the lease is the only
-code of this Piece that calls one.
+compensation itself: the compensation pass of a `resume/3`, which verifies its lease before
+each call, is the only code of this Piece that calls one.
 
 - The checkout is `:compensating` (its compensations running, or waiting for the confirming
   check below) and the step `failed`: the step becomes `succeeded` with its result and
@@ -229,8 +231,8 @@ code of this Piece that calls one.
   the checkout `:compensating` again, so `list_running/3` lists it and the next `resume/3`
   compensates the effect like any other until it is definite.
 - The checkout is `:needs_operator` and the step `failed`: the step becomes `succeeded` with
-  its result and compensation for the operator to see. The checkout stays `:needs_operator`
-  and nothing runs.
+  its result and compensation for the operator to see. This write leaves the checkout
+  `:needs_operator` and this holder calls nothing.
 - The step is no longer `failed` or `started`, or the checkout is `:completed`: nothing is
   written.
 
@@ -295,7 +297,9 @@ is checked in the transaction of the effect. The checkout therefore does not bec
   for longer than that. A holder also verifies its lease in one transaction and calls the
   Piece after it: a holder paused between the two acts on a lease that can have expired
   meanwhile, for the forward call, a compensation and the check's read alike. The checkout's
-  own writes of such a holder are fenced; its Piece call is not.
+  own writes of such a holder are fenced; its Piece call is not. For a compensation that call
+  can move money on a checkout that another holder already stopped at `:needs_operator` (see
+  "Limits").
 
 ## The host's side
 
@@ -359,6 +363,24 @@ is checked in the transaction of the effect. The checkout therefore does not bec
   not checked. A step row written by a revision before 2026-12-23 does not carry the count
   and is treated as entered once. A late grant after a refusal is the allowance Need's to
   prevent.
+- A compensation can be applied after the checkout is `:needs_operator`. The compensation
+  pass verifies its lease, the checkout state and the step state in one transaction and calls
+  the Piece or Need after it. A pass paused between the two can make that call after its
+  lease expired and after another holder failed the same step's compensation and stopped the
+  checkout at `:needs_operator`. The call is that step's recorded compensation under its
+  recorded key. If it succeeds then (a spent wallet that has funds again), money moves on a
+  `:needs_operator` checkout, and the paused pass's write is fenced, so the step still reads
+  `compensation_failed`. The Piece does not bound how long such a pass can stay paused and
+  cannot tell whether one exists. So `compensation_failed` is what the last lease holder
+  recorded, not what the owning Piece holds now. Before acting by hand, an operator takes the
+  step's `compensation` from `get/3` and reads the owning Piece for it: journal `operation/3`
+  with its `operation_id`, the invoice, or the payment's refunds from payment-lifecycle
+  `get/3`. If it is not applied, the operator applies that same compensation (the reversal of
+  the same operation, a `:remaining` reversal of the same `payment_ref`, a `:remaining`
+  refund of the same payment) and not a separate movement of the amount: a paused call that
+  lands afterwards then gets `:already_reversed`, `:nothing_applied` or `:nothing_to_refund`
+  from the owning Piece, or is the same request again, where a separate movement would be
+  doubled by it. A revoke is the allowance Need's to make safe to repeat.
 - `:compensated` covers the checkout's own refund, not a host refund still pending.
 - A failed compensation stops the checkout for an operator, and no operator API is supplied.
   No inventory reservation, per-step timeout, quota adjustment or tax.
@@ -390,10 +412,11 @@ own; the host owns the intents, the Needs and when to resume.
   - a live stale holder whose effect lands on a `:compensated` checkout no longer runs that
     effect's compensation itself (the behaviour of the 2026-12-13 entry below). It records
     the step `succeeded` and makes the checkout `:compensating` in one write, and the next
-    `resume/3` compensates it. So the step is never `compensated`, `compensation_failed` or
-    the checkout `:needs_operator` when that holder returns, a refund, reversal or revoke of
-    such an effect starts only in a later `resume/3`, and a checkout already
-    `:needs_operator` is no longer debited by a stale holder;
+    `resume/3` compensates it. That holder's forward path calls no refund, reversal or
+    revoke for it. Nothing is promised about what the step or the checkout reads when that
+    holder returns: another `resume/3` can have compensated the step, or stopped at
+    `:needs_operator`, before then. A `:needs_operator` checkout can still be debited by a
+    paused compensation pass (see "Limits");
   - a step can move from `failed` to `succeeded` and on to `compensated` or
     `compensation_failed`, and the checkout to `:needs_operator`, in that later `resume/3`;
   - the `revision` of an `invoice`, `settle` or `wallet` step row now also rises when a

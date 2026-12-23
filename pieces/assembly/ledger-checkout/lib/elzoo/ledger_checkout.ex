@@ -848,8 +848,8 @@ defmodule Elzoo.LedgerCheckout do
   # - :compensating, :compensated or :needs_operator with the step :failed: the step is
   #   :succeeded with its result and compensation. A :compensated checkout becomes
   #   :compensating again in that same write, so list_running/3 lists it and the next
-  #   resume/3 compensates the effect. A :needs_operator checkout stays so: the operator sees
-  #   the effect and its compensation, and nothing runs.
+  #   resume/3 compensates the effect. This write leaves a :needs_operator checkout so: the
+  #   operator sees the effect and its compensation, and this holder calls nothing.
   # A step already :succeeded, :compensated or :compensation_failed, or a :completed checkout,
   # belongs to the active holder or the operator: nothing is written.
   defp reconcile_stale_effect(b, tenant, d, name, result, compensation) do
