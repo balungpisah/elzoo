@@ -44,7 +44,6 @@ defmodule Elzoo.Invoice do
     :over_reversal,
     :nothing_applied,
     :unknown_payment,
-    :unknown_reversal,
     :paid_amount,
     :credited,
     :over_credit,
@@ -819,9 +818,8 @@ defmodule Elzoo.Invoice do
   `{:ok, application}` for `%{invoice_id, payment_ref}`: one payment application by its key, as
   `%{invoice_id, payment_ref, amount}` with the amount applied. `{:error, :unknown_invoice}`,
   or `{:error, :unknown_payment}` when the invoice has no application under that
-  `payment_ref`. It does not say what of it is reversed: `reversal/3` reads one reversal by its
-  key. Read-only, at most one row, one statement snapshot: an absent application can still be
-  committed after the read.
+  `payment_ref`. It does not say what of it is reversed. Read-only, at most one row, one
+  statement snapshot: an absent application can still be committed after the read.
   """
   def application(inv, tenant, request) do
     shape =
@@ -847,55 +845,6 @@ defmodule Elzoo.Invoice do
           [] -> {:error, :unknown_invoice}
           [[nil]] -> {:error, :unknown_payment}
           [[bytes]] -> {:ok, %{invoice_id: id, payment_ref: ref, amount: decode!(bytes)}}
-        end
-      end)
-    end
-  end
-
-  @doc """
-  `{:ok, reversal}` for `%{invoice_id, reversal_id}`: one payment reversal by its key, as
-  `%{invoice_id, reversal_id, payment_ref, requested, amount}`. `requested` is what
-  `reverse_payment/3` was asked for, `:remaining` or an amount, and `amount` the amount it took
-  back. `{:error, :unknown_invoice}`, or `{:error, :unknown_reversal}` when the invoice has no
-  reversal under that `reversal_id`. Read-only, at most one row, one statement snapshot: an
-  absent reversal can still be committed after the read.
-  """
-  def reversal(inv, tenant, request) do
-    shape =
-      case request do
-        %{invoice_id: id, reversal_id: rid} when map_size(request) == 2 ->
-          if text?(id, 100) and text?(rid, 256), do: {:ok, {id, rid}}, else: invalid()
-
-        _ ->
-          invalid()
-      end
-
-    with {:ok, b} <- bound(inv),
-         true <- text?(tenant, 128) || invalid(),
-         {:ok, {id, rid}} <- shape,
-         :ok <- outside(b) do
-      run(b, tenant, fn ->
-        # At most one row: the invoice and the reversal are each one primary key value.
-        case rows(
-               b,
-               "SELECT r.payment_ref, r.requested, r.amount FROM #{t(b, :invoices)} i LEFT JOIN #{t(b, :reversals)} r ON r.tenant = i.tenant AND r.invoice_id = i.invoice_id AND r.reversal_id = $3 WHERE i.tenant = $1 AND i.invoice_id = $2",
-               [tenant, id, rid]
-             ) do
-          [] ->
-            {:error, :unknown_invoice}
-
-          [[nil, _, _]] ->
-            {:error, :unknown_reversal}
-
-          [[ref, requested, bytes]] ->
-            {:ok,
-             %{
-               invoice_id: id,
-               reversal_id: rid,
-               payment_ref: ref,
-               requested: if(requested == "remaining", do: :remaining, else: decode!(requested)),
-               amount: decode!(bytes)
-             }}
         end
       end)
     end
