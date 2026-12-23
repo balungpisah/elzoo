@@ -901,7 +901,8 @@ defmodule Elzoo.JournalTest do
               post(j, "op", eur(), [{"a", 1}, {"b", -1}]),
               reverse(j, "undo", "op"),
               Journal.balance(j, "T1", "a"),
-              history(j, "a")
+              history(j, "a"),
+              Journal.operation(j, "T1", %{operation_id: "op"})
             ]
             |> tap(fn _ ->
               refute_received {:app_query, _}
@@ -914,7 +915,7 @@ defmodule Elzoo.JournalTest do
           end
         end)
 
-      assert results == List.duplicate({:error, :in_transaction}, 5)
+      assert results == List.duplicate({:error, :in_transaction}, 6)
     end
 
     test "a search_path that shadows current_setting does not open the isolation gate",
@@ -1129,6 +1130,163 @@ defmodule Elzoo.JournalTest do
 
     assert {{:ok, %{entries: [], next: nil}}, [_]} = statements(fn -> history(j, "empty") end)
     assert {{:error, :unknown_account}, [_]} = statements(fn -> history(j, "nobody") end)
+  end
+
+  # ------------------------------------------------------------ 13
+
+  defp operation(j, tenant \\ "T1", id), do: Journal.operation(j, tenant, %{operation_id: id})
+
+  test "13 operation/3 reads one operation by its key: a post, its reversal, an absent key",
+       %{j: j, p: p} do
+    open!(j, "revenue", eur(), true)
+    open!(j, "wallet", eur(), false)
+    open!(j, "fees", eur(), true)
+
+    assert {:ok, :applied} =
+             Journal.post(
+               j,
+               "T1",
+               request("sale", eur(), [{"wallet", 100}, {"revenue", -93}, {"fees", -7}],
+                 actor: "svc:shop",
+                 reason: "a sale"
+               )
+             )
+
+    # Every field of the request, the postings in byte order of account_id; not reversed.
+    assert operation(j, "sale") ==
+             {:ok,
+              %{
+                operation_id: "sale",
+                actor_ref: "svc:shop",
+                reason: "a sale",
+                reverses: nil,
+                reversed_by: nil,
+                postings: [
+                  %{account_id: "fees", amount: amount(eur(), -7)},
+                  %{account_id: "revenue", amount: amount(eur(), -93)},
+                  %{account_id: "wallet", amount: amount(eur(), 100)}
+                ]
+              }}
+
+    assert operation(j, "nothing") == {:error, :unknown_operation}
+    # A key is exact bytes, and an account ID is no operation key.
+    assert operation(j, "Sale") == {:error, :unknown_operation}
+    assert operation(j, "wallet") == {:error, :unknown_operation}
+
+    # Reversed: the post names its reversal, and the key of the reversal is another kind of
+    # operation, one that reverses and holds the negated postings.
+    assert reverse(j, "undo", "sale") == {:ok, :applied}
+    assert {:ok, %{reverses: nil, reversed_by: "undo"}} = operation(j, "sale")
+
+    assert operation(j, "undo") ==
+             {:ok,
+              %{
+                operation_id: "undo",
+                actor_ref: "actor-1",
+                reason: "undo",
+                reverses: "sale",
+                reversed_by: nil,
+                postings: [
+                  %{account_id: "fees", amount: amount(eur(), 7)},
+                  %{account_id: "revenue", amount: amount(eur(), 93)},
+                  %{account_id: "wallet", amount: amount(eur(), -100)}
+                ]
+              }}
+
+    # A refused request left no operation under its key.
+    refused(p, :unknown_account, fn -> post(j, "bad", eur(), [{"wallet", 1}, {"nobody", -1}]) end)
+    assert operation(j, "bad") == {:error, :unknown_operation}
+
+    # Read-only.
+    before = Harness.truth(p)
+    assert {:ok, _} = operation(j, "sale")
+    assert {:ok, _} = operation(j, "undo")
+    assert operation(j, "nothing") == {:error, :unknown_operation}
+    assert Harness.truth(p) == before
+  end
+
+  test "13 operation/3 bounds, tenant isolation, Needs and one statement by existing indexes",
+       %{j: j, p: p} do
+    for tenant <- ["T1", "T2"] do
+      open!(j, tenant, "a", eur(), true)
+      open!(j, tenant, "b", eur(), true)
+    end
+
+    assert {:ok, :applied} = post(j, "T1", "op", eur(), [{"a", 7}, {"b", -7}])
+    assert {:ok, :applied} = post(j, "T2", "op", eur(), [{"a", 3}, {"b", -3}])
+    assert {:ok, :applied} = post(j, "T2", "t2-only", eur(), [{"a", 1}, {"b", -1}])
+    assert reverse(j, "T2", "t2-undo", "op") == {:ok, :applied}
+
+    # Each tenant reads its own operation under the same key; another tenant's key is unknown
+    # and another tenant's reversal of the same key does not show.
+    assert {:ok, %{reversed_by: nil, postings: [%{amount: a1}, _]}} = operation(j, "T1", "op")
+    assert a1 == amount(eur(), 7)
+    assert {:ok, %{reversed_by: "t2-undo", postings: [%{amount: a2}, _]}} = operation(j, "T2", "op")
+    assert a2 == amount(eur(), 3)
+    assert operation(j, "T1", "t2-only") == {:error, :unknown_operation}
+    assert operation(j, "T1", "t2-undo") == {:error, :unknown_operation}
+
+    # Shape: exactly %{operation_id}, the text rule for the tenant and the key.
+    for bad <- [
+          %{},
+          %{operation_id: "op", extra: 1},
+          %{operation_id: ""},
+          %{operation_id: String.duplicate("x", 129)},
+          %{operation_id: <<0xFF>>},
+          %{operation_id: "a\nb"},
+          %{operation_id: :op},
+          "op",
+          nil
+        ],
+        do: assert(Journal.operation(j, "T1", bad) == {:error, :invalid})
+
+    assert Journal.operation(j, "", %{operation_id: "op"}) == {:error, :invalid}
+    assert operation(j, String.duplicate("x", 128)) == {:error, :unknown_operation}
+
+    assert Journal.operation(%{j | registry: %{}}, "T1", %{operation_id: "op"}) ==
+             {:error, :invalid}
+
+    # A caller's transaction is refused before any query; a read takes no isolation check.
+    assert {:ok, {:error, :in_transaction}} = AppRepo.transaction(fn -> operation(j, "op") end)
+    rr = Journal.new(repo: RepeatableRepo, prefix: p)
+    assert {:ok, %{operation_id: "op"}} = operation(rr, "op")
+
+    # One statement under the tenant scope, found or not.
+    assert {{:ok, _}, [sql]} = statements(fn -> operation(j, "op") end)
+    assert {{:error, :unknown_operation}, [^sql]} = statements(fn -> operation(j, "nothing") end)
+
+    # That statement needs no sequential scan: with them disabled the plan reads the four
+    # relations through the operation key, the reversal key, the postings' operation index and
+    # the account key, all created by install/1.
+    {:ok, plan} =
+      OwnerRepo.transaction(fn ->
+        Harness.q!(OwnerRepo, "SET LOCAL enable_seqscan = off")
+        Harness.q!(OwnerRepo, "EXPLAIN (COSTS OFF) " <> sql, ["T1", "op"])
+      end)
+
+    plan = Enum.map_join(plan, "\n", &hd/1)
+    refute plan =~ "Seq Scan"
+
+    for index <- ~w(elzoo_journal_operations_identity elzoo_journal_operations_reverses
+                    elzoo_journal_postings_operation elzoo_journal_accounts_pkey),
+        do: assert(plan =~ index, "#{index} not in the plan:\n#{plan}")
+  end
+
+  test "13 operation/3 with a registry that does not hold the stored identity gives registry",
+       %{j: j, p: p} do
+    isk = currency("ISK")
+    open!(j, "isk-a", isk, true)
+    open!(j, "isk-b", isk, true)
+    assert {:ok, :applied} = post(j, "op", isk, [{"isk-a", 5}, {"isk-b", -5}])
+
+    other =
+      Registry.build!([
+        Harness.derived("2027-01-01", [], [{"current\tISK\t352\t0\t", "current\tISK\t352\t2\t"}])
+      ])
+
+    j2 = Journal.new(repo: AppRepo, prefix: p, registry: other)
+    assert operation(j2, "op") == {:error, :registry}
+    assert {:ok, %{postings: [%{account_id: "isk-a"}, %{account_id: "isk-b"}]}} = operation(j, "op")
   end
 
   # ------------------------------------------------------------ Cure

@@ -814,6 +814,66 @@ defmodule Elzoo.Invoice do
     end
   end
 
+  @doc """
+  `{:ok, application}` for `%{invoice_id, payment_ref}`: one payment application by its key, as
+  `%{invoice_id, payment_ref, amount, remaining, reversals}`. `amount` is the amount applied,
+  `reversals` its `%{reversal_id, amount}` in byte order of `reversal_id`, and `remaining` the
+  amount minus those reversals. `{:error, :unknown_invoice}`, or `{:error, :unknown_payment}`
+  when the invoice has no application under that `payment_ref`. Read-only.
+  """
+  def application(inv, tenant, request) do
+    shape =
+      case request do
+        %{invoice_id: id, payment_ref: ref} when map_size(request) == 2 ->
+          if text?(id, 100) and text?(ref, 256), do: {:ok, {id, ref}}, else: invalid()
+
+        _ ->
+          invalid()
+      end
+
+    with {:ok, b} <- bound(inv),
+         true <- text?(tenant, 128) || invalid(),
+         {:ok, {id, ref}} <- shape,
+         :ok <- outside(b) do
+      run(b, tenant, fn ->
+        # One statement, so the application and its reversals are one snapshot. Each join
+        # follows a primary key: the invoice, the application by (tenant, invoice_id,
+        # payment_ref), the reversals of that invoice by (tenant, invoice_id).
+        case rows(
+               b,
+               "SELECT a.amount, r.reversal_id, r.amount FROM #{t(b, :invoices)} i LEFT JOIN #{t(b, :applications)} a ON a.tenant = i.tenant AND a.invoice_id = i.invoice_id AND a.payment_ref = $3 LEFT JOIN #{t(b, :reversals)} r ON r.tenant = a.tenant AND r.invoice_id = a.invoice_id AND r.payment_ref = a.payment_ref WHERE i.tenant = $1 AND i.invoice_id = $2",
+               [tenant, id, ref]
+             ) do
+          [] ->
+            {:error, :unknown_invoice}
+
+          [[nil | _] | _] ->
+            {:error, :unknown_payment}
+
+          [[bytes | _] | _] = found ->
+            amount = decode!(bytes)
+
+            reversals =
+              for(
+                [_, reversal_id, reversed] <- found,
+                reversal_id != nil,
+                do: %{reversal_id: reversal_id, amount: decode!(reversed)}
+              )
+              |> Enum.sort_by(& &1.reversal_id)
+
+            {:ok,
+             %{
+               invoice_id: id,
+               payment_ref: ref,
+               amount: amount,
+               remaining: Enum.reduce(reversals, amount, &sub!(&2, &1.amount)),
+               reversals: reversals
+             }}
+        end
+      end)
+    end
+  end
+
   defp view(b, tenant, d) do
     lines =
       rows(

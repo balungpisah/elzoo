@@ -394,6 +394,105 @@ defmodule Elzoo.InvoiceTest do
 
   # ------------------------------------------------------------ 6 void and credit notes
 
+  defp application(inv, id, ref, tenant \\ "T1"),
+    do: Invoice.application(inv, tenant, %{invoice_id: id, payment_ref: ref})
+
+  test "5 application/3 reads one application by its key with its reversals", %{inv: inv, p: p} do
+    open!(inv, "i", 100)
+    open!(inv, "other", 100)
+    assert create(inv, "d") == {:ok, :applied}
+    assert pay(inv, "i", "p1", 60) == {:ok, :applied}
+    assert pay(inv, "i", "p2", 40) == {:ok, :applied}
+    assert pay(inv, "other", "p1", 5) == {:ok, :applied}
+
+    assert application(inv, "i", "p1") ==
+             {:ok,
+              %{
+                invoice_id: "i",
+                payment_ref: "p1",
+                amount: money(60),
+                remaining: money(60),
+                reversals: []
+              }}
+
+    # The same payment_ref on another invoice is another application.
+    assert {:ok, %{amount: other}} = application(inv, "other", "p1")
+    assert other == money(5)
+
+    # Absent keys: no invoice, a draft or open invoice without that application, exact bytes.
+    assert application(inv, "nope", "p1") == {:error, :unknown_invoice}
+    assert application(inv, "i", "p3") == {:error, :unknown_payment}
+    assert application(inv, "i", "P1") == {:error, :unknown_payment}
+    assert application(inv, "d", "p1") == {:error, :unknown_payment}
+
+    # Reversed in part, then the rest: each reversal with its key and amount, in key order;
+    # the reversals of the invoice's other application do not show.
+    assert reverse(inv, "i", "r-b", "p1", 20) == {:ok, :applied}
+    assert reverse(inv, "i", "r-other", "p2", 1) == {:ok, :applied}
+
+    assert {:ok, %{amount: applied, remaining: rest, reversals: [one]}} =
+             application(inv, "i", "p1")
+
+    assert {applied, rest, one} == {money(60), money(40), %{reversal_id: "r-b", amount: money(20)}}
+    assert reverse(inv, "i", "r-a", "p1", :remaining) == {:ok, :applied}
+
+    assert application(inv, "i", "p1") ==
+             {:ok,
+              %{
+                invoice_id: "i",
+                payment_ref: "p1",
+                amount: money(60),
+                remaining: money(0),
+                reversals: [
+                  %{reversal_id: "r-a", amount: money(40)},
+                  %{reversal_id: "r-b", amount: money(20)}
+                ]
+              }}
+
+    # A key of another kind: a reversal_id is no payment_ref, and a refused payment left none.
+    assert application(inv, "i", "r-a") == {:error, :unknown_payment}
+    refused(p, :over_payment, fn -> pay(inv, "i", "big", 1000) end)
+    assert application(inv, "i", "big") == {:error, :unknown_payment}
+
+    # Read-only.
+    before = Harness.truth(p)
+    assert {:ok, _} = application(inv, "i", "p2")
+    assert Harness.truth(p) == before
+  end
+
+  test "5 application/3 bounds, tenant isolation and a caller transaction", %{inv: inv} do
+    open!(inv, "i", 100)
+    assert pay(inv, "i", "p1", 60) == {:ok, :applied}
+    assert create(inv, "t2", tenant: "T2") == {:ok, :applied}
+
+    # Another tenant sees neither the invoice nor its application.
+    assert application(inv, "i", "p1", "T2") == {:error, :unknown_invoice}
+    assert application(inv, "t2", "p1") == {:error, :unknown_invoice}
+
+    for bad <- [
+          %{},
+          %{invoice_id: "i"},
+          %{invoice_id: "i", payment_ref: "p1", extra: 1},
+          %{invoice_id: "", payment_ref: "p1"},
+          %{invoice_id: String.duplicate("x", 101), payment_ref: "p1"},
+          %{invoice_id: "i", payment_ref: ""},
+          %{invoice_id: "i", payment_ref: String.duplicate("x", 257)},
+          %{invoice_id: "i", payment_ref: <<0xFF>>},
+          %{invoice_id: "i", payment_ref: :p1},
+          nil
+        ],
+        do: assert(Invoice.application(inv, "T1", bad) == {:error, :invalid})
+
+    assert Invoice.application(inv, "", %{invoice_id: "i", payment_ref: "p1"}) ==
+             {:error, :invalid}
+
+    assert Invoice.application(%{inv | prefix: "Bad"}, "T1", %{invoice_id: "i", payment_ref: "p1"}) ==
+             {:error, :invalid}
+
+    assert {:ok, {:error, :in_transaction}} =
+             AppRepo.transaction(fn -> application(inv, "i", "p1") end)
+  end
+
   test "6 void with nothing paid, with a payment and after a credit note", %{inv: inv, p: p} do
     assert create(inv, "d") == {:ok, :applied}
     assert void(inv, "d") == {:ok, :applied}

@@ -119,6 +119,14 @@ the listed keys.
   corrected invoice's billing account, currency and series; `lines` are 1..256 `:adjustment`
   lines with negative amounts. Idempotent by `invoice_id`.
 - `get(inv, tenant, %{invoice_id})`: `{:ok, invoice}`.
+- `application(inv, tenant, %{invoice_id, payment_ref})`: one payment application of the
+  tenant by its key, `{:ok, %{invoice_id, payment_ref, amount, remaining, reversals}}`.
+  `amount` is the amount applied, `reversals` its `%{reversal_id, amount}` in byte order of
+  `reversal_id`, and `remaining` the amount minus those reversals (zero when it is reversed
+  in full). `{:error, :unknown_invoice}`, or `{:error, :unknown_payment}` when the invoice has
+  no application under that `payment_ref`. It writes nothing and takes no lock: one statement
+  by the primary keys of the invoice, the application and that invoice's reversals. `get/3`
+  is unchanged.
 - `verify(inv)`: `:ok` or the first table's `{:error, reason}` from
   `Elzoo.TenantIsolation.verify/3`.
 
@@ -231,6 +239,10 @@ PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 
 ## Changes
 
+- **2026-12-23:** adds `application/3`, a read of one payment application by
+  `(invoice_id, payment_ref)` with its amount, its reversals and what remains applied.
+  Read-only, under the same tenant scope and grants as `get/3`; no schema change and no change
+  to an existing function or to `get/3`'s result. Not breaking.
 - **2026-12-15:** Runtime SQL array casts in `Elzoo.Invoice` now qualify `pg_catalog` types
   (`::pg_catalog.text[]` and `::pg_catalog.int4[]`) so `pg_temp` domains on the default
   `search_path` cannot shadow them. Request digests (`elzoo-invoice/create/2`,
