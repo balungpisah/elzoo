@@ -42,7 +42,18 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
   `Elzoo.Jobs.Migration.install_completions/1` in a new consumer migration,
   with the Oban prefix. It replaces the function and the trigger, keeps the
   `elzoo_job_completions` table and its rows, and backfills missing matching
-  Worker completions.
+  Worker completions. `install_completions/1` can be run again: its
+  statements are `IF NOT EXISTS`, `OR REPLACE`, drop-then-create and
+  `ON CONFLICT DO NOTHING`. Leave that migration's DDL transaction on (the
+  Ecto default): the trigger is dropped, created and backfilled under one
+  lock on `oban_jobs`, and outside one transaction a terminal transition
+  between the drop and the create records no completion. While it runs,
+  PostgreSQL's table lock for the trigger change holds back Oban's own
+  inserts, fetches and state updates until the backfill scan of `oban_jobs`
+  ends, so pick a quiet moment on a large table (upstream locking, not
+  tested here). The backfill sees only terminal rows still in `oban_jobs`; a
+  row Oban pruned before any trigger existed has no completion and stays
+  `:absent`.
 
 - **2026-12-13 (breaking)**: Three changed replies and one refused setup.
   1. `enqueue/2` of a `changeset/4` key whose finished job Oban already
