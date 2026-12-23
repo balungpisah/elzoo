@@ -865,6 +865,50 @@ defmodule Elzoo.RunResourceTest do
     assert snapshot(fresh).state.phase == :closed
   end
 
+  test "paused_live_intent_stays_readable" do
+    # A host that follows the entries by cursor reads while the resource is
+    # paused; the admitted use and the admitted open are not obsolete.
+    f = fixture(%{pause_policy: :stay}) |> open()
+    descriptor = intent("A", "resource_use")
+
+    assert {:ok, %{seq: seq, disposition: :accepted}} =
+             RunResource.command(f.owner, action(f, "A", "resource_use"))
+
+    assert {:ok, %{entries: [%{seq: ^seq, effects: [shown]}]}} = RunResource.read(f.owner, seq - 1)
+    assert shown.identity == descriptor.identity
+    assert {:ok, %{seq: paused}} = cmd(f, "pause", :pause)
+    assert {:ok, %{entries: [entry, %{seq: ^paused}]}} = RunResource.read(f.owner, seq - 1)
+    assert entry.effects == [shown]
+    owner = effect(f, descriptor)
+    # Read is not a dispatch permit: the paused resource still refuses the send.
+    assert {:refused, :paused} = dispatch(f, "paused-A", descriptor, owner)
+    assert {:ok, %{seq: continued}} = cmd(f, "continue", :continue)
+    assert {:ok, %{entries: after_pause}} = RunResource.read(f.owner, paused)
+    assert Enum.map(after_pause, & &1.seq) == [continued]
+    assert snapshot(f).state.active_action_id == "A"
+    assert {:ok, %{disposition: :accepted}} = dispatch(f, "send-A", descriptor, owner)
+
+    opening = fixture(%{pause_policy: :stay})
+
+    assert {:ok, %{seq: open_seq, disposition: :accepted}} =
+             RunResource.command(opening.owner, action(opening, "open", "resource_open"))
+
+    assert {:ok, _} = cmd(opening, "pause", :pause)
+    assert {:ok, %{entries: [open_entry | _]}} = RunResource.read(opening.owner, open_seq - 1)
+    assert [%{identity: open_identity}] = open_entry.effects
+    assert open_identity == intent("open", "resource_open").identity
+
+    # An obsolete descriptor stays suppressed: close-on-pause ends the admitted open.
+    closing = fixture(%{pause_policy: :close})
+
+    assert {:ok, %{seq: closing_seq}} =
+             RunResource.command(closing.owner, action(closing, "open", "resource_open"))
+
+    assert {:ok, _} = cmd(closing, "pause", :pause)
+    assert {:ok, %{entries: [closing_entry | _]}} = RunResource.read(closing.owner, closing_seq - 1)
+    assert closing_entry.effects == []
+  end
+
   test "paused_usage_survives_empty_budget" do
     for {duration, expected} <- [{0, :release}, {1, 3}, {59_999, 3}, {60_000, 3}, {60_001, 6}] do
       {:ok, initial} = Budget.initial("budget", "inc", 3, "credits")

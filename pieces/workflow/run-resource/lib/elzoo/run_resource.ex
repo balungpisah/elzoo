@@ -942,12 +942,18 @@ defmodule Elzoo.RunResource do
   end
 
   defp dispatchable?(m, key) do
+    live?(m, key) and (m["intents"][key]["kind"] == "resource_close" or not m["paused"])
+  end
+
+  # A ready intent that can still be sent. A pause delays an open or a use and
+  # does not make it obsolete, so `read/2` keeps showing its descriptor.
+  defp live?(m, key) do
     r = m["intents"][key]
 
     case r["kind"] do
       "resource_close" -> m["phase"] == "closing"
-      "resource_open" -> m["phase"] == "opening" and not m["paused"] and not m["lost"]
-      "resource_use" -> m["phase"] == "open" and not m["paused"] and m["active"] == r["action"]
+      "resource_open" -> m["phase"] == "opening" and not m["lost"]
+      "resource_use" -> m["phase"] == "open" and m["active"] == r["action"]
     end
   end
 
@@ -1557,7 +1563,7 @@ defmodule Elzoo.RunResource do
       for i <- e["effects"],
           r = m["intents"][intent_key(i)],
           r != nil,
-          r["status"] == "ready" and dispatchable?(m, intent_key(i)),
+          r["status"] == "ready" and live?(m, intent_key(i)),
           do: intent_view(i)
 
     [tag, id] = e["command_id"]
