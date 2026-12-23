@@ -32,7 +32,7 @@ defmodule Elzoo.RunHostReservationTest do
   end
 
   describe "reservation_phases" do
-    test "no entry is :none for any term, also after a refused start, and the call changes nothing" do
+    test "no entry is :none for any term, also after a start refused for capacity, and the call changes nothing" do
       {host, _} = host(memory(), max_runs: 1)
       before = state(host)
 
@@ -46,6 +46,10 @@ defmodule Elzoo.RunHostReservationTest do
       assert :ok = RunHost.start_run(host, :only, spec)
       assert {:error, :capacity} = RunHost.start_run(host, :refused, spec("refused", stub([])))
       assert RunHost.reservation(host, :refused) == :none
+      assert RunHost.reservation(host, :only) == {:ok, :live}
+
+      # A start refused because the Run is reserved leaves that reservation as it is.
+      assert {:error, :running} = RunHost.start_run(host, :only, spec)
       assert RunHost.reservation(host, :only) == {:ok, :live}
       assert :ok = RunHost.reap(host, :only)
       assert RunHost.reservation(host, :only) == :none

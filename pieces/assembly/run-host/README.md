@@ -184,12 +184,17 @@ together in one host turn and reads only from that PID (if that engine goes away
 read never retries against or pairs with a replacement).
 
 `reservation(host, run_ref)` tells a Run that the host has no reservation for from one
-that it has reserved and that is not live, which `status/2` and the other reads answer
-alike with `{:error, :not_running}`. It answers, from the host's reservation table in
+that it has reserved and that is not live, which `status/2` and the other reads of the
+live engine (`status/3`, `deadlines/2`, `result/4`, `transcript/4`) answer alike with
+`{:error, :not_running}`; the cold reads `read_result/4` and `read_transcript/4` need no
+reservation and are not concerned. It answers, from the host's reservation table in
 one host turn, with no engine call, no lease reading and no store read:
 
-- `:none`: the host holds no reservation for `run_ref`. Also the answer after a refused
-  start (`:capacity`, for one) and after a reservation was freed.
+- `:none`: the host holds no reservation for `run_ref`: none was made (a start of an
+  absent `run_ref` refused with `{:error, :capacity}` makes none), or it was freed. A
+  refused or failed start does not by itself mean `:none`: `{:error, :running}` leaves
+  the reservation that refused it, and a failed start whose lease release is not
+  confirmed keeps its reservation, which reads `:stopping`.
 - `{:ok, :starting}`: `start_run/3` or `wake/2` reserved the Run and its start has not
   been announced to the host yet. The start can still fail, time out or be reaped.
 - `{:ok, :live}`: the Run is started and not being torn down. This says nothing about
@@ -1278,7 +1283,8 @@ Cure outcome table and the engine's results.
   host's reservation for a Run: `:none`, `{:ok, :starting}`, `{:ok, :live}` or
   `{:ok, :stopping}`. Before, a caller could not tell a Run that the host is still
   starting (by `start_run/3` or by `wake/2`) or still tearing down from one that it
-  does not hold: every read answered `{:error, :not_running}` for both. Additive: no
+  does not hold: every read of the live engine answered `{:error, :not_running}` for
+  both. Additive: no
   existing call, answer, option or stored format changes.
 - **2026-12-23 (breaking):** the Run's worker hands a local work outcome to the engine
   on a terminal Run too, after the same lease admission, as it already does for AI
