@@ -226,6 +226,31 @@ defmodule Elzoo.DurableLog.WriterTest do
     assert {item.sequence, item.position, item.idempotency_key} == {2, 1, "writer/2/1"}
   end
 
+  test "a call timeout above the OTP timer limit is refused before anything is sent", %{store: s} do
+    {:ok, writer} = start_writer(s)
+    before = Memory.inspect_state(s)
+    over = 4_294_967_296
+
+    assert_raise FunctionClauseError, fn ->
+      Writer.append(writer, [{"added", 1, "event"}], [], over)
+    end
+
+    assert_raise FunctionClauseError, fn -> Writer.query(writer, & &1, over) end
+
+    assert_raise FunctionClauseError, fn ->
+      Writer.checkpoint(writer, "writer", 1, &:erlang.term_to_binary/1, over)
+    end
+
+    # nothing reached the Writer or the Store, and no reply arrives late
+    assert Memory.inspect_state(s) == before
+    assert %{model: 0, cursor: {0, false, []}} = :sys.get_state(writer).replay
+    refute_received _
+
+    # the limit itself and :infinity are ordinary timeouts
+    assert {:committed, 1} = Writer.append(writer, [{"added", 1, "event"}], [], over - 1)
+    assert 1 = Writer.query(writer, & &1, :infinity)
+  end
+
   test "D9 kill after storage commit but before caller reply; restart folds exactly once", %{
     store: {_, opts} = s
   } do

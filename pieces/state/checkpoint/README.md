@@ -38,7 +38,7 @@ classified as in the `## Results` section of `state/event-log`.
 | Call | Results |
 | --- | --- |
 | `take({store, state, limits}, stream, version, encode)` | `{:error, :encode_failure}` when `encode` (or building the checkpoint) raises, throws or exits; `{:error, :malformed}` for a checkpoint that fails `valid?/1`; `{:rejected, :checkpoint_too_large}` when its canonical bytes + 32 exceed `limits.max_checkpoint_bytes`, nothing sent; else the `put_checkpoint` write result: `{:committed, sequence}`, `{:conflict, %{expected: sequence, observed: sequence \| :unknown}}` (a checkpoint is already stored for that stream, sequence and fold version; Memory reports the sequence, the `integration/sql` Store `:unknown` from its unique index), `{:rejected, :checkpoint_beyond_tail \| :checkpoint_below_low_water \| reason}` or `{:indeterminate, info}` |
-| `take(writer_pid, stream, version, encode)`, `take/5` with a timeout | `Elzoo.DurableLog.Writer.checkpoint/5`: `{:rejected, :checkpoint_not_configured}`, `{:rejected, :invalid_stream}`, or the reply of the Writer's `take` on its own replay state (an indeterminate reply stops the Writer) |
+| `take(writer_pid, stream, version, encode)`, `take/5` with a timeout (`:infinity` or `0..4_294_967_295` ms; another value raises `FunctionClauseError` in the Writer call before a request is sent) | `Elzoo.DurableLog.Writer.checkpoint/5`: `{:rejected, :checkpoint_not_configured}`, `{:rejected, :invalid_stream}`, or the reply of the Writer's `take` on its own replay state (an indeterminate reply stops the Writer) |
 | `recover(store, stream, fold, version, decode)` | the `DurableLog.replay/3` state from the seed (or from sequence 1 without one) over the tail read in 1,000-row pages; the seed state itself, with `tail: :intact` and no tail read, when the seed cursor carries terminal damage (`:corrupt` or `:truncated`); `{:error, reason}` for a failed head, checkpoint or tail read, among them `{:error, {:pruned, low_water}}` for a pruned stream without a usable checkpoint; `{:error, :tail_too_long}` after 10,000 full tail pages (a deterministic bound: retrying does not help; a checkpoint nearer the head does) |
 
 Seed selection in `recover/5`:
@@ -55,6 +55,13 @@ unusable; it is never repaired or deleted by recovery.
 
 ## Changes
 
+- **2026-12-24 (breaking, with state/event-log):** `take/5` with a Writer pid
+  forwards its timeout to `Elzoo.DurableLog.Writer.checkpoint/5`, which now
+  refuses an integer above 4,294,967,295 ms with `FunctionClauseError` before
+  a request is sent, where the checkpoint could be written while the caller
+  saw `ErlangError` (`:timeout_value`). No source of this Piece changed.
+  **To move:** take this change of `state/event-log` and pass `:infinity` or
+  `0..4_294_967_295`.
 - **2026-12-13 (breaking):** `recover/5` returns `{:error, :tail_too_long}`
   instead of `{:error, :unavailable}` when the tail after the seed fills
   10,000 full 1,000-row pages. The bound is deterministic, so a caller that
