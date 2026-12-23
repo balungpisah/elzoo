@@ -537,15 +537,31 @@ defmodule Elzoo.LedgerCheckoutTest do
 
   # A registry of the held newest extract alone, at the next day's version: a valid custom
   # registry that holds no version of the compiled default.
-  defp other_version_registry do
+  defp other_version_registry, do: Money.Registry.build!([newer_extract()])
+
+  # The held newest extract as text, and the same extract at the next day's version after `edit`.
+  defp extract, do: extract_file() |> File.read!()
+
+  defp extract_file do
     latest = Money.Registry.latest(Money.Registry.default())
     dir = Money.Registry.module_info(:compile)[:source] |> to_string() |> Path.dirname()
-
     Path.join([dir, "iso4217", latest <> ".tsv"])
-    |> File.read!()
+  end
+
+  defp newer_extract(edit \\ & &1) do
+    latest = Money.Registry.latest(Money.Registry.default())
+
+    extract()
     |> String.replace("\t" <> latest, "\t" <> next_version(Money.Registry.default()))
-    |> List.wrap()
-    |> Money.Registry.build!()
+    |> edit.()
+  end
+
+  # A binding like ctx.b whose journal value holds `registry`.
+  defp rebound(ctx, registry) do
+    journal = Journal.new(repo: AppRepo, prefix: ctx.p, registry: registry)
+    assert Journal.valid?(journal)
+    {:ok, b} = binding(AppRepo, ctx.p, ctx.lc, ctx.inv, journal)
+    b
   end
 
   # The queries the test process made since `mark`.
@@ -1176,7 +1192,7 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert_rows!(ctx)
     end
 
-    test "a stale holder whose late invoice application runs after replacement compensation reverses its orphaned payment",
+    test "a stale holder whose late invoice application runs after replacement compensation records it and reopens the compensation; the next resume/3 reverses it",
          ctx do
       short = %{ctx.b | lease_ms: 150}
       invoice!(ctx, "inv-c-stale-post")
@@ -1214,10 +1230,20 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-post")
 
       # Stale holder wakes up, calls apply_payment, gets {:error, :unavailable} on record,
-      # observes the :failed step on the :compensated checkout, and reverses its late orphaned payment.
+      # observes the :failed step on the :compensated checkout, and records its late payment
+      # in one write that reopens the compensation. It reverses nothing itself.
+      mark = Log.mark()
       assert release(stale) == {:error, :unavailable}
+      assert effects(mark, [:apply_payment, :reverse_payment]) == [:apply_payment]
       assert ["inv-c-stale-post", "checkout/c-stale-post"] in applications(ctx)
-      assert get!(ctx.b, "c-stale-post").state == :compensated
+      assert get!(ctx.b, "c-stale-post").state == :compensating
+      assert %{state: :succeeded, result: :applied} = step(ctx.b, "c-stale-post", :invoice)
+      assert %{state: :paid, paid: %{minor_units: 100}} = invoice(ctx, "inv-c-stale-post")
+      assert {:ok, %{checkout_ids: ["c-stale-post"]}} = list(ctx.b, :open)
+
+      # The next resume/3 reverses it with the lease.
+      assert resume(ctx.b, "c-stale-post") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :compensated} = step(ctx.b, "c-stale-post", :invoice)
       assert %{state: :open, paid: %{minor_units: 0}} = invoice(ctx, "inv-c-stale-post")
       assert_rows!(ctx)
     end
@@ -1313,7 +1339,7 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert_rows!(ctx)
     end
 
-    test "a stale holder whose late invoice application succeeds during :compensating is reversed by backward/4 before :compensated",
+    test "a stale holder whose late invoice application succeeds during :compensating is reversed by backward/5 before :compensated",
          ctx do
       short = %{ctx.b | lease_ms: 150}
       invoice!(ctx, "inv-c-stale-comp")
@@ -1348,7 +1374,7 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert_rows!(ctx)
     end
 
-    test "a stale wallet post that lands after the checkout is :compensated is reversed and its step recorded :compensated",
+    test "a stale wallet post that lands after the checkout is :compensated is recorded with the checkout reopened, and reversed by the next resume/3",
          ctx do
       short = %{ctx.b | lease_ms: 150}
       open!(short, top_up("c-stale-wallet", to: "wallet:bob"))
@@ -1374,7 +1400,8 @@ defmodule Elzoo.LedgerCheckoutTest do
       revision = get!(ctx.b, "c-stale-wallet").revision
 
       # The account opens; the stale post applies, its record is fenced, and the late effect is
-      # reversed and recorded on its step.
+      # recorded on its step in one write that reopens the compensation. The holder reverses
+      # nothing; the next resume/3 does, with the lease.
       {:ok, :applied} =
         Journal.open_account(ctx.journal, "T1", %{
           account_id: "wallet:bob",
@@ -1384,10 +1411,18 @@ defmodule Elzoo.LedgerCheckoutTest do
 
       assert release(stale) == {:error, :unavailable}
 
-      assert %{state: :compensated, failure: :unknown_account, revision: after_revision} =
+      assert %{state: :compensating, failure: :unknown_account, revision: after_revision} =
                get!(ctx.b, "c-stale-wallet")
 
       assert after_revision == revision + 1
+      assert operations(ctx) == [["checkout/c-stale-wallet/wallet", nil]]
+      assert balance(ctx, "wallet:bob") == 100
+
+      assert %{state: :succeeded, result: :applied, compensation: %{kind: :reverse}} =
+               step(ctx.b, "c-stale-wallet", :wallet)
+
+      assert {:ok, %{checkout_ids: ["c-stale-wallet"]}} = list(ctx.b, :open)
+      assert resume(ctx.b, "c-stale-wallet") == {:ok, %{state: :compensated, wait: nil}}
 
       assert %{
                state: :compensated,
@@ -1405,8 +1440,9 @@ defmodule Elzoo.LedgerCheckoutTest do
              )
 
       assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
+      settled = get!(ctx.b, "c-stale-wallet").revision
       assert resume(ctx.b, "c-stale-wallet") == {:ok, %{state: :compensated, wait: nil}}
-      assert get!(ctx.b, "c-stale-wallet").revision == after_revision
+      assert get!(ctx.b, "c-stale-wallet").revision == settled
       assert_rows!(ctx)
     end
 
@@ -1924,6 +1960,141 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert list(ctx.b, :open) == {:ok, %{checkout_ids: [], more: false}}
     end
 
+    # Re-review of bd2d17e0, blocker 1: the journal answers under the newest held version.
+    test "a late wallet credit read under a newer registry version of the same currency is the checkout's own and is reversed",
+         ctx do
+      # One valid journal value throughout: the default extract and a newer identical one.
+      b = rebound(ctx, Money.Registry.build!([extract(), newer_extract()]))
+      {stale, quick} = late_wallet!(%{ctx | b: b}, "c-late-version")
+      commit_and_die!(stale)
+      assert balance(ctx, "wallet:bob") == 100
+
+      {:ok, %{postings: [%{amount: read} | _]}} =
+        Journal.operation(b.journal, "T1", %{operation_id: "checkout/c-late-version/wallet"})
+
+      assert read.currency.version == next_version(Money.Registry.default())
+
+      await_lease_free!(ctx.p, "c-late-version")
+      assert resume(quick, "c-late-version") == {:ok, %{state: :compensated, wait: nil}}
+      assert %{state: :compensated, result: :applied} = step(b, "c-late-version", :wallet)
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
+      assert list(b, :open) == {:ok, %{checkout_ids: [], more: false}}
+    end
+
+    # Re-review of bd2d17e0, blocker 2: a read that cannot say "absent" must not end the checkout.
+    test "a confirming check whose journal registry does not hold the stored currency is resume/3's :registry: the checkout stays :compensating and listed",
+         ctx do
+      {stale, quick} = late_wallet!(ctx, "c-late-registry")
+      commit_and_die!(stale)
+      await_lease_free!(ctx.p, "c-late-registry")
+      revision = get!(ctx.b, "c-late-registry").revision
+
+      # A valid registry in which EUR has another minor unit: not the stored identity.
+      other =
+        Money.Registry.build!([
+          newer_extract(&String.replace(&1, "\tEUR\t978\t2\t", "\tEUR\t978\t3\t"))
+        ])
+
+      wrong = %{rebound(ctx, other) | lease_ms: 400}
+
+      assert Journal.operation(wrong.journal, "T1", %{
+               operation_id: "checkout/c-late-registry/wallet"
+             }) == {:error, :registry}
+
+      mark = Log.mark()
+      assert resume(wrong, "c-late-registry") == {:error, :registry}
+      assert effects(mark, [:journal, :refund]) == []
+
+      assert %{state: :compensating, revision: ^revision} = get!(ctx.b, "c-late-registry")
+      assert %{state: :failed, result: nil} = step(ctx.b, "c-late-registry", :wallet)
+      assert list(ctx.b, :open) == {:ok, %{checkout_ids: ["c-late-registry"], more: false}}
+      assert balance(ctx, "wallet:bob") == 100
+
+      # The binding built again with a registry that holds the currency finds and reverses it.
+      assert resume(quick, "c-late-registry") == {:ok, %{state: :compensated, wait: nil}}
+      assert {balance(ctx, "wallet:bob"), balance(ctx, "float")} == {0, 0}
+    end
+
+    # Re-review of bd2d17e0, blocker 3: two stale holders alive after an empty confirming check.
+    test "a live stale holder whose late post lands after :compensated records it and moves no money, also when the checkout is :needs_operator by then",
+         ctx do
+      id = "c-late-live"
+      short = %{ctx.b | lease_ms: 150}
+      quick = %{ctx.b | lease_ms: 300}
+      open!(short, top_up(id, to: "wallet:bob"))
+      charged!(%{ctx | b: short}, id)
+      first = held(short, id, @before_wallet_post)
+      await_lease_free!(ctx.p, id)
+      # The second finds the charge recorded: it starts the wallet row only.
+      second = held(short, id, [@steps_insert, "commit", "commit"])
+      assert %{state: :started} = step(ctx.b, id, :wallet)
+      await_lease_free!(ctx.p, id)
+
+      assert {:ok, %{state: :compensating, wait: %{for: :refund_intent, admission: a}}} =
+               resume(quick, id)
+
+      refund!(ctx, id, a)
+      assert resume(quick, id) == confirm_wait(:wallet, 300)
+      await_lease_free!(ctx.p, id)
+      assert resume(quick, id) == {:ok, %{state: :compensated, wait: nil}}
+      open_bob!(ctx)
+
+      # The first stale post commits; its holder is held again right after the transaction in
+      # which it decides, under the row lock, what to do about its fenced record.
+      Log.gate!(
+        [
+          @journal_insert,
+          "commit",
+          ~r/SELECT state FROM "[a-z0-9_]+"\.elzoo_checkout_checkouts .* FOR UPDATE/,
+          "commit"
+        ],
+        first.pid
+      )
+
+      send(first.pid, :open)
+      assert_receive {:gated, pid}, 5_000
+      assert pid == first.pid
+      assert balance(ctx, "wallet:bob") == 100
+
+      # That one write recorded the effect and reopened the compensation: listed, nothing moved.
+      assert %{state: :compensating} = get!(ctx.b, id)
+
+      assert %{state: :succeeded, result: :applied, compensation: %{kind: :reverse}} =
+               step(ctx.b, id, :wallet)
+
+      assert list(ctx.b, :open) == {:ok, %{checkout_ids: [id], more: false}}
+
+      # Part of the credit is spent. The second stale holder replays the post and is fenced.
+      {:ok, :applied} =
+        Journal.post(ctx.journal, "T1", transfer("spend", [{"wallet:bob", -60}, {"shop", 60}]))
+
+      before = operations(ctx)
+      assert release(second) == {:error, :unavailable}
+      assert operations(ctx) == before
+      assert balance(ctx, "wallet:bob") == 40
+      assert %{state: :compensating} = get!(ctx.b, id)
+
+      # The normal compensation pass cannot reverse the spent credit: an operator stop.
+      assert resume(quick, id) == {:ok, %{state: :needs_operator, wait: nil}}
+      assert %{state: :compensation_failed, failure: :insufficient_funds} = step(ctx.b, id, :wallet)
+
+      # The spend returns, so a reversal would succeed now. The first holder moves nothing.
+      {:ok, :applied} =
+        Journal.post(ctx.journal, "T1", transfer("unspend", [{"wallet:bob", 60}, {"shop", -60}]))
+
+      mark = Log.mark()
+      assert release(first) == {:error, :unavailable}
+      assert effects(mark, [:journal]) == []
+      assert balance(ctx, "wallet:bob") == 100
+      assert %{state: :needs_operator} = get!(ctx.b, id)
+
+      assert %{state: :compensation_failed, result: :applied, compensation: %{kind: :reverse}} =
+               step(ctx.b, id, :wallet)
+
+      assert list(ctx.b, :needs_operator) == {:ok, %{checkout_ids: [id], more: false}}
+      assert_rows!(ctx)
+    end
+
     test "a confirming check that the journal cannot answer waits :retry with nothing written, then settles",
          ctx do
       {:ok, b} =
@@ -2112,17 +2283,21 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert_rows!(ctx)
     end
 
-    test "a stale grant that lands after the checkout is :compensated is revoked and its step recorded :compensated",
+    test "a stale grant that lands after the checkout is :compensated is recorded with the checkout reopened, and revoked by the next resume/3",
          ctx do
       {stale, holder} = stale_grant!(ctx, "c-stale-grant")
       revision = get!(ctx.b, "c-stale-grant").revision
       send(holder, :grant)
       assert Task.await(stale, 10_000) == {:error, :unavailable}
 
-      assert %{state: :compensated, failure: :refused, revision: after_revision} =
+      # One write records the grant and reopens the compensation; the holder revokes nothing.
+      assert %{state: :compensating, failure: :refused, revision: after_revision} =
                get!(ctx.b, "c-stale-grant")
 
       assert after_revision == revision + 1
+      assert for({:revoke, _, _} <- Log.entries(), do: :revoke) == []
+      assert %{state: :succeeded, result: :granted} = step(ctx.b, "c-stale-grant", :allowance)
+      assert resume(ctx.b, "c-stale-grant") == {:ok, %{state: :compensated, wait: nil}}
 
       assert %{
                state: :compensated,
@@ -2136,12 +2311,13 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert_rows!(ctx)
     end
 
-    test "a stale grant whose revoke answers :retry on a :compensated checkout reopens it :compensating, never :needs_operator",
+    test "a stale grant recorded on a :compensated checkout whose revoke then answers :retry stays :compensating, never :needs_operator",
          ctx do
       {stale, holder} = stale_grant!(ctx, "c-stale-retry")
       Allowance.script(:revoke, [:unavailable])
       send(holder, :grant)
       assert Task.await(stale, 10_000) == {:error, :unavailable}
+      assert for({:revoke, _, _} <- Log.entries(), do: :revoke) == []
 
       # The step holds the late grant with its compensation; the checkout is listed again.
       assert %{state: :compensating, failure: :refused} = get!(ctx.b, "c-stale-retry")
@@ -2156,7 +2332,12 @@ defmodule Elzoo.LedgerCheckoutTest do
       assert {:ok, %{checkout_ids: ["c-stale-retry"]}} = list(ctx.b, :open)
       assert {:ok, %{checkout_ids: []}} = list(ctx.b, :needs_operator)
 
-      # The host's next resume/3 runs the revoke again and settles the checkout.
+      # The host's next resume/3 runs the revoke, which answers :retry; the one after settles.
+      assert resume(ctx.b, "c-stale-retry") ==
+               {:ok,
+                %{state: :compensating, wait: %{step: :allowance, for: :retry, admission: nil}}}
+
+      assert {:ok, %{checkout_ids: []}} = list(ctx.b, :needs_operator)
       assert resume(ctx.b, "c-stale-retry") == {:ok, %{state: :compensated, wait: nil}}
       assert %{state: :compensated} = step(ctx.b, "c-stale-retry", :allowance)
       assert length(for({:revoke, _, _} <- Log.entries(), do: :revoke)) == 2
@@ -2193,9 +2374,10 @@ defmodule Elzoo.LedgerCheckoutTest do
       # A replacement's resume/3 takes the expired lease, finds it :compensated and clears it.
       assert resume(ctx.b, "c-stale-refund") == {:ok, %{state: :compensated, wait: nil}}
 
-      # The stale holder reads the succeeded payment, is fenced, and opens the refund.
+      # The stale holder reads the succeeded payment, is fenced, and records it with the
+      # checkout reopened. It opens no refund itself.
       assert release(stale) == {:error, :unavailable}
-      assert [{"comp/charge", 100, _pending}] = refunds(ctx, "c-stale-refund")
+      assert refunds(ctx, "c-stale-refund") == []
       assert %{state: :compensating, failure: :payment_failed} = get!(ctx.b, "c-stale-refund")
 
       assert %{
@@ -2207,7 +2389,7 @@ defmodule Elzoo.LedgerCheckoutTest do
 
       assert {:ok, %{checkout_ids: ["c-stale-refund"]}} = list(ctx.b, :open)
 
-      # The normal drive loop waits for that refund's intent and settles it.
+      # The normal drive loop opens the refund, waits for its intent and settles it.
       assert {:ok,
               %{state: :compensating, wait: %{step: :charge, for: :refund_intent, admission: a}}} =
                resume(ctx.b, "c-stale-refund")
@@ -2640,7 +2822,8 @@ defmodule Elzoo.LedgerCheckoutTest do
         })
 
       # The stale post runs and commits; the holder is held again after that commit, before its
-      # fenced record and the immediate reversal of the late effect.
+      # fenced record. With its journal value made stale it still records the late effect and
+      # reopens the compensation, which needs no journal call.
       Log.gate!([~r/elzoo_journal_postings/, "commit"], stale.pid)
       send(stale.pid, :open)
       assert_receive {:gated, pid}, 5_000
