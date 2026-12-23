@@ -1,8 +1,8 @@
 # Product-led catalogue roadmap
 
 > **Historical planning archive.** `release-plan.json`, `views.md`,
-> `dependencies.mmd`, and `tasks/` are frozen records from the initial build and
-> are no longer updated or checked by CI. Live work is tracked in GitHub issues
+> `dependencies.mmd`, and `tasks/` were records from the initial build. They were
+> removed from the tree and are in Git history. Live work is tracked in GitHub issues
 > and pull requests; live catalogue state lives in `registry/catalogue.json`,
 > each Piece's `piece.json`, and `LEDGER.md`.
 
@@ -11,13 +11,13 @@ release plan. The dedicated roadmap coordinator retains independent review,
 GitHub merge, acceptance, cleanup and issue closure; this worker's delivery
 boundary is a checked self-contained PR. The task Contract is
 [live #55](https://github.com/balungpisah/elzoo/issues/55), copied exactly to
-[ELZ-033](../../tasks/ELZ-033-product-led-roadmap.md).
+ELZ-033.
 
 ## Authority and reproducibility
 
-[release-plan.json](release-plan.json) was the bootstrap planning
-status/dependency source. [views.md](views.md) and
-[dependencies.mmd](dependencies.mmd) were generated from it, including release
+release-plan.json was the bootstrap planning
+status/dependency source. views.md and
+dependencies.mmd were generated from it, including release
 prerequisites and published issue links.
 Published issue bodies remain task Contracts, and remote deterministic branches
 remain claims. A roadmap status cannot override either. Historical closed-issue
@@ -238,11 +238,11 @@ catalogue entries are open for development as part of the build plan;
 demand-led admission applies only to gaps outside the catalogue; prefer a
 maintained Elixir library and build only what does not exist; copy or
 clean-room only for a concrete recorded reason. ELZ-050 ([live #103](https://github.com/balungpisah/elzoo/issues/103),
-copied exactly to [ELZ-050](../../tasks/ELZ-050-catalogue-dispositions.md))
+copied exactly to ELZ-050)
 records one decision-ready disposition per planned or deferred ID in
 [catalogue-dispositions.md](catalogue-dispositions.md), rendered from
-hand-authored records by `docs/work/ELZ-050-tools/render_dispositions.py` with
-a coverage check and a Hex re-read kept under `docs/work/ELZ-050-evidence/`.
+hand-authored records by a generator (removed from the tree with those records)
+with a coverage check and a Hex re-read kept under `docs/work/ELZ-050-evidence/`.
 The owner decisions it rests on are in
 [owner-decisions-2026-11-08.md](../work/research/owner-decisions-2026-11-08.md),
 merged from `research/ecosystem-survey`. The owner's build order is telemetry,

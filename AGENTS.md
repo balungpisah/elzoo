@@ -27,11 +27,19 @@ Open these only when your change touches their subject:
 | Local test services (PostgreSQL / MinIO) | [local verification](docs/development/01-workflow.md) and `.agents/setup` |
 | Hosted CI workflows and guards | [CI guide](docs/development/10-symbolic-ci.md) |
 
-Do not read `PLAN.md`, `GATES.md`, `gates/`, `docs/work/`, or the frozen
-historical planning files (`docs/plans/release-plan.json`, `views.md`,
-`dependencies.mmd`, `tasks/`). GitHub issues and pull requests are the live
-tracking system; `registry/catalogue.json`, per-Piece `piece.json`, and
-`LEDGER.md` are the live catalogue index.
+GitHub issues and pull requests are the live tracking system;
+`registry/catalogue.json`, per-Piece `piece.json`, and `LEDGER.md` are the live
+catalogue index. Most bootstrap records are no longer in the tree: the task
+files (`tasks/ELZ-###-*.md`) and the work records (`docs/work/`), except the
+few that a live document cites; `PLAN.md`, `GATES.md`, `gates/` and the
+generated plan indexes (`docs/plans/release-plan.json`, `views.md`,
+`dependencies.mmd`). An `ELZ-###` identifier in a comment, a test name or a
+`## Changes` entry names one of those tasks. Its text is in Git history at the
+last commit that held them all, for example
+`git show 47aabad7929852d7abaee840215883d23adc6a81:tasks/ELZ-411-first-release-mark.md`
+(list them with `git ls-tree --name-only 47aabad7929852d7abaee840215883d23adc6a81 tasks/`).
+What remains under `tasks/`, `docs/plans/` and `docs/work/` is a historical
+record, not a workflow rule; do not plan from it.
 
 ## 2. Branches, scope and Git hygiene
 

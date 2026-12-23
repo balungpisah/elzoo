@@ -2,9 +2,9 @@
 
 ## Status and scope
 
-This document is the planning input for Elzoo's first release. [release-plan.json](release-plan.json) stays the one canonical planning source. ELZ-388 published this plan; the Level 1 work, the freeze (ELZ-403), acceptance (ELZ-404) and fixtures (ELZ-405–407) have merged. Each published task is the Contract of its work. Where a task differs from a sketch below, the task wins.
+This document is the planning input for Elzoo's first release. release-plan.json stays the one canonical planning source. ELZ-388 published this plan; the Level 1 work, the freeze (ELZ-403), acceptance (ELZ-404) and fixtures (ELZ-405–407) have merged. Each published task is the Contract of its work. Where a task differs from a sketch below, the task wins.
 
-Wave 9 is the last row of the wave table of [bot-platform.md](bot-platform.md). Its root consumer acceptance [ELZ-379](../../tasks/ELZ-379-wave9-tools-doors-models-money-acceptance.md) merged on `main` as [#933](https://github.com/balungpisah/elzoo/pull/933) at `c6fe7a8f`. Its follow-ups ELZ-380 to ELZ-386 have merged too, the last at `77569285`. The publication of ELZ-387 (#941, [#942](https://github.com/balungpisah/elzoo/pull/942)) merged at `a290e338`. Its build has since merged (Level 0 below). The plan's baseline comes from "What remains after Wave 9" in [bot-platform-wave9.md](bot-platform-wave9.md#what-remains-after-wave-9) and from the `release_gates`, `products` and `jobs` of [release-plan.json](release-plan.json), read at `a290e338`.
+Wave 9 is the last row of the wave table of [bot-platform.md](bot-platform.md). Its root consumer acceptance ELZ-379 merged on `main` as [#933](https://github.com/balungpisah/elzoo/pull/933) at `c6fe7a8f`. Its follow-ups ELZ-380 to ELZ-386 have merged too, the last at `77569285`. The publication of ELZ-387 (#941, [#942](https://github.com/balungpisah/elzoo/pull/942)) merged at `a290e338`. Its build has since merged (Level 0 below). The plan's baseline comes from "What remains after Wave 9" in [bot-platform-wave9.md](bot-platform-wave9.md#what-remains-after-wave-9) and from the `release_gates`, `products` and `jobs` of release-plan.json, read at `a290e338`.
 
 The first release is one event that passes three gates together: `V1-ACCEPT`, `V1B-ACCEPT` and `V2-ACCEPT`. `V3-ADMIT` is research only and is not part of it. The plan has five steps, in this order:
 
@@ -21,7 +21,7 @@ The plan adds no Piece, no script, no CI job and no release mechanism that the r
 These decisions are inputs of the plan, not questions:
 
 1. **No deferred row is waited for (owner, 2026-11-25).** "The first release does not wait for any deferred, demand-led row. Neither a first chat channel nor a payment provider is chosen. They come later as new Pieces, which needs no new ID for any existing Contract."
-2. **#930 takes option A (owner, 2026-11-25).** An opt-in run-engine start option, published as [ELZ-387](../../tasks/ELZ-387-run-engine-messages-while-active.md) and built in place before the release. The release depends on it.
+2. **#930 takes option A (owner, 2026-11-25).** An opt-in run-engine start option, published as ELZ-387 and built in place before the release. The release depends on it.
 3. **Freeze, accept, then fixtures (owner, 2026-11-25, with the decision of 2026-11-21).** "After the release, freeze the selected set and the record formats. Then run V1-ACCEPT, V1B-ACCEPT and V2-ACCEPT. Then commit the record fixtures written by the released code to the tests of `assembly/run-engine`, `workflow/pattern-step` and `runtime/recipe-test`. From then on, the new-ID rule of AGENTS.md section 4 applies." The 2026-11-21 note in [bot-platform.md](bot-platform.md#owner-decisions-that-are-still-open) adds that the fixtures come only then: "Not before: no older format exists yet."
 4. **In place before the first release (owner, 2026-11-14), and no corner (owner, 2026-11-21, standing).** Until the release commit, a ready Piece that lacks something that clearly belongs to it is extended in place under its ID. After the release commit, a change to accepted inputs, outputs, state, delivery, failure guarantees or Needs gets a new ID. A bug fix that restores the Contract keeps the ID ([AGENTS.md section 4](../../AGENTS.md#4-build)).
 
@@ -46,7 +46,7 @@ These facts were read at `a290e338`. They are facts, not claims that any release
 - **Change class.** `docs/consuming.md` is copied into every export and is read by the export tests, so `scripts/ci-change-class.py` (line 56, `READ_BY_CODE`) never counts it as documentation. Any task that edits it takes the full check. `docs/plans/release-plan.json` and the rest of `docs/` count as documentation.
 - **Record formats.** [runtime/durable-unit](../../pieces/runtime/durable-unit/README.md), line 35: "The fixed v1 encoding is an OTP external term `{1, data}`". [assembly/run-engine](../../pieces/assembly/run-engine/README.md) records each start option in the control of its `:configure` record and in the fingerprint (lines 67–79, for `expiry_reports`). ELZ-387 adds `messages: :while_active` in the same way. [workflow/pattern-step](../../pieces/workflow/pattern-step/README.md) has closed v1 and v2 maps, and its only fixture is "the fixed unequal `@v1_fixture` in the test" (line 54). [runtime/recipe-test](../../pieces/runtime/recipe-test/README.md), line 365: "The record is read from the version-1 records of the engine; a later record form needs a change here."
 - **Integrated evidence already in the full check.** `test/export_test.exs` has "every ready Piece plans into one destination" and the aggregate consumer "all selected sources compile and run outside Elzoo with only upstream code paths". The suite also has `test/cure_record_tags_test.exs`, `test/registry_test.exs` and `test/install_configuration_test.exs`, plus `scripts/check-claims.py`. The Wave 4 to Wave 9 root acceptances are in `test/`. No single recipe in `runtime/recipe-test`'s tests covers a graph, an agent and a Lua tool together. The nearest are "a root graph tool node gives the object of the Lua tool", "an agent calls the Lua tool, which makes one module call" and "an agent child, a decision child and a tool node run in one graph". The Lua tool cases use `"wall_ms" => 500` (`recipe_test_lua_test.exs`, line 242), which is the limit that #547 reports failing under load.
-- **Review owed.** `AGENTS.md` section 6 (lines 445–448): "The same reviewer of another model family rechecks `domain/journal`, `domain/metering` and `delivery/dead-letter-store` once". Their pull requests (#698, #696 and #699) carry only their original review records, so the rechecks are still owed. The skip list of the [coordinator guide](../development/13-coordinator.md) holds one row, #798 (`06e50161..fa99ba68`).
+- **Review owed.** `AGENTS.md` section 6 (lines 445–448): "The same reviewer of another model family rechecks `domain/journal`, `domain/metering` and `delivery/dead-letter-store` once". Their pull requests (#698, #696 and #699) carry only their original review records, so the rechecks are still owed. The skip list of the coordinator guide holds one row, #798 (`06e50161..fa99ba68`).
 
 ## The selected set
 
@@ -343,7 +343,7 @@ A job for which A finds none of this is listed in the report as undecided eviden
 
 ## What "the release" is
 
-The plan uses only what [consuming.md](../consuming.md), the [coordinator guide](../development/13-coordinator.md) and the export code already support:
+The plan uses only what [consuming.md](../consuming.md), the coordinator guide and the export code already support:
 
 - **The release commit.** The merge commit of the release-mark task M, accepted only when the `symbolic-check.yml` push run for that exact SHA on `main` is green (Q1 A). M changes no Piece, so its Pieces are byte for byte those of the last fixture task's merge, which the acceptance and the fixtures checked. A receipt's `revision` names the commit taken. No marker branch is made.
 - **Taking it later.** M's consuming.md section names M's pull request, because a commit cannot name its own SHA. It tells consumers to find that pull request's merge SHA on GitHub and confirm that its own `symbolic-check.yml` push run on `main` succeeded before using it as the first release. If that push run is not green, the release mark is not accepted: a later green repair commit does not qualify, even if it carries the same mark. To take the accepted first release, run `mix elzoo.take` from a checkout of M's merge SHA. The usual latest-green rule in consuming.md lines 34–35 gives the newest code instead; it does not attest release acceptance. An export from the accepted release commit copies the consuming.md section that M wrote.
@@ -426,69 +426,69 @@ One publication records both pre-freeze build tiers. The labels 1a–1l identify
 | Tier 1 — no dependency on another task in this publication | 1a (ELZ-389), 1b (ELZ-390), 1c (ELZ-391), 1d (ELZ-392), 1e (ELZ-393), 1g (ELZ-394), 1k (ELZ-397), 1l (ELZ-399) |
 | Tier 2 — depends on a Tier 1 task | 1f (ELZ-400) after 1e; 1h (ELZ-395) after 1l; 1i (ELZ-398) after 1k; 1j (ELZ-396) after 1a |
 
-**1a. [ELZ-389](../../tasks/ELZ-389-run-engine-fencing-recovery.md), `assembly/run-engine`, #852: diagnose and repair the recovery flake.**
+**1a. ELZ-389, `assembly/run-engine`, #852: diagnose and repair the recovery flake.**
 - *Dependencies:* ELZ-127, ELZ-385, ELZ-387 (same directory, so it starts after ELZ-387 merges). *Release:* V1B. *New external dependency:* none.
 - *Contract sketch:* unchanged. The task names the cause. If the test itself races, it makes a test-only repair. If the engine's fencing recovery is at fault, the fix restores the README's recovery Contract. If the fix would change a record or a control key, the task stops and says so on the issue, because that is a Contract decision before the freeze.
 - *Acceptance:* the test "unpaired original input resumes from stored time and facts after owner-tree fencing", located by its current line on the build base, fails under `mix test <file>:<line> --repeat-until-failure 200` on the base (record the count) and passes after the repair. Every run-engine test passes. Negative control: restore the fault in the worktree, and the repeat fails again. Durable state and unknown outcomes: local small gate and full review.
 - *Kept open:* nothing new.
 
-**1b. [ELZ-390](../../tasks/ELZ-390-room-open-stop-set.md), `delivery/room`, #834: name the stop set of the repeated `open/3` Need.**
+**1b. ELZ-390, `delivery/room`, #834: name the stop set of the repeated `open/3` Need.**
 - *Dependencies:* ELZ-348. *Release:* V1B. *New external dependency:* none.
 - *Contract:* text only. The README and matching `piece.json` Need say that the host repeats `open/3` until `{:ok, _}`, until `{:error, {:mailbox, :conflict}}` (returned only once the conflict release has finished), or until a definite step 1 or step 3 refusal. No code change.
 - *Acceptance:* the existing case 2 of the room tests is named as the grounding. Every room test passes. `delivery/room` is a durable Assembly (tasks/ELZ-348-room.md), so even a text change keeps the local small gate and the full review.
 - *Kept open:* nothing new.
 
-**1c. [ELZ-391](../../tasks/ELZ-391-os-isolation-recovery-notification.md), `runtime/os-isolation`, #710: one result per run across an Adapter restart.**
+**1c. ELZ-391, `runtime/os-isolation`, #710: one result per run across an Adapter restart.**
 - *Dependencies:* ELZ-029, ELZ-305. *Release:* V1B, because ELZ-305 is V1B. *New external dependency:* none.
 - *Contract sketch:* this restores "does not notify twice". The fix makes the decision between a dead Owner and a retired row in `recover/1` on one consistent read, so an Owner that retired its row as finished after the snapshot gets no observer. No new option and no new result.
 - *Acceptance:* a deterministic interleaving case in which an Owner retires between the snapshot and the liveness check: one original result only (`completed` or `unknown/port_closed`, according to the fixture). The case uses a test-only hook or forced order, not a sleep. Negative control: restore the old order, and the original result is followed by a spurious `unknown/owner_exit`. Native code and concurrency: local small gate and full review.
 - *Kept open:* nothing new.
 
-**1d. [ELZ-392](../../tasks/ELZ-392-ledger-checkout-recipient-evidence.md), `assembly/ledger-checkout`, #918: the recipient case, the grounding line and the wrap.**
+**1d. ELZ-392, `assembly/ledger-checkout`, #918: the recipient case, the grounding line and the wrap.**
 - *Dependencies:* ELZ-378. *Release:* V2. *New external dependency:* none.
 - *Contract sketch:* unchanged. One scenario: an existing payment of the approved terms with another recipient is refused like another amount. The `piece.json` assumption gains the README's host duty for the allowance Needs. A README wrap.
 - *Acceptance:* the new scenario passes. Negative control: compare the amount only in `same_terms?/2`, and the recipient case fails. Durable state and money: local small gate and the full review, as ELZ-378 had.
 - *Kept open:* nothing new.
 
-**1e. [ELZ-393](../../tasks/ELZ-393-tenant-isolation-transaction-timeout.md), `state/tenant-isolation`, #886: an optional Repo transaction timeout.**
+**1e. ELZ-393, `state/tenant-isolation`, #886: an optional Repo transaction timeout.**
 - *Dependencies:* ELZ-270. *Release:* V1B. *New external dependency:* none.
 - *Contract:* the new `transact/4` accepts an explicit Repo transaction timeout of 1..600,000 ms. It refuses invalid options and, on the explicit path only, an existing Repo checkout before I/O. A deadline failure returns `:unavailable`. `transact/3` and `[]` keep existing behavior; there is no per-statement timeout.
 - *Acceptance:* a short timeout prevents the held test transaction from committing; a longer one allows it. Omitting the option makes the short case commit under the Repo default. A pre-existing checkout cannot bypass the explicit deadline. Run the local small and affected gates and full review; the hosted change class is Piece-only.
 - *Kept open:* a per-statement timeout.
 
-**1f. [ELZ-400](../../tasks/ELZ-400-oauth-client-refresh-deadline.md), `integration/oauth-client`, #886: set an opt-in transaction bound.**
+**1f. ELZ-400, `integration/oauth-client`, #886: set an opt-in transaction bound.**
 - *Dependencies:* ELZ-361, ELZ-393 (after 1e). *Release:* V1B. *New external dependency:* none.
 - *Contract:* the refresh transaction timeout is the declared lock wait plus `exchange_timeout_ms` plus the checked overhead budget. Check just before dispatch that the full exchange and declared persistence reserve still fit. Without the new binding key, preserve both behavior and the Repo `:timeout` Need. 1e supplies only the prerequisite; 1f completes #886.
 - *Acceptance:* a rotating refresh keeps its new tokens under a Repo `:timeout` shorter than the exchange. Insufficient headroom sends no request and writes nothing. Negative controls omit the explicit option or the headroom check. Secrets, durable state and unknown outcomes: local small gate and full review.
 - *Kept open:* nothing new.
 
-**1g. [ELZ-394](../../tasks/ELZ-394-model-routing-tried-bound.md), `delivery/model-routing`, #915: bound `request.tried`.**
+**1g. ELZ-394, `delivery/model-routing`, #915: bound `request.tried`.**
 - *Dependencies:* ELZ-369. *Release:* V1B. *New external dependency:* none.
 - *Contract sketch:* `select/3` refuses a `tried` that repeats a ref or holds more refs than the route has candidates, with `{:error, :invalid_input}`. That is the refusal the issue proposes; the task checks it against `main`. Pure.
 - *Acceptance:* a duplicate ref, more refs than candidates, and exactly the candidate count. Negative control: drop the uniqueness check, and the duplicate case is accepted. `delivery/model-routing` decides after an unknown outcome (tasks/ELZ-369-model-routing.md), so it keeps the local small gate and the full review.
 - *Kept open:* nothing new.
 
-**1h. [ELZ-395](../../tasks/ELZ-395-plan-grant-overlap-and-identity.md), `domain/plan`, #885 and #884.**
+**1h. ELZ-395, `domain/plan`, #885 and #884.**
 - *Dependencies:* ELZ-366, ELZ-399 (after 1l). *Release:* V2. *New external dependency:* none.
 - *Contract:* `create/3` preserves `:subscription_exists` for an open subscription and refuses an overlap between the first grant and an effective grant of a canceled subscription as `:grant_overlap`. The host still avoids later renewal into an older grant. `domain/entitlement` checks grant IDs across all supplied facts before filtering by tenant, so Plan qualifies the ID with the tenant, using the bounded digest format and cutover described in the task.
 - *Acceptance:* a backdated replacement that overlaps, one that starts at the earlier grant's end, and one after a cancel whose grants have ended. Negative control: skip the overlap read, and the overlap case is created. Durable state and money: local small gate and full review.
 - *Kept open:* several active subscriptions per tenant (Wave 9 kept open).
 
-**1i. [ELZ-398](../../tasks/ELZ-398-dead-letter-store-resolve-generation.md), `delivery/dead-letter-store`, #701: bind `resolve/3` to a record generation.**
+**1i. ELZ-398, `delivery/dead-letter-store`, #701: bind `resolve/3` to a record generation.**
 - *Dependencies:* ELZ-301, ELZ-397 (the finding task from the completed recheck). *Release:* V1B. *New external dependency:* none.
 - *Contract sketch:* each inserted record gets a generation, which `list/3` entries return. `resolve/3` takes an optional `generation`, and both its update and its duplicate lookup match it. Without it, the behaviour is today's. The table gains a column through the Piece's migration.
 - *Acceptance:* a resolve retried after purge and key reuse, with the generation, leaves the new record listed. Today's stated-limit test still holds without the generation. Isolation as `elzoo_app`. Negative control: match only `(tenant, source, message_id)`, and the reuse case resolves the new record. Durable state: local small gate and full review.
 - *Kept open:* nothing new.
 
-**1j. [ELZ-396](../../tasks/ELZ-396-run-engine-reused-action-wait.md), `assembly/run-engine`, #946: preserve the earlier occurrence's wait.**
+**1j. ELZ-396, `assembly/run-engine`, #946: preserve the earlier occurrence's wait.**
 - *Dependencies:* ELZ-127, ELZ-387, ELZ-389 (after 1a, same lane). *Release:* V1B. *New external dependency:* none.
 - *Contract:* refusing a reused action ID does not erase an earlier live occurrence's lifecycle wait. The earlier occurrence can still settle normally. No format or option change. Test a dispatched tool without restart and a person wait across restart on the opt-in path; deleting the wait by action ID alone makes the original outcome late. Local small gate and full review.
 
-**1k. [ELZ-397](../../tasks/ELZ-397-dead-letter-store-purge-unknown.md), `delivery/dead-letter-store`, #947: state the purge retry exception.**
+**1k. ELZ-397, `delivery/dead-letter-store`, #947: state the purge retry exception.**
 - *Dependencies:* ELZ-301. *Release:* V1B. *New external dependency:* none.
 - *Contract:* after an unknown commitment of `purge/3`, retry can delete up to another `limit` eligible records; the first result cannot be recovered. Test two successive batches with the first reply discarded, and retain the tenant, state and cutoff controls. No operation replay or library change. Local small gate and full review.
 
-**1l. [ELZ-399](../../tasks/ELZ-399-wave9-grant-id-composition.md), Wave 9 root acceptance, prerequisite for #884.**
+**1l. ELZ-399, Wave 9 root acceptance, prerequisite for #884.**
 - *Dependencies:* ELZ-379. *Release:* V2. *New external dependency:* none.
 - *Contract:* exercise nonempty, distinct, stable IDs across Plan and Entitlement on the current implementation without pinning their encoding in the root scenario. Plan's own tests own the format. This changes the root test only; local full/affected and full hosted checks.
 

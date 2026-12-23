@@ -1,7 +1,7 @@
 # First-wave preflights
 
 This note records interface decisions and evidence, not a second status/dependency
-board. [release-plan.json](release-plan.json) owns planning dependencies and
+board. release-plan.json owns planning dependencies and
 selection gates; live [#36](https://github.com/balungpisah/elzoo/issues/36),
 [#38](https://github.com/balungpisah/elzoo/issues/38) and
 [#43](https://github.com/balungpisah/elzoo/issues/43) remain complete task Contracts.
