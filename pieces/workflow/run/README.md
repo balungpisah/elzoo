@@ -191,8 +191,13 @@ untrusted payloads must not be used as commands or stored authentication evidenc
 - **2026-12-10 (breaking):** Switched persisted `"run"` stream events and referenced
   evidence decoding to canonical OTP-invariant `EZC1` binary framing via
   `Elzoo.EffectIntent.Model.binary/1` and `Elzoo.EffectIntent.Model.decode_term/2`,
-  replacing raw ETF. **To move:** initialize new Run streams and write evidence rows
-  with `Elzoo.EffectIntent.Model.binary/1`.
+  replacing raw ETF. **To move:** an existing Run stream written in
+  the old framing is not read by the upgraded owner, and nothing here converts
+  it. Settle every Run and reconcile every uncertain write under the old
+  version before upgrading. A new Run stream forgets approvals already
+  consumed, releases and uncertain writes, so start one only when the old
+  stream has none of these open; otherwise stay on the old version. Write
+  evidence rows with `Elzoo.EffectIntent.Model.binary/1`.
 - **2026-12-13 (breaking):** `effect_result` for an effect that is already settled
   with another `evidence_ref` (same `attempt_id` and `intent_key`) now returns
   `{:refused, :effect_conflict}` before the revision check, also on a terminal Run.
