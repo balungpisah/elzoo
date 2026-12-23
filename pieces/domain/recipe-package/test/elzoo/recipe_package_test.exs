@@ -372,6 +372,43 @@ defmodule Elzoo.RecipePackageTest do
       )
     end
 
+    test "a package with several faults gets the refusal of the first check in order" do
+      p = package()
+      big = String.duplicate("b", 16_384)
+      bodies = for n <- ["a", "b"], do: Map.put(skill(n), "body", big)
+      bad_skill = Map.put(skill("c"), "version", "")
+
+      # key set, then format version, then name and version
+      refuse(Map.merge(p, %{"extra" => 1, "format_version" => 2}), :invalid_shape)
+      refuse(Map.merge(p, %{"format_version" => 2, "name" => ""}), :unsupported_version)
+      refuse(Map.merge(p, %{"name" => "", "needs" => names(65)}), :invalid_shape)
+
+      # needs completely, then permissions, then skills
+      refuse(Map.merge(p, %{"needs" => ["a", "a"], "permissions" => names(65)}), :invalid_shape)
+
+      refuse(
+        Map.merge(p, %{"needs" => ["a", "a"], "skills" => Enum.map(names(17), &skill/1)}),
+        :invalid_shape
+      )
+
+      # every skill before the totals over all skills
+      refuse(Map.put(p, "skills", bodies ++ [Map.put(skill("c"), "body", "x")]), :too_large)
+      refuse(Map.put(p, "skills", bodies ++ [Map.put(bad_skill, "body", "x")]), :invalid_skill)
+
+      # skills, then graph, then settings, then the digest
+      broken_graph = put_in(p, ["graph", "root"], "missing")
+      broken_settings = put_in(p, ["settings", "schema", "type"], "missing")
+
+      refuse(Map.put(broken_graph, "skills", [bad_skill]), :invalid_skill)
+
+      refuse(
+        put_in(broken_graph, ["settings", "schema", "type"], "missing"),
+        :invalid_graph
+      )
+
+      refuse(Map.put(broken_settings, "identity", "unsigned"), :invalid_settings_descriptor)
+    end
+
     test "needs permissions skill counts and unique tools have exact caps" do
       for field <- ~w(needs permissions) do
         exact(package(%{field => names(64)}))

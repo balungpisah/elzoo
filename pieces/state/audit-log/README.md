@@ -157,6 +157,14 @@ No Cure source; nothing here needs the Cure compiler.
   from the stream's changes after the cursor in transaction order through the stream index, then
   reads the changes of that stream between the cursor and the page's last transaction. Without
   `stream:`, a page reads the next `limit` transactions by primary key.
+  **`after:` is a page cursor over what has committed, not a tail cursor.** A transaction takes
+  its ID from a sequence when it first writes and becomes visible when it commits, so a
+  transaction with a lower ID can commit after a reader has already passed it. A reader that
+  keeps its last seen ID and polls `read/3` with `after:` while writers are active can skip such
+  a transaction for good, with or without `stream:`. To export or follow the audit tables,
+  read only up to an ID below every transaction still in progress (the audit owner can hold
+  writers out for the read, or keep a lag and re-read the last window and drop the IDs already
+  seen); this Piece has no function that gives that bound.
 - `Elzoo.AuditLog.Retention` — rule `%{keep_days: 1..36_500, effective_from: Date}`. From the
   UTC date `effective_from` on, a transaction inserted more than `keep_days` days before `now`
   is past the rule; before that date nothing is. `expired?/3` is the pure decision; `expired/5`

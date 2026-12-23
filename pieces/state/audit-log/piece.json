@@ -27,6 +27,7 @@
     "Audited surface is elzoo_log_records INSERT/DELETE only; checkpoints, heads, outbox state, denied actions and no-mutation decisions are not captured.",
     "TRUNCATE, table-owner trigger disable, superuser session_replication_role and audit-owner edits bypass capture (disclosed); tests show TRUNCATE and the table-owner trigger disable, the T9 replica-session subcase is exercised through the guarded disposable admin connection in hosted checks and admin-configured local runs (missing local admin prints NOT EXERCISED), and audit-owner edits are not shown by a test; no tamper-proof, completeness or non-repudiation claim.",
     "Requires DBConnection.ConnectionPool (Sandbox/Ownership pools and dynamic repos refused or unsupported), a dedicated non-superuser audit owner, and an application role that is not a member of it, owns no Store table, holds no CREATE on store_prefix, no TRIGGER or TRUNCATE, and on the audit schema holds only USAGE and EXECUTE on elzoo_capture_on(text).",
+    "read/3's after: is a page cursor over committed transactions, not a tail cursor: transaction IDs come from a sequence at first write and become visible at commit, so a lower ID can commit after a reader has passed it, and a reader that polls with its last seen ID while writers are active can skip that transaction for good (with or without stream:). The Piece has no function that gives a safe upper bound.",
     "Retention only selects expired transaction IDs; deletion, jobs and scheduling are the consumer's; changing exclusions is a new migration."
   ],
   "files": [
