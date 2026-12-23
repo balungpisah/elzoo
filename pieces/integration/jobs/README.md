@@ -41,8 +41,8 @@ runs `Oban.Migration` and installs the `elzoo_job_completions` table and trigger
   Piece checks which one is installed. How to move: call
   `Elzoo.Jobs.Migration.install_completions/1` in a new consumer migration,
   with the Oban prefix. It replaces the function and the trigger, keeps the
-  `elzoo_job_completions` table and its rows, and backfills terminal rows
-  still in `oban_jobs`.
+  `elzoo_job_completions` table and its rows, and backfills missing matching
+  Worker completions.
 
 - **2026-12-13 (breaking)**: Three changed replies and one refused setup.
   1. `enqueue/2` of a `changeset/4` key whose finished job Oban already
