@@ -4475,9 +4475,14 @@ defmodule Elzoo.RunEngine.Coordinator do
   defp recover_snapshot(s) do
     {_, %{fold: fold}} = s.opts.store
 
+    # The Unit writes its checkpoint model under its version tag, `{1, model}`: the read
+    # takes the model out as the Unit's own recovery does.
     case Elzoo.Checkpoint.recover(s.opts.store, s.opts.identity, fold, 1, fn bytes ->
            try do
-             {:ok, :erlang.binary_to_term(bytes, [:safe])}
+             case :erlang.binary_to_term(bytes, [:safe]) do
+               {1, model} -> {:ok, model}
+               _ -> {:error, :corrupt}
+             end
            rescue
              ArgumentError -> {:error, :corrupt}
            end

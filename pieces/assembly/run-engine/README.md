@@ -3339,3 +3339,11 @@ fail). Listed finite scenarios, not a proof.
   by the outcome of its task. A halted engine still takes nothing. Protocol
   version 1 is unchanged. **To move:** copy the updated source; no call, stored
   format or option changes.
+- **2026-12-23:** `status/1` and `deadlines/1` now answer the last committed
+  state while the Unit is stopped and a checkpoint of its stream exists. The
+  recovery read did not take the model out of the version tag that the Unit
+  writes around it, so every such read ended in `{:error, :unavailable}` until
+  the next `current/1` started a replacement Unit. Both protocol versions were
+  affected; a stream without a checkpoint was not. **To move:** copy the
+  updated source; `{:error, :unavailable}` remains the answer when the recovery
+  read itself fails.

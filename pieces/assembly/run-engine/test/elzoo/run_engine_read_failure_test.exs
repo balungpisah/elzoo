@@ -2510,6 +2510,39 @@ defmodule Elzoo.RunEngineReadFailureTest do
     end
   end
 
+  describe "stopped_unit_after_checkpoint" do
+    test "status/1 and deadlines/1 answer the last committed state after a checkpoint while the Unit is stopped" do
+      for version <- [1, 2] do
+        frame =
+          if version == 2,
+            do: request_v2([action("ask", "ask_person")]),
+            else: request([action("ask", "ask_person")])
+
+        c =
+          fixture(protocol_version: version, pattern: {TestPattern, :step, %{requests: [frame]}})
+
+        engine = start(c)
+        start = if version == 2, do: start_input_v2(), else: start_input()
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start, verified())
+        {:ok, unit} = DynamicUnits.find(c.directory, c.prefix)
+        assert {:committed, _} = DurableUnit.checkpoint(unit)
+
+        # One record after the checkpoint: the recovery read replays it over the seed.
+        wake = Map.put(wake(), "version", version)
+        assert {:ok, :applied} = RunEngine.input(engine, "after", wake, verified())
+        assert {:ok, live} = RunEngine.status(engine)
+        assert {:ok, live_deadlines} = RunEngine.deadlines(engine)
+        assert %{reconciliation: nil, slots: %{{1, 0} => %{action_id: "ask"}}} = live
+
+        assert :ok = DynamicUnits.stop(c.directory, c.prefix)
+        assert {:ok, ^live} = RunEngine.status(engine)
+        assert {:ok, ^live_deadlines} = RunEngine.deadlines(engine)
+        assert Process.alive?(engine)
+        GenServer.stop(engine)
+      end
+    end
+  end
+
   def gated_local_work(parent) do
     send(parent, {:local_work_started, self()})
 
