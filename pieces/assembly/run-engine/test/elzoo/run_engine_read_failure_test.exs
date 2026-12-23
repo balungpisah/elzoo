@@ -2465,6 +2465,51 @@ defmodule Elzoo.RunEngineReadFailureTest do
     end
   end
 
+  describe "local_work_delivery_lookup_fails" do
+    # The task of local work reports its outcome once. A delivery whose journal lookup
+    # cannot read the history keeps that outcome for the next call instead of dropping it.
+    test "a v2 local-work outcome whose journal lookup fails once is kept and committed at the next call" do
+      parent = self()
+
+      for fault <- @faults do
+        c =
+          fixture(
+            protocol_version: 2,
+            pattern: {TestPattern, :step, %{requests: [request_v2([action("slow")])]}}
+          )
+
+        bindings =
+          Map.update!(
+            c.opts[:bindings],
+            "local_work",
+            &Map.put(&1, :work, fn a -> {TestPattern, :blocked, [parent, a["payload"]]} end)
+          )
+
+        {engine, store} = start_faulty(c, bindings: bindings)
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start_input_v2(), verified())
+        assert_receive {:local_started, task}, 5_000
+        assert view(engine).slots[{1, 0}].phase == :running
+        monitor = Process.monitor(task)
+
+        ReadFaultStore.fail_next_scan(store, fault)
+        send(task, :finish)
+        assert_receive {:DOWN, ^monitor, :process, ^task, :normal}, 5_000
+        wait_for_condition(fn -> not ReadFaultStore.armed?(store) end)
+
+        assert %{reconciliation: nil} = view(engine)
+        assert Process.alive?(engine)
+
+        assert {:ok, :applied} =
+                 RunEngine.input(engine, "next", Map.put(wake(), "version", 2), verified())
+
+        assert %{phase: :settled, outcome: "completed"} = view(engine).slots[{1, 0}]
+        assert [_] = Enum.filter(input_ids(c), &String.starts_with?(&1, "local:"))
+        assert :sys.get_state(engine).pending_local == []
+        GenServer.stop(engine)
+      end
+    end
+  end
+
   def gated_local_work(parent) do
     send(parent, {:local_work_started, self()})
 

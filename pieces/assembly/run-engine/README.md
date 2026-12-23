@@ -3331,3 +3331,11 @@ fail). Listed finite scenarios, not a proof.
     keyword options with plain maps and non-boolean `:name` (or omit/`nil`), and
     do not rely on stopped engines or retired terminal slots keeping `EffectIntent`
     processes alive.
+- **2026-12-23:** A protocol version 2 local-work outcome whose delivery lookup
+  cannot read the journal (an unavailable, malformed, pruned or low-water read)
+  is now kept, once per input ID, and looked up again at the next call, as the
+  2026-12-14 entry states for pre-write failures. Previously the engine dropped
+  the one-shot outcome, and the slot later settled by expiry or loss instead of
+  by the outcome of its task. A halted engine still takes nothing. Protocol
+  version 1 is unchanged. **To move:** copy the updated source; no call, stored
+  format or option changes.

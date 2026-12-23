@@ -395,6 +395,15 @@ defmodule Elzoo.RunEngine.Coordinator do
             do: accept_local_work_input(s, id, record),
             else: {:noreply, s}
 
+        # The lookup could not read the journal. A local-work task reports its outcome
+        # once, so the outcome is kept (once per ID, as every kept outcome) and the next
+        # current/1 looks it up again (flush_pending_local/1). A halted engine keeps its
+        # halt and takes nothing.
+        {:error, _} ->
+          if is_nil(s.halted) and local_work_protocol_record?(id, record),
+            do: {:noreply, queue_local_work(s, id, record)},
+            else: {:noreply, s}
+
         _ ->
           {:noreply, s}
       end
