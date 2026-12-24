@@ -790,6 +790,40 @@ defmodule Elzoo.ArtifactTest do
     assert {:ok, %{bytes: "v2"}} = Artifact.get(art, bob, aid, 2)
   end
 
+  for {state, operation} <- [
+        {:staging, :abort},
+        {:staging, :get},
+        {:staging, :commit},
+        {:committed, :abort},
+        {:deleted, :abort},
+        {:deleted, :get},
+        {:deleted, :commit},
+        {:deleted, :delete}
+      ] do
+    test "denied #{operation} cannot disclose #{state} or change the version" do
+      assert_private_version(unquote(state), unquote(operation))
+    end
+  end
+
+  defp assert_private_version(state, operation) do
+    {%{art: art}, _} = fake_memory()
+    t = id("tenant")
+    aid = id("private")
+    owner = caller(t, principal: "owner")
+    denied = caller(t, principal: "other")
+    request = %{artifact_id: aid, version: 1}
+    input = H.input("private", access: %{tenant: t, principals: ["owner"], scopes: :any})
+    assert {:ok, _} = Artifact.stage(art, owner, aid, input)
+    if state != :staging, do: assert({:ok, _} = Artifact.commit(art, owner, aid, 1))
+    if state == :deleted, do: assert({:ok, _} = Artifact.delete(art, owner, aid, 1))
+
+    assert {:ok, before} = Artifact.status(art, owner, request)
+    assert before.record.state == state
+    args = if operation == :abort, do: [request], else: [aid, 1]
+    assert {:error, :access_denied} = apply(Artifact, operation, [art, denied | args])
+    assert {:ok, ^before} = Artifact.status(art, owner, request)
+  end
+
   test "a repeated commit of a committed version passes that version's own terms" do
     {m, _pid} = fake_memory()
     %{art: art, clock: clock} = m
@@ -2482,6 +2516,22 @@ defmodule Elzoo.ArtifactTest do
   test "R4 refused, acknowledged and unknown object puts after the record" do
     {m, pid} = fake_memory()
     R.upload_outcomes(m, pid)
+  end
+
+  test "a refused put cleans up staging even when the terms exclude the writer" do
+    {%{art: art}, fake} = fake_memory()
+    writer = caller(id("tenant"))
+    reader = caller(writer.tenant, principal: "reader")
+    access = %{tenant: writer.tenant, principals: [reader.principal], scopes: :any}
+    aid = id("refused")
+    H.fake_fail_once(fake, :put, 403)
+
+    assert {:error, {:object_store_refused, :denied}} =
+             Artifact.put(art, writer, aid, H.input("data", access: access))
+
+    version = %{artifact_id: aid, version: 1}
+    assert {:error, :access_denied} = Artifact.status(art, writer, version)
+    assert {:ok, %{record: %{state: :deleted}}} = Artifact.status(art, reader, version)
   end
 
   test "R5 a staged object never committed is reaped with its bytes",

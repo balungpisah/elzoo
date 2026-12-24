@@ -16,7 +16,6 @@ defmodule Elzoo.Artifact.CheckpointTree do
   @format 1
 
   def checkpoint_version, do: @checkpoint_version
-  def membership_version, do: @membership_version
   def root_version(kind, :incremental), do: base_version(kind)
   def root_version(kind, :anchor), do: base_version(kind) + @anchor_offset
   def child_version(kind, index), do: base_version(kind) + index
