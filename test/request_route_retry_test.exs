@@ -10,16 +10,25 @@ defmodule Elzoo.RequestRouteRetryCompositionTest do
     def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
     def init(opts), do: {:ok, opts}
 
-    def handle_call({:step, input}, _from, opts) do
+    def handle_call({:step, input}, {caller, _}, opts) do
       send(opts[:parent], {:dispatch, self(), input})
-      Process.sleep(opts[:delay] || 0)
+
+      # Serialize the first transition behind the attempt's actual termination.
+      # A queued retry then observes the transition regardless of scheduler load.
+      if opts[:hold_first] do
+        monitor = Process.monitor(caller)
+
+        receive do
+          {:DOWN, ^monitor, :process, ^caller, _} -> :ok
+        end
+      end
 
       case opts[:operator] do
         {module, function, state} ->
           {:Transition, state, output} = apply(module, function, [state, input])
 
           {:reply, output,
-           Keyword.put(opts, :operator, {module, function, state}) |> Keyword.put(:delay, 0)}
+           Keyword.put(opts, :operator, {module, function, state}) |> Keyword.delete(:hold_first)}
 
         nil ->
           {:reply, opts[:output] || :bad, opts}
@@ -181,14 +190,14 @@ defmodule Elzoo.RequestRouteRetryCompositionTest do
   end
 
   test "S6/S10/S13 a bounded slow Unit has one dispatch, correlation refusal and capacity release" do
-    stub = child(Stub, parent: self(), delay: 150)
-    runner = runner(:fused, %{"worker" => stub}, capacity: 1, attempt_timeout_ms: 40)
+    stub = child(Stub, parent: self(), hold_first: true)
+    runner = runner(:fused, %{"worker" => stub}, capacity: 1, attempt_timeout_ms: 2_000)
     req = request("slow")
     assert {:ok, ref} = R.submit(runner, req)
     assert_receive {:dispatch, ^stub, _}
     assert {:error, :operation_in_flight} = R.submit(runner, req)
     assert {:error, {:saturated, _}} = R.submit(runner, request("saturated"))
-    assert_receive {Retry, ^ref, {:dead_lettered, record}}, 1000
+    assert_receive {Retry, ^ref, {:dead_lettered, record}}, 5_000
     assert record["reason"] == "dispatched_unresolved"
     assert record["attempts"] == 1
     assert record["last_outcome"] == "timed_out"
@@ -198,11 +207,11 @@ defmodule Elzoo.RequestRouteRetryCompositionTest do
 
   test "S11 bounded serialized Unit applies once; idempotent retry returns duplicate" do
     {:ok, %{"worker" => initial}} = R.initial_state(:fused, 3, 1)
-    stub = child(Stub, parent: self(), delay: 80, operator: {@core, :worker, initial})
+    stub = child(Stub, parent: self(), hold_first: true, operator: {@core, :worker, initial})
 
     runner =
       runner(:fused, %{"worker" => stub},
-        attempt_timeout_ms: 50,
+        attempt_timeout_ms: 1_000,
         policy_opts: [
           max_attempts: 3,
           base_backoff_ms: 70,
@@ -248,16 +257,16 @@ defmodule Elzoo.RequestRouteRetryCompositionTest do
   end
 
   test "S14/S15 deadlines before dispatch and during flight" do
-    stub = child(Stub, parent: self(), delay: 150)
-    runner = runner(:fused, %{"worker" => stub}, now_ms: fn -> 1000 end)
+    stub = child(Stub, parent: self(), hold_first: true)
+    runner = runner(:fused, %{"worker" => stub}, now_ms: fn -> 1000 end, attempt_timeout_ms: 3_000)
 
     assert {:error, {:expired, _}} =
              R.submit(runner, Map.put(request("expired"), "deadline_unix_ms", 999))
 
     refute_receive {:dispatch, ^stub, _}, 10
-    assert {:ok, ref} = R.submit(runner, Map.put(request("flight"), "deadline_unix_ms", 1040))
+    assert {:ok, ref} = R.submit(runner, Map.put(request("flight"), "deadline_unix_ms", 2000))
     assert_receive {:dispatch, ^stub, _}
-    assert_receive {Retry, ^ref, {:dead_lettered, record}}, 1000
+    assert_receive {Retry, ^ref, {:dead_lettered, record}}, 5_000
     assert record["reason"] == "deadline_expired"
   end
 

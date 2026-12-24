@@ -76,8 +76,18 @@ defmodule Elzoo.CircuitCompositionTest do
   end
 
   test "C19 actual S3 outcomes, SMTP connect, circuit refusal and unchanged Retry/Runner capacity" do
+    # The upstream fuse resets in real time. Keep the local admission window
+    # closed until the refusal has been observed, even if the fuse already reset.
+    clock = :atomics.new(1, [])
+
     owner =
-      start_supervised!({C, name: :circuit_composition_s3, cooldown_ms: 50, role: :object_store})
+      start_supervised!(
+        {C,
+         name: :circuit_composition_s3,
+         cooldown_ms: 50,
+         clock: fn -> :atomics.get(clock, 1) end,
+         role: :object_store}
+      )
 
     fuse = {:elzoo_circuit_breaker, :circuit_composition_s3}
     {port, _} = H.stub({:reply, H.response(200, [], "fixture")})
@@ -129,6 +139,8 @@ defmodule Elzoo.CircuitCompositionTest do
         assert {:ok, :retryable} = R.classify(refusal)
         assert {:ok, :retry} = R.decide(policy, 1, :retryable)
 
+        :atomics.add(clock, 1, 50)
+
         wait(fn ->
           :fuse.ask(fuse, :sync) == :ok and elem(C.status(owner), 1).cooldown_remaining_ms == 0
         end)
@@ -147,6 +159,8 @@ defmodule Elzoo.CircuitCompositionTest do
 
     assert_receive {:stub_connection, ^ref}
     assert mode(owner) == :open
+
+    :atomics.add(clock, 1, 50)
 
     wait(fn ->
       :fuse.ask(fuse, :sync) == :ok and elem(C.status(owner), 1).cooldown_remaining_ms == 0
