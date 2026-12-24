@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.McpClient.Transport do
   @moduledoc false
-  # The only place that talks to ex_mcp 1.8.1. Every option list is built here
+  # The only place that talks to ex_mcp. Every option list is built here
   # and accepts nothing from the caller:
   #
   # - client: transport :http, the fail-closed auth provider, reconnect: false,
@@ -11,7 +11,7 @@ defmodule Elzoo.McpClient.Transport do
   #   and :nxdomain for any other host, and never consults DNS;
   # - every tools/list: retry_policy: false, http_stream_retry: :safe_only;
   # - every tools/call: the same plus max_mrtr_rounds: 0, never retry_safe, sent
-  #   through ExMCP.Client.make_request/5 (@doc false at 1.8.1) because
+  #   through ExMCP.Client.make_request/5 (@doc false) because
   #   ExMCP.Client.call_tool/4 resends tools/call after a -32020 error.
   alias Elzoo.McpClient.{AuthProvider, Config, Credential, Ledger, Wire}
 

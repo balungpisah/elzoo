@@ -177,6 +177,13 @@ phase; otherwise (within a bounded wait) `{:unknown, :settlement_unconfirmed}`. 
 recipient has exited, the content is lost and the settlement is unchanged; a consumer
 that needs durable content retains it after receipt.
 
+For a synchronous call, the Adapter looks up a temporary process alias in the
+recipient's process dictionary at the start of the attempt. Returning from
+`call_tool/3` deactivates the alias, dropping a later reply without cancelling
+work or changing settlement. An Adapter starting outside the wait, or a
+recipient hiding its dictionary with the OTP sensitive flag, uses ordinary
+pid delivery and must handle late messages itself.
+
 **Credential rule and redaction.** The credential never appears in a result, error,
 inspect value, Adapter log or event. The injected credential is accepted only if it is
 at least 24 bytes and is not a substring of any Adapter-emitted fixed string
