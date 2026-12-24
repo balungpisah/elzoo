@@ -51,7 +51,7 @@
       "claim": "completed_never_retried: selected production helper law only; supplied decisions/mode, not a full runner/receiver invariant."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/retry_policy.cure",
       "symbol": "dispatched_not_retried_when_forbidden",
       "claim": "dispatched_not_retried_when_forbidden: one closed case of the production helper, not a quantified law: RedispatchForbidden with a dispatched class is not retried. Supplied decisions/mode, not a full runner/receiver invariant."

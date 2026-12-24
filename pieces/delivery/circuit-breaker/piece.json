@@ -55,7 +55,7 @@
       "claim": "open_before_target_never_admits: selected production decision law only; no token, arithmetic, concurrency or provider proof; open-before-target requires its explicit comparison hypothesis."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/circuit_policy.cure",
       "symbol": "neutral_probe_never_closes",
       "claim": "neutral_probe_never_closes: one closed case of the production decision, not a quantified law: a current Neutral observation of the held half-open probe keeps HalfOpen. No token, arithmetic, concurrency or provider proof; open-before-target requires its explicit comparison hypothesis."
