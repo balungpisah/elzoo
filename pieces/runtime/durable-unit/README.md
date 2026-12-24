@@ -70,8 +70,10 @@ The caller owns resubmission after uncertainty. Unrelated messages are ignored.
 `step(server, input_id, input, timeout)` and `snapshot(server, timeout)` (ELZ-501)
 take an optional call limit: `timeout` is an integer in `0..4_294_967_295`
 milliseconds or `:infinity` (anything else raises `FunctionClauseError` in the
-caller, before a message is sent), passed to `GenServer.call/3` unchanged. A
-step called with a limit also waits for each of its own Writer calls (every
+caller, before a message is sent), passed to `GenServer.call/3` unchanged.
+Zero is valid. A zero-timeout exit leaves the outcome uncertain because the
+request was sent. These checks apply to the public calls listed above.
+A step called with a limit also waits for each of its own Writer calls (every
 append and every model read) with that same limit; `step/3`, `snapshot/1` and
 the info form keep GenServer's 5,000 ms default for every call. Only the bound
 moves: an exit of a Writer call is still `{:indeterminate, :storage_unknown}`
