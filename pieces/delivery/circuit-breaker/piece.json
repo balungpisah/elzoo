@@ -23,7 +23,7 @@
     "Trusted truthful observations/monotonic clock, finite static names, consumer supervision, exclusive fuse mutation, fuse/sasl/default ETS stats and bounded caller operations are Needs. Provider identity checks cover observed decision points, not an atomic guarantee against the next crash.",
     "Fuse name-only reset messages are not generation-fenced; Elzoo local cooldown/probe guards supply only the declared local admission fence. Stats may retain per-name counters after removal.",
     "Telemetry is optional synchronous observation; failed handlers detach upstream and slow handlers delay the owner. Consumer Logger/OTP/upstream observations are outside the Piece event redaction contract.",
-    "Four Cure laws cover production decision helpers only (open-before-target uses a comparison hypothesis); token identity, timer arithmetic, concurrency, provider behavior and complete runtime invariants are test/upstream grounded. Source consumers reuse upstream artifacts; no cold release build claimed. Root Adapter composition is not exported."
+    "Three Cure laws and one fixed type check cover production decision helpers only (open-before-target uses a comparison hypothesis). Token identity, timer arithmetic, concurrency, provider behavior and complete runtime invariants rely on tests and upstream contracts. Source consumers reuse upstream artifacts; no cold release build claimed. Root Adapter composition is not exported."
   ],
   "files": [
     "cure/elzoo/circuit_policy.cure",
@@ -68,7 +68,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/circuit_policy_test.exs",
-      "claim": "C1-C2 finite independent decision table; clean Cure audit, four production mutations failing at their laws, false-law and hole controls."
+      "claim": "C1–C2 cover the finite decision table, a clean Cure audit, four production mutations rejected at their respective checks, a false law and a hole."
     },
     {
       "kind": "test",
