@@ -156,6 +156,12 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
 
 ## Changes
 
+- **2026-12-24 (breaking for direct Submitter callers)** Use `0..4_294_967_295`
+  milliseconds or `:infinity` for direct Submitter calls and its Writer timeout.
+  Invalid limits now raise before dispatch (`ArgumentError` at startup,
+  `FunctionClauseError` on calls). Reconcile earlier oversized submits by key
+  before retrying. The Assembly's stricter start limit below still applies.
+
 - **2026-12-24 (breaking):**
   - `submit/5` refuses a `deadline_ms` whose magnitude is above 2^53
     (9,007,199,254,740,992) with `{:error, {:invalid, :deadline_ms}}`, and a
