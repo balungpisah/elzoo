@@ -59,8 +59,7 @@
     "test/fixtures/loopback-ca.pem",
     "test/fixtures/loopback-cert.pem",
     "test/fixtures/loopback-key.pem",
-    "test/support/data_stream_test_helper.exs",
-    "test/test_helper.exs"
+    "test/support/data_stream_test_helper.exs"
   ],
   "grounding": [
     {

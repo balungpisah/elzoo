@@ -249,6 +249,12 @@ the catalogue namespace and provenance rules.
 
 ## Changes
 
+- **2026-12-24 (breaking for copies into empty directories)**. The bundle
+  no longer supplies `test/test_helper.exs`, which conflicted with the helper
+  created by `mix new`. Keep your project's helper. If you assemble a project
+  from an empty directory, create that file with `ExUnit.start()` before
+  running the copied tests.
+
 - ELZ-416 (2026-11-26): the README names the current platform pins among the
   direct providers, Elixir 1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No
   code or API change.
