@@ -393,6 +393,17 @@ paused the Run, and a Resource with `pause_policy: :close` then closes. A host
 that must not deliver an old control does not send it again; it sends a new
 control under a new ID.
 
+A control is decided once. The lookup of the control ID in the journal answers
+whether the control is new or recorded. A new control is checked against the
+present state (a refused one replies `{:error, :invalid_control}`) and committed.
+A recorded control whose command and context equal the record is neither checked
+nor committed again: it replies `{:ok, :applied}` and goes on to the delivery
+above, whatever has changed since. So a continue that was accepted is still
+delivered when a Budget was used up after it, where a new continue would need a
+pause deadline; and a control whose ID the Unit no longer retains is not appended
+or stepped a second time. A recorded control with another command or context
+replies `{:error, :input_id_conflict}`.
+
 Any reply of a Resource other than `{:ok, _}` ends the call with
 `{:error, :resource_control_unknown}`: the control's record stays committed, the
 Resources that already took the command keep it, the engine does not halt, and
@@ -1849,6 +1860,17 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
     own kind, so a receipt written under that scheme for such a command still
     matches. A receipt of the scheme before it, and a receipt whose body was
     not the control's kind, match no command that the engine sends now.
+  - A recorded control sent again is no longer checked against the present
+    state, so it no longer replies `{:error, :invalid_control}` because the
+    Budget or the phase changed after its first call; and the engine no longer
+    appends it to the journal a second time when the Unit has dropped its ID.
+  - At the upgrade, look at a continue that is still outstanding (its call
+    replied `{:error, :resource_control_unknown}`, or the engine stopped before
+    the reply) and that left the Run paused under an exhausted Budget. Before,
+    its command was a pause; sent again now, it replies `{:ok, :applied}` and
+    gives the Resources nothing, so that pause is never delivered. Read the
+    Resource, and if it must still be paused, send a new pause control under a
+    new ID; it takes effect at that control's own time.
   The stored format and the reply `{:ok, :applied}` are unchanged.
 
 - **2026-12-24 (breaking)**. When a same-ID replay differs from the original

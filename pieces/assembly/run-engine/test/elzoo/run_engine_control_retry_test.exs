@@ -204,20 +204,20 @@ defmodule Elzoo.RunEngineControlRetryTest do
         send(provider, {:result, %{}})
       end
 
-      test "a control whose ID the Unit no longer retains is still a control sent again" do
-        # The Unit keeps one completed ID, so it appends the first pause again as a new
-        # input; the fold's own list of lifecycle IDs makes that step change nothing.
+      test "a control whose ID the Unit no longer retains is not given to the Unit again" do
+        # The Unit keeps one completed ID. Given the first pause again, it would append
+        # it as a new input and step it a second time; the engine does not give it.
         {c, engine, owner, _proxy} = bound(fixture(protocol_version: @version, retention_count: 1))
         assert {:ok, :applied} = pause(engine, "pause-1")
         at(c, 3_000)
         assert {:ok, :applied} = continue(engine, "continue")
         before = read(owner)
-        inputs = inputs(c, "pause-1")
-        assert inputs == 1
+        journal = rows(c)
+        assert inputs(journal, "pause-1") == 1
 
         at(c, 4_000)
         assert {:ok, :applied} = pause(engine, "pause-1")
-        assert inputs(c, "pause-1") == 2
+        assert rows(c) == journal
         assert view(engine).phase == :active
         assert read(owner) == before
 
@@ -292,6 +292,117 @@ defmodule Elzoo.RunEngineControlRetryTest do
         assert read(first) == delivered
         assert %{state: %{paused: true}} = completed = read(second)
         assert controls(completed) == 1
+      end
+    end
+
+    describe "a_recorded_control_is_not_decided_again (protocol version #{version})" do
+      test "a continue lost at the second Resource is delivered after the cost of the first used up the Budget" do
+        open = %{
+          "id" => "open",
+          "kind" => "resource_open",
+          "schema_id" => "elzoo.run-resource.action",
+          "schema_version" => 1,
+          "payload" => %{"run_id" => "run", "resource_name" => "document", "data" => %{}}
+        }
+
+        c =
+          fixture(
+            protocol_version: @version,
+            pattern:
+              {TestPattern, :step,
+               %{requests: [%{"type" => "request", "version" => @version, "actions" => [open]}]}},
+            budget: %{cap: 1, unit: "credits", id: "budget", incarnation: "sealed"},
+            budget_rule: :pause
+          )
+
+        {first, bindings} = resource(c)
+
+        {second, _} =
+          resource(c, :stay, nil, %{name: "second", lease_key: "second", deadline_ms: 50_000})
+
+        proxy = start_supervised!({Resource, second}, id: make_ref())
+        engine = start(c, bindings: bindings, resources: %{"document" => first, "second" => proxy})
+
+        assert {:ok, :applied} = RunEngine.input(engine, "start", start_of(@version), verified())
+        assert_receive {:effect_started, opener, _}, 5_000
+        opener_ref = Process.monitor(opener)
+
+        assert {:ok, _} =
+                 RunResource.command(first, %{
+                   id: "open-evidence",
+                   at_ms: 2_000,
+                   body:
+                     {:observed, ["tenant", "account", "effect", "publish", "open"],
+                      {:completed, %{opened_at_ms: 2_000}}}
+                 })
+
+        send(opener, {:result, %{}})
+        assert_receive {:DOWN, ^opener_ref, :process, ^opener, _}, 5_000
+
+        assert {:ok, :applied} =
+                 RunEngine.input(engine, "consume-open", wake_of(@version), verified())
+
+        assert %{state: %{phase: :open}} = read(first)
+
+        at(c, 3_000)
+        assert {:ok, :applied} = pause(engine, "pause")
+        assert %{state: %{paused: true}} = read(second)
+
+        # A continue with a verified person and no pause deadline in its context: accepted,
+        # delivered to the first Resource, lost at the second.
+        person = %{run_id: "run", attempt_id: "attempt", verified_person: "person"}
+        continue = %{kind: :continue, person_id: "person", run_deadline: 60_000}
+        Resource.lose(proxy, 1)
+        at(c, 4_000)
+
+        assert {:error, :resource_control_unknown} =
+                 RunEngine.control(engine, "continue", continue, person)
+
+        assert view(engine).phase != :paused
+        assert %{state: %{paused: false}} = read(first)
+        assert %{state: %{paused: true}} = lost = read(second)
+
+        # The first Resource reaches its deadline, the engine dispatches its cleanup, and
+        # it closes: its cost is the Budget's cap.
+        at(c, 41_000)
+        assert {:ok, _} = RunResource.command(first, %{id: "tick", at_ms: 41_000, body: :tick})
+        assert %{state: %{phase: :closing}} = read(first)
+        assert {:ok, _} = RunEngine.input(engine, "see-closing", wake_of(@version), verified())
+        assert_receive {:effect_started, closing, _}, 5_000
+
+        assert {:ok, _} =
+                 RunResource.command(first, %{
+                   id: "close-evidence",
+                   at_ms: 41_000,
+                   body:
+                     {:observed, ["tenant", "account", "effect", "publish", "cleanup"],
+                      {:completed, %{opened_at_ms: 2_000, closed_at_ms: 41_000}}}
+                 })
+
+        send(closing, {:result, %{}})
+        assert %{state: %{phase: :closed, final_actual: 1}} = closed = read(first)
+        assert view(engine).phase != :paused
+
+        # The same continue again: the engine first takes the cost, which exhausts the
+        # Budget. A new continue would now need a pause deadline; the recorded one does not.
+        assert {:ok, :applied} = RunEngine.control(engine, "continue", continue, person)
+        assert view(engine).phase != :paused
+        assert %{state: %{paused: false}} = delivered = read(second)
+        assert controls(delivered) == controls(lost) + 1
+        assert controls(read(first)) == controls(closed)
+
+        assert {:error, :invalid_control} =
+                 RunEngine.control(engine, "continue-new", continue, person)
+
+        assert {:error, :input_id_conflict} =
+                 RunEngine.control(
+                   engine,
+                   "continue",
+                   continue,
+                   Map.put(person, :pause_deadline, 50_000)
+                 )
+
+        assert read(second) == delivered
       end
     end
 
@@ -468,7 +579,7 @@ defmodule Elzoo.RunEngineControlRetryTest do
     end
 
     describe "the_command_does_not_depend_on_which_journal_row_is_found (protocol version #{version})" do
-      test "a control recorded without a lookup key, appended again with one after the index is enabled" do
+      test "a control recorded without a lookup key, sent again after the index is enabled" do
         # An in-memory journal whose Store keeps lookup keys only once `keys` holds true,
         # and a Unit that retains one completed ID.
         keys = start_supervised!({Agent, fn -> false end}, id: make_ref())
@@ -531,12 +642,11 @@ defmodule Elzoo.RunEngineControlRetryTest do
         Agent.update(c.host_mode, fn _ -> :recover end)
         engine = start(c, opts)
 
-        # The Unit no longer retains the pause, so it appends it again, now with its key:
-        # the journal holds two input rows of the ID, and the state after the second is
-        # active. A lookup by key finds the second.
+        # The Unit no longer retains the pause and would append it again with a key, so
+        # that a lookup by key found a later row than a scan. No row is added.
         at(c, 4_000)
         assert {:ok, :applied} = pause(engine, "pause")
-        assert {unkeyed.(), length(keyed.())} == {1, 1}
+        assert {unkeyed.(), length(keyed.())} == {1, 0}
         assert read(owner) == before
 
         at(c, 5_000)
