@@ -224,7 +224,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/run_engine_hardening_test.exs",
-      "claim": "Exercises expiry pass pause_deadline propagation under budget_rule :pause with exhausted root budget, total step/2 handling of crashing pattern callbacks and invalid nested budget facts, durable lifecycle_ids replay idempotency, deterministic admitted_at on resource dispatch retry across restart and clock movement, {:unknown, _} resource dispatch moving the slot to :reconcile with reservation held, non-crashing RunResource.read unavailability, :DOWN cleanup of dead cached EffectIntent processes, O(1) lookup_key input indexing on Memory stores, and batched 64-row ResultReader history pagination; finite scenarios, not proofs."
+      "claim": "Exercises expiry pass pause_deadline propagation under budget_rule :pause with exhausted root budget, total step/2 handling of crashing pattern callbacks and invalid nested budget facts, durable lifecycle_ids replay idempotency, deterministic admitted_at on resource dispatch retry across restart and clock movement, {:unknown, _} resource dispatch moving the slot to :reconcile with reservation held, non-crashing RunResource.read unavailability, :DOWN cleanup of dead cached EffectIntent processes, O(1) lookup_key input indexing on Memory stores, batched 64-row ResultReader history pagination, and a same-ID start retry or pause retry that changes an integer to a float (payload value, context pause_deadline) giving input_id_conflict with the journal rows unchanged; finite scenarios, not proofs."
     }
   ],
   "operations": {

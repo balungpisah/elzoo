@@ -1174,6 +1174,28 @@ defmodule Elzoo.RunEngineV2SourceTest do
     assert Agent.get(calls, & &1.reads) == 1
   end
 
+  test "a paired event retry distinguishes integer and float payloads without a source read" do
+    calls = agent(%{heads: 0, reads: 0, head: {:ok, %{revision: 0, low_water: 0}}, read: nil})
+    {c, engine, wait} = start_wait(source(calls))
+    payload = %{"accepted" => true, "value" => 1}
+    event = event(wait, "one", payload)
+
+    Agent.update(
+      calls,
+      &Map.put(&1, :read, {:ok, %{head: %{revision: 1, low_water: 0}, event: event}})
+    )
+
+    original = input(wait, event.id, payload)
+    assert {:ok, :applied} = RunEngine.input(engine, "event", original, context(wait))
+    before = rows(c)
+    count = Agent.get(calls, & &1.reads)
+    changed = put_in(original["payload"]["value"], 1.0)
+    assert {:error, :input_id_conflict} = RunEngine.input(engine, "event", changed, context(wait))
+    assert {:ok, :unchanged} = RunEngine.input(engine, "event", original, context(wait))
+    assert rows(c) === before
+    assert Agent.get(calls, & &1.reads) == count
+  end
+
   test "long canonical Outbox event IDs survive inspection and paired replay after source loss" do
     calls = agent(%{heads: 0, reads: 0, head: {:ok, %{revision: 0, low_water: 0}}, read: nil})
     {c, engine, wait} = start_wait(source(calls))

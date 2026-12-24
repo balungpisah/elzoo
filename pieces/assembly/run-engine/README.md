@@ -1775,6 +1775,12 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
 
 ## Changes
 
+- **2026-12-24 (breaking)**. A retry that changes an integer to a float or the
+  reverse in recorded input or control data now returns `{:error, :input_id_conflict}`.
+  Previously it could appear to succeed under the original ID. Preserve numeric
+  types in the payload and recorded context when retrying, including for outside
+  events. Existing journal rows need no migration.
+
 - **2026-12-24 (breaking)**. The engine now includes the Run and caller control ID
   in each generated RunResource pause or continue command ID. Distinct controls
   at the same clock reading no longer share a receipt. Existing entries remain
