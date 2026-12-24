@@ -30,7 +30,7 @@ defmodule Elzoo.McpClient.Adapter do
          true <- b.digest == req.binding and settings == c.settings,
          true <- bound?(ctx, c, key),
          true <- Wire.hex?(key) and is_binary(req.arguments) do
-      recipient = reply_address(ctx.recipient, key)
+      recipient = reply_address(ctx.recipient, req[:reply_to])
 
       # The credential as resolved before and after the call: a server that
       # echoes it never gets it into a delivered or digested result.
@@ -79,18 +79,12 @@ defmodule Elzoo.McpClient.Adapter do
   defp bound?(%Context{key: bound}, _c, key) when is_binary(bound), do: bound == key
   defp bound?(_ctx, _c, _key), do: false
 
-  # Snapshot the address before even the first credential lookup can stall.
-  # Read only this entry. Direct dispatch has no waiting call_tool process.
-  defp reply_address(pid, key) when is_pid(pid) do
-    slot = {:dictionary, {Elzoo.McpClient, :reply, key}}
-
-    case :erlang.process_info(pid, slot) do
-      {^slot, ref} when is_reference(ref) -> ref
-      _ -> pid
-    end
-  end
-
-  defp reply_address(_, _), do: nil
+  # `reply_to` comes with this attempt from call_tool/3: the caller and its
+  # alias. When that caller is the recipient, only the alias is used, so nothing
+  # arrives after the caller has stopped waiting. Any other dispatch delivers to
+  # the recipient's pid.
+  defp reply_address(pid, {pid, ref}) when is_pid(pid) and is_reference(ref), do: ref
+  defp reply_address(pid, _), do: pid
 
   # Best-effort: a recipient that has exited loses the content; the settlement
   # recorded by the owner is unchanged. The message is sent before the owner

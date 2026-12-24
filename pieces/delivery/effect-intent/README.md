@@ -39,7 +39,16 @@ silently change recovered intent semantics.
 
 `advance(owner, :dispatch | :rearm | :poll | :expire)` serializes commands.
 `:dispatch` returns `{:ok, :dispatched}` only after both barriers and scheduling
-one task; it does not acknowledge a provider effect. `:rearm` returns
+one task; it does not acknowledge a provider effect. `{:dispatch, reply_to}` is
+the same command, and that attempt's `send_effect/1` request carries `reply_to`,
+an opaque term for the Adapter (for example the address of a process waiting for
+this attempt). The owner does not read it and keeps it only in memory, for that
+one attempt; a later dispatch, a poll or a recovered owner does not have it. The
+owner does not put it into the intent key, the arguments digest or any field that
+it stores itself. This does not cover what the Adapter returns: the owner stores a
+digest of that. An Adapter must not return `reply_to`, or anything derived from
+it, in a result, poll evidence or failure detail; the owner cannot detect it.
+`:rearm` returns
 `{:ok, :Stop}` after the new intended barrier, with a separate explicit dispatch.
 `:poll` schedules a provider observation and returns `{:ok, :polling}`.
 There is no automatic timer, retry, polling cadence, business drain or network
@@ -62,7 +71,9 @@ of `failure_tags/0` at build time. Required callbacks are `schema/0`,
 `authenticate(observation, request)` and `validate_result(envelope, request)`.
 Validation/authentication success is `:ok`; exceptions/refusals fail closed.
 The request contains operation key, attempt ID/number, checked schema, argument
-bytes/digest, binding digest and Adapter context. Historical observations carry
+bytes/digest, binding digest and Adapter context: eight keys. Only the
+`send_effect/1` request of a `{:dispatch, reply_to}` has a ninth, `reply_to`; the
+key is absent everywhere else. Historical observations carry
 the historical digest; bytes are nil if arguments have since changed.
 
 A send returns the unchanged core/envelope result map or
@@ -243,6 +254,15 @@ and dependency tags), as exercised by the copy test.
 
 ## Changes
 
+- **2026-12-24:** Not breaking. `advance/2` also accepts `{:dispatch, reply_to}`
+  (before: `{:error, :command}`). Only `send_effect/1` can see the new request key
+  `reply_to`, and only for an attempt dispatched with that form. `poll/1`,
+  `authenticate/2` and `validate_result/2` never see it, also not for that attempt,
+  and plain `:dispatch` requests keep their eight keys. Stored formats are
+  unchanged. **To move:** nothing for existing commands. Before a caller uses the
+  new form, the Adapter's `send_effect/1` must accept the ninth key: one that
+  requires exactly eight keys and raises leaves the attempt unknown. It must also
+  keep `reply_to` out of everything it returns.
 - **2026-12-15 (breaking):** `EffectIntent.init/1` now rejects duplicate or
   unknown keyword keys, non-boolean `:allow_volatile` values, invalid `:host`
   options (must be omitted/`nil` or `{module, context}` with a non-boolean atom

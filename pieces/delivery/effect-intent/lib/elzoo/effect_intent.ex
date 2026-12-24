@@ -10,7 +10,19 @@ defmodule Elzoo.EffectIntent do
   alias Elzoo.DurableLog, as: Log
   alias Elzoo.DurableLog.{Store, Record}
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+  @doc """
+  Serializes one command: `:dispatch`, `:rearm`, `:poll`, `:expire`, or
+  `{:dispatch, reply_to}`. The last is `:dispatch` whose `send_effect/1` request
+  has the extra key `reply_to`, an opaque term for the Adapter. No other request
+  has that key. The owner keeps the term only in memory with that one attempt and
+  does not put it into the intent key, the arguments digest or anything it stores
+  itself. It stores a digest of what the Adapter returns, so an Adapter must not
+  return `reply_to`, or anything derived from it, in a result, evidence or failure
+  detail.
+  """
   def advance(pid, command), do: GenServer.call(pid, {:advance, command}, :infinity)
+
   def observe(pid, result), do: GenServer.call(pid, {:observe, result}, :infinity)
   def revise(pid, arguments), do: GenServer.call(pid, {:revise, arguments}, :infinity)
   def status(pid), do: GenServer.call(pid, :status)
@@ -165,14 +177,13 @@ defmodule Elzoo.EffectIntent do
     end
   end
 
-  def handle_call({:advance, command}, _, s) when command in [:dispatch, :rearm, :expire] do
-    event = Map.fetch!(%{dispatch: :Arm, rearm: :Rearm, expire: :Expired}, command)
+  def handle_call({:advance, :dispatch}, _, s), do: reply_advance(advance_event(s, {:Arm, %{}}))
 
-    case advance_event(s, event) do
-      {:ok, s, action} -> {:reply, {:ok, action}, s}
-      {:error, r, s} -> {:reply, {:error, r}, s}
-    end
-  end
+  def handle_call({:advance, {:dispatch, reply_to}}, _, s),
+    do: reply_advance(advance_event(s, {:Arm, %{reply_to: reply_to}}))
+
+  def handle_call({:advance, :rearm}, _, s), do: reply_advance(advance_event(s, :Rearm))
+  def handle_call({:advance, :expire}, _, s), do: reply_advance(advance_event(s, :Expired))
 
   def handle_call({:revise, args}, _, s) do
     schema = safe(fn -> s.binding.adapter.schema() end)
@@ -194,7 +205,10 @@ defmodule Elzoo.EffectIntent do
   def handle_call({:observe, _}, _, s), do: {:reply, {:error, :invalid_observation}, s}
   def handle_call(_, _, s), do: {:reply, {:error, :command}, s}
 
-  defp advance_event(s, :Arm) do
+  defp reply_advance({:ok, s, action}), do: {:reply, {:ok, action}, s}
+  defp reply_advance({:error, r, s}), do: {:reply, {:error, r}, s}
+
+  defp advance_event(s, {:Arm, reply}) do
     m = s.snapshot.model
     schema = safe(fn -> s.binding.adapter.schema() end)
 
@@ -203,7 +217,7 @@ defmodule Elzoo.EffectIntent do
            true <- Policy.permitted?(m.policy, :Arm, config) do
         case commit(s, Model.transition(:Arm, current(s), elem(config, 1)), true) do
           {:ok, s, :Dispatch} ->
-            case launch(s, :send) do
+            case launch(s, :send, reply) do
               {:ok, s} -> {:ok, s, :dispatched}
               {:error, r, s} -> {:error, r, s}
             end
@@ -270,14 +284,14 @@ defmodule Elzoo.EffectIntent do
     end
   end
 
-  defp launch(s, operation) do
+  defp launch(s, operation, reply \\ %{}) do
     m = s.snapshot.model
     n = current(s)
 
     if n == 0 or (operation == :poll and not match?({:Dispatched, _, _}, Policy.phase(m.policy))) do
       {:error, :not_pollable, s}
     else
-      request = request(s, n)
+      request = Map.merge(request(s, n), reply)
 
       task =
         Task.Supervisor.async_nolink(

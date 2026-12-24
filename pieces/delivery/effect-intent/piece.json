@@ -21,6 +21,7 @@
   ],
   "contract": "Bounded checkpoint-before-send intent owner over the existing Store with Cure rearm/history policy: three recorded grounds, narrow provider replay, monotone history, per-attempt settlement/contradiction evidence, and read-only recovery until a nonce/snapshot-bound trusted host activation.",
   "limits": [
+    "reply_to: the owner stores it in no key, digest, record or checkpoint field of its own, but it stores a digest of what the Adapter returns; the Adapter must keep reply_to out of results, evidence and failure detail, and the owner cannot detect a violation.",
     "No exactly-once, provider authenticity, physical-send cancellation/fencing, general scheduler, payment integration or distributed lock claim.",
     "Only the validated Elixir owner is supported; step-label laws and a stated reachable-trace argument do not mechanize trace induction or prove Elixir/storage/transport behavior.",
     "Every restart requires trusted reconciliation; no clean-release path, hot binding configuration, business drain or automatic polling/retry.",
@@ -119,7 +120,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/effect_intent_test.exs",
-      "claim": "Owner Memory scenarios: intended/dispatched barriers, unknown timeout/task death, recovery activation, grant binding, replay horizon laundering, schema/revision, eight result pairs, completion races, delayed old send, physical resend negative and refused send-sourced poll evidence."
+      "claim": "Owner Memory scenarios: intended/dispatched barriers, unknown timeout/task death, recovery activation, grant binding, replay horizon laundering, schema/revision, eight result pairs, completion races, delayed old send, physical resend negative, refused send-sourced poll evidence, a reply_to that reaches only its own send request while records, checkpoint model, key and arguments digest equal a plain dispatch (with an Adapter that does not return it), and an Adapter that requires the original eight request keys for every command without reply_to and for poll, authenticate and validate_result with it."
     },
     {
       "kind": "test",
@@ -179,7 +180,7 @@
     },
     "control": {
       "status": "supported",
-      "contract": "Trusted-host activated synchronous dispatch/rearm/poll/expire/observe/revise; read-only recovery, explicit unknown writes, no drain or physical-send cancellation.",
+      "contract": "Trusted-host activated synchronous dispatch/rearm/poll/expire/observe/revise; {:dispatch, reply_to} adds a volatile reply_to to that attempt's send_effect/1 request only; read-only recovery, explicit unknown writes, no drain or physical-send cancellation.",
       "evidence": [
         "test/elzoo/effect_intent_test.exs",
         "test/elzoo/effect_intent_postgres_test.exs"

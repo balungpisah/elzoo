@@ -11,7 +11,7 @@ defmodule Elzoo.McpClientTest do
 
   alias Elzoo.McpClient
   alias Elzoo.McpClient.{Adapter, AuthProvider, Binding, RuntimeBinding, Transport}
-  alias Elzoo.McpClientTest.Server
+  alias Elzoo.McpClientTest.{Server, SuspendingSupervisor}
   alias Elzoo.EffectIntent, as: Intent
   alias Elzoo.EffectIntent.StoreHost
   alias Elzoo.DurableLog.Memory
@@ -2555,6 +2555,156 @@ defmodule Elzoo.McpClientTest do
     assert_receive {:DOWN, ^monitor, :process, ^sender, _}, 5_000
     assert {:Confirmed, 1} = settled(pid).phase
     refute_received {:elzoo_mcp_result, _, _, _}
+  end
+
+  test "T37 an attempt that first runs after call_tool/3 timed out leaves no message; the same key is refused for every caller (call_tool/3; EffectIntent)",
+       ctx do
+    s = session(ctx, call_timeout_ms: 1_000)
+    {a, pid, gate} = suspended(s, ctx, self())
+
+    assert {:unknown, :timeout} = McpClient.call_tool(s, a, pid)
+
+    # While the attempt is outstanding neither this caller nor another can send
+    # the key again, and neither attempt gets this one's late result.
+    assert {:error, {:intent, :refused}} = McpClient.call_tool(s, a, pid)
+
+    other =
+      Task.async(fn ->
+        {McpClient.call_tool(s, a, pid), Process.info(self(), :messages)}
+      end)
+
+    assert {{:error, {:intent, :refused}}, {:messages, []}} = Task.await(other)
+
+    resume_and_join(gate)
+    assert {:Confirmed, 1} = settled(pid).phase
+    refute_received {:elzoo_mcp_result, _, _, _}
+    assert Enum.count(requests(), &(elem(&1, 0) == "tools/call")) == 1
+  end
+
+  test "T38 direct dispatch delivers a late-starting attempt to the recipient pid under the intent key (EffectIntent owner + Adapter)",
+       ctx do
+    s = session(ctx)
+    {%{key: key}, pid, gate} = suspended(s, ctx, self())
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    resume_and_join(gate)
+
+    assert_received {:elzoo_mcp_result, ^key, attempt_id,
+                     {:completed, %{content: [%{"text" => "echo:gate"}]}}}
+
+    assert attempt_id == Elzoo.EffectIntent.Model.attempt_id(%{key: key}, 1)
+    refute_received {:elzoo_mcp_result, _, _, _}
+    assert {:Confirmed, 1} = settled(pid).phase
+  end
+
+  test "T39 the caller dies before the attempt runs: the owner still settles; a caller that is not the recipient does not take the recipient's result (call_tool/3)",
+       ctx do
+    s = session(ctx)
+    test = self()
+
+    # The owner starts first, then the caller, which is its recipient.
+    caller =
+      spawn(fn ->
+        receive do
+          {:go, a, pid} -> McpClient.call_tool(s, a, pid)
+        end
+      end)
+
+    {a, pid, gate} = suspended(s, ctx, caller)
+    send(caller, {:go, a, pid})
+    eventually(fn -> map_size(:sys.get_state(pid).tasks) == 1 end)
+    kill(caller)
+    resume_and_join(gate)
+    assert {:Confirmed, 1} = settled(pid).phase
+
+    {%{key: key} = b, pid, gate} = suspended(s, ctx, test, "call-2")
+    caller = spawn(fn -> send(test, {:returned, McpClient.call_tool(s, b, pid)}) end)
+    eventually(fn -> map_size(:sys.get_state(pid).tasks) == 1 end)
+    resume_and_join(gate)
+    assert_received {:elzoo_mcp_result, ^key, _, {:completed, _}}
+    kill(caller)
+    refute_received {:returned, _}
+  end
+
+  test "T40 a permitted retry of the same key answers its own call and leaves nothing behind (call_tool/3 after rearm)",
+       ctx do
+    s = session(ctx)
+
+    {:ok, a} =
+      McpClient.admission(s.config, declaration(payload("echo", %{"x" => "r"})), snapshot(s))
+
+    pid = owner(s, a, ctx)
+    McpClient.close(s)
+
+    for n <- 1..2 do
+      assert {:refused, :not_connected} = McpClient.call_tool(s, a, pid)
+      assert settled(pid).attempts == n
+      if n == 1, do: assert({:ok, _} = Intent.advance(pid, :rearm))
+    end
+
+    refute_received {:elzoo_mcp_result, _, _, _}
+  end
+
+  test "T41 the Adapter returns nothing of the reply address: completions and failures equal those of a plain dispatch (Adapter)",
+       ctx do
+    s = session(ctx)
+    closed = session(ctx)
+    McpClient.close(closed)
+    echo = payload("echo", %{"x" => "e"})
+    call = fn s, arguments -> request(s, arguments) end
+
+    cases = [
+      {:pass, call.(s, echo), :completed},
+      {:pass, call.(s, payload("fail", %{})), :completed},
+      {:pass, call.(s, String.duplicate("x", 65_537)), :too_large},
+      {:pass, call.(closed, echo), :not_connected},
+      {:pass, %{call.(s, echo) | binding: "other"}, :adapter_error},
+      {:auth401, call.(s, echo), :authentication_failed},
+      {:s503, call.(s, echo), :server_error},
+      {:garbage, call.(s, echo), :malformed_response}
+    ]
+
+    for {mode, plain, expected} <- cases do
+      Server.mode(ctx.server, mode)
+      alias_ref = Process.alias()
+      returned = Adapter.send_effect(plain)
+
+      case expected do
+        :completed -> assert %{"outcome" => "completed"} = returned
+        tag -> assert {:error, ^tag, :mcp} = returned
+      end
+
+      assert Adapter.send_effect(Map.put(plain, :reply_to, {self(), alias_ref})) == returned
+      Process.unalias(alias_ref)
+    end
+
+    flush_results()
+  end
+
+  defp suspended(s, ctx, recipient, ref \\ "call-1") do
+    gate = start_supervised!({SuspendingSupervisor, ctx.intents}, id: make_ref())
+
+    {:ok, a} =
+      McpClient.admission(
+        s.config,
+        declaration(payload("echo", %{"x" => "gate"}), ref),
+        snapshot(s)
+      )
+
+    {a, owner(s, a, %{ctx | intents: gate}, recipient), gate}
+  end
+
+  # After the task's :DOWN, any message it sent to this process has arrived.
+  defp resume_and_join(gate) do
+    [task] = :sys.get_state(gate) |> elem(1)
+    monitor = Process.monitor(task)
+    assert [^task] = SuspendingSupervisor.resume(gate)
+    assert_receive {:DOWN, ^monitor, :process, ^task, _}, 10_000
+  end
+
+  defp kill(pid) do
+    monitor = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
   end
 
   test "T35 call_tool/3 pins the current attempt_id and ignores stale mailbox results for the same intent key",

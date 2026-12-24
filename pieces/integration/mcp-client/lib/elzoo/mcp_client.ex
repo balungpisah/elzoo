@@ -247,16 +247,12 @@ defmodule Elzoo.McpClient do
   owner's settlement stays authoritative.
   """
   def call_tool(%Session{config: c}, %{key: key}, owner) do
-    # The owner already holds a pid recipient. Publish a revocable address
-    # only for this dispatch, before the Adapter can start work.
-    slot = {__MODULE__, :reply, key}
+    # A revocable address for this attempt only; the dispatch carries it.
     ref = Process.alias()
-    Process.put(slot, ref)
 
     try do
       dispatch(c, key, owner, ref)
     after
-      Process.delete(slot)
       Process.unalias(ref)
 
       # A send that raced deactivation may already be queued.
@@ -269,7 +265,7 @@ defmodule Elzoo.McpClient do
   end
 
   defp dispatch(c, key, owner, ref) do
-    case Elzoo.EffectIntent.advance(owner, :dispatch) do
+    case Elzoo.EffectIntent.advance(owner, {:dispatch, {self(), ref}}) do
       {:ok, :dispatched} ->
         case current_attempt_id(owner, key) do
           {:ok, attempt_id} ->
@@ -303,15 +299,14 @@ defmodule Elzoo.McpClient do
     remaining = max(deadline_ms - System.monotonic_time(:millisecond), 0)
 
     receive do
-      {:elzoo_mcp_result, route, ^attempt_id, {:completed, _} = outcome}
-      when route == ref or route == key ->
+      {:elzoo_mcp_result, ^ref, ^attempt_id, {:completed, _} = outcome} ->
         if confirmed?(owner, 250), do: outcome, else: {:unknown, :settlement_unconfirmed}
 
-      {:elzoo_mcp_result, route, ^attempt_id, outcome} when route == ref or route == key ->
+      {:elzoo_mcp_result, ^ref, ^attempt_id, outcome} ->
         outcome
 
-      {:elzoo_mcp_result, route, stale, _}
-      when (route == ref or route == key) and stale != attempt_id ->
+      # Left by an earlier direct dispatch of this key with this recipient.
+      {:elzoo_mcp_result, ^key, _, _} ->
         await_result(owner, key, attempt_id, deadline_ms, ref)
     after
       remaining -> {:unknown, :timeout}
