@@ -64,7 +64,7 @@ defmodule Elzoo.MixProject do
       # Req (Apache-2.0). Multipart is not used, so ex_aws_s3 is not added.
       {:req_s3, "== 0.2.5"},
       {:ecto_sql, "== 3.15.0"},
-      {:postgrex, "== 0.23.0"},
+      {:postgrex, "== 0.23.1"},
       # ELZ-010 integration/jobs provider (also used by the test/elz010_* probes).
       {:oban, "== 2.24.2"},
       # ELZ-031 domain/money provider (pinned directly for domain/money).
@@ -94,7 +94,7 @@ defmodule Elzoo.MixProject do
       # Req.Test stubs for the ELZ-079 provider tests (Apache-2.0), an ordinary provider of the
       # exported Anthropic Piece because the exporter has no test-only form. Not test-only: the
       # ELZ-083 ex_mcp closure (plug_cowboy) needs plug at runtime, so one pin serves both.
-      {:plug, "== 1.20.5"},
+      {:plug, "== 1.21.0"},
       # ELZ-081 integration/text-chunking provider (MIT): the recursive splitter and its byte
       # ranges; its one requirement nimble_options is already locked at 1.2.0.
       {:text_chunker, "== 1.0.1"},

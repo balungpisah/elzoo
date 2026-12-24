@@ -44,7 +44,7 @@ time; they are observations, not lockfile choices.
 
 Elzoo now adopts Req 0.7.5 for a narrow direct HTTP client recipe. Finch is its
 transitive implementation, not a separate Elzoo abstraction. ELZ-009 adopts
-Ecto SQL 3.15.0 and Postgrex 0.23.0 (Ecto 3.15.0 and DBConnection 2.10.3
+Ecto SQL 3.15.0 and Postgrex 0.23.1 (Ecto 3.15.0 and DBConnection 2.10.3
 transitive) for the narrow `integration/sql` PostgreSQL Store translation.
 ELZ-010 adopts Oban 2.24.2 for `integration/jobs`. ELZ-029 adopts erlexec
 2.6.8 (BSD-2-Clause; the upstream copyright and permission notice is retained
@@ -77,7 +77,7 @@ its full ref (for `cure` the value of `@cure_revision`). License is the one of
 | `req` | `== 0.7.5` | Apache-2.0 | HTTP client requests (`integration/http`: Req is used directly) |
 | `req_s3` | `== 0.2.5` | Apache-2.0 | S3 URL handling and SigV4 presign on the pinned Req |
 | `ecto_sql` | `== 3.15.0` | Apache-2.0 | PostgreSQL Store translation (`integration/sql`) |
-| `postgrex` | `== 0.23.0` | Apache-2.0 | PostgreSQL Store translation (`integration/sql`) |
+| `postgrex` | `== 0.23.1` | Apache-2.0 | PostgreSQL Store translation (`integration/sql`) |
 | `oban` | `== 2.24.2` | Apache-2.0 | Jobs (`integration/jobs`); also used by the `test/elz010_*` probes |
 | `decimal` | `== 3.2.1` | Apache-2.0 | Exact currency amounts (`domain/money`) |
 | `erlexec` | `== 2.6.8` | BSD-2-Clause | OS-process spawn, group, deadline and reaping through its port program; `runtime: false` |
@@ -87,7 +87,7 @@ its full ref (for `cure` the value of `@cure_revision`). License is the one of
 | `prometheus` | `== 6.1.3` | MIT | Public Prometheus counters and formatter; the provider of `integration/observability` |
 | `carbonite` | `== 0.17.0` | Apache-2.0 | Trigger-based change capture for the audit log |
 | `req_llm` | `== 1.32.0` | Apache-2.0 | Used through its documented provider-callback API |
-| `plug` | `== 1.20.5` | Apache-2.0 | `Req.Test` stubs for the provider tests of the Anthropic Pieces; the `ex_mcp` closure needs it at runtime |
+| `plug` | `== 1.21.0` | Apache-2.0 | `Req.Test` stubs for the provider tests of the Anthropic Pieces; the `ex_mcp` closure needs it at runtime |
 | `text_chunker` | `== 1.0.1` | MIT | Recursive splitter and its byte ranges |
 | `ex_mcp` | `== 1.8.2` | MIT | MCP protocol, era negotiation and Streamable HTTP client transport |
 | `pgvector` | `== 0.4.2` | MIT | Vector encoding and consumer Postgrex/Ecto types |
@@ -98,6 +98,14 @@ its full ref (for `cure` the value of `@cure_revision`). License is the one of
 | `yaml_elixir` | `== 2.13.0` | MIT | YAML call surface of the skill frontmatter reader |
 | `yamerl` | [`4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f`](https://github.com/balungpisah/yamerl/tree/4f938118f1e5d13521d4d7a9ee8ca9587c26dc9f) (v0.10.0 base) | BSD-2-Clause | YAML parser behind `yaml_elixir`; see [maintained fork](dependencies/forks/yamerl.md) |
 | `floki` | `== 0.38.5` | MIT | HTML parser; already locked through `cure`'s `md` dependency, declared directly by ELZ-330; adopted by ELZ-333 through `Floki.parse_document/2` with the bundled `Floki.HTMLParser.Mochiweb`, which the Piece's tests exercise; no claim is made that it is safe for hostile HTML beyond the listed cases |
+
+When updating an existing copy, raise the applicable Postgrex and Plug pins
+to the versions above, run `mix deps.get` and rerun the copied tests.
+Postgrex now requires Decimal `~> 3.0`. Hosts using `Plug.Parsers` should
+review the [Plug parser changes](https://github.com/elixir-plug/plug/blob/v1.21.0/CHANGELOG.md).
+JSON bodies and in-memory multipart data now default to a 1 MB limit each.
+Set `:length` for those limits and `:file_length` separately for multipart
+uploads if the application needs different bounds.
 
 ## Source distribution and authoritative pins
 
@@ -303,7 +311,7 @@ evidence described above; other rows retain their stated candidate status.
 | [Req](https://hexdocs.pm/req/Req.html) · [source](https://github.com/wojtekmach/req) | docs page showed `Req.request/2` and `Req.request!/2` (v0.7.5 page) | High-level HTTP client with request/response conveniences for the P3 edge assembly | Adopted narrow client recipe at 0.7.5; local 200/503 and injected transport failure are checked. Effect/job policy remains ELZ-011 |
 | [Finch](https://hexdocs.pm/finch/Finch.html) · [source](https://github.com/sneako/finch) | docs page showed `Finch.start_link/1`, `request/2-3`, `async_request/2-3` (v0.24.0 page) | Supervised, pool-oriented HTTP client when explicit connection ownership/backpressure matters | Transitive Req dependency at 0.25.0; its direct API is not adopted as a second abstraction. Application-specific pool policy remains future work |
 | [Ecto SQL](https://hexdocs.pm/ecto_sql/3.15.0/Ecto.Adapters.SQL.html) · [source](https://github.com/elixir-ecto/ecto_sql) | `Ecto.Adapters.SQL`, `Repo.transaction/2`, `Ecto.Migrator` (3.15.0, Ecto 3.15.0 transitive) | Transaction boundary for the `integration/sql` Store translation over a consumer-owned Repo | Adopted by ELZ-009 and upgraded to 3.15.0: K1–K11 and D11/D15/D17/D19 pass on a disposable local PostgreSQL, including backend termination and unreachable server. Ecto does not make an Elzoo hop durable; consumer owns Repo, schema and server configuration |
-| [Postgrex](https://hexdocs.pm/postgrex/0.23.0/Postgrex.html) · [source](https://github.com/elixir-ecto/postgrex) | PostgreSQL driver under Ecto SQL (0.23.0) | Wire protocol and error translation for the Store adapter | Adopted at 0.23.0 with Ecto SQL, not as a second direct abstraction. PostgreSQL atomicity, locking and durability remain upstream server contracts |
+| [Postgrex](https://hexdocs.pm/postgrex/0.23.1/Postgrex.html) · [source](https://github.com/elixir-ecto/postgrex) | PostgreSQL driver under Ecto SQL (0.23.1) | Wire protocol and error translation for the Store adapter | Adopted at 0.23.1 with Ecto SQL, not as a second direct abstraction. PostgreSQL atomicity, locking and durability remain upstream server contracts |
 | [Oban](https://hexdocs.pm/oban/Oban.html) · [source](https://github.com/oban-bg/oban) | docs page showed `Oban.start_link/1`, `insert/1-3`, `insert_all/1-3` (v2.24.2 page) | PostgreSQL-backed jobs and retry/scheduling for `assembly/durable-job` | Adopted at 2.24.2 by ELZ-010 (`integration/jobs`, `adapt`): uniqueness (incl. the held-lock `id: nil` case), retry staging, snooze, cancellation, disjoint claim, Lifeline rescue after a real SIGKILL and stale-ack fencing exercised on a disposable PostgreSQL. Oban's retry is not the Elzoo outbox and its ownership contract is not a lease; pruning, queue backpressure and Pro features are not exercised |
 | [Telemetry](https://hexdocs.pm/telemetry) · [source](https://github.com/beam-telemetry/telemetry) | official HexDocs package page | Lightweight event interface for adapter/unit metrics | Elzoo owns field names, redaction and sampling; telemetry delivery is not business delivery; no adoption yet |
 | [OpenTelemetry API](https://hexdocs.pm/opentelemetry_api/OpenTelemetry.html) · [source](https://github.com/open-telemetry/opentelemetry-erlang) | official API docs | Standard traces/metrics at the P3 edge | Verify context propagation, exporter failure and sensitive-field filtering; no adoption yet |
