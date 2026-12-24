@@ -272,8 +272,15 @@ and the call exits. If the clock raises before the engine reads the owner's Run
 view, the call has written nothing. If `facts` raises while draining an accepted
 input, that input is already committed. On restart the engine replays the same
 drain and calls `facts` again if the action is still pending admission.
+If the callback raises again during the startup drain, `start_link/1` returns
+`{:error, :invalid_options_or_recovery}`.
 The refusal drain and version 2 mailbox delivery have separate handling below.
 During version 2 event wait activation, a clock raise gives `:source_unavailable`.
+
+The two `host callback failures` tests use protocol version 1. They cover a clock
+raise on a control and a `facts` raise on an input followed by a successful
+restart. The failed restart and the other callback cases above are read from
+the source.
 
 Every ingress refusal that `input/4` gives after it has
 reconciled the owner's Run view and the Resources (`current/1`): a record that is too
