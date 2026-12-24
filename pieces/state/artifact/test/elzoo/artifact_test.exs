@@ -607,6 +607,12 @@ defmodule Elzoo.ArtifactTest do
     assert %{status: :committed} = Elzoo.ObjectStore.put(os, rec.object_key, "evil")
     assert {:error, {:integrity_mismatch, _}} = Artifact.get(art, c, aid, 1)
     assert_received {:ev, [:elzoo, :artifact, :integrity_failure], %{version: 1}, %{via: :get}}
+
+    assert {:ok, %{object: :mismatch}} =
+             Artifact.status(art, c, %{artifact_id: aid, version: 1})
+
+    assert_received {:ev, [:elzoo, :artifact, :integrity_failure], %{version: 1}, %{via: :status}}
+
     :telemetry.detach({:artifact_test2, self()})
   end
 
@@ -782,6 +788,43 @@ defmodule Elzoo.ArtifactTest do
     assert only.version == 2
     assert {:error, :access_denied} = Artifact.get(art, bob, aid, 1)
     assert {:ok, %{bytes: "v2"}} = Artifact.get(art, bob, aid, 2)
+  end
+
+  test "a repeated commit of a committed version passes that version's own terms" do
+    {m, _pid} = fake_memory()
+    %{art: art, clock: clock} = m
+    t = "t-#{id("t")}"
+    aid = id("art")
+    alice = caller(t, principal: "alice", scopes: ["read"])
+    bob = caller(t, principal: "bob", scopes: ["read"])
+
+    assert {:ok, _} =
+             Artifact.put(
+               art,
+               caller(t),
+               aid,
+               H.input("v1",
+                 access: %{tenant: t, principals: ["alice"], scopes: ["read"]},
+                 access_expires_at_unix_ms: H.epoch() + 500
+               )
+             )
+
+    # the caller the terms admit still gets the idempotent record
+    assert {:ok, %{version: 1, state: :committed}} = Artifact.commit(art, alice, aid, 1)
+
+    # a same-tenant caller the terms deny learns no more than get/4 tells it
+    assert {:error, :access_denied} = Artifact.get(art, bob, aid, 1)
+    assert {:error, :access_denied} = Artifact.commit(art, bob, aid, 1)
+
+    # another tenant sees no version at all
+    assert {:error, :not_found} = Artifact.commit(art, caller("u-#{id("t")}"), aid, 1)
+
+    TestClock.advance(clock, 1_000)
+    assert {:error, :expired} = Artifact.get(art, alice, aid, 1)
+    assert {:error, :expired} = Artifact.commit(art, alice, aid, 1)
+    # deny precedes expiry, as on the reads
+    assert {:error, :access_denied} = Artifact.get(art, bob, aid, 1)
+    assert {:error, :access_denied} = Artifact.commit(art, bob, aid, 1)
   end
 
   test "ELZ-531 folds confirmed absence without changing the deleted version" do
