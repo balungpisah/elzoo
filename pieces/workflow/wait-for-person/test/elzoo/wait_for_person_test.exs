@@ -114,6 +114,11 @@ defmodule Elzoo.WaitForPersonTest do
     # The ask stays open and the named person's answer then stands.
     assert {:ok, s1, {:answer, "ask-a"}} = WaitForPerson.step(s0, named_answer(), "principal-7")
     assert s1.asks == %{}
+
+    # An ask of the request that the host did not list in `asks` has no asked person: an
+    # answer to it is refused whoever the verified sender is, and the state is unchanged.
+    assert {:ok, ^s0, {:refused, :wrong_person}} =
+             WaitForPerson.step(s0, answer("ask-b", "principal-7"), "principal-7")
   end
 
   test "first_answer_stands" do

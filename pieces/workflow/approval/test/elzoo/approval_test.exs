@@ -520,6 +520,23 @@ defmodule Elzoo.ApprovalTest do
              refused(Approval.release(s3, other.key, reused, context(:run, action_id: "act-2")))
   end
 
+  test "a consumed once evidence id that names another open request is refused as consumed" do
+    {s, key} = setup_request()
+    {:released, s2, _, _} = Approval.release(s, key, evidence(key), context())
+
+    {:ok, s3, other, _} = Approval.request(s2, "run-1", decision(:once, action_id: "act-2"))
+    assert other.key != key
+
+    # The same verifier and evidence id, now naming the other request: checks 2 and 4 pass,
+    # so the once marker of the first release is what refuses it.
+    ctx = context(:once, action_id: "act-2")
+    assert :consumed = refused(Approval.release(s3, other.key, evidence(other.key), ctx))
+
+    # A fresh evidence id releases the other request: the refusal was for the consumed id.
+    assert {:released, _, _, _} =
+             Approval.release(s3, other.key, evidence(other.key, id: "ev-2"), ctx)
+  end
+
   test "run scope: a new ASK after release opens latest + 1 and the retained run consent releases it" do
     {s, key} = setup_request(:run)
     {:released, s2, _, _} = Approval.release(s, key, evidence(key, scope: :run), context(:run))

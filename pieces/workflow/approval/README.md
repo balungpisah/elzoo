@@ -620,9 +620,9 @@ so the expiry boundary itself is tested, not proven.
 - `eq_value` reflexivity and soundness against Elixir;
 - bound-escrow transfer (released writes ⊆ originally bound escrow);
 - the Elixir-side outcomes before check 0 and the control-key refusal;
-- check 7 (consumed) as a separate reason: public transitions add a once
-  marker only together with its release record, so check 2 or 4 reports
-  first; the gate stays as defence in depth.
+- check 7 (consumed) as a separate reason: a consumed once evidence key
+  that names its own request is stopped by check 2 first; one that names
+  another open request passes checks 2 and 4 and is refused here.
 
 If a production law cannot be checked in its stated form during
 implementation, work stops and the exact Cure error is reported; the law is
