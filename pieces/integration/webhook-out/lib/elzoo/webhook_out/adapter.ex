@@ -147,8 +147,8 @@ defmodule Elzoo.WebhookOut.Adapter do
          compressed: false,
          raw: true,
          receive_timeout: b.send_timeout_ms,
-         # Stop reading as soon as headers and the first body chunk arrive; never drain an unbounded body.
-         into: fn {:data, _}, acc -> {:halt, acc} end
+         # The status is the receipt. A body callback may never run.
+         into: :self
        )}
     else
       _ -> {:not_sent, :unavailable}
@@ -286,14 +286,41 @@ defmodule Elzoo.WebhookOut.Adapter do
     end
   end
 
-  defp classify({:ok, %Req.Response{status: s}}) when s in 200..299, do: :delivered
+  defp classify({:ok, %Req.Response{body: %Req.Response.Async{ref: ref}} = response}) do
+    try do
+      final_status(response.status, ref)
+    after
+      Req.cancel_async_response(response)
+    end
+  end
 
-  defp classify({:ok, %Req.Response{status: s}}) when s in [408, 429] or s in 500..599,
-    do: {:failed, :retryable}
-
-  defp classify({:ok, %Req.Response{}}), do: {:failed, :permanent}
+  defp classify({:ok, %Req.Response{status: status}}), do: final_status(status, nil)
   defp classify({:error, %Req.TransportError{reason: :timeout}}), do: {:unknown, :timed_out}
   defp classify(_), do: {:unknown, :transport}
+
+  # Req returns on the first header block. After an informational response
+  # the pinned Finch sends further status/header pairs under the same ref.
+  # The enclosing BoundedCall owns the deadline, including these waits.
+  defp final_status(status, ref) when status in 100..199 and status != 101 and not is_nil(ref) do
+    receive do
+      {^ref, {:status, next}} ->
+        receive do
+          {^ref, {:headers, _}} -> final_status(next, ref)
+          {^ref, _} -> {:unknown, :transport}
+        end
+
+      {^ref, _} ->
+        {:unknown, :transport}
+    end
+  end
+
+  defp final_status(status, _) when status in 200..299, do: :delivered
+
+  defp final_status(status, _) when status in [408, 429] or status in 500..599,
+    do: {:failed, :retryable}
+
+  defp final_status(status, _) when status in 300..499, do: {:failed, :permanent}
+  defp final_status(_, _), do: {:unknown, :transport}
 
   # The typed result, written in its own transaction; its failure is ignored.
   defp observe(b, a, try, attempt, result) do

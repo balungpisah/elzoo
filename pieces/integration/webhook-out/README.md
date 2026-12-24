@@ -111,8 +111,12 @@ process-local seal.
 | `effect` | `%{binding: module, provider_account: account}`, which must match the Binding's account |
 
 The transport Need's options go into `Req.new/1`, and then the Piece merges `retry: false`,
-`redirect: false`, `compressed: false`, `raw: true`, `receive_timeout: send_timeout_ms` and an
-`into` function that discards the response body. The Piece never sets `connect_options`:
+`redirect: false`, `compressed: false`, `raw: true`, `receive_timeout: send_timeout_ms` and
+`into: :self`. The POST worker cancels the response stream at final headers.
+It does not wait for a body byte. The pinned Finch transport sends subsequent
+status and header messages under the same reference after a 1xx response.
+This message shape is an implementation assumption. A custom adapter must
+return a final status or provide the equivalent stream. The Piece never sets `connect_options`:
 `Req.merge/2` would replace the host's `connect_options` as a whole, and Req refuses
 `connect_options` beside a host `finch` pool, so the host's pinning stays as given. If the
 transport Need returns an IP-pinned `url` (with a host) or `base_url` targeting one of
@@ -349,6 +353,12 @@ above. The effect-intent owners run on the volatile Memory Store, acknowledged w
 proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads are PostgreSQL's.
 
 ## Changes
+
+- **2026-12-24 (breaking)**. A final HTTP status now determines delivery
+  even if the body stalls or closes before the first byte. Apply the existing
+  status table instead of treating these as unknown outcomes. In particular,
+  do not schedule another try after a 2xx. Custom Req adapters that call an
+  `into` function must handle `into: :self` or return a final response.
 
 - **2026-12-13 (breaking):** every call checks the binding's repo and prefix again, as
   `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
