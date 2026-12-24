@@ -2,7 +2,7 @@
 defmodule Elzoo.AiText.Google do
   @moduledoc """
   The Gemini API `generateContent` provider of `integration/ai-text`, with an
-  API key, through `req_llm` 1.31's documented provider-callback API
+  API key, through `req_llm`'s documented provider-callback API
   (`ReqLLM.Providers.Google.prepare_request/4`, its `encode_body/1`, then
   `Req.request/1`).
 
@@ -551,7 +551,7 @@ defmodule Elzoo.AiText.Google do
   def decode(%{oversize: true}, _request), do: {:failure, :malformed_response}
 
   def decode(%{status: status} = raw, request) when status in 200..299 do
-    with {:ok, %{} = r} <- json(raw.body),
+    with {:ok, %{} = r} <- json(Map.get(raw, :body)),
          id when is_binary(id) <- r["responseId"],
          {:ok, parts, reason} <- candidate(r),
          {:ok, text, calls} <- parts(parts) do
@@ -571,7 +571,7 @@ defmodule Elzoo.AiText.Google do
     end
   end
 
-  def decode(raw, _request) do
+  def decode(%{status: status} = raw, _request) when is_integer(status) do
     tag = classify_failure(raw)
 
     case {tag, retry_after(raw)} do
@@ -582,6 +582,8 @@ defmodule Elzoo.AiText.Google do
         {:failure, tag}
     end
   end
+
+  def decode(_, _), do: {:failure, :malformed_response}
 
   defp json(body) when is_binary(body) and byte_size(body) <= @max_raw_bytes, do: Jason.decode(body)
   defp json(_), do: :error
@@ -673,8 +675,12 @@ defmodule Elzoo.AiText.Google do
   # A Retry-After header (delta-seconds) when there is one; else the
   # google.rpc.RetryInfo retryDelay of the error body (a protobuf JSON Duration
   # such as "1.5s"), rounded up. Over 86,400 s or malformed: nil.
-  defp retry_after(%{retry_after: nil} = raw), do: retry_delay(raw.body)
-  defp retry_after(%{retry_after: v}), do: seconds(v)
+  defp retry_after(raw) do
+    case Map.get(raw, :retry_after) do
+      nil -> retry_delay(Map.get(raw, :body))
+      value -> seconds(value)
+    end
+  end
 
   defp seconds(v) when is_binary(v) do
     case Integer.parse(v) do
@@ -719,7 +725,7 @@ defmodule Elzoo.AiText.Google do
   # The documented invalid-key answer: 400 INVALID_ARGUMENT with an ErrorInfo
   # whose reason is API_KEY_INVALID.
   def classify_failure(%{status: 400} = raw) do
-    case details(raw[:body]) do
+    case details(Map.get(raw, :body)) do
       {:ok, d} ->
         if Enum.any?(
              d,

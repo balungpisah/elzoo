@@ -39,6 +39,17 @@ defmodule Elzoo.AiText.GoogleTest do
     %{intents: start_supervised!({Task.Supervisor, name: nil}, id: :intent)}
   end
 
+  test "decode handles absent Google headers and missing payloads" do
+    assert {:failure, :throttled} = Google.decode(%{status: 429}, nil)
+    assert {:failure, :overloaded} = Google.decode(%{status: 503, retry_after: nil}, nil)
+    assert {:failure, :malformed_response} = Google.decode(%{status: 200}, nil)
+    info = %{"@type" => "type.googleapis.com/google.rpc.RetryInfo", "retryDelay" => "1.5s"}
+    body = Jason.encode!(%{"error" => %{"details" => [info]}})
+
+    assert {:failure, :throttled, %{retry_after: 2}} =
+             Google.decode(%{status: 429, body: body}, nil)
+  end
+
   ## helpers
 
   defp config(plug, opts) do

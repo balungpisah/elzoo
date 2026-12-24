@@ -44,7 +44,11 @@ in which the guard, under ordinary scheduling, waits for the supervisor to end
 the work before killing it directly (ELZ-507 P4). Otherwise the call's process
 is ended, within ELZ-507's Limits (a long native call, a remote supervisor's
 distribution channel), and that stops the exchange, because `call/2` runs
-`Req.request/1` synchronously in it.
+`Req.request/1` synchronously in it. The same process parses a successful JSON
+body before returning. The wire limit does not cap decoded heap size. The
+parsed object is copied from the call process to the guard and then to the
+send task. Item translation and vector checks still run in the send task
+outside that bound.
 
 ## Needs
 
@@ -210,3 +214,8 @@ failed/dispatched/retryable and not redispatched by default.
   the Piece does not read; both resolve as before. The code is unchanged and the
   Piece's tests pass on the new lock. A consumer moves its lock to req_llm
   1.31.0 and llm_db 2026.11.6 with this revision. No API change.
+
+- **2026-12-24 (breaking)** Parsing a successful response now counts toward
+  `total_timeout_ms`. Allow time for JSON parsing when setting this budget.
+  Direct users of `call/2` now get a parsed object or `nil` in the successful
+  HTTP exchange's `body` field. Pass the exchange to `decode/2` unchanged.

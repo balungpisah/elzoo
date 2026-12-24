@@ -147,6 +147,25 @@ defmodule Elzoo.AiEmbedding.OpenAITest do
 
   defp unit(i, dims), do: for(k <- 0..(dims - 1), do: if(k == rem(i, dims), do: 1.0, else: 0.0))
 
+  test "a successful exchange leaves the bounded call with its JSON already parsed" do
+    item = %{index: 0, vector: [1.0]}
+    body = OpenAIStub.list([item], @model)
+    {_agent, plug} = OpenAIStub.start(fn _ -> OpenAIStub.ok(body) end)
+    {:ok, req, _} = AiEmbedding.Request.decode(Jason.encode!(request(%{"dimensions" => 1})))
+    {:ok, wire} = OpenAI.translate(req, %{plug: plug})
+
+    assert {:ok, exchange} = OpenAI.call(wire, %{credential: @key, receive_timeout_ms: 1_000})
+    assert exchange.body == body
+    assert {:ok, %{items: [^item]}} = OpenAI.decode(exchange, req)
+  end
+
+  test "decode handles absent embedding headers and missing payloads" do
+    assert {:failure, :throttled} = OpenAI.decode(%{status: 429}, nil)
+    assert {:failure, :malformed_response} = OpenAI.decode(%{status: 200}, nil)
+    body = Jason.encode!(OpenAIStub.list([], @model))
+    assert {:ok, %{request_id: :absent}} = OpenAI.decode(%{status: 200, body: body}, nil)
+  end
+
   ## E1 conformance kit
 
   defp stub_for({:items, items}, model), do: OpenAIStub.ok(OpenAIStub.list(items, model))
