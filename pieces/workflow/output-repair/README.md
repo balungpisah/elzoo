@@ -53,7 +53,9 @@ supplied classifications: finish class (stop, length, other), answered, A, B
 and repairs left. The Elixir function computes these and calls the production
 Cure decision. Selected laws on that decision: `length_fails`,
 `other_finish_no_answer`, `unanswered_no_answer`, `valid_only_disagrees`,
-`decoded_only_disagrees`, `invalid_at_bound` and `no_repair_at_bound`. The
+`decoded_only_disagrees` and `no_repair_at_bound`. `invalid_at_bound` fixes
+every operand: one row checked by reduction, recorded as a type check, not a
+proof. The laws and that row leave the accept and repair rows to tests. The
 pinned compiler checks types and totality; the source audit finds no axioms,
 holes, unresolved, unaudited, opaque or unproved-total definitions and zero
 absurd. Compiler soundness is upstream grounding.

@@ -24,8 +24,10 @@ Operator accepts symbolic inputs and makes no identity or storage calls.
 
 ## Evidence and limits
 
-The manifest names three Cure equality proofs for deterministic refusal,
-mandatory witnessing and manual edits. Fatal-warning type checking and a
+The manifest names one Cure equality proof, for mandatory witnessing, and
+two fixed cases recorded as type checks, for deterministic refusal (both AI
+constructors) and a manual edit: every operand is a constant, so they are not
+quantified laws. Fatal-warning type checking and a
 trust-closure audit cover the pure Cure source. ExUnit exercises the public
 translation, negative compile controls and the compiler-free BEAM interface.
 There is no monitor. The upstream contracts are Cure reduction and

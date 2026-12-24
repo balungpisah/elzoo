@@ -28,7 +28,7 @@
     "Single use rests on removal plus CheckedCommand revision fencing: two accepts at one revision commit at most once and the other is retained as stale. A gate denial is retained under its operation ID, so a command refused while a switch was engaged needs a new operation_id after the release.",
     "While any tenant switch is engaged (the lifecycle one included, so in provisioned, suspended and closing), the gate refuses invite, accept and revoke; close still removes every pending invitation. activate releases only the lifecycle switch, never an operator's switch of another reason.",
     "A lifecycle command that would engage the lifecycle switch on a list of 64 other switches is refused too_many. The tenant, resource, actor, IDs, spaces, roles and invitees follow the domain/principal text rule, stricter than CheckedCommand identity: a nonconforming value is refused invalid_request, failing closed.",
-    "Selected Cure laws cover the transition table over the state and command Elixir decodes; shape validation, the facts checks, the invitation refusals, the switch writes and the gate are Elixir-side and test-grounded only."
+    "Cure checks the erased state for every command and seven fixed moves as type checks. Tests cover the remaining rows, shape validation, facts checks, invitation refusals, switch writes and gate."
   ],
   "files": [
     "cure/elzoo/tenant_lifecycle.cure",
@@ -44,43 +44,43 @@
       "claim": "For every command, decide from erased gives TlTerminal."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/tenant_lifecycle.cure",
       "symbol": "provision_engages",
       "claim": "provision from none moves to provisioned and engages the lifecycle switch. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/tenant_lifecycle.cure",
       "symbol": "activate_releases_provisioned",
       "claim": "activate from provisioned moves to active and releases the lifecycle switch. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/tenant_lifecycle.cure",
       "symbol": "activate_releases_suspended",
       "claim": "activate from suspended moves to active and releases the lifecycle switch. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/tenant_lifecycle.cure",
       "symbol": "suspend_engages",
       "claim": "suspend from active moves to suspended and engages the lifecycle switch. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/tenant_lifecycle.cure",
       "symbol": "close_engages_active",
       "claim": "close from active moves to closing and engages the lifecycle switch. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/tenant_lifecycle.cure",
       "symbol": "close_engages_suspended",
       "claim": "close from suspended moves to closing with the lifecycle switch engaged. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/tenant_lifecycle.cure",
       "symbol": "erase_keeps",
       "claim": "erase from closing moves to erased and keeps the lifecycle switch. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
