@@ -7,17 +7,21 @@ defmodule Elzoo.DynamicUnits do
   @allowed_options [:registry, :supervisor, :unit_options, :idle_ms, :name]
 
   def start_link(opts) do
-    if valid_keyword_opts?(opts, @allowed_options) and valid_server_name?(opts) and
-         plain_atom?(opts[:registry]) and
-         (is_pid(opts[:supervisor]) or plain_atom?(opts[:supervisor])) and
-         is_function(opts[:unit_options], 1) and is_integer(opts[:idle_ms]) and
-         opts[:idle_ms] in 1..4_294_967_295 do
+    if valid_options?(opts) do
       GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
     else
       {:error, :invalid_options}
     end
   rescue
     ArgumentError -> {:error, :invalid_options}
+  end
+
+  defp valid_options?(opts) do
+    valid_keyword_opts?(opts, @allowed_options) and valid_server_name?(opts) and
+      plain_atom?(opts[:registry]) and
+      (is_pid(opts[:supervisor]) or plain_atom?(opts[:supervisor])) and
+      is_function(opts[:unit_options], 1) and is_integer(opts[:idle_ms]) and
+      opts[:idle_ms] in 1..4_294_967_295
   end
 
   defp valid_keyword_opts?(opts, allowed) do
@@ -76,6 +80,10 @@ defmodule Elzoo.DynamicUnits do
 
   @impl true
   def init(opts) do
+    if valid_options?(opts), do: initialize(opts), else: {:stop, :invalid_options}
+  end
+
+  defp initialize(opts) do
     registry = opts[:registry]
     supervisor = GenServer.whereis(opts[:supervisor])
     registry_pid = Process.whereis(registry)
