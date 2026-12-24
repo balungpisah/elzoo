@@ -1563,6 +1563,96 @@ defmodule Elzoo.DurableJobTest do
     end
   end
 
+  test "Run.request/5 refuses a deadline or backoff beyond 2^53; the largest accepted record fits the Store limit" do
+    bound = 9_007_199_254_740_992
+    huge = Integer.pow(10, 3_900)
+
+    # Before the bound, two kinds of request were taken that could never be accepted.
+    # An integer of more than 1,024 digits gives a `requested` record that the JSON
+    # decoder refuses (the Relay skips its item as :malformed).
+    refute match?({:ok, _}, Jason.decode(Jason.encode!(%{"deadline_ms" => huge})))
+
+    for deadline <- [huge, -huge, bound + 1, -bound - 1] do
+      assert {:error, {:invalid, :deadline_ms}} = Run.request("k", [1], [], deadline, 0)
+    end
+
+    for policy <- [
+          [base_backoff_ms: 1, max_backoff_ms: huge],
+          [base_backoff_ms: huge, max_backoff_ms: huge],
+          [base_backoff_ms: 1, max_backoff_ms: bound + 1]
+        ] do
+      assert {:error, {:invalid, :backoff}} = Run.request("k", [1], policy, 10, 0)
+    end
+
+    # Integers that decode: the `requested` record of this request is within the Store's
+    # limit and its `accepted` record (the request and its submission key) is over it,
+    # which the Store refused as record_too_large on every Relay pass.
+    wide = Integer.pow(10, 999)
+
+    overflow = %{
+      "v" => 1,
+      "job_key" => "k",
+      "input" => List.duplicate(-bound, 51),
+      "max_attempts" => 3,
+      "base_backoff_ms" => wide,
+      "max_backoff_ms" => wide,
+      "mode" => "redispatch_forbidden",
+      "deadline_ms" => wide,
+      "submitted_ms" => 0
+    }
+
+    limit = Run.limits().max_record_bytes
+    assert {:ok, _} = Jason.decode(Run.encode(overflow))
+    assert byte_size(Run.encode(overflow)) <= limit
+    assert byte_size(Run.encode(%{"request" => overflow, "submission" => "jobs/q/1/1"})) > limit
+
+    assert {:error, {:invalid, :backoff}} =
+             Run.request(
+               "k",
+               overflow["input"],
+               [base_backoff_ms: wide, max_backoff_ms: wide],
+               wide,
+               0
+             )
+
+    assert {:error, {:invalid, :deadline_ms}} = Run.request("k", overflow["input"], [], wide, 0)
+
+    # The largest request that is accepted, with a clock within the bound (a Need of
+    # now_ms): a key of 160 control characters, each six bytes in JSON, 64 inputs,
+    # maximum-width integers and a future deadline. Its `accepted` record fits Run.limits/0.
+    key = String.duplicate(<<1>>, 160)
+    policy = [max_attempts: 20, base_backoff_ms: bound, max_backoff_ms: bound]
+
+    assert {:ok, request} =
+             Run.request(key, List.duplicate(-bound, 64), policy, -bound + 1, -bound)
+
+    submission =
+      Elzoo.DurableLog.Codec.item_key(
+        Run.submission_stream(String.duplicate("q", 32)),
+        9_223_372_036_854_775_807,
+        1
+      )
+
+    accepted = Run.encode(%{"request" => request, "submission" => submission})
+    assert byte_size(accepted) == 2_411
+    assert byte_size(accepted) <= limit
+  end
+
+  test "start_link/1 refuses a writer_timeout_ms whose longest wait is not a valid timer value" do
+    queue = "wtq#{System.unique_integer([:positive])}"
+    opts = [queue: queue, store: {:m, %{}}, repo: TestRepo, oban: :o]
+
+    # 3 rounds and a 5_000 ms margin: 1_431_654_098 is the largest value that keeps
+    # the wait at or below 4_294_967_295 ms. Above it, submit/5 raised after its send.
+    for bad <- [1_431_654_099, 2_000_000_000, 0, -1, :infinity, 1.5, nil] do
+      assert_raise ArgumentError, "invalid writer_timeout_ms", fn ->
+        DurableJob.start_link(opts ++ [writer_timeout_ms: bad])
+      end
+    end
+
+    assert DurableJob.process(queue, :supervisor) == nil
+  end
+
   test "issue #1765: start_link/1 allocates zero per-queue atoms and status/2 paginates >1,000 Run events",
        %{prefix: prefix} do
     # 1. Invalid start_link opts fail before allocating any per-queue atom.

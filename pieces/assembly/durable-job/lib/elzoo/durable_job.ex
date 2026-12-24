@@ -37,6 +37,8 @@ defmodule Elzoo.DurableJob do
   # PostgreSQL Store runs each write transaction with a 30_000 ms timeout, plus
   # a 5_000 ms margin. Override per Assembly with `:writer_timeout_ms`.
   @writer_timeout_ms 35_000
+  # The longest wait is @rounds * writer_timeout + 5_000 ms; a timer takes at most 4_294_967_295.
+  @max_writer_timeout_ms div(4_294_967_295 - 5_000, @rounds)
 
   @doc "Default Writer call timeout (Store write timeout 30_000 ms + 5_000 ms margin)."
   def writer_timeout_ms, do: @writer_timeout_ms
@@ -49,10 +51,12 @@ defmodule Elzoo.DurableJob do
   `Run.limits/0`), `:repo` (the Ecto Repo Oban uses), `:oban` (Oban instance
   name), `:handler` (`(input -> {:ok, integer} | {:error, :transient | :permanent})`,
   default `Elzoo.DurableJob.Tally.run/1`), `:now_ms` (default
-  `System.os_time(:millisecond)`), `:provider_slack` (default 2),
+  `System.os_time(:millisecond)`; an integer of magnitude at most 2^53, a Need), `:provider_slack` (default 2),
   `:snooze_s` (default 1), `:relay_limit` (default 100), `:relay_interval_ms`
   (default 1000 or `:manual`), `:writer_timeout_ms` (default
-  `writer_timeout_ms/0`; must exceed the Store's write timeout), `:test_hook` (test-only barrier
+  `writer_timeout_ms/0`; an integer in `1..1_431_654_098`, so that the longest wait
+  built from it, three rounds and a 5_000 ms margin, stays a valid timer value; must
+  exceed the Store's write timeout), `:test_hook` (test-only barrier
   `fn :before_begin, job -> :ok end`). All fixed at start; no hot
   reconfiguration.
   """
@@ -63,6 +67,10 @@ defmodule Elzoo.DurableJob do
     _ = Keyword.fetch!(opts, :store)
     _ = Keyword.fetch!(opts, :repo)
     _ = Keyword.fetch!(opts, :oban)
+    timeout = Keyword.get(opts, :writer_timeout_ms, @writer_timeout_ms)
+
+    if not (is_integer(timeout) and timeout in 1..@max_writer_timeout_ms),
+      do: raise(ArgumentError, "invalid writer_timeout_ms")
 
     Supervisor.start_link(__MODULE__, opts, name: {:global, {__MODULE__, node(), queue}})
   end

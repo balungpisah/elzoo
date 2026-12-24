@@ -65,8 +65,11 @@ defmodule Elzoo.DurableJob.Run do
   @doc """
   Validate a submission; returns the canonical request map or `{:error, {:invalid, field}}`.
 
-  `deadline_ms` must be an integer here; its comparison with `now_ms` belongs to
-  the Submitter, which makes it only for a job key that is not stored.
+  `deadline_ms` must be an integer of magnitude at most 2^53 here; its comparison
+  with `now_ms` belongs to the Submitter, which makes it only for a job key that is
+  not stored. The backoffs have the same bound: with it, and a `now_ms` of that
+  magnitude (a Need of the clock, not checked here), the `accepted` record of a
+  request that this function returns fits `limits/0`.
   """
   def request(job_key, input, policy, deadline_ms, now_ms) do
     cond do
@@ -89,17 +92,18 @@ defmodule Elzoo.DurableJob.Run do
           not (is_integer(max) and max in 1..20) ->
             {:error, {:invalid, :max_attempts}}
 
-          match?(
-            {:error, _},
-            Elzoo.RetryTimeout.policy(
-              max_attempts: max,
-              base_backoff_ms: base,
-              max_backoff_ms: cap
-            )
-          ) ->
+          not (int?(base) and int?(cap)) or
+              match?(
+                {:error, _},
+                Elzoo.RetryTimeout.policy(
+                  max_attempts: max,
+                  base_backoff_ms: base,
+                  max_backoff_ms: cap
+                )
+              ) ->
             {:error, {:invalid, :backoff}}
 
-          not is_integer(deadline_ms) ->
+          not int?(deadline_ms) ->
             {:error, {:invalid, :deadline_ms}}
 
           true ->
