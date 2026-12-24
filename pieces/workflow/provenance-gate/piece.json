@@ -25,7 +25,7 @@
   ],
   "grounding": [
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/provenance_gate.cure",
       "symbol": "ai_never_clears_deterministic_rule",
       "claim": "Both AI provenance constructors are refused at a deterministic gate. Fixed case, not a quantified law: every operand of the Cure check_gate/2 is a constant here, so Cure checks two fixed rows by reduction."
@@ -37,7 +37,7 @@
       "claim": "Direct confirmation requires a witness when flagged, regardless of actor verification."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/provenance_gate.cure",
       "symbol": "manual_slot_preserves_human_entered",
       "claim": "Resolving a human-entered slot leaves it human-entered. Fixed case, not a quantified law: every operand of the Cure resolve_slot_provenance/1 is a constant here, so Cure checks one fixed row by reduction."

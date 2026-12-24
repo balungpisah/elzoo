@@ -200,7 +200,9 @@ refusal and its order, every shape bound, and real CheckedCommand composition
 on the Memory Store (commit, replay, one use under a race, ASK with a distinct
 reviewer, activate through the gate on a suspended tenant, gate denials under
 an incident switch, and the membership response accepted by
-`Elzoo.Membership.permissions/4`). The selected Cure laws cover only the
-transition table over the state and command Elixir decodes.
+`Elzoo.Membership.permissions/4`). The selected Cure checks cover only the
+transition table over the state and command Elixir decodes: one quantified law
+(`erased_is_terminal`) and seven fixed rows, one per listed transition, which
+the manifest records as type checks, not proofs.
 `examples/tenant_lifecycle.exs` provisions, activates, invites and accepts.
 Tests are finite scenarios, not proofs.

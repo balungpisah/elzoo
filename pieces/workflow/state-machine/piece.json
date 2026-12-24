@@ -16,7 +16,7 @@
   "contract": "Job-Run lifecycle decision Elzoo.JobRun: total step/4 over phase, attempt-identity input (current/stale result, start/duplicate/stale start, cancel), supplied expiry and the unchanged ELZ-006 RetryDecision; Cure identity classification start_input/4 and result_input/3; validating Elixir projection. No statecharts, gen_statem framework, saga or compensation.",
   "limits": [
     "Subset only: one job-Run lifecycle; not a general state-machine, statechart, process-manager or saga facility.",
-    "Selected laws L1–L29 are table-level facts about step/4 proved by reduction over supplied inputs; identity classification, deadline/budget comparisons, folds, CAS and providers are test-grounded or upstream.",
+    "Selected laws L1–L29 are table-level facts about step/4 checked by reduction over supplied inputs, two of them (exhausted_never_begins, permanent_not_retried) fixed rows recorded as type checks; identity classification, deadline/budget comparisons, folds, CAS and providers are test-grounded or upstream.",
     "Expiry and the retry decision are supplied by the caller (node clock and ELZ-006 policy); no clock or store is consulted here."
   ],
   "files": [
@@ -182,7 +182,7 @@
       "claim": "expired_never_begins_active: selected step/4 table law over supplied inputs, proved by reduction; not a property of the shell, folds, CAS or providers."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/job_run.cure",
       "symbol": "exhausted_never_begins",
       "claim": "exhausted_never_begins: one fixed row of the step/4 table (phase, input, expiry and retry decision are all constants), checked by reduction, not a quantified law; not a property of the shell, folds, CAS or providers."
@@ -194,7 +194,7 @@
       "claim": "late_success_expires: selected step/4 table law over supplied inputs, proved by reduction; not a property of the shell, folds, CAS or providers."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/job_run.cure",
       "symbol": "permanent_not_retried",
       "claim": "permanent_not_retried: one fixed row of the step/4 table (phase, input, expiry and retry decision are all constants), checked by reduction, not a quantified law; not a property of the shell, folds, CAS or providers."

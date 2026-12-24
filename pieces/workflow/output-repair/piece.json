@@ -18,7 +18,7 @@
   "contract": "Pure bounded output repair over an ai-text completed result: accept only a value that both ai-text and the payload-schema check accept; repair only an invalid answered output while repairs remain, with the unchanged violation list; otherwise fail as length, no_answer, validator_disagreement or invalid_at_bound. Never a guessed value.",
   "limits": [
     "No model call, clock, store or process; the caller performs each repair request and counts the requests made.",
-    "Selected Cure laws cover the decision over supplied classifications only; JSON decoding, the schema check, operand validation and the render rule are Elixir and test-grounded.",
+    "Six selected Cure laws and one fixed row (invalid_at_bound, a type check) cover the decision over supplied classifications only; JSON decoding, the schema check, operand validation and the render rule are Elixir and test-grounded.",
     "An answer that matches the schema is not a correct answer; violations are the redacted, possibly partial list of core/payload-schema."
   ],
   "files": [
@@ -59,7 +59,7 @@
       "claim": "With finish stop and answered true, B without A fails as validator_disagreement for both repairs-left values."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/output_repair.cure",
       "symbol": "invalid_at_bound",
       "claim": "An answered stop output with neither A nor B and no repair left is invalid_at_bound. Fixed case, not a quantified law: every operand of the Cure decide/5 is a constant here, so Cure checks one fixed row by reduction."
