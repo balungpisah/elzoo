@@ -97,9 +97,31 @@ defmodule Elzoo.AiText.AnthropicTest do
     end
   end
 
+  # Req.Plug parses JSON before our recorder can read the raw body. Skip that
+  # extra parse only for this stub and restore the original header for capture.
+  defp raw_image_body(plug) do
+    defaults = Req.default_options()
+    on_exit(fn -> Req.default_options(defaults) end)
+
+    step = fn
+      %{adapter: Req.Plug, options: %{plug: ^plug}} = request ->
+        [type] = Req.Request.get_header(request, "content-type")
+        capture = fn conn -> plug.(Plug.Conn.put_req_header(conn, "content-type", type)) end
+
+        Req.Request.delete_header(put_in(request.options.plug, capture), "content-type")
+
+      request ->
+        request
+    end
+
+    plugin = &Req.Request.append_request_steps(&1, raw_image_body: step)
+    Req.default_options(Keyword.update(defaults, :plugins, [plugin], &(&1 ++ [plugin])))
+  end
+
   # One call: admission, owner, dispatch; returns {delivery, requests, status}.
   defp run(ctx, request, respond, opts \\ []) do
     {agent, plug} = AnthropicStub.start(respond)
+    if opts[:raw_image_body], do: raw_image_body(plug)
     c = config(plug, opts)
     ref = "ref-#{System.unique_integer([:positive])}"
     {:ok, a} = AiText.admission(c, Conformance.declaration(request, ref, 10_000))
@@ -1203,7 +1225,10 @@ defmodule Elzoo.AiText.AnthropicTest do
     largest = :crypto.strong_rand_bytes(5_242_880)
 
     {{:outcome, _, {:completed, _}}, [req], _, _} =
-      run(ctx, json, fn _ -> ok_text() end, artifacts: need(%{"one" => {largest, "image/png"}}))
+      run(ctx, json, fn _ -> ok_text() end,
+        raw_image_body: true,
+        artifacts: need(%{"one" => {largest, "image/png"}})
+      )
 
     conforms([req], ctx.schema)
     assert [block] = user_blocks(req)
