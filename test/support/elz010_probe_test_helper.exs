@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# ELZ-010 pre-implementation provider probes (exploration evidence for the
-# Contract proposal in docs/work/ELZ-010.md). Not a Piece and not shipped.
+# ELZ-010 pre-implementation provider probes for the test suite only.
 defmodule Elzoo.Elz010Probe.Repo do
   use Ecto.Repo, otp_app: :elzoo, adapter: Ecto.Adapters.Postgres
 end

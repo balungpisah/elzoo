@@ -3,7 +3,7 @@
 ## Scope
 
 ELZ-379 ([issue #919](https://github.com/balungpisah/elzoo/issues/919)) is the mandatory Wave 9
-root consumer acceptance (Level 3 of [the Wave 9 plan](../plans/bot-platform-wave9.md)). It adds
+root consumer acceptance. It adds
 no Piece, runtime, provider or generic framework. It calls the public interfaces of the Wave 9
 Pieces together with the ready Pieces they compose, as the task's dependency table lists them.
 The Wave 9 Pieces are `integration/oauth-client`, `integration/mcp-runtime` (with

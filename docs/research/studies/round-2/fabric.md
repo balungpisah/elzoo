@@ -7,9 +7,9 @@ or vendored; no Gleam toolchain was available on the study machine, so
 Fabric's own test suite, conformance checks and Hex docs build were **not**
 run. Observations are dated; Elzoo proposals are separated from them.
 
-Compared against: `tasks/ELZ-024` (domain/authorization + workflow/approval),
-`workflow/approval`, `tasks/ELZ-010` (assembly/durable-job, workflow/state-machine),
-`state/checkpoint` (ELZ-009), `tasks/ELZ-022`, `tasks/ELZ-023` and the Gleam
+Compared against: `ELZ-024` (domain/authorization + workflow/approval),
+`workflow/approval`, `ELZ-010` (assembly/durable-job, workflow/state-machine),
+`state/checkpoint` (ELZ-009), `ELZ-022`, `ELZ-023` and the Gleam
 dependency policy in `docs/research/gleam-libraries.md`.
 
 ## Summary table

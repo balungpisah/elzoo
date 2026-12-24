@@ -37,8 +37,8 @@ def file_entry(path, status="M"):
 
 
 class Allowlist(unittest.TestCase):
-    ALLOWED = ["docs/a.md", "docs/work/ELZ-010.md", "docs/plans/roadmap.md", "docs/deep/a/b/c/d.md",
-               "tasks/ELZ-071-docs-only-fast-path.md", "tasks/x", "README.md", "GOAL.md", "AGENTS.md",
+    ALLOWED = ["docs/a.md", "docs/deep/a/b/c/d.md",
+               "docs/guides/a.md", "docs/x", "README.md", "GOAL.md", "AGENTS.md",
                "CLAUDE.md", "docs/consuming.md.bak", "docs/Consuming.md"]
     DENIED = [
         # code and configuration of every kind
@@ -48,7 +48,7 @@ class Allowlist(unittest.TestCase):
         "config/config.exs", "registry/catalogue.json", "mix.exs", "mix.lock", "LEDGER.md",
         "LICENSE", "NOTICE", ".gitignore", ".formatter.exs", "spikes/gleam_ui/README.md",
         # root files of the removed bootstrap records: no longer documentation by name
-        "PLAN.md", "GATES.md",
+        "PLAN.md", "GATES.md", "tasks/a.md",
         # files that code reads
         "docs/consuming.md",
         # look-alikes
@@ -79,7 +79,7 @@ class Allowlist(unittest.TestCase):
             self.assertFalse(cc.doc_path(path))
 
     def test_a_change_is_documentation_only_when_every_entry_is(self):
-        self.assertTrue(cc.docs_only([file_entry("docs/a.md"), file_entry("tasks/b.md"), file_entry("README.md")]))
+        self.assertTrue(cc.docs_only([file_entry("docs/a.md"), file_entry("docs/sub/b.md"), file_entry("README.md")]))
         self.assertTrue(cc.docs_only([("000000", "100644", "A", "docs/new.md")]))   # added
         self.assertTrue(cc.docs_only([("100644", "000000", "D", "docs/old.md")]))   # deleted
         self.assertTrue(cc.docs_only([("100644", "100755", "M", "docs/x.sh")]))     # mode change of a doc file
@@ -88,7 +88,7 @@ class Allowlist(unittest.TestCase):
         for code in ("scripts/x.py", "lib/x.ex", "LEDGER.md", ".github/workflows/symbolic-check.yml",
                      "docs/consuming.md", "scripts/ci-change-class.py"):
             with self.subTest(code=code):
-                self.assertFalse(cc.docs_only([file_entry("docs/a.md"), file_entry(code), file_entry("tasks/b.md")]))
+                self.assertFalse(cc.docs_only([file_entry("docs/a.md"), file_entry(code), file_entry("docs/sub/b.md")]))
                 self.assertFalse(cc.docs_only([file_entry(code), file_entry("docs/a.md")]))
 
     def test_an_empty_list_is_not_documentation(self):
@@ -104,8 +104,8 @@ class Allowlist(unittest.TestCase):
 
 class ParseRaw(unittest.TestCase):
     def test_valid_output(self):
-        entries = cc.parse_raw(raw(file_entry("docs/a.md"), ("000000", "100644", "A", "tasks/b.md")))
-        self.assertEqual([("100644", "100644", "M", "docs/a.md"), ("000000", "100644", "A", "tasks/b.md")], entries)
+        entries = cc.parse_raw(raw(file_entry("docs/a.md"), ("000000", "100644", "A", "docs/sub/b.md")))
+        self.assertEqual([("100644", "100644", "M", "docs/a.md"), ("000000", "100644", "A", "docs/sub/b.md")], entries)
 
     def test_empty_output_is_an_empty_list(self):
         self.assertEqual([], cc.parse_raw(""))
@@ -283,7 +283,7 @@ class GitRepository(unittest.TestCase):
             os.chdir(cwd)
 
     def test_a_documentation_merge_is_documentation_only(self):
-        self.branch(lambda: (self.write("docs/b.md", "b\n"), self.write("tasks/ELZ-1.md", "t\n")))
+        self.branch(lambda: (self.write("docs/b.md", "b\n"), self.write("docs/sub/a.md", "t\n")))
         self.assertTrue(self.github())
 
     def test_one_code_path_in_the_merge_is_code(self):
@@ -334,7 +334,7 @@ class GitRepository(unittest.TestCase):
                 self.assertFalse(self.github())
 
     def test_a_rename_inside_the_documentation_is_documentation_only(self):
-        self.branch(lambda: (Path(self.dir, "tasks").mkdir(exist_ok=True), self.git("mv", "docs/a.md", "tasks/a.md")))
+        self.branch(lambda: (Path(self.dir, "docs/sub").mkdir(), self.git("mv", "docs/a.md", "docs/sub/a.md")))
         self.assertTrue(self.github())
 
     def test_a_symlink_in_docs_is_never_documentation(self):
@@ -445,7 +445,7 @@ class PlannedPublication(unittest.TestCase):
         GitRepository.setUp(self)
         self.catalogue([READY, DEFERRED])
         self.write("LEDGER.md", LEDGER_HEAD + READY_ROW + "\n" + DEFERRED_ROW + "\n")
-        self.write("docs/plans/roadmap.md", "{}\n")
+        self.write("docs/catalogue.md", "# Catalogue\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "index")
 
@@ -456,8 +456,8 @@ class PlannedPublication(unittest.TestCase):
         def change():
             self.catalogue(entries)
             self.write("LEDGER.md", LEDGER_HEAD + "\n".join(rows) + "\n")
-            self.write("tasks/ELZ-9-x.md", "- Dependencies: ELZ-1\n")
-            self.write("docs/plans/roadmap.md", '{"jobs": []}\n')
+            self.write("docs/guide.md", "See the catalogue.\n")
+            self.write("docs/catalogue.md", "# Catalogue updates\n")
             for path, text in extra:
                 self.write(path, text)
         self.branch(change)
@@ -705,7 +705,7 @@ class CommandLine(unittest.TestCase):
 
 # --- the allowlist guard: no test or code may read a documentation file unseen -------------------------------
 # A documentation-only pull request is not tested by `mix test`, so code and tests must not read a file that the
-# allowlist accepts. This scan lists every path literal of `docs/`, `tasks/` and the root documentation files in
+# allowlist accepts. This scan lists every path literal of `docs/` and the root documentation files in
 # every source file of the repository that `mix check` (or the Gleam check) can run: Elixir, Cure, Gleam, Erlang,
 # templates and shell, wherever they are (lib, test, config, pieces including examples and support files, spikes,
 # mix.exs, helpers). A literal is allowed only when it appears in the reviewed list below, with the reason; the file
@@ -714,15 +714,15 @@ class CommandLine(unittest.TestCase):
 # is not found.
 SCANNED_SUFFIXES = {".ex", ".exs", ".gleam", ".sh", ".erl", ".hrl", ".cure", ".eex", ".heex", ".leex", ".mjs", ".js"}
 SKIPPED_DIRS = {".git", "deps", "_build", "node_modules", "build", "dist", ".tools", ".elixir_ls", ".claims", ".github"}
-ROOT_ONLY_SKIPPED = {"docs", "tasks"}   # the documentation itself; a nested lib/mix/tasks is source and is scanned
+ROOT_ONLY_SKIPPED = {"docs"}
 # Comments are scanned too: no language rule decides here what is a comment (in Elixir a line that starts with `%{` is
-# a map and a heredoc line that starts with `#{` is code); the six comment lines that mention a path are reviewed.
+# a map and a heredoc line that starts with `#{` is code); the lines that mention a path are reviewed.
 LITERALS = [
-    # docs/x, tasks/x, also after a slash or an interpolation: "../../docs/x", "#{root}/docs/x"
-    re.compile(r"""(?<![A-Za-z0-9_.@-])((?:docs|tasks)/[^\s"'`)\]]*)"""),
-    # the word as a path part: "docs", 'tasks', "../../docs", "/docs/", also on its own line of a Path.join list
-    re.compile(r"""["'/]((?:docs|tasks))(?=["'/]|$)"""),
-    re.compile(r"""~w[(\[{<|/][^)\]}>|/]*\b(docs|tasks)\b"""),   # ~w(docs x.md)
+    # docs/x, also after a slash or an interpolation: "../../docs/x", "#{root}/docs/x"
+    re.compile(r"""(?<![A-Za-z0-9_.@-])(docs/[^\s"'`)\]]*)"""),
+    # the word as a path part: "docs", "../../docs", "/docs/", also on its own line of a Path.join list
+    re.compile(r"""["'/](docs)(?=["'/]|$)"""),
+    re.compile(r"""~w[(\[{<|/][^)\]}>|/]*\b(docs)\b"""),   # ~w(docs x.md)
     re.compile(r"""(?<![A-Za-z0-9_.-])((?:GOAL|PLAN|AGENTS|CLAUDE)\.md)"""),
     re.compile(r"""(?<![A-Za-z0-9_.-])(README\.md)"""),      # also "#{dir}/README.md" and ~s(README.md)
     re.compile(r"""(?i)(\*\.\{?[a-z,]*md)"""),              # a markdown glob such as Path.wildcard("*.{md,json}")
@@ -734,10 +734,6 @@ LITERALS = [
 # The README of a piece, as an explicit path of exactly two directories: not the root README.md. Removed from a line
 # before the patterns run ("pieces/../README.md" and other odd forms are not removed, so they are reported).
 PIECE_README_PATH = re.compile(r"""pieces[/\\](?:[A-Za-z0-9_-]+[/\\]){2}README\.md""")
-# Mask only whole Mix source tokens so a nested occurrence cannot hide a documentation path.
-MIX_TASK_PATH = re.compile(
-    r"""(?<![^\s"'`()\[\],])lib/mix/tasks/[A-Za-z0-9_.-]+\.exs?(?![^\s"'`()\[\],])"""
-)
 # (file, the stripped line) -> why it is not a read of a documentation file that the allowlist accepts. The key is the
 # line itself, so a new read in a file that already has a reviewed line is still new and fails the test.
 PIECE_README = "README.md of a piece directory (pieces/**), not the root README.md"
@@ -804,10 +800,6 @@ REVIEWED = {
         "external Erlang/OTP documentation URL planted as a guard test fixture, not a repository path",
     ("test/registry_test.exs", '{"provider documentation URL", "see https://www.postgresql.org/docs/16/explicit-locking.html",'):
         "external PostgreSQL documentation URL planted as a guard test fixture, not a repository path",
-    ("test/elz010_cure_probe_test.exs", "# Exploration evidence for docs/work/ELZ-010.md; not a ready Piece."): "comment",
-    ("test/elz010_provider_probe_test.exs", "# aborted it ({:error, :rollback}, no job; recorded in docs/work/ELZ-010.md)."): "comment",
-    ("test/elz010_provider_probe_test.exs", "# docs/work/ELZ-010.md, re-run by mix check. Not acceptance evidence for a Piece."): "comment",
-    ("test/support/elz010_probe_test_helper.exs", "# Contract proposal in docs/work/ELZ-010.md). Not a Piece and not shipped."): "comment",
     ("lib/elzoo/check_selection.ex", 'path <- Path.wildcard(Path.join([root, directory, "**/*_test.exs"])),'):
         "only *_test.exs files under the fixed test and pieces directory choices",
     ("lib/elzoo/registry.ex", 'Path.wildcard(Path.join([root, directory, role, "**", "*"]), match_dot: true)'):
@@ -848,14 +840,12 @@ def source_files(root):
 
 def documentation_literals(root):
     """{(relative file, stripped line): [(literal, line number)]} for every line with a path literal of a
-    documentation file, comment-only lines excepted."""
+    documentation file, including comments."""
     hits = {}
     for path in source_files(root):
         relative = path.relative_to(root).as_posix()
         for number, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
             text = line.strip()
-            # Match Mix token boundaries before removing any other path.
-            line = MIX_TASK_PATH.sub("", line)
             line = PIECE_README_PATH.sub("", line)
             for pattern in LITERALS:
                 for match in pattern.finditer(line):
@@ -899,14 +889,14 @@ class AllowlistGuard(unittest.TestCase):
         self.assertTrue([f for f in files if f.endswith(".gleam")])
         self.assertGreater(len(files), 200)
         # The scan stays out of the documentation itself and the build output.
-        self.assertFalse([f for f in files if f.startswith(("docs/", "tasks/", "deps/", "_build/"))])
+        self.assertFalse([f for f in files if f.startswith(("docs/", "deps/", "_build/"))])
 
     def test_a_scratch_source_that_reads_a_documentation_file_fails_the_scan(self):
         scratch = Path(tempfile.mkdtemp(prefix="elzoo-class-scratch-"))
         self.addCleanup(shutil.rmtree, scratch, True)
         reads = {
-            "test/a_test.exs": 'File.read!("docs/plans/roadmap.md")\n',
-            "pieces/a/b/test/b_test.exs": "File.read!('tasks/ELZ-071-docs-only-fast-path.md')\n",
+            "test/a_test.exs": 'File.read!("docs/catalogue.md")\n',
+            "pieces/a/b/test/b_test.exs": "File.read!('docs/guide.md')\n",
             "lib/c.ex": 'File.read!(Path.join(["docs", "x.md"]))\n',
             "test/d_test.exs": 'File.read!("GOAL.md")\n',
             "config/e.exs": 'File.read!("PLAN.md")\n',
@@ -923,7 +913,7 @@ class AllowlistGuard(unittest.TestCase):
             "test/k_test.exs": 'Path.wildcard("*.md")\n',
             # sources outside lib and test that mix check runs or loads
             "spikes/other/test/l_test.exs": 'File.read!("docs/x.md")\n',
-            "pieces/a/b/examples/m.exs": 'File.read!("tasks/x.md")\n',
+            "pieces/a/b/examples/m.exs": 'File.read!("docs/x.md")\n',
             "pieces/test_helper.exs": 'File.read!("GOAL.md")\n',
             "pieces/a/b/cure/n.cure": 'read_file("docs/x.md")\n',
             "spikes/gleam_ui/src/o.gleam": 'read("docs/x.md")\n',
@@ -936,7 +926,7 @@ class AllowlistGuard(unittest.TestCase):
             "test/v_test.exs": 'Path.wildcard("**/*")\n',
             "test/aa_test.exs": 'Path.wildcard(dir <> "/*.md")\n',      # only the markdown glob sees these two
             "test/ab_test.exs": 'Path.wildcard(dir <> "/*.MD")\n',
-            "test/w_test.exs": "Path.join(~w(tasks x.md))\n",
+            "test/w_test.exs": "Path.join(~w(docs guide.md))\n",
             "test/x_test.exs": 'File.read!("pieces/../README.md")\n',
             "test/y_test.exs": 'File.read!("pieces/a/b/c/README.md")\n',
             "spikes/gleam_ui/browser/z.mjs": "readFileSync('docs/x.md')\n",
@@ -1014,43 +1004,15 @@ class AllowlistGuard(unittest.TestCase):
             path.write_text(text)
         self.assertEqual(set(forms), {file for file, _line in documentation_literals(scratch)})
 
-    def test_mix_task_sources_do_not_mask_task_documentation(self):
-        with tempfile.TemporaryDirectory(prefix="elzoo-class-scratch-") as directory:
+    def test_mix_sources_do_not_mask_documentation_on_the_same_line(self):
+        with tempfile.TemporaryDirectory() as directory:
             scratch = Path(directory)
             relative = "lib/mix/tasks/sample.ex"
             source = scratch / relative
             source.parent.mkdir(parents=True)
-            mix_sources = [
-                'File.read!("lib/mix/tasks/check.ex")',
-                "File.read!(~s(lib/mix/tasks/check-v2_0.parser.exs))",
-            ]
-            task_reads = {
-                'File.read!("tasks/x.md")': "tasks/x.md",
-                'File.read!("../../tasks/x.md")': "tasks/x.md",
-                'File.read!("#{root}/tasks/x.md")': "tasks/x.md",
-                'Path.join([root, "tasks"])': "tasks",
-                'File.read!("tasks/archive/lib/mix/tasks/check.ex.md")':
-                    "tasks/archive/lib/mix/tasks/check.ex.md",
-                'File.read!("lib/mix/tasks/check.ex/child")': "tasks/check.ex/child",
-                'File.read!("archive/lib/mix/tasks/check.ex")': "tasks/check.ex",
-                'File.read!("lib/mix/tasks/check+local.ex")': "tasks/check+local.ex",
-                'File.read!("pieces/a/b/README.mdlib/mix/tasks/check.ex")': "tasks/check.ex",
-                'File.read!("lib/mix/tasks/check.expieces/a/b/README.md")': "tasks/check.ex",
-            }
-            mixed = 'sources = ["lib/mix/tasks/check.ex", "tasks/x.md"]'
-            source.write_text("\n".join([*mix_sources, *task_reads, mixed]) + "\n")
-
-            hits = documentation_literals(scratch)
-            for line in mix_sources:
-                with self.subTest(line=line):
-                    self.assertNotIn((relative, line), hits)
-
-            for number, (line, literal) in enumerate(task_reads.items(), len(mix_sources) + 1):
-                with self.subTest(line=line):
-                    self.assertIn((literal, number), hits.get((relative, line), []))
-
-            mixed_number = len(mix_sources) + len(task_reads) + 1
-            self.assertEqual([("tasks/x.md", mixed_number), ("tasks", mixed_number)], hits[(relative, mixed)])
+            mixed = 'sources = ["lib/mix/tasks/check.ex", "docs/x.md"]'
+            source.write_text(mixed)
+            self.assertEqual([("docs/x.md", 1), ("docs", 1)], documentation_literals(scratch)[(relative, mixed)])
 
     def test_a_clean_scratch_tree_and_look_alikes_are_not_reported(self):
         scratch = Path(tempfile.mkdtemp(prefix="elzoo-class-scratch-"))
@@ -1089,7 +1051,7 @@ class PieceOnly(unittest.TestCase):
         self.assertEqual(["core/port", "integration/ai-text-anthropic", "state/new-piece"], ids)
 
     def test_index_generated_and_documentation_files_may_come_with_a_piece(self):
-        for extra in sorted(cc.INDEX_FILES) + ["docs/a.md", "tasks/ELZ-200.md", "AGENTS.md", "CLAUDE.md", "README.md"]:
+        for extra in sorted(cc.INDEX_FILES) + ["docs/a.md", "docs/guide.md", "AGENTS.md", "CLAUDE.md", "README.md"]:
             with self.subTest(extra=extra):
                 self.assertEqual((True, ["core/port"]),
                                  cc.piece_only([file_entry("pieces/core/port/lib/x.ex"), file_entry(extra)]))
@@ -1100,7 +1062,7 @@ class PieceOnly(unittest.TestCase):
     def test_without_a_piece_path_it_is_not_piece_only(self):
         # Negative control: index and documentation files alone are not a Piece change (docs_only decides those).
         for entries in ([], [file_entry("LEDGER.md")], [file_entry("docs/a.md")],
-                        [file_entry("registry/catalogue.json"), file_entry("docs/plans/roadmap.md")]):
+                        [file_entry("registry/catalogue.json"), file_entry("docs/catalogue.md")]):
             with self.subTest(entries=entries):
                 self.assertEqual((False, []), cc.piece_only(entries))
 
@@ -1286,7 +1248,7 @@ class SpikeClass(unittest.TestCase):
         for path in ("spikes/gleam_ui/gleam.toml", "spikes/gleam_ui/src/main.gleam"):
             self.assertTrue(cc.spike_only([file_entry(path)]))
             self.assertTrue(cc.spike_only([
-                file_entry(path), file_entry("tasks/ELZ-158.md"), file_entry("docs/plans/roadmap.md")]))
+                file_entry(path), file_entry("docs/guide.md"), file_entry("docs/catalogue.md")]))
 
     def test_root_and_piece_paths_are_not_spike_only(self):
         spike = file_entry("spikes/gleam_ui/manifest.toml")
@@ -1319,17 +1281,16 @@ class SpikeClass(unittest.TestCase):
             {"GITHUB_EVENT_NAME": "pull_request"}, FakeRun(stdout="not a merge")))
 
 
-class AmendedTaskText(unittest.TestCase):
-    """ELZ-544: a task pull request that amends its own task text (its task file and its plan row) is classified by its
-    code, never as documentation only: full for code outside the Pieces, Piece-only for code of a Piece."""
-    TEXT = [file_entry("tasks/ELZ-100-own-task.md"), file_entry("docs/plans/roadmap.md")]
+class AccompanyingDocs(unittest.TestCase):
+    """Documentation alongside code must preserve the code gate."""
+    TEXT = [file_entry("docs/guide.md"), file_entry("docs/catalogue.md")]
 
-    def test_root_code_with_its_own_task_file_and_the_plan_is_not_docs_only_and_keeps_the_full_check(self):
+    def test_root_code_with_docs_is_not_docs_only_and_keeps_the_full_check(self):
         entries = [file_entry("lib/elzoo/x.ex")] + self.TEXT
         self.assertFalse(cc.docs_only(entries))
         self.assertEqual((False, []), cc.piece_only(entries))
 
-    def test_piece_code_with_its_own_task_file_and_the_plan_is_piece_only_and_keeps_the_small_gate(self):
+    def test_piece_code_with_docs_is_piece_only_and_keeps_the_small_gate(self):
         entries = [file_entry("pieces/family/name/lib/x.ex")] + self.TEXT
         self.assertFalse(cc.docs_only(entries))
         self.assertEqual((True, ["family/name"]), cc.piece_only(entries))
@@ -1342,7 +1303,7 @@ class AmendedTaskText(unittest.TestCase):
             git("init", "-q", "-b", "main")
             for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
                 git("config", key, value)
-            for path in ("tasks/ELZ-100-own-task.md", "docs/plans/roadmap.md", "lib/elzoo/x.ex",
+            for path in ("docs/guide.md", "docs/catalogue.md", "lib/elzoo/x.ex",
                          "pieces/family/name/lib/x.ex"):
                 Path(temp, path).parent.mkdir(parents=True, exist_ok=True)
                 Path(temp, path).write_text("old\n")
@@ -1352,7 +1313,7 @@ class AmendedTaskText(unittest.TestCase):
             for code, piece in (("lib/elzoo/x.ex", (False, [])), ("pieces/family/name/lib/x.ex", (True, ["family/name"]))):
                 with self.subTest(code=code):
                     git("checkout", "-q", "-B", "task", base)
-                    for path in ("tasks/ELZ-100-own-task.md", "docs/plans/roadmap.md", code):
+                    for path in ("docs/guide.md", "docs/catalogue.md", code):
                         Path(temp, path).write_text("new\n")
                     git("commit", "-q", "-am", "head")
                     head = git("rev-parse", "HEAD")

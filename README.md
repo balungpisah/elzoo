@@ -75,10 +75,7 @@ requires `check-hosted` and `gleam-hosted` to pass, all
 review conversations resolved, and no force pushes. See [AGENTS.md](AGENTS.md)
 for build standards, evidence groundings, and independent review.
 
-The `docs/plans/` pages remain as historical context, not an ongoing process
-that every Piece must reproduce. Most of the bootstrap's task files and work
-records, and its gates and plan indexes, were removed from the tree;
-[AGENTS.md](AGENTS.md#1-read-first) says where Git history keeps them.
+[AGENTS.md](AGENTS.md#1-read-first) explains how to find historical task records.
 
 ## Design and scope
 

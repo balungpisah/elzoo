@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# ELZ-010 pre-implementation provider probes: exploration evidence recorded in
-# docs/work/ELZ-010.md, re-run by mix check. Not acceptance evidence for a Piece.
+# ELZ-010 pre-implementation provider probes: exploration only, re-run by mix check.
 Code.require_file("support/elz010_probe_test_helper.exs", __DIR__)
 
 Code.require_file(
@@ -420,7 +419,7 @@ defmodule Elzoo.Elz010ProviderProbeTest do
   end
 
   # Before ELZ-032 (#52) merged, a stale append inside the caller transaction
-  # aborted it ({:error, :rollback}, no job; recorded in docs/work/ELZ-010.md).
+  # aborted it ({:error, :rollback}, no job).
   # With ELZ-032 the Store refuses before any statement, so the caller's
   # transaction is left intact.
   test "S2 a Store call inside a caller transaction is refused and leaves it intact (ELZ-032)",

@@ -29,6 +29,10 @@ There are complementary responsibilities:
 - Elzoo supplies the missing policy, explicit composition Contracts, source
   distribution and evidence ledger. Consumers own their chosen dependencies.
 
+On a non-transactional store, decide create authorization from input and
+context before insertion. Recheck tool access at dispatch even when the
+caller has a cached descriptor from discovery.
+
 An Ash-based Assembly may directly use public Ash APIs. Do not invent a wrapper
 that merely renames them. An actual Cure/Elixir value or Effect translation
 earns an Adapter when needed. Do not duplicate a resource's state-transition
@@ -57,16 +61,16 @@ tenant isolation. AshAi brought AshJsonApi and Phoenix into the dependency
 graph even for local calls. No live model or MCP server was involved.
 
 The [admission example](../operational-contracts.md#concrete-experiment-and-limits)
-records the ELZ-016 control tests. [ELZ-009](../work/ELZ-009.md) records the
+records the ELZ-016 control tests. [ELZ-009](https://github.com/balungpisah/elzoo/blob/403fc7766b8082db07ab46fc21b2d20fc2685198/docs/work/ELZ-009.md) records the
 AshPostgres comparison (K1–K5 and K8) and the loss of Reactor progress on
-restart. [ELZ-010](../work/ELZ-010.md) records AshOban triggers (A1–A4)
+restart. [ELZ-010](https://github.com/balungpisah/elzoo/blob/403fc7766b8082db07ab46fc21b2d20fc2685198/docs/work/ELZ-010.md) records AshOban triggers (A1–A4)
 and a completed Reactor step running again on job retry (O9). These historical
 comparisons no longer run in CI. The root Oban and Cure probes remain.
 
 The final lockfile at `403fc776` pinned Ash 3.40.1, AshAi 1.5.6,
 AshStateMachine 0.3.1, AshPostgres 2.16.0 and AshOban 0.10.3. The earlier
-comparisons above record their own versions. The experiment reported
-compiler warnings in some upstream packages on Elixir 1.20.5 and OTP 29.2.
+comparisons above record their own versions. [ELZ-015](https://github.com/balungpisah/elzoo/blob/403fc7766b8082db07ab46fc21b2d20fc2685198/docs/work/ELZ-015.md)
+recorded compiler warnings in some upstream packages on Elixir 1.20.4 and OTP 29.1.2.
 Only the experiment’s own modules had to compile without warnings.
 
 ## Admission before production use

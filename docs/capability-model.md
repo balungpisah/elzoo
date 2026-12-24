@@ -155,11 +155,9 @@ exactly once.
 ## How coverage drives work
 
 Use the [coverage cases](capability-coverage.md) as design tests before writing
-worker prompts. ELZ-002/003 establish shared contracts; the existing P0–P3 task
-DAG retains the published foundation prerequisites. The
-[product-led roadmap](plans/roadmap.md) can select admitted Pieces from concrete
-product aims before new Assembly examples exist; inventory alone is never an
-implementation queue. Its canonical manifest records the selection and gates.
+a proposal. Select independently useful Pieces for a concrete product aim,
+even before a new Assembly example exists. Inventory alone does not set
+the implementation order.
 
 Identify the product aim's missing Contracts, adopt existing implementations
 through tested recipes, and author only the remainder. Later exercise an

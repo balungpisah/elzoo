@@ -30,7 +30,7 @@ developer copies the Pieces they need into their own application and owns the co
 - **Author:** "Build a source catalogue of honest, composable Cure/Elixir Pieces for
   reliable systems" ([GOAL.md](../../GOAL.md)).
 - **Author:** the owner chose a recipe-driven bot platform as the first product aim on
-  2026-11-11 ([bot platform plan](../plans/bot-platform.md)). That plan and the first
+  2026-11-11 ([bot platform plan](https://github.com/balungpisah/elzoo/blob/403fc7766b8082db07ab46fc21b2d20fc2685198/docs/plans/bot-platform.md)). That plan and the first
   release have merged.
 - **Inference:** since mid-December the work has been mostly hardening. No current document
   says what comes next. Success is defined per task ("grounded and bounded"), not for the
