@@ -252,6 +252,27 @@ defmodule Elzoo.RunEngineHardeningTest do
     end
   end
 
+  test "distinct controls in one clock tick still reach the resource" do
+    c = fixture()
+    {owner, bindings} = resource(c)
+    engine = start(c, bindings: bindings, resources: %{"document" => owner})
+    pause = %{kind: :pause, pause_deadline: 50_000}
+    resume = %{kind: :continue, person_id: "person", run_deadline: 60_000}
+
+    for {id, command, paused} <- [
+          {"pause-1", pause, true},
+          {"resume", resume, false},
+          {"pause-2", pause, true}
+        ] do
+      assert {:ok, :applied} =
+               RunEngine.control(engine, id, command, verified(%{verified_person: "person"}))
+
+      phase = view(engine).phase
+      if paused, do: assert(phase == :paused), else: assert(phase == :active)
+      assert {:ok, %{state: %{paused: ^paused}}} = Elzoo.RunResource.read(owner, 0)
+    end
+  end
+
   describe "Audit 2.3 & 2.4: deterministic resource dispatch, uncertain reconcile, safe reads, and intent cleanup" do
     test "resource dispatch retry across restart preserves admitted_at across clock movement and handles unavailable reads safely" do
       open_action = %{

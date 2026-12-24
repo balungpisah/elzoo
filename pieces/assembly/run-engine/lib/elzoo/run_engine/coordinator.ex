@@ -3723,6 +3723,7 @@ defmodule Elzoo.RunEngine.Coordinator do
            {:ok, s} <-
              resource_control(
                s,
+               id,
                if(state_after.control.lifecycle.phase == :paused, do: :pause, else: :continue),
                record.command.at_ms
              ),
@@ -4137,11 +4138,11 @@ defmodule Elzoo.RunEngine.Coordinator do
     end)
   end
 
-  defp resource_control(s, kind, at) do
+  defp resource_control(s, id, kind, at) do
     Enum.reduce_while(s.opts.resources, {:ok, s}, fn {name, owner}, {:ok, acc} ->
       result =
         RunResource.command(owner, %{
-          id: stable_id("control:", {name, kind, at}),
+          id: stable_id("control:", {s.opts.run_id, name, id, kind, at}),
           at_ms: at,
           body: kind
         })
