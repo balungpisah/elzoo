@@ -2518,6 +2518,22 @@ defmodule Elzoo.ArtifactTest do
     R.upload_outcomes(m, pid)
   end
 
+  test "a refused put cleans up staging even when the terms exclude the writer" do
+    {%{art: art}, fake} = fake_memory()
+    writer = caller(id("tenant"))
+    reader = caller(writer.tenant, principal: "reader")
+    access = %{tenant: writer.tenant, principals: [reader.principal], scopes: :any}
+    aid = id("refused")
+    H.fake_fail_once(fake, :put, 403)
+
+    assert {:error, {:object_store_refused, :denied}} =
+             Artifact.put(art, writer, aid, H.input("data", access: access))
+
+    version = %{artifact_id: aid, version: 1}
+    assert {:error, :access_denied} = Artifact.status(art, writer, version)
+    assert {:ok, %{record: %{state: :deleted}}} = Artifact.status(art, reader, version)
+  end
+
   test "R5 a staged object never committed is reaped with its bytes",
     do: R.staged_never_committed(s3_memory())
 

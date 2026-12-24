@@ -773,7 +773,6 @@ defmodule Elzoo.Artifact do
   def delete(art, caller, artifact_id, version) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
-         :ok <- check_version(version),
          :ok <- check_version(version) do
       terminate(art, caller, artifact_id, version, :delete)
     end
