@@ -54,6 +54,12 @@ sends nothing:
 | `total_timeout_ms` | 1..300,000, default 60,000: the whole call |
 | `receive_timeout_ms` | 1..min(30,000, total), default 5,000: socket inactivity |
 | `ack_timeout_ms` | 1..min(10,000, total), default 1,000: one sink answer |
+| `on_refusal` | optional function of one argument, default `nil`: see [The refusal callback](#the-refusal-callback) |
+| `on_refusal_timeout_ms` | 1..min(10,000, total), default min(1,000, total): one `on_refusal` call |
+| `max_error_body_bytes` | 1..65,536, default 16,384: the raw body bytes handed to `on_refusal` |
+| `attempt_id` | optional, any term, default `nil`: handed back unchanged to `on_refusal` and used for nothing else |
+
+Without `on_refusal` the last three are checked and have no effect.
 
 These are construction settings of one call; there is no hot update. The
 endpoint is fixed (`https://api.anthropic.com/v1/messages`, HTTP/1, no retry,
@@ -129,7 +135,7 @@ statuses (400, 401, 402, 403, 404, 409, 413, 429, 529) before any stream:
 `status` is that integer and `error_type` is the `error.type` member of the
 JSON error body, or `nil`. No frame was offered. The error body is read up to
 16,384 bytes inside the call's deadline; its message text and raw bytes are
-never returned or logged. `error_type` is kept only when it is a string of 1
+never returned or logged (only `on_refusal`, when given, gets the raw bytes). `error_type` is kept only when it is a string of 1
 to 64 bytes matching `[a-z][a-z0-9_]*`; a body that is missing, slow, cut,
 larger than the limit, not JSON, labelled with a content encoding other than
 `identity`, or without such a member gives `nil`, and
@@ -138,6 +144,69 @@ checked against the status. Any other non-200 status stays
 `{:incomplete, reason}` with no detail, and an `error` event after the stream
 began is `{:incomplete, :stream_error}`: a failure after the start never has
 the refused form.
+
+## The refusal callback
+
+`{:refused, reason, %{status: _, error_type: _}}` does not show the whole
+answer. A host that has to decide something from it, for example whether the
+refused call was free of charge, sets `on_refusal`:
+
+```elixir
+on_refusal: fn %Elzoo.ProviderStream.Refusal{} = refusal ->
+  MyApp.record_refusal(refusal.attempt_id, refusal.status, refusal.headers,
+    refusal.body, refusal.body_state)
+end,
+attempt_id: attempt_id
+```
+
+**When.** At most once per call, and only for a final HTTP response with one
+of the nine refusing statuses. Never for a status 200 (also when its first
+event is an `error`), another status, a 1xx response, a transport failure
+before the final headers, or a request that was not sent. It is not called
+when the deadline has already passed, or when the exchange process or its
+caller is killed first, so a missing call proves nothing about the answer.
+
+**What.** `status`; `headers`, all response headers as a list of
+`{name, value}` with lowercase names, in the order received and with
+duplicates (no trailers); `body`, the raw bytes received, without the chunked
+framing; `attempt_id`; and `body_state`:
+
+| `body_state` | Meaning |
+| --- | --- |
+| `:complete` | the HTTP client reported the normal end of the response and `body` is all of it |
+| `:cut` | the body is longer than `max_error_body_bytes`, and `body` is its first `max_error_body_bytes` bytes; or the response has a `content-encoding` other than one `identity`, and `body` is `""` because this Piece does not read or decompress it |
+| `:interrupted` | a timeout, a close or another transport failure came before the end; `body` is what had arrived |
+
+A response with neither a length nor chunked framing ends when the peer closes,
+so there `:complete` cannot tell a whole body from one the peer cut short; the
+headers show that case.
+
+**Where.** The callback runs **in another process**, a child of the call's
+scope like a sink: `self()` is not the caller and the caller's process
+dictionary is not there. Capture what it needs, such as the caller's pid.
+`run/3` waits for it. It is killed after `on_refusal_timeout_ms`, or at the
+call's deadline if that is earlier, and its exit is awaited before `run/3`
+returns, as for a sink, so nothing arrives from it later. A process that the
+callback starts itself is the host's.
+
+**Effect on the result.** None. Its return value is dropped, and a raise,
+exit, throw, kill or timeout leaves the result as it is and is not reported: a
+host that must know that its record was written makes the callback say so. The
+call takes longer by the time of the callback. `error_type` still comes only
+from a whole body of at most 16,384 bytes, whatever `max_error_body_bytes` is.
+
+**A slow body.** So that a stalled body does not use up the callback's time,
+the callback is called with `:interrupted` (or `:cut`) while
+`on_refusal_timeout_ms`, but at most half of the time left when the headers
+came, remains before the deadline. The reading goes on for `error_type` until
+the deadline, so a result can carry an `error_type` from a body whose end the
+callback did not see.
+
+**Secrets.** Headers and body may hold account data. This Piece hands them to
+the callback only: they are in no result, log or exception text of its own, and
+`inspect/1` of a `Refusal` shows only `status` and `body_state`. What the
+callback does with them is the host's responsibility. Finch's own telemetry
+carries response headers, as before.
 
 ## Protocol and flow
 
@@ -184,7 +253,10 @@ providers: Req, Finch, Jason, server_sent_events, Elixir, OTP.
   `tool_call_split`, `cut_in_tool_call`, `slow_consumer`, `result_over_bound`,
   `provider_error_mid_stream`, `equals_non_stream` and `direct_recording`, the
   group `refusal_detail` (each of the nine statuses with a hand-built error
-  body, and the bodies that give `error_type: nil`), plus
+  body, and the bodies that give `error_type: nil`) and the group
+  `refusal_evidence` (what `on_refusal` is handed for each of the nine statuses,
+  at and over the limit, for interrupted, stalled and encoded bodies, when it is
+  not called, and a failing or hanging callback), plus
   a table of protocol order and type rules. Finite loopback scenarios over real
   HTTP/1.1 on the recorded files and on bytes the test cuts or adds. The
   `error` event is hand-built in the documented format and labelled so.
@@ -227,6 +299,7 @@ providers: Req, Finch, Jason, server_sent_events, Elixir, OTP.
 Telemetry is planned: no Elzoo event. Finch emits its own upstream
 telemetry, including transport request metadata; a host that installs handlers
 must redact it. Config is the settings above, for the construction of one call.
+A failed or timed-out `on_refusal` emits nothing.
 Control is the sink's return: cancel or disconnect closes the local request.
 
 ## Limits
@@ -265,3 +338,11 @@ so they do not change a `:complete` result.
   `{:refused, reason, %{status: _, error_type: _}}`. A match on the reason
   alone for the request reasons and `:credentials_unavailable` needs no
   change.
+
+- **2026-12-24 (additive):** new optional settings `on_refusal`,
+  `on_refusal_timeout_ms`, `max_error_body_bytes` and `attempt_id`, and the
+  struct `Elzoo.ProviderStream.Refusal`: a host can receive the status, all
+  headers and the raw body of a provider refusal once, in a callback. Results,
+  reasons and defaults are unchanged, and a call without `on_refusal` behaves
+  as before. **To move:** nothing; a manual copy adds
+  `lib/elzoo/provider_stream/refusal.ex`.
