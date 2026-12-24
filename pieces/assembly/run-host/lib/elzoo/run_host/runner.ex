@@ -963,7 +963,7 @@ defmodule Elzoo.RunHost.Runner do
   # running local work, whose own outcome settles its slot, and the engine classifies an
   # outcome of a slot that the end of the Run closed as late.
   defp local(%{engine: engine} = s, {:durable_unit_input, id, _} = msg) when is_pid(engine) do
-    case admit_lease(s) do
+    case admit_lease(s, {"a local work outcome", id}) do
       :ok ->
         send(engine, msg)
         refresh(s)
@@ -972,7 +972,7 @@ defmodule Elzoo.RunHost.Runner do
         Process.send_after(self(), msg, @retry_ms)
         s
 
-      {:error, reason} when reason in [:terminal, :not_running] ->
+      {:error, reason} when reason in [:terminal, :not_running, :reported] ->
         s
 
       other ->
@@ -1106,7 +1106,7 @@ defmodule Elzoo.RunHost.Runner do
   defp submit(s, id, entry) do
     s = put_in(s.inputs[id], entry)
 
-    case admit_lease(s) do
+    case admit_lease(s, {"a host input", id}) do
       :ok ->
         case forwarding_ready(s, false) do
           {:ok, s} ->
@@ -1132,7 +1132,7 @@ defmodule Elzoo.RunHost.Runner do
       {:error, :unavailable} ->
         again(s, id)
 
-      {:error, :not_running} ->
+      {:error, reason} when reason in [:not_running, :reported] ->
         %{s | inputs: Map.delete(s.inputs, id)}
 
       other ->
@@ -1343,7 +1343,7 @@ defmodule Elzoo.RunHost.Runner do
 
   # Samples the lease through the host before forwarding an AsyncWork local_work
   # outcome to the engine, matching Elzoo.RunHost's caller admission path.
-  defp admit_lease(s) do
+  defp admit_lease(s, report) do
     with {:ok, _worker, %{lease: lease, key: key, owner: owner, until: until} = snapshot} <-
            GenServer.call(s.host, {:admission, s.run_ref}),
          {t0, read} = LeaseCheck.lease_reading(lease, key, owner, until, snapshot.node_time) do
@@ -1351,7 +1351,7 @@ defmodule Elzoo.RunHost.Runner do
         :live ->
           case GenServer.call(s.host, {:reading, s.run_ref, snapshot.token, t0, read}) do
             :ok -> :ok
-            :stale -> admit_lease(s)
+            :stale -> admit_lease(s, report)
             error -> error
           end
 
@@ -1361,9 +1361,9 @@ defmodule Elzoo.RunHost.Runner do
         reason ->
           case GenServer.call(
                  s.host,
-                 {:observed, s.run_ref, snapshot.token, snapshot.generation, reason}
+                 {:observed, s.run_ref, snapshot.token, snapshot.generation, reason, report}
                ) do
-            :stale -> admit_lease(s)
+            :stale -> admit_lease(s, report)
             error -> error
           end
       end
@@ -1383,6 +1383,11 @@ defmodule Elzoo.RunHost.Runner do
     fun.()
   catch
     :exit, _ -> :ok
+  end
+
+  @doc false
+  def report_loss(run_ref, {what, id}) do
+    report(%{run_ref: run_ref}, "#{what} refused by lease admission ({:error, :lease_lost})", id)
   end
 
   defp report(s, what, subject) do
