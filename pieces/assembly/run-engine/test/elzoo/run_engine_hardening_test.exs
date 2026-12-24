@@ -124,6 +124,14 @@ defmodule Elzoo.RunEngineHardeningTest do
     :ok
   end
 
+  test "an improper list nested in input context is refused without losing the engine" do
+    engine = start(fixture())
+    context = verified(%{verified_person: %{bad: [1 | :tail]}})
+
+    assert {:error, :invalid_input} = RunEngine.input(engine, "start", start_input(), context)
+    assert {:ok, :applied} = send_input(engine)
+  end
+
   describe "Audit 2.1: total step/2 and durable lifecycle idempotency" do
     test "expiry pass under budget_rule :pause with exhausted root budget propagates pause_deadline without crashing" do
       requests = [request([action("cost", "tool_call"), action("ask", "ask_person")])]
