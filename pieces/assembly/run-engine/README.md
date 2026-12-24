@@ -1191,11 +1191,11 @@ Reports replay: the hold is part of the fold of the expiring input and the give 
 engine dies after the expiring input committed and before its reports were given,
 the startup drain gives them before any new input, in the same order, under the same
 IDs and with the same pattern inputs. A record that another owner writes at startup
-(a Resource cursor, an intent change) comes first. A loss that recovery finds
-(`local_restart`, or the `lost_outcome` of a tried model or tool call) is recorded at
-once, before the held reports, unless the drain can give a held report or retained
-input first (no stop pending, the Run not paused, its generation open): then it is
-kept and recorded after them ("Input and controls"). After the
+(a Resource cursor, an intent change) comes first. Recovery keeps a loss
+(`local_restart` or `lost_outcome`) for the drain if it can already give a held
+report or retained input first. Otherwise recovery tries to record the loss
+immediately. If there is no room, the drain retries it after eligible reports
+and retained inputs, unless the slot has already settled. After the
 reports are given, a host input with a report ID is `{:error, :input_id_conflict}`;
 a host input with the ID `"expire:" <> occurrence` is ordinary. The readers that
 rerun pure engine code, `transcript/3` and `event_waits/3`, project a `:resume_input`
@@ -2254,7 +2254,7 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
   behaviour that only the narration made are kept as a list at the head of that
   section; the "Limits of ..." paragraphs are kept, one of them corrected. Three
   statements are corrected to the code: a journal lookup uses the Store's key
-  index where there is one (since 2026-12-10), a loss that recovery finds is
-  recorded after the held reports only when the drain can give one of them first
-  (otherwise before them), and an unpaired replay also stops the live
+  index where there is one (since 2026-12-10), recovery defers a loss when a held
+  report or retained input can already be given or the loss does not fit,
+  and an unpaired replay also stops the live
   `EffectIntent` owners before it replies. No code or API change.
