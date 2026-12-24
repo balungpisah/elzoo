@@ -13,6 +13,10 @@ defmodule Elzoo.DataStream.CopyTest do
     on_exit(fn -> File.rm_rf!(destination) end)
     File.write!(Path.join(destination, "mix.exs"), project())
 
+    helper = Path.join(destination, "test/test_helper.exs")
+    File.mkdir_p!(Path.dirname(helper))
+    File.write!(helper, "ExUnit.start()\n")
+
     plan =
       if Code.ensure_loaded?(Elzoo.Registry) do
         # Elzoo.Registry and Elzoo.Export are optional in a copied consumer, so these calls go
@@ -34,6 +38,8 @@ defmodule Elzoo.DataStream.CopyTest do
       end
 
     for {path, bytes} <- plan.files, do: assert(File.read!(Path.join(destination, path)) == bytes)
+    refute Map.has_key?(plan.files, "test/test_helper.exs")
+    assert File.read!(helper) == "ExUnit.start()\n"
     ids = Enum.map(plan.pieces, & &1["id"])
     assert "integration/sql" in ids and "delivery/effect-intent" in ids
     refute Enum.any?(ids, &String.starts_with?(&1, "integration/ai-text"))
