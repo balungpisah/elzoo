@@ -54,12 +54,24 @@ ELZ-050 records the owner's admission rule of 2026-11-08: every planned and
 deferred entry is part of the build plan, not a parking lot; demand-led
 admission applies only to gaps found outside the catalogue; adopt a maintained
 library by default, and copy or clean-room only for a concrete recorded reason.
-Before claiming an entry, check the [admission decisions](#admission-decisions)
-and the [ledger](../LEDGER.md). Record the caller, invariant, dependencies,
-owner choices, open questions and reason for the selected library and version
-or independent implementation in the proposal.
 
 ## Admission decisions
+
+The [owner requirement of 2026-11-08](https://github.com/balungpisah/elzoo/blob/403fc7766b8082db07ab46fc21b2d20fc2685198/docs/work/research/owner-decisions-2026-11-08.md#decision-ready-documentation-owner-requirement)
+still applies.
+
+> "docs must be decision ready when pieces builder wants to build those." Every planned and
+> deferred catalogue entry must carry, before a builder claims it: disposition with reason,
+> chosen library and version or clean-room source of ideas, the owner decision it rests on (this
+> file), dependencies on other entries, the caller and invariant it serves, and the open questions
+> that remain (payments provider, broker).
+
+The rows below summarize choices and open questions. They omit disposition
+classes, dependency lists and most invariants. Some also lack a named caller,
+a library version or a source of ideas. Before anyone claims an entry, check
+the [ledger](../LEDGER.md) and its [historical disposition](https://github.com/balungpisah/elzoo/blob/403fc7766b8082db07ab46fc21b2d20fc2685198/docs/plans/catalogue-dispositions.md),
+then complete or update that entry’s record here. The historical versions
+and dependency lists may have changed.
 
 The owner selected reuse first. The candidates below need a fresh version,
 license and fit check before adoption. The [ledger](../LEDGER.md) tracks
@@ -76,15 +88,15 @@ The [coverage cases](capability-coverage.md) describe callers.
 | `delivery/pubsub`, `integration/message-broker` | Compare OTP pg and Phoenix PubSub for volatile broadcast. A broker needs a named caller and provider before evaluating Broadway. Specify loss, replay and acknowledgement separately. |
 | `delivery/resequence` | Wait for an ordered join. Specify sequence identity, a bounded window and gap timeout over Envelope and deduplication. |
 | `domain/policy-rules` | Require finite versioned rules, conflict policy and audit needs before comparing Ash policies and LetMe. |
-| `integration/agent-runner` | For an external runner, evaluate the Claude Code and Codex CLIs through OS isolation. Pin versions and operational Needs, separate session from business identity and check cancellation independently of model output. |
+| `integration/agent-runner` | Run the Claude Code and Codex CLIs through OS isolation without an Elixir SDK dependency. The owner rejected `claude_code` because it depends on Anubis (LGPL copyleft). Pin versions and operational Needs, separate session from business identity and check cancellation independently of model output. |
 | `integration/identity`, `integration/auth-policy` | Login, session and tenant mapping belong to the application. An outside policy provider needs a named caller and fresh authority at the action, without widening grants. |
 | `integration/payments` | The provider is open. Evaluate regional fit, verified webhook deduplication and reconciliation against payment-lifecycle before choosing a client. |
-| `integration/sdk` | Require a real foreign consumer beyond the MCP boundary. Discovery confers no execution authority. |
+| `integration/sdk` | Exclude the Anubis MCP library because of its LGPL copyleft license. Require a real foreign consumer beyond the MCP boundary. Discovery confers no execution authority. |
 | `state/crdt`, `state/replication` | Wait for a replication caller. Compare delta_crdt and Horde for merge laws and clocks, ra and Khepri for consensus. Check the Apache license option across dependencies and establish writer fencing separately. |
-| `state/schema-evolution` | Require a real format change, pinned fixtures per version, a frozen older reader and explicit refusal of unwritable versions. |
+| `state/schema-evolution` | The CQRS stack of Commanded and EventStore was rejected. Require a real format change, pinned fixtures per version, a frozen older reader and explicit refusal of unwritable versions. |
 | `ui/component` | Screens stay with the host. LiveView is the default application choice and the [Lustre experiment](research/gleam-libraries.md) remains optional. |
 | `workflow/build-graph` | Require a product workload with explicit rebuild semantics. |
-| `assembly/agent-product` | Compose tools, model and runner with approval, authority and budget. Bound child depth, fan-out and cost without privilege escalation. |
+| `assembly/agent-product` | The owner rejected the Jido agent server as a kernel. Compose tools, model and runner with approval, authority and budget. Bound child depth, fan-out and cost without privilege escalation. |
 | `assembly/consent-records` | Require a healthcare caller before FHIR work. Bind consent to purpose, scope and expiry. |
 | `assembly/data-pipeline` | Require a concrete workload before comparing Explorer and Broadway. Separate storage from transformation. |
 | `assembly/device-ingest` | Require device identity, protocol, broker and rollout choices before composing deduplication, windows and backpressure. |

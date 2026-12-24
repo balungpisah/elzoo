@@ -31,8 +31,10 @@ GitHub issues and pull requests are the live tracking system;
 `registry/catalogue.json`, per-Piece `piece.json`, and `LEDGER.md` are the live
 catalogue index.
 An `ELZ-###` identifier in a comment, test or change note names a historical
-task. Search GitHub issues by that identifier or consult Git history at
-`47aabad7929852d7abaee840215883d23adc6a81` for the bootstrap records.
+task. Search GitHub issues by that identifier. For the final plans, tasks
+and work records retired together, consult Git history at
+`403fc7766b8082db07ab46fc21b2d20fc2685198`. Earlier bootstrap files are at
+`47aabad7929852d7abaee840215883d23adc6a81`.
 
 ## 2. Branches, scope and Git hygiene
 
