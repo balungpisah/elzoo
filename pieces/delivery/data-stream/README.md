@@ -96,7 +96,10 @@ Req builds the request. Finch streams raw bytes synchronously without retries
 or redirects, so final headers reach the session before the first body byte. Fixed connection options select only HTTP1, connect
 5,000 ms and pool idle 60,000 ms. They pass through Req.Finch.pool_options to
 the current Finch options interface, avoiding deprecated request options.
-Req's application owns the pools. No global Req defaults/plugins are imported.
+Req's application owns the pools. This assumes its internal pool naming
+and supervisor conventions. No global Req defaults/plugins are imported.
+Mint supplies the default user agent. The loopback seam does not auto-select
+IPv6 for literal addresses.
 The one monotonic lifetime includes validation, setup, credentials, pool/connect,
 reception, every callback and ack commit. Receive timeout is inactivity only.
 An intent failure (admission refused or failed, bootstrap worker or intent
@@ -181,7 +184,7 @@ worker context and usage. Status contains only the eight declared safe fields.
 Direct Pieces: core/effect, delivery/backpressure, delivery/effect-intent,
 integration/ai-model, state/event-log. The inherited checkpoint/SQL closure
 remains real.
-Direct providers: Req, Jason, server_sent_events, Elixir,
+Direct providers: Req, Finch, Jason, server_sent_events, Elixir,
 OTP; inherited Cure.
 Consumer applications include req (starts Finch), jason, server_sent_events,
 crypto, cure and the inherited ecto_sql/postgrex closure. No catalogue Application,

@@ -7,6 +7,7 @@
   "kind": "adapter",
   "providers": [
     "req",
+    "finch",
     "jason",
     "server_sent_events",
     "elixir",
@@ -106,7 +107,17 @@
       "kind": "upstream",
       "provider": "req",
       "page": "Req.html",
-      "claim": "Pinned Req request construction and Finch pool/HTTP1 option translation. Synchronous streaming uses the transitive Finch transport directly."
+      "claim": "Req constructs the request and translates HTTP/1 pool options."
+    },
+    {
+      "kind": "upstream",
+      "provider": "finch",
+      "page": "Finch.html#stream_while/5",
+      "claim": "Finch.stream_while/5 reports status and headers before body data and waits for each callback to continue or halt."
+    },
+    {
+      "kind": "assumption",
+      "claim": "The pinned Req implementation retains its internal Req.Finch.pool_name/1 and Req.FinchSupervisor pool ownership conventions."
     },
     {
       "kind": "upstream",
