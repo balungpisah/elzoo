@@ -173,8 +173,8 @@ request; `{:skip, :foreign_run}` when the Run was accepted from another submissi
       each with 51 inputs, for one): every Relay pass skipped the item with
       `{:rejected, :record_too_large}`, and the job stayed `:submitted`.
 
-    With the bound and a clock within it (below), the `accepted` record of a
-    request that `submit/5` takes is at most 2,408 bytes.
+    With the bound and a clock within it, the encoded payload of an `accepted`
+    record is at most 2,411 bytes, including a 19-digit submission sequence.
   - The `now_ms` clock is a Need: it returns an integer of magnitude at most
     2^53. Its value is stored as `submitted_ms` and is not checked.
   - `start_link/1` raises `ArgumentError` for a `writer_timeout_ms` that is not an

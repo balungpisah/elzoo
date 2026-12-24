@@ -1619,16 +1619,22 @@ defmodule Elzoo.DurableJobTest do
 
     # The largest request that is accepted, with a clock within the bound (a Need of
     # now_ms): a key of 160 control characters, each six bytes in JSON, 64 inputs,
-    # every integer at the bound. Its `accepted` record fits Run.limits/0.
+    # maximum-width integers and a future deadline. Its `accepted` record fits Run.limits/0.
     key = String.duplicate(<<1>>, 160)
     policy = [max_attempts: 20, base_backoff_ms: bound, max_backoff_ms: bound]
 
     assert {:ok, request} =
-             Run.request(key, List.duplicate(-bound, 64), policy, -bound, -bound)
+             Run.request(key, List.duplicate(-bound, 64), policy, -bound + 1, -bound)
 
-    submission = "jobs/" <> String.duplicate("q", 32) <> "/#{bound}/1"
+    submission =
+      Elzoo.DurableLog.Codec.item_key(
+        Run.submission_stream(String.duplicate("q", 32)),
+        9_223_372_036_854_775_807,
+        1
+      )
+
     accepted = Run.encode(%{"request" => request, "submission" => submission})
-    assert byte_size(accepted) == 2_408
+    assert byte_size(accepted) == 2_411
     assert byte_size(accepted) <= limit
   end
 
