@@ -795,14 +795,108 @@ defmodule Elzoo.ProviderStreamTest do
       end
     end
 
-    test "a body without framing ends complete at the close" do
-      writer = fn s ->
-        :gen_tcp.send(s, raw(402, [], "{\"err"))
+    # Sends the parts 100 ms apart, so that the headers are delivered before a
+    # later part fails, then closes.
+    defp closing(parts) do
+      fn s ->
+        for part <- parts do
+          :gen_tcp.send(s, part)
+          Process.sleep(100)
+        end
+
         :gen_tcp.shutdown(s, :write)
       end
+    end
 
-      assert {{:refused, :billing_error, %{error_type: nil}}, _, []} = evidence(writer)
-      assert %{body: "{\"err", body_state: :complete, headers: []} = handed()
+    # The host reads `:complete` as proof of a whole body, so an end that the
+    # framing does not show is `:interrupted`, also when the client reports it.
+    for {name, headers, parts} <- [
+          {"no framing", [], ["{}"]},
+          {"no framing and connection: close", ["connection: close"], ["{}"]},
+          {"no framing and no body", [], []},
+          {"a last coding other than chunked", ["transfer-encoding: gzip"], ["{}"]},
+          {"a coding under chunked", ["transfer-encoding: gzip, chunked"],
+           ["2\r\n{}\r\n0\r\n\r\n"]},
+          {"a coding under chunked in a header of its own",
+           ["transfer-encoding: gzip", "transfer-encoding: chunked"], ["2\r\n{}\r\n0\r\n\r\n"]},
+          {"an empty transfer-encoding", ["transfer-encoding:"], ["{}"]},
+          {"a body shorter than its content-length", ["content-length: 3"], ["{}"]},
+          {"no last chunk", ["transfer-encoding: chunked"], ["2\r\n{}\r\n"]},
+          {"a last chunk without its end", ["transfer-encoding: chunked"], ["2\r\n{}\r\n0\r\n"]},
+          {"a trailer without its end", ["transfer-encoding: chunked"],
+           ["2\r\n{}\r\n0\r\nx-t: 1\r\n"]},
+          {"a malformed trailer", ["transfer-encoding: chunked"],
+           ["2\r\n{}\r\n", "0\r\nno colon\r\n\r\n"]}
+        ] do
+      test "#{name} is interrupted, never complete" do
+        {headers, parts} = {unquote(headers), unquote(parts)}
+
+        assert {{:refused, :billing_error, %{status: 402, error_type: nil}}, _, []} =
+                 evidence(closing([raw(402, headers, "") | parts]))
+
+        body = if Enum.empty?(parts), do: "", else: "{}"
+        assert %{body: ^body, body_state: :interrupted} = handed()
+      end
+    end
+
+    test "a body without framing keeps its error_type and is cut over the limit" do
+      body = error_json("billing_error")
+
+      assert {{:refused, :billing_error, %{error_type: "billing_error"}}, _, []} =
+               evidence(closing([raw(402, [], body)]))
+
+      assert %{body: ^body, body_state: :interrupted} = handed()
+
+      evidence(closing([raw(402, [], body)]), max_error_body_bytes: 5)
+      assert %{body: <<_::binary-size(5)>>, body_state: :cut} = handed()
+    end
+
+    for {name, headers, body} <- [
+          {"two equal lengths", ["content-length: 2", "content-length: 2"], "{}"},
+          {"two different lengths", ["content-length: 1", "content-length: 2"], "{}"},
+          {"a list of lengths", ["content-length: 2, 2"], "{}"},
+          {"a length and chunked", ["content-length: 2", "transfer-encoding: chunked"],
+           "2\r\n{}\r\n0\r\n\r\n"},
+          {"chunked twice", ["transfer-encoding: chunked", "transfer-encoding: chunked"],
+           "2\r\n{}\r\n0\r\n\r\n"},
+          {"chunked twice in one header", ["transfer-encoding: chunked, chunked"],
+           "2\r\n{}\r\n0\r\n\r\n"}
+        ],
+        split <- [false, true] do
+      test "#{name} (body sent later: #{split}) is never complete" do
+        {headers, body} = {unquote(headers), unquote(body)}
+
+        parts =
+          if unquote(split),
+            do: [raw(402, headers, ""), body],
+            else: [raw(402, headers, body)]
+
+        {result, _, []} = evidence(closing(parts))
+
+        # The client itself refuses a response with a doubtful length.
+        if Enum.any?(headers, &(&1 =~ "content-length")) do
+          assert result == {:incomplete, :transport}
+          refute_received {:refusal, _, _}
+        else
+          assert {:refused, :billing_error, %{status: 402}} = result
+          assert %{body: "{}", body_state: :interrupted} = handed()
+        end
+      end
+    end
+
+    test "trailers after the last chunk change neither the state nor the headers" do
+      headers = ["transfer-encoding: Chunked"]
+      trailers = "0\r\nx-t: 1\r\ncontent-length: 9\r\ncontent-encoding: gzip\r\n\r\n"
+
+      for parts <- [
+            [raw(402, headers, "2\r\n{}\r\n" <> trailers)],
+            [raw(402, headers, ""), "2\r\n{}\r\n", trailers]
+          ] do
+        evidence(closing(parts))
+
+        assert %{body: "{}", body_state: :complete, headers: [{"transfer-encoding", "Chunked"}]} =
+                 handed()
+      end
     end
 
     for framing <- ["content-length: 60", "transfer-encoding: chunked"],

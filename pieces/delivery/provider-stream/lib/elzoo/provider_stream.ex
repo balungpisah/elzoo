@@ -442,14 +442,15 @@ defmodule Elzoo.ProviderStream do
   end
 
   defp error_body(%{tag: tag, http: http, monitor: monitor} = s, answer, body, tell_at) do
-    {reason, status, _} = answer
+    {reason, status, fields} = answer
 
     receive do
       {^tag, ^http, {:error_part, part}} ->
         error_body(s, answer, body <> part, tell_at)
 
       {^tag, ^http, {:done, :error_body_end}} ->
-        tell(s, answer, body, :complete, tell_at)
+        state = if whole?(fields, body), do: :complete, else: :interrupted
+        tell(s, answer, body, state, tell_at)
         close(s, refused(reason, status, error_type(body)))
 
       {^tag, ^http, _} ->
@@ -468,6 +469,25 @@ defmodule Elzoo.ProviderStream do
         else
           close(s, refused(reason, status, nil))
         end
+    end
+  end
+
+  # The client also reports a normal end when the peer just closes. The end of a
+  # response shows a whole body only under one plain framing: one
+  # content-length equal to the bytes received, or one `chunked` coding, whose
+  # last chunk the client has then seen. Each other form is not shown whole.
+  defp whole?(fields, body) do
+    case for {name, value} <- fields,
+             name in ["content-length", "transfer-encoding"],
+             do: {name, String.downcase(String.trim(value))} do
+      [{"content-length", length}] ->
+        length =~ ~r/\A[0-9]+\z/ and String.to_integer(length) == byte_size(body)
+
+      [{"transfer-encoding", "chunked"}] ->
+        true
+
+      _ ->
+        false
     end
   end
 

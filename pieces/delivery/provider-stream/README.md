@@ -173,13 +173,18 @@ framing; `attempt_id`; and `body_state`:
 
 | `body_state` | Meaning |
 | --- | --- |
-| `:complete` | the HTTP client reported the normal end of the response and `body` is all of it |
+| `:complete` | `body` is the whole body: the HTTP client reported the normal end of the response, and its headers have exactly one framing, either one `content-length` equal to the bytes received or one `transfer-encoding` of just `chunked` whose last chunk arrived |
 | `:cut` | the body is longer than `max_error_body_bytes`, and `body` is its first `max_error_body_bytes` bytes; or the response has a `content-encoding` other than one `identity`, and `body` is `""` because this Piece does not read or decompress it |
-| `:interrupted` | a timeout, a close or another transport failure came before the end; `body` is what the HTTP client had delivered |
+| `:interrupted` | the body is not shown to be whole; `body` is what the HTTP client had delivered. A timeout, a close or another transport failure came before the end, or the end does not show a whole body |
 
-A response with neither a length nor chunked framing ends when the peer closes,
-so there `:complete` cannot tell a whole body from one the peer cut short; the
-headers show that case.
+`:complete` fails closed. A response with neither a length nor chunked framing
+ends when the peer closes, which cannot show that the body is whole, so it is
+`:interrupted` even if every byte arrived. So is one with another transfer
+coding (`gzip, chunked`) or a repeated `chunked`. The HTTP client refuses a
+response with more than one `content-length`, or with a length and a
+`transfer-encoding`: that call is `{:incomplete, :transport}` and the callback is
+not called. Trailers change neither the state nor `headers`. This Piece uses
+HTTP/1 only, so there is no HTTP/2 end of stream.
 
 **Where.** The callback runs **in another process**, a child of the call's
 scope like a sink: `self()` is not the caller and the caller's process
