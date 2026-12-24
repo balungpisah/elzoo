@@ -195,7 +195,17 @@ behavior. The receipt records original bytes, not a continuing certification.
 Known conflicting files are detected before any write. Identical files are
 left intact; symlink targets and conflicting files are refused. Do not run
 concurrent writers against a destination. Filesystem failures during copying
-are not an atomic multi-file transaction. No existing code is force-replaced.
+are not an atomic multi-file transaction. Each file is written under a
+temporary name beside it (`.<name>.elzoo-tmp-<random>`) and gets its own name
+only when it is complete, so a copy that stopped part-way leaves no file that
+was cut short. The receipt is written last: a receipt that the command
+creates means that every file it hashes is in place. Run the same command
+again to complete a copy that stopped. A receipt that was already there
+before the command is not touched: if you deleted copied files and the repair
+then stopped, that earlier receipt still lists the missing files, so compare
+its `sha256` entries with the files or run the command again until it
+succeeds. A stopped process, or a temporary file that could not be removed
+after a failed write, can leave a temporary file behind; delete it. No existing code is force-replaced.
 
 A ready Piece keeps its Piece ID when it improves: a raised or removed limit, a
 new optional input or output, a new operation, a new storage design, a faster
