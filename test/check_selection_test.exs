@@ -168,7 +168,7 @@ defmodule Elzoo.CheckSelectionTest do
           "scripts/run-ci-check.sh",
           "registry/catalogue.json",
           "registry/providers.json",
-          "spikes/ash_foundation/mix.lock",
+          "spikes/gleam_ui/manifest.toml",
           "pieces/unknown/piece/lib/new.ex",
           "pieces/runtime/unit-other/lib/new.ex",
           "docs/unknown.md"
@@ -837,14 +837,13 @@ defmodule Elzoo.CheckSelectionTest do
       assert digests == [Selection.shard_digest(["pieces/visible/piece"])]
     end
 
-    test "the shard selection names the directories and assigns the Ash spike once" do
+    test "the shard selection names the directories" do
       shards = Selection.root_a_shards()
       count = length(shards)
 
       for {directories, index} <- Enum.with_index(shards, 1) do
         assert {:ok, selection} = Selection.root_a_part("#{index}/#{count}")
         assert selection.dirs == directories
-        assert Selection.ash_spike?(selection) == (index == 1)
 
         assert Selection.success_marker(selection) ==
                  "ELZOO ROOT A SHARD PASSED #{index}/#{count} dirs=#{Selection.shard_digest(directories)}"

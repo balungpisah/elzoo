@@ -291,9 +291,7 @@ siblings. The webhook and AI text fixes both left a sibling behind.
 - Real PostgreSQL races, the Lua C host and third-party library internals.
 - Every claim against its test. The most consequential Pieces were traced; the rest were
   counted and sampled.
-- The two spikes. Correction (2026-12-23): only the `check-spike` job is skipped on a push to
-  `main`. The Ash experiment's formatter and tests run there as the `ash_spike` stage of
-  `check-root (1/4)` (seen in run
-  [51285266086](https://github.com/balungpisah/elzoo/actions/runs/51285266086)), and the
-  Gleam experiment in the Gleam run. Their source was not read for the map.
+- The Gleam experiment and the now-retired Ash experiment. At the time of
+  the map, the [root checks](https://github.com/balungpisah/elzoo/actions/runs/51285266086)
+  included Ash on pushes to `main`. Gleam runs separately.
 - Consumers other than the sibling repositories.

@@ -3,13 +3,13 @@ defmodule Mix.Tasks.Check do
   Run the full check. Three opt-in forms exist: `--affected BASE` runs only the consumers that a change
   can affect, and `--part root-a|root-b|aggregate|consumers-db|consumers` runs one of five disjoint parts of
   the full check, so that CI can run them at the same time. The five parts together run exactly the
-  tests of the full check. The root-a part runs one shard at a time (`--part root-a --shard I/K`), with the Ash spike in shard 1.
+  tests of the full check. The root-a part runs one shard at a time (`--part root-a --shard I/K`).
   The aggregate part runs one shard at a time, `--part aggregate --shard I/K`
   (ELZ-542): `K` must equal the count of `Elzoo.CheckSelection.aggregate_shards/1` and `I` must be in `1..K`,
   and shard 1 also runs the whole-catalogue test. `--piece BASE` is the small gate of a Piece-only change: format, compile,
   ledger, the Registry, the classifier guard `scripts/test-ci-change-class.py` (ELZ-224), the tests of the
   changed Pieces and their dependants, all ordinary root tests in `test/` (declared as depending on all Pieces), and the per-ID consumers of the
-  affected ready IDs. The aggregate shards, whole-catalogue test and Ash spike remain outside the selected gate.
+  affected ready IDs. The aggregate shards and whole-catalogue test remain outside the selected gate.
   One of the root tests plans the export of every ready Piece into one destination. Each ready Piece that the change touches and that has no
   per-ID consumer runs its own tests once in a copied consumer of its own (ELZ-463: also one that was ready
   at the base; affected mode does the same for its diff), unless its change since the base is prose only
@@ -101,10 +101,6 @@ defmodule Mix.Tasks.Check do
     stage(started, "format", fn -> Mix.Task.run("format", ["--check-formatted"]) end)
     stage(started, "compile", fn -> Mix.Task.run("compile", ["--warnings-as-errors"]) end)
     stage(started, "ledger", fn -> Mix.Task.run("elzoo.ledger", ["--check"]) end)
-    # The Ash spike belongs only to root-a; the other parts run beside it.
-    # The small gate does not run it either (see the LIMIT line of its report).
-    if is_nil(piece_changes) and Elzoo.CheckSelection.ash_spike?(part),
-      do: stage(started, "ash_spike", fn -> Mix.Task.run("elzoo.ash_spike", []) end)
 
     registry = stage(started, "registry_load", fn -> Elzoo.Registry.load!() end)
 

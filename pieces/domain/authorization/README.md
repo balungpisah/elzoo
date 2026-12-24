@@ -402,7 +402,7 @@ its rule verdicts".
 
 ## Ash reuse division (ELZ-015)
 
-The ELZ-015 spike (`spikes/ash_foundation`) shows Ash policies answering
+The ELZ-015 experiment used Ash policies to decide
 direct allow/deny for resource actions (`authorize_if` on actor role and
 tenant). When a consumer uses Ash, Ash keeps that job. Ash policies have no
 ASK verdict, no escrowed write set, no exact-payload consent and no scoped

@@ -882,7 +882,6 @@ class AllowlistGuard(unittest.TestCase):
                          "pieces/assembly/durable-job/test/elzoo/durable_job_test.exs",
                          "pieces/assembly/durable-job/lib/elzoo/durable_job.ex",
                          "pieces/delivery/effect-intent/examples/effect_intent.exs",
-                         "spikes/ash_foundation/test/elz010_job_provider_test.exs",
                          "scripts/run-ci-check.sh"):
             with self.subTest(expected=expected):
                 self.assertIn(expected, files)
@@ -913,7 +912,7 @@ class AllowlistGuard(unittest.TestCase):
             "test/j_test.exs": 'File.read!("#{root}/README.md")\n',
             "test/k_test.exs": 'Path.wildcard("*.md")\n',
             # sources outside lib and test that mix check runs or loads
-            "spikes/ash_foundation/test/l_test.exs": 'File.read!("docs/x.md")\n',
+            "spikes/other/test/l_test.exs": 'File.read!("docs/x.md")\n',
             "pieces/a/b/examples/m.exs": 'File.read!("docs/x.md")\n',
             "pieces/test_helper.exs": 'File.read!("GOAL.md")\n',
             "pieces/a/b/cure/n.cure": 'read_file("docs/x.md")\n',
@@ -1044,7 +1043,7 @@ class PieceOnly(unittest.TestCase):
                "lib/elzoo/export.ex", "lib/elzoo/check_selection.ex", "test/registry_test.exs", "config/config.exs",
                "mix.exs", "mix.lock", ".tool-versions", "scripts/ci-change-class.py",
                ".github/workflows/symbolic-check.yml", "registry/providers.json", "docs/consuming.md",
-               "spikes/ash_foundation/mix.exs", "LICENSE", "registry/catalogue.json.bak", "", None, 5]
+               "spikes/gleam_ui/gleam.toml", "LICENSE", "registry/catalogue.json.bak", "", None, 5]
 
     def test_a_change_inside_piece_directories_is_piece_only_and_names_the_ids(self):
         verdict, ids = cc.piece_only([file_entry(path) for path in self.PIECE])
@@ -1246,40 +1245,39 @@ class PieceCommandLine(unittest.TestCase):
 
 class SpikeClass(unittest.TestCase):
     def test_spikes_with_documentation_files(self):
-        for path, ash in (("spikes/ash_foundation/mix.lock", True),
-                          ("spikes/gleam_ui/src/main.gleam", False)):
-            self.assertEqual((True, ash), cc.spike_only([file_entry(path)]))
-            self.assertEqual((True, ash), cc.spike_only([
+        for path in ("spikes/gleam_ui/gleam.toml", "spikes/gleam_ui/src/main.gleam"):
+            self.assertTrue(cc.spike_only([file_entry(path)]))
+            self.assertTrue(cc.spike_only([
                 file_entry(path), file_entry("docs/guide.md"), file_entry("docs/catalogue.md")]))
 
     def test_root_and_piece_paths_are_not_spike_only(self):
-        spike = file_entry("spikes/ash_foundation/mix.lock")
+        spike = file_entry("spikes/gleam_ui/manifest.toml")
         for path in ("lib/x.ex", "mix.lock", "pieces/core/port/lib/x.ex",
                      "docs/consuming.md", "registry/catalogue.json", "LEDGER.md",
-                     "spikes/other/file", "spikes/ash_foundation", "spikes/ash_foundation/../x",
-                     "spikes/ash_foundation//x"):
+                     "spikes/other/file", "spikes/gleam_ui", "spikes/gleam_ui/../x",
+                     "spikes/gleam_ui//x"):
             with self.subTest(path=path):
-                self.assertEqual((False, False), cc.spike_only([spike, file_entry(path)]))
-        self.assertEqual((False, False), cc.spike_only([]))
-        self.assertEqual((False, False), cc.spike_only([file_entry("docs/a.md")]))
+                self.assertFalse(cc.spike_only([spike, file_entry(path)]))
+        self.assertFalse(cc.spike_only([]))
+        self.assertFalse(cc.spike_only([file_entry("docs/a.md")]))
 
     def test_rename_out_symlink_submodule_and_odd_modes(self):
-        self.assertEqual((False, False), cc.spike_only([
-            ("100644", "000000", "D", "spikes/ash_foundation/old.ex"),
+        self.assertFalse(cc.spike_only([
+            ("100644", "000000", "D", "spikes/gleam_ui/old.ex"),
             ("000000", "100644", "A", "lib/new.ex")]))
         for mode in ("120000", "160000", "040000"):
             for old, new in ((mode, "100644"), ("100644", mode)):
-                self.assertEqual((False, False), cc.spike_only([
-                    (old, new, "M", "spikes/ash_foundation/link")]))
+                self.assertFalse(cc.spike_only([
+                    (old, new, "M", "spikes/gleam_ui/link")]))
 
     def test_only_pull_request_merge_checkouts_can_select_spikes(self):
         for event in ("push", "workflow_dispatch", ""):
-            self.assertEqual((False, False), cc.classify_spike_github({"GITHUB_EVENT_NAME": event}))
+            self.assertFalse(cc.classify_spike_github({"GITHUB_EVENT_NAME": event}))
         def run(argv, **kwargs):
-            output = f"{H} {H} {H}" if argv[1] == "rev-list" else raw(file_entry("spikes/ash_foundation/mix.exs"))
+            output = f"{H} {H} {H}" if argv[1] == "rev-list" else raw(file_entry("spikes/gleam_ui/gleam.toml"))
             return subprocess.CompletedProcess(argv, 0, output)
-        self.assertEqual((True, True), cc.classify_spike_github({"GITHUB_EVENT_NAME": "pull_request"}, run))
-        self.assertEqual((False, False), cc.classify_spike_github(
+        self.assertTrue(cc.classify_spike_github({"GITHUB_EVENT_NAME": "pull_request"}, run))
+        self.assertFalse(cc.classify_spike_github(
             {"GITHUB_EVENT_NAME": "pull_request"}, FakeRun(stdout="not a merge")))
 
 

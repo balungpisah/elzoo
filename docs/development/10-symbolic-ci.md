@@ -28,8 +28,8 @@ on every push to `main`, so a conflict between two merged changes shows there.
        changed and dependent Pieces, ordinary root tests, and per-ID or
        standalone copied consumers for changed ready Pieces (a prose-only
        change skips its standalone consumer; see below).
-     - **Spike only** (`spikes/ash_foundation/**` or `spikes/gleam_ui/**`): runs
-       `check-spike` (running `mix elzoo.ash_spike` when Ash changed).
+     - **Gleam spike only** (`spikes/gleam_ui/**` plus optional docs): the
+       plan checks run here and `gleam-hosted` checks the spike separately.
      - **Shared/full PRs** (and every `push` to `main` or `workflow_dispatch`):
        runs the full 5-part suite in parallel:
        - `check-root` (sharded `root-a` tests on PostgreSQL 19 + `pgvector` + MinIO)
@@ -38,9 +38,8 @@ on every push to `main`, so a conflict between two merged changes shows there.
        - `check-consumers-db` (per-ID database-backed copied consumers)
        - `check-consumers` (per-ID database-free copied consumers)
    - Every job that builds Elixir sets up Mix through `scripts/ci-mix-setup.sh`:
-     `mix deps.get --check-locked` for the root project and for
-     `spikes/ash_foundation` fails the job when a `mix.lock` does not match its
-     `mix.exs`, before `mix setup` runs. The plain `deps.get` of the `setup`
+     `mix deps.get --check-locked` fails the job when the root `mix.lock` does
+     not match its `mix.exs`, before `mix setup` runs. The plain `deps.get` of the `setup`
      alias would otherwise rewrite the lock on the runner and pass.
    - `check-hosted` verifies that every expected job succeeded and no unexpected
      job ran.
@@ -93,7 +92,7 @@ until post-merge main runs check-aggregate.
 - `scripts/check-claims.py` rejects tracked files under `.claims/`.
 - `scripts/test-ci-mix-setup.py` verifies that every job with the dependency
   cache sets up Mix only through `scripts/ci-mix-setup.sh`, and that a stale
-  root or spike lock stops that script before `mix setup`.
+  root lock stops that script before `mix setup`.
 - `scripts/test-ci-change-class.py` scans source files to ensure no executable
   code or test silently reads a file in the docs-only allowlist.
 

@@ -155,7 +155,7 @@
       "disposition": "defer",
       "phase": "demand-led",
       "status": "deferred",
-      "reason": "C5 composition of work-item, dependencies, lease, run and notification contracts; product status policy stays outside the execution kernel. ELZ-015 evaluates part of an Ash foundation; Run/Attempt orchestration, persistence and lease/recovery remain deferred."
+      "reason": "C5 composition of work-item, dependencies, lease, run and notification contracts; product status policy stays outside the execution kernel. ELZ-015 evaluated tenant-scoped work intent and sequential transitions. Run/Attempt orchestration, persistence and lease/recovery remain deferred."
     },
     {
       "id": "assembly/tenant-edge",

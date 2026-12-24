@@ -95,7 +95,7 @@ boundaries, which Elzoo expresses as Contracts and design tests, not as code.
 | [pairing](https://github.com/DROOdotFOO/raxol/blob/c1085f4b8bd4c426268fd6321c462de0df254aa9/packages/raxol_gateway/lib/raxol/gateway/pairing.ex) and [session router](https://github.com/DROOdotFOO/raxol/blob/c1085f4b8bd4c426268fd6321c462de0df254aa9/packages/raxol_gateway/lib/raxol/gateway/session_router.ex) | Pairing admits by user-id string across platforms and documents that platform id namespaces are unrelated; handoff rebinds a conversation to another route while history follows the conversation id | Negative example for `domain/principal` (a chat platform id and an email are not one principal) and a positive one for `delivery/routing`: conversation identity is not the delivery route |
 
 Not taken: the component-tree-to-MCP-tool projection and focus lens (UI-bound;
-AshAi already exposes actions as tools in the ELZ-015 spike, and tool
+AshAi exposed actions as tools in ELZ-015, and tool
 discovery never itself authorizes execution), the x402/MPP/Permit2/Xochi
 payment protocols, ZKSAR tiers and mandate envelopes (protocol-specific), the
 libcluster/CRDT swarm (`state/crdt` stays deferred; take an upstream CRDT

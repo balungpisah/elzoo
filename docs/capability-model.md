@@ -113,7 +113,7 @@ the Piece Ledger; runtime discovery is a different capability.
 
 [ADR-0005](adr/0005-ash-foundation-and-upstream-first.md) makes Ash the preferred
 candidate for resource/action applications. Its isolated ELZ-015 experiment
-exercises shared direct/tool actions, authorization and sequential lifecycle
+exercised shared direct/tool actions, authorization and sequential lifecycle
 rules. Durable storage, jobs, concurrency and actual authentication still need
 their own checks. Reuse the resource/action machinery when it fits; do not
 make every pure Piece depend on Ash or duplicate its framework in Elzoo.
