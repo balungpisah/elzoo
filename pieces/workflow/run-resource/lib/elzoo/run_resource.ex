@@ -141,11 +141,8 @@ defmodule Elzoo.RunResource do
   def handle_info(message, s) when message in [:renew, :deadline] do
     # A timer renews the lease and commits expiry when it is due; it commits nothing else,
     # so an idle owner adds no state record and no receipt.
-    s =
-      if message == :renew,
-        do: %{s | renew_timer: nil},
-        else: %{s | deadline_timer: nil}
-
+    # Keep the reference until rearming cancels it. An early or stale message
+    # can arrive while the current timer for this purpose is still live.
     case renew(s) do
       {:ok, s} ->
         case expire_first(s, now(s)) do
@@ -166,6 +163,8 @@ defmodule Elzoo.RunResource do
         handle_timer_failure(message, s, reason)
     end
   end
+
+  def handle_info(_, s), do: {:noreply, s}
 
   defp handle_timer_failure(message, s, :unavailable) do
     remaining = lease_remaining_ms(s)
