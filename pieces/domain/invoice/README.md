@@ -244,8 +244,7 @@ PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 
 - 2026-12-24 — If a stored amount needed for arithmetic or display cannot be decoded,
   the transaction now rolls back with `{:error, :unreadable}` instead of raising
-  `MatchError`. Duplicate comparisons now return the same refusal for malformed stored amounts
-  instead of `:conflict`. Valid older snapshots still compare by version-free value.
+  `MatchError`. When a duplicate comparison reaches a malformed stored amount, it returns `{:error, :unreadable}`. A matching request digest can establish a duplicate without decoding amounts, and an earlier field mismatch can still return `{:error, :conflict}`. Valid older snapshots still compare by version-free value.
   Handle the refusal explicitly. Repair malformed values or restore the original
   Money snapshot and migrate the amount before retrying.
 
