@@ -45,8 +45,10 @@ the work before killing it directly (ELZ-507 P4). Otherwise the call's process
 is ended, within ELZ-507's Limits (a long native call, a remote supervisor's
 distribution channel), and that stops the exchange, because `call/2` runs
 `Req.request/1` synchronously in it. The same process parses a successful JSON
-body before returning. The wire limit does not cap decoded heap size. Item
-translation and vector checks still run in the send task outside that bound.
+body before returning. The wire limit does not cap decoded heap size. The
+parsed object is copied from the call process to the guard and then to the
+send task. Item translation and vector checks still run in the send task
+outside that bound.
 
 ## Needs
 

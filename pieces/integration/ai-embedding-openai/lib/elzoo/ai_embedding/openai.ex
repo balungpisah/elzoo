@@ -173,8 +173,9 @@ defmodule Elzoo.AiEmbedding.OpenAI do
   defp exchange({:ok, %Req.Response{} = r}) do
     case r.private[:elzoo_raw] do
       %{oversize: false, status: status, body: body} = raw when status in 200..299 ->
-        # Parse in the bounded call process. Do not copy the wire body into
-        # the send task or defer JSON parsing until after the deadline.
+        # Parse here so JSON parsing counts toward the call deadline.
+        # The wire binary was shared by reference. The parsed term is
+        # copied to the guard and then to the send task.
         {:ok, %{raw | body: parse_body(body)}}
 
       %{} = raw ->
