@@ -2,7 +2,7 @@
 """Classify repository changes for CI routing and `mix check --piece`.
 
 A change is documentation only when it has at least one changed path and every changed path is a
-regular file under `docs/` or `tasks/`, or one of the root files README.md, GOAL.md, PLAN.md,
+regular file under `docs/` or `tasks/`, or one of the root files README.md, GOAL.md,
 AGENTS.md and CLAUDE.md, except `docs/consuming.md`, which `Elzoo.Export` copies into every export
 (so the export tests and the copied consumers read it). Everything else is code or configuration
 for this purpose: `.github/`, `scripts/`, `lib/`, `test/`, `pieces/`, `config/`, `registry/`,
@@ -48,15 +48,14 @@ sys.dont_write_bytecode = True
 
 DOC_DIRS = ("docs/", "tasks/")
 # Root documentation files not read by any code or test (guarded by test-ci-change-class.py).
-DOC_ROOT_FILES = {"README.md", "GOAL.md", "PLAN.md", "AGENTS.md", "CLAUDE.md"}
+DOC_ROOT_FILES = {"README.md", "GOAL.md", "AGENTS.md", "CLAUDE.md"}
 # Files below docs/ or tasks/ that code reads (checked by test-ci-change-class.py against lib/, test/, pieces/).
 READ_BY_CODE = {"docs/consuming.md"}
 # Git's raw format: ":<old mode> <new mode> <old sha> <new sha> <status>", then the path, NUL separated.
 RAW = re.compile(r"^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([A-Z])$")
 SPECIAL_MODES = {"120000", "160000"}  # symlink, submodule
 # Small gate: the index and generated files that a Piece PR may update alongside pieces/<family>/<name>/.
-INDEX_FILES = {"registry/catalogue.json", "docs/plans/release-plan.json", "LEDGER.md", "docs/plans/views.md",
-               "docs/plans/dependencies.mmd"}
+INDEX_FILES = {"registry/catalogue.json", "LEDGER.md"}
 PIECE_SEGMENT = re.compile(r"[a-z0-9][a-z0-9-]*")
 # Strictly planned-only catalogue additions: new planned rows in catalogue.json plus generated LEDGER.md rows.
 PLANNED_FILES = ("registry/catalogue.json", "LEDGER.md")
@@ -263,7 +262,6 @@ def piece_only(entries):
 
 
 SPIKE_PREFIXES = ("spikes/ash_foundation/", "spikes/gleam_ui/")
-SPIKE_INDEX = {"docs/plans/release-plan.json", "docs/plans/views.md", "docs/plans/dependencies.mmd"}
 
 
 def spike_only(entries):
@@ -277,7 +275,7 @@ def spike_only(entries):
         if path.startswith(SPIKE_PREFIXES):
             found = True
             ash = ash or path.startswith(SPIKE_PREFIXES[0])
-        elif not (doc_path(path) or path in SPIKE_INDEX):
+        elif not doc_path(path):
             return False, False
     return found, ash if found else False
 

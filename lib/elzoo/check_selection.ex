@@ -32,8 +32,6 @@ defmodule Elzoo.CheckSelection do
   # ELZ-603: conservatively declare every ordinary root test as depending on all Pieces.
   # Pass the directory (not an inventory of files) to Mix, so its normal recursive discovery and ignore
   # rules apply, including for newly added tests. The existing consumer-tag filters still apply.
-  # docs/plans/release-plan.json, docs/plans/views.md and docs/plans/dependencies.mmd are read by no ExUnit test:
-  # they are frozen historical planning records.
   @piece_root_tests ["test"]
 
   def consumer_ids, do: @consumer_ids
