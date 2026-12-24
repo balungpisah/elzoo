@@ -1055,9 +1055,12 @@ defmodule Elzoo.RunHostProfileTest do
 
       # Release the local_work task: Runner's lease check rejects it and triggers loss without journaling
       # and without leaking the local_work payload into warning logs.
+      suspend_at_loss(host, :local_lost)
+
       log =
         ExUnit.CaptureLog.capture_log(fn ->
           send(work_pid, :finish)
+          assert_receive {:suspended, :local_lost}, 5_000
           assert_receive {:lost, :local_lost, {:lease_lost, %{holder: "other-node"}}}, 5_000
           eventually(fn -> run(host, :local_lost) == nil end)
         end)
@@ -1381,9 +1384,12 @@ defmodule Elzoo.RunHostProfileTest do
       # seizure and must detect lease loss instead of bypassing LeaseCheck.
       unit_heads_before = heads(env, "unit/" <> spec.unit)
 
+      suspend_at_loss(host, :term_lost)
+
       log =
         ExUnit.CaptureLog.capture_log(fn ->
           send(late_stub, :release)
+          assert_receive {:suspended, :term_lost}, 5_000
           assert_receive {:lost, :term_lost, {:lease_lost, %{holder: "other-node"}}}, 5_000
           eventually(fn -> run(host, :term_lost) == nil end)
         end)
@@ -1409,6 +1415,27 @@ defmodule Elzoo.RunHostProfileTest do
 
       assert_receive {:lost, :term_lost_caller, {:lease_lost, %{holder: "other-node"}}}, 5_000
     end
+  end
+
+  # Exercise the schedule where teardown kills the worker before it can process
+  # the reply to its loss observation. The warning must still reach the log.
+  defp suspend_at_loss(host, ref) do
+    worker = run(host, ref).worker
+    test = self()
+
+    :ok =
+      :sys.install(
+        host,
+        {fn
+           _, {:in, {:"$gen_call", {^worker, _}, request}}, _ when elem(request, 0) == :observed ->
+             true = :erlang.suspend_process(worker)
+             send(test, {:suspended, ref})
+             :done
+
+           state, _, _ ->
+             state
+         end, nil}
+      )
   end
 
   defp add_schema(schemas, id) do

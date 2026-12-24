@@ -180,7 +180,7 @@ defmodule Elzoo.RunHost do
         {:error, :unavailable}
 
       reason ->
-        GenServer.call(host, {:observed, run_ref, snapshot.token, snapshot.generation, reason})
+        GenServer.call(host, {:observed, run_ref, snapshot.token, snapshot.generation, reason, nil})
     end
   end
 
@@ -427,10 +427,14 @@ defmodule Elzoo.RunHost do
   # A caller's reading of a lost or expired lease, against the snapshot of one renewal
   # generation: a loss only while that snapshot is still the Run's own. After a renewal
   # was confirmed (or for another tenure) the caller is admitted again from a fresh one.
-  def handle_call({:observed, run_ref, token, generation, reason}, _, s) do
+  def handle_call({:observed, run_ref, token, generation, reason, report}, _, s) do
     case s.runs[run_ref] do
       %{token: ^token, lease: %{generation: ^generation}} ->
-        {:reply, {:error, :lease_lost}, lost(s, run_ref, reason)}
+        # Teardown can kill the reporting worker before it receives our reply.
+        # Only a current observation warrants a warning. A stale one retries.
+        if report, do: Runner.report_loss(run_ref, report)
+        reply = if report, do: {:error, :reported}, else: {:error, :lease_lost}
+        {:reply, reply, lost(s, run_ref, reason)}
 
       _ ->
         {:reply, :stale, s}
