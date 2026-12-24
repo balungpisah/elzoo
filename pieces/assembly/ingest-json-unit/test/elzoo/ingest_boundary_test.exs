@@ -354,19 +354,28 @@ defmodule Elzoo.IngestBoundaryTest do
       assert result(placement, units)["value"] == nil
       id = if placement == :fused, do: "pipeline", else: "dedup"
       old = Elzoo.IngestHost.lookup(sup, id)
+      monitor = Process.monitor(old)
       Process.exit(old, :kill)
-      replacement(sup, id, old, 1000)
+      assert_receive {:DOWN, ^monitor, :process, ^old, :killed}, 5_000
+      deadline = System.monotonic_time(:millisecond) + 5_000
+      replacement(sup, id, old, deadline)
       expected = if placement == :fused, do: 10, else: 20
       assert result(placement, units)["value"] == expected
     end
   end
 
-  defp replacement(_, _, _, 0), do: flunk("no replacement")
-
-  defp replacement(sup, id, old, n) do
+  defp replacement(sup, id, old, deadline) do
     case Elzoo.IngestHost.lookup(sup, id) do
-      pid when is_pid(pid) and pid != old -> pid
-      _ -> replacement(sup, id, old, n - 1)
+      pid when is_pid(pid) and pid != old ->
+        pid
+
+      value when value == old or value == :restarting ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          flunk("Unit did not restart, last lookup returned #{inspect(value)}")
+        end
+
+        Process.sleep(5)
+        replacement(sup, id, old, deadline)
     end
   end
 end
