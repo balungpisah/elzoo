@@ -258,15 +258,21 @@ defmodule Elzoo.RequestRouteRetryCompositionTest do
 
   test "S14/S15 deadlines before dispatch and during flight" do
     stub = child(Stub, parent: self(), hold_first: true)
-    runner = runner(:fused, %{"worker" => stub}, now_ms: fn -> 1000 end, attempt_timeout_ms: 3_000)
+    runner = runner(:fused, %{"worker" => stub}, now_ms: fn -> 1000 end, attempt_timeout_ms: 15_000)
 
     assert {:error, {:expired, _}} =
              R.submit(runner, Map.put(request("expired"), "deadline_unix_ms", 999))
 
     refute_receive {:dispatch, ^stub, _}, 10
+
+    # Settle before either the Unit call (5 s) or the attempt (15 s) can wake
+    # the Runner and make it notice an overdue deadline on another path.
+    cutoff = System.monotonic_time(:millisecond) + 4_000
     assert {:ok, ref} = R.submit(runner, Map.put(request("flight"), "deadline_unix_ms", 2000))
     assert_receive {:dispatch, ^stub, _}
-    assert_receive {Retry, ^ref, {:dead_lettered, record}}, 5_000
+    remaining = max(0, cutoff - System.monotonic_time(:millisecond))
+    assert_receive {Retry, ^ref, {:dead_lettered, record}}, remaining
+    assert System.monotonic_time(:millisecond) <= cutoff
     assert record["reason"] == "deadline_expired"
   end
 
