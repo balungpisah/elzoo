@@ -555,19 +555,8 @@ defmodule Elzoo.LedgerCheckout do
            approved: %{amount: d.approved_amount, recipient: d.approved_recipient},
            approval_ref: d.approval_ref
          }) do
-      {:ok, created} when created in [:applied, :duplicate] ->
-        by_state(b, tenant, d, payment_id, 2)
-
-      # create/3 can also return :conflict when it cannot decode the stored amount.
-      # Only record a definite conflict after the existing payment can be read.
-      {:error, :conflict} ->
-        case PaymentLifecycle.get(b.payments, tenant, %{payment_id: payment_id}) do
-          {:ok, _} -> {:fail, :conflict}
-          other -> piece(other)
-        end
-
-      other ->
-        piece(other)
+      {:ok, created} when created in [:applied, :duplicate] -> by_state(b, tenant, d, payment_id, 2)
+      other -> piece(other)
     end
   end
 

@@ -176,9 +176,9 @@ post's `"elzoo.ledger-checkout wallet"`, and every journal reversal's
   record nothing and are returned as `resume/3`'s own error: the Pieces check them before their
   idempotency check, so they can follow an `:unavailable` that did commit.
   An unreadable checkout declaration, compensation frame, invoice or payment can return
-  `{:error, :unreadable}`. The affected step keeps its state. A payment creation conflict
-  requires a readable payment before it counts as a definite failure, since an unknown
-  registry version can also cause that conflict. The journal's
+  `{:error, :unreadable}`. The affected step keeps its state. A payment whose stored
+  amount cannot be decoded is `create/3`'s `{:error, :unreadable}`, not its `:conflict`,
+  so a payment creation conflict is a definite failure. The journal's
   `{:error, :invalid}` while the binding's journal value no longer passes
   `Elzoo.Journal.valid?/1` (a code upgrade of `Elzoo.Money.Registry` during the call) is the
   same: the binding is stale, not the posting refused, so the step stays `started` (or
