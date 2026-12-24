@@ -29,11 +29,11 @@ defmodule Elzoo.DurableJob.Submitter do
   @doc "Default call timeouts derive from `Elzoo.DurableJob.writer_timeout_ms/0`."
   def submit(server, request, timeout \\ 3 * Elzoo.DurableJob.writer_timeout_ms() + 5_000)
       when call_timeout(timeout),
-    do: GenServer.call(server, {:submit, request}, timeout)
+      do: GenServer.call(server, {:submit, request}, timeout)
 
   def known?(server, job_key, timeout \\ Elzoo.DurableJob.writer_timeout_ms() + 5_000)
       when call_timeout(timeout),
-    do: GenServer.call(server, {:known, job_key}, timeout)
+      do: GenServer.call(server, {:known, job_key}, timeout)
 
   @impl true
   def init(opts) do
