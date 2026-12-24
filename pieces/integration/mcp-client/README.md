@@ -178,8 +178,9 @@ recipient has exited, the content is lost and the settlement is unchanged; a con
 that needs durable content retains it after receipt.
 
 For a synchronous call, the Adapter looks up a temporary process alias in the
-recipient's process dictionary at the start of the attempt. This single-key
-lookup needs OTP 26.2 or later. The recipient must be on the Adapter's node.
+recipient's process dictionary at the start of the attempt. This lookup
+needs an OTP release whose `process_info/2` accepts `{:dictionary, key}`. The
+recipient must be on the Adapter's node.
 Returning from `call_tool/3` deactivates the alias, dropping a later reply
 without cancelling work or changing settlement. An Adapter starting outside
 the wait uses ordinary pid delivery, as does a recipient hiding its dictionary
