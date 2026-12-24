@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# ELZ-010 job-provider comparison (exploration evidence for docs/work/ELZ-010.md).
+# ELZ-010 job-provider comparison.
 defmodule ElzooAshSpike.JobRepo do
   use AshPostgres.Repo, otp_app: :elzoo_ash_spike, warn_on_missing_ash_functions?: false
   def installed_extensions, do: []

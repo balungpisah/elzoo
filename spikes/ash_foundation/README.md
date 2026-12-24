@@ -61,8 +61,7 @@ placement. No LLM API call, secret, authentication server or MCP server is used.
 `test/work_test.exs` contains executable scenarios for valid direct/tool
 execution, denied calls, tenant filtering, invalid inputs/transitions and
 supervised background invocation. These are tests of this declared boundary,
-not proofs of Ash or all possible access-control configurations. Current
-execution results are recorded in `docs/work/ELZ-015.md` at the repository root.
+not proofs of Ash or all possible access-control configurations.
 
 - ETS is volatile and has no transactions. Sequential transition checks do
   not protect against stale records or simultaneous updates; production use

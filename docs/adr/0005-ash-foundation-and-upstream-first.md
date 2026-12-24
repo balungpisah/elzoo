@@ -29,6 +29,10 @@ There are complementary responsibilities:
 - Elzoo supplies the missing policy, explicit composition Contracts, source
   distribution and evidence ledger. Consumers own their chosen dependencies.
 
+On a non-transactional store, decide create authorization from input and
+context before insertion. Recheck tool access at dispatch even when the
+caller has a cached descriptor from discovery.
+
 An Ash-based Assembly may directly use public Ash APIs. Do not invent a wrapper
 that merely renames them. An actual Cure/Elixir value or Effect translation
 earns an Adapter when needed. Do not duplicate a resource's state-transition

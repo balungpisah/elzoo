@@ -2,9 +2,7 @@
 
 This page lists the owner choices and the deliberate limits that shape what
 the Elzoo Pieces do. Each entry says what was chosen, why, what it means for
-you when you use the Pieces, and how to change it. Each entry links its
-source; when this page and a source differ, the source wins. Later waves add
-their choices to this page.
+you when you use the Pieces, and how to change it. Piece READMEs and manifests define current Contracts.
 
 ## How a change works
 
@@ -33,28 +31,21 @@ their choices to this page.
 
 ## Wave 5 owner choices (2026-11-20)
 
-Sources: the 2026-11-20 entries in
-[bot-platform.md](plans/bot-platform.md#owner-decisions-that-are-still-open)
-and the postures in
-[bot-platform-wave5.md](plans/bot-platform-wave5.md#wave-5-green-flag-readiness-and-locked-design-posture).
-
 ### No identity provider in core
 
 - **Chosen.** No core Piece runs a login. `integration/token-verify` checks a
   bearer JWT or an API key offline against pinned configuration and returns a
   `domain/principal`. OIDC or passkey login is a consumer recipe
-  ([ELZ-268](../tasks/ELZ-268-token-verify.md)).
+  ([ELZ-268](https://github.com/balungpisah/elzoo/issues/616)).
 - **Why.** Login ceremonies stay with your web stack, for example an `oidcc`
   recipe, which feeds verified facts into `integration/token-verify` and
-  `domain/principal`; no core Piece wraps AshAuthentication
-  ([wave plan](plans/bot-platform-wave5.md#all-28-candidate-handles)).
+  `domain/principal`; no core Piece wraps AshAuthentication.
 - **For you.** Your application runs the login and supplies the pinned keys.
   `integration/token-verify` has no JWKS fetch or rotation, no single-use
   `jti`, no ES256, no JWE and no OIDC ceremony.
 - **To change.** Add the login to your application; no Piece changes. An
   Elzoo-owned OIDC Adapter would be its own provider-prerequisite task, only
-  if a consumer needs one
-  ([wave plan](plans/bot-platform-wave5.md#provider-prerequisites-and-open-notes)).
+  if a consumer needs one.
   Key fetch or another algorithm in `integration/token-verify` changes its
   accepted inputs: under the ID rule.
 
@@ -69,7 +60,7 @@ and the postures in
   Contract of `domain/authorization` (posture 4).
 - **For you.** An outage of a policy source refuses work instead of allowing
   it. In `domain/kill-switch`, a missing, unreadable or malformed read is a
-  refusal ([ELZ-281](../tasks/ELZ-281-kill-switch.md)). To get `ASK` for an
+  refusal ([ELZ-281](https://github.com/balungpisah/elzoo/issues/645)). To get `ASK` for an
   abstention, declare it in the rule.
 - **To change.** Allowing on an unknown result would change the failure
   guarantees of the Pieces that follow this choice: under the ID rule.
@@ -93,7 +84,7 @@ and the postures in
   wrapped keys until the database reclaims them, and a restored backup can
   open an erased subject's entries while the KEK version that wrapped its key
   exists. No artifact or object tombstones and no retention schedule
-  ([ELZ-279](../tasks/ELZ-279-retention-erasure.md)).
+  ([ELZ-279](https://github.com/balungpisah/elzoo/issues/643)).
 - **Warning: destroying a KEK version also removes live data.** A subject key
   is wrapped once, under the KEK version that was current at the subject's
   first `put`, and is never re-wrapped. Destroying that KEK version makes
@@ -122,10 +113,10 @@ and the postures in
   `allowed_scopes`, and a space outside its `allowed_spaces` gives none. For a
   human or service principal the memberships alone are its authority; its
   allowed scopes and spaces bound only what it can delegate
-  ([ELZ-269](../tasks/ELZ-269-membership.md)).
+  ([ELZ-269](https://github.com/balungpisah/elzoo/issues/620)).
 - **Why.** An agent acts for its parent and never exceeds the parent's
   authority; a delegation that asks for more is refused whole
-  ([ELZ-267](../tasks/ELZ-267-principal.md)). For a human or service, the
+  ([ELZ-267](https://github.com/balungpisah/elzoo/issues/615)). For a human or service, the
   allowed scopes and spaces bound what it delegates; the record gives no
   further reason.
 - **For you.** An agent resolves its parent's memberships; a membership naming
@@ -139,7 +130,7 @@ and the postures in
 
 - **Chosen.** `integration/encryption` seals with one AES-256-GCM layer under
   the caller-held per-subject key: no ChaCha20-Poly1305 and no wrapped data
-  keys ([ELZ-273](../tasks/ELZ-273-encryption.md)).
+  keys ([ELZ-273](https://github.com/balungpisah/elzoo/issues/624)).
 - **Why.** The owner fixed this scope at Wave 5 Level 2; the record gives no
   further reason. The Piece is a narrow Adapter over OTP `:crypto` with no
   custom primitive, and one key per subject means that destroying the key
@@ -155,7 +146,7 @@ and the postures in
 - **Chosen.** `integration/egress-policy` admits an outbound URL and returns
   its checked public addresses. It ships no HTTP client: redirects and
   response bounds are transport duties
-  ([ELZ-271](../tasks/ELZ-271-egress-policy.md)).
+  ([ELZ-271](https://github.com/balungpisah/elzoo/issues/622)).
 - **Why.** A Req-based guard would start one Finch instance per distinct
   hostname and never stop it, so it would grow without bound on
   tenant-supplied hosts.
@@ -164,7 +155,7 @@ and the postures in
   including any nondefault port, for `Host`, treats a redirect as a new URL through
   `resolve/3`, and bounds the body. For `integration/mcp-runtime`, redirect
   refusal and the response cap are duties of ex_mcp and
-  `integration/mcp-client` ([ELZ-283](../tasks/ELZ-283-mcp-runtime.md)).
+  `integration/mcp-client` ([ELZ-283](https://github.com/balungpisah/elzoo/issues/647)).
 - **To change.** Write the fetch in your application. A fetch helper in Elzoo
   is a task under the ID rule.
 
@@ -172,7 +163,7 @@ and the postures in
 
 - **Chosen.** One-use invitations are durable checked commands in
   `workflow/tenant-lifecycle`, not part of `domain/membership`
-  ([ELZ-284](../tasks/ELZ-284-tenant-lifecycle.md)).
+  ([ELZ-284](https://github.com/balungpisah/elzoo/issues/648)).
 - **Why.** Single use needs a durable compare-and-set, which a pure membership
   Piece cannot hold; `assembly/checked-command` has one.
 - **For you.** Your host makes a random code, sends it out of band and passes
@@ -189,7 +180,7 @@ and the postures in
 
 - **Chosen.** `domain/kill-switch` refuses a reason that starts with the bytes
   `lifecycle` (so `lifecyclex` too); only `workflow/tenant-lifecycle` uses it
-  ([ELZ-281](../tasks/ELZ-281-kill-switch.md)).
+  ([ELZ-281](https://github.com/balungpisah/elzoo/issues/645)).
 - **Why.** A lifecycle transition writes the status and its own `lifecycle`
   switch in one append, and an operator's switch stays
   independent: `activate` does not release it.
@@ -203,7 +194,7 @@ and the postures in
 - **Chosen.** The test databases get one fixed role `elzoo_app` (`NOLOGIN
   NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`), granted to `elzoo_test` for
   `SET ROLE` only; `elzoo_test` gains no attribute
-  ([ELZ-285](../tasks/ELZ-285-test-app-role.md)).
+  ([ELZ-285](https://github.com/balungpisah/elzoo/issues/649)).
 - **Why.** The hosted `elzoo_test` owns its database, so without a second
   role the non-owner row-security boundary could not be exercised in a hosted
   run, and giving `elzoo_test` `CREATEROLE` would widen the test role for
@@ -221,11 +212,10 @@ and the postures in
 
 ## Limits of the Wave 5 acceptance (ELZ-286)
 
-[ELZ-286](../tasks/ELZ-286-wave5-tenancy-acceptance.md) runs the Wave 5 Pieces
+[ELZ-286](https://github.com/balungpisah/elzoo/issues/650) runs the Wave 5 Pieces
 together on PostgreSQL. It shows only its finite tested composition; its
-[report's Limits](research/wave5-tenancy.md#limits) are the full list, and the
-[wave closure](plans/bot-platform-wave5.md#wave-5-closure-and-open-defect-handoff)
-restates them. An acceptance has no Piece output, so a later acceptance task
+[report's Limits](research/wave5-tenancy.md#limits) are the full list.
+An acceptance has no Piece output, so a later acceptance task
 that adds what is missing needs no Piece ID; only a change of a Piece follows
 the ID rule.
 
@@ -243,7 +233,7 @@ the ID rule.
 - **Chosen.** A RunEngine gate cannot see a kill switch engaged during its
   Run; live Runs stop through the host's Run control (`control/4`).
 - **Why.** A RunEngine gate sees only the read taken before `start_link/1`
-  ([ELZ-281](../tasks/ELZ-281-kill-switch.md)).
+  ([ELZ-281](https://github.com/balungpisah/elzoo/issues/645)).
 - **For you.** When you engage a switch, pause the live Runs yourself with
   `control/4`.
 - **To change.** A gate that sees a switch during a Run would change
@@ -255,7 +245,7 @@ the ID rule.
   public endpoint is not.
 - **Why.** `integration/egress-policy` refuses loopback and private addresses
   by design, so a test server cannot be reached through it
-  ([ELZ-283](../tasks/ELZ-283-mcp-runtime.md)).
+  ([ELZ-283](https://github.com/balungpisah/elzoo/issues/647)).
 - **For you.** The `integration/mcp-client` loopback tests are the transport
   evidence; a successful public connect is not exercised in Elzoo.
 - **To change.** Exercise your own public server.
@@ -274,7 +264,7 @@ the ID rule.
 - **Chosen.** The RunEngine Run, Unit, Effect intent, evidence and transcript
   stores run as the application role, as do CheckedCommand, the vault and the
   consumer tables
-  ([ELZ-327](../tasks/ELZ-327-run-engine-stores-as-app-role.md); until it, the
+  ([ELZ-327](https://github.com/balungpisah/elzoo/issues/760); until it, the
   RunEngine stores ran on the RunEngine fixture's owner connection). The owner
   keeps the engine schema and its migration and grants the role only the
   Store-table privileges the Store needs, with no `DELETE` or `TRUNCATE`. The
@@ -286,9 +276,6 @@ the ID rule.
   be a task of its own.
 
 ## Wave 5 coordinator decisions
-
-These are recorded on their issues
-([wave closure](plans/bot-platform-wave5.md#wave-5-closure-and-open-defect-handoff)).
 
 ### A runtime MCP context is bound to its admission
 
@@ -317,18 +304,13 @@ These are recorded on their issues
 
 ## Wave 6 owner choices (2026-11-21)
 
-Sources: the 2026-11-21 entries in
-[bot-platform.md](plans/bot-platform.md#owner-decisions-that-are-still-open)
-and the questions in
-[bot-platform-wave6.md](plans/bot-platform-wave6.md#provider-prerequisites-and-open-questions).
-
 ### Usage, allowance and dead-letter records in Piece-owned tables (Q1 A)
 
 - **Chosen.** `domain/metering`, `domain/quota` and `delivery/dead-letter-store`
   each install their own plain Ecto tables with `Migration.install/1`, protected
   by `state/tenant-isolation`
-  ([ELZ-299](../tasks/ELZ-299-metering.md),
-  [ELZ-301](../tasks/ELZ-301-dead-letter-store.md)).
+  ([ELZ-299](https://github.com/balungpisah/elzoo/issues/690),
+  [ELZ-301](https://github.com/balungpisah/elzoo/issues/692)).
 - **Why.** The ready Store tables are not under row security and give no sum
   query; a period total over a Store stream would read every record.
 - **For you.** Run each Piece's migration in your Repo, connect as a
@@ -380,7 +362,7 @@ and the questions in
 
 - **Chosen.** An allowance's `period_kind` is `:utc_month` in version 1;
   unused allowance does not carry over
-  ([ELZ-300](../tasks/ELZ-300-entitlement.md)). Metering and quota take the
+  ([ELZ-300](https://github.com/balungpisah/elzoo/issues/691)). Metering and quota take the
   period as an opaque host ID.
 - **Why.** It is the simplest period that every consumer can compute.
 - **For you.** Pass your period ID, for example `2026-11`.
@@ -390,7 +372,7 @@ and the questions in
 
 - **Chosen.** `workflow/eval` runs scripted cases through
   `runtime/recipe-test` with a closed check set
-  ([ELZ-302](../tasks/ELZ-302-eval.md)).
+  ([ELZ-302](https://github.com/balungpisah/elzoo/issues/693)).
 - **Why.** Live models need credentials and are not repeatable in CI; a
   model-graded judge would make a model's word the evidence.
 - **For you.** A passing report shows that a recipe handles the scripted
@@ -400,7 +382,7 @@ and the questions in
 ### No Run or model metrics in Wave 6 (Q8 A)
 
 - **Chosen.** Counts are `domain/metering`; seeing is the Run transcript
-  ([ELZ-298](../tasks/ELZ-298-run-transcript.md)), which emits no telemetry.
+  ([ELZ-298](https://github.com/balungpisah/elzoo/issues/688)), which emits no telemetry.
 - **Why.** Metrics would touch four ready Pieces; no consumer asks yet.
 - **For you.** Build dashboards from metering totals, or add your own events.
 - **To change.** Additive (below).
@@ -437,13 +419,11 @@ and the questions in
 
 ## Limits of the Wave 6 acceptance (ELZ-323)
 
-[ELZ-323](../tasks/ELZ-323-wave6-count-and-see-acceptance.md) runs the Wave 6
+[ELZ-323](https://github.com/balungpisah/elzoo/issues/746) runs the Wave 6
 Pieces together on PostgreSQL, with the application connection as the
 `elzoo_app` role. It shows only its finite tested composition; its
-[report's Limits](research/wave6-count-and-see.md#limits) are the full list,
-and the
-[wave closure](plans/bot-platform-wave6.md#wave-6-closure-and-open-handoff)
-restates them. An acceptance has no Piece output, so a later acceptance task
+[report's Limits](research/wave6-count-and-see.md#limits) are the full list.
+An acceptance has no Piece output, so a later acceptance task
 that adds what is missing needs no Piece ID; only a change of a Piece follows
 the ID rule.
 
@@ -506,7 +486,7 @@ the ID rule.
   of Wave 5, which states the reason, what it means for you and how to change
   it. ELZ-323 merged with those stores on the RunEngine fixture's owner
   connection, a limit the coordinator accepted (review blocker B1);
-  [ELZ-327](../tasks/ELZ-327-run-engine-stores-as-app-role.md) moved them to
+  [ELZ-327](https://github.com/balungpisah/elzoo/issues/760) moved them to
   `elzoo_app`.
 - **To change.** Composing the Store tables with `state/tenant-isolation` would
   be a task of its own.
@@ -541,16 +521,13 @@ the ID rule.
 
 ## Wave 6 coordinator decisions
 
-These are set in the published task texts
-([wave plan](plans/bot-platform-wave6.md#status-and-scope)).
-
 ### A reversal never takes a wallet below zero
 
 - **Chosen.** In `domain/journal`, a reversal is an ordinary posting under the
   same balance rule: a reversal that would take an account with
   `allow_negative: false` (a wallet) below zero is refused
   `insufficient_funds`, and nothing is posted
-  ([ELZ-297](../tasks/ELZ-297-journal.md)).
+  ([ELZ-297](https://github.com/balungpisah/elzoo/issues/687)).
 - **Why.** The flag forbids a negative balance without exception, so a wallet
   balance is never negative, also under a correction.
 - **For you.** Before you reverse a credit to a wallet that has been spent,
@@ -564,9 +541,9 @@ These are set in the published task texts
 - **Chosen.** `domain/journal`, `domain/metering` and
   `delivery/dead-letter-store` check that their transaction runs at READ
   COMMITTED and refuse `isolation` otherwise
-  ([ELZ-297](../tasks/ELZ-297-journal.md),
-  [ELZ-299](../tasks/ELZ-299-metering.md),
-  [ELZ-301](../tasks/ELZ-301-dead-letter-store.md)).
+  ([ELZ-297](https://github.com/balungpisah/elzoo/issues/687),
+  [ELZ-299](https://github.com/balungpisah/elzoo/issues/690),
+  [ELZ-301](https://github.com/balungpisah/elzoo/issues/692)).
 - **Why.** Their row locks and conflict-free inserts give the stated results
   only at READ COMMITTED, and `state/tenant-isolation` cannot set the level.
 - **For you.** Keep the PostgreSQL default isolation on their Repo.
@@ -577,7 +554,7 @@ These are set in the published task texts
 
 - **Chosen.** The unit set of `domain/metering` and `domain/entitlement` is the
   `integration/ai-model` counter set plus one cache-write unit per TTL
-  ([ELZ-299](../tasks/ELZ-299-metering.md)).
+  ([ELZ-299](https://github.com/balungpisah/elzoo/issues/690)).
 - **Why.** Providers charge cache writes; an `integration/ai-model` usage holds
   them apart from the counters.
 - **For you.** Record each cache write as its own observation.
@@ -587,7 +564,7 @@ These are set in the published task texts
 
 - **Chosen.** A `workflow/eval` dataset case holds its input, script and
   checks; the host supplies the rest of the recipe-test spec once per run
-  ([ELZ-302](../tasks/ELZ-302-eval.md)).
+  ([ELZ-302](https://github.com/balungpisah/elzoo/issues/693)).
 - **Why.** The spec holds modules and functions, which JSON cannot carry, and
   one dataset can then test a changed recipe.
 - **For you.** Keep your recipe package and bindings in test code.
@@ -601,7 +578,7 @@ These are set in the published task texts
   against the grants the resolution lists; an allowance of a unit or period
   kind quota does not map is ignored. Settlements take no resolution. An
   open reservation is never freed by time; past its expiry it stays counted
-  until it is settled ([ELZ-303](../tasks/ELZ-303-quota.md)).
+  until it is settled ([ELZ-303](https://github.com/balungpisah/elzoo/issues/704)).
 - **Why.** A plan change, grace or revocation then applies at the next
   reservation, as a gate does, and a Run that may have started never loses its
   share.
@@ -617,7 +594,7 @@ These are set in the published task texts
   period has usage on that line, also usage of amount zero or unknown; a card
   line with no usage is not charged. Every known amount is charged, whatever
   its source (`:estimated`, `:provider_reported` or `:unknown`); each charged
-  line lists the sources it used ([ELZ-304](../tasks/ELZ-304-pricing.md)).
+  line lists the sources it used ([ELZ-304](https://github.com/balungpisah/elzoo/issues/705)).
 - **Why.** A tenant pays nothing for a model it never used, and a corrected
   estimate keeps its source in `domain/metering`, so excluding estimates would
   exclude corrected usage.
@@ -641,7 +618,7 @@ ID rule above).
 
 | Option | Piece | How it is added | Additive |
 | --- | --- | --- | --- |
-| Volume tiers | `domain/pricing` ([ELZ-304](../tasks/ELZ-304-pricing.md)) | An optional `tiers` field on a rate-card line; each line stands alone, so a card without tiers prices as before | Yes |
+| Volume tiers | `domain/pricing` ([ELZ-304](https://github.com/balungpisah/elzoo/issues/705)) | An optional `tiers` field on a rate-card line; each line stands alone, so a card without tiers prices as before | Yes |
 | Tenant-local month, rolling window | `domain/entitlement`, `domain/quota`, `domain/metering` | Entitlement gains a `period_kind` member; quota keys its allowance by a tagged window (`{:period, id}`) and gains a rolling window beside it; metering already takes an opaque period ID and keeps `observed_at_ms`, so a time-range total is a new read | Yes, while the stored `{:period, id}` encoding (its `window_tag` and `window_id`) stays as it is; a change to that encoding is breaking |
 | A reusable `assembly/tenant-edge` | new Assembly (RC-40) | Composes the public interfaces of verify, membership, authorization, kill-switch, entitlement, quota, Run, metering, pricing and journal; no Piece needs a private path for it | Not a change of a ready Piece: a new Piece ID for a new capability |
 | Run and model metrics | `runtime/telemetry`, `integration/observability`, `assembly/run-engine`, `integration/ai-text` | A new event family emitted in place; the transcript and metering stay as they are | Yes |
@@ -651,14 +628,34 @@ ID rule above).
 | A runtime turn-rule switch | `workflow/turn-policy`, `workflow/delegation` | An optional `set_rule` key of `elzoo.room.answer`, handled like `handoff_to` and allowed only through a policy key `rule_change: %{allowed, by}`; an `allowed_patterns` key of the delegation grant, narrowed per child like scopes | Yes |
 | Per-bot stop and resume | `workflow/turn-policy` | An optional member state | Yes |
 
+### Options that still need a caller
+
+These ideas were left open during design. Check the current Piece Contract
+before proposing one. The [Wave 9 report](research/wave9-tools-doors-models-money.md)
+covers the tested composition, including the scripted payment provider.
+
+| Boundary | Possible extensions and prerequisites |
+| --- | --- |
+| Events and channels | Keep normalization in each source Adapter and polling with the scheduler. Choose a server dependency explicitly for production ingress. Concrete chat or email channels, client tools with a live reply protocol, request streaming and adaptive load shedding need callers. |
+| Operations | Trace export, projections, feedback records and a separate adversarial evaluation tool need requirements beyond transcripts and eval cases. Consider a per-statement limit separately from the tenant transaction timeout. |
+| Scheduling and execution | Consider pause on failure, occurrence caps, manual triggers, jitter, passing the previous result, gradual recipe rollout, progress heartbeats and durable job key reuse separately. |
+| Search and memory | Options include trigram or approximate search, custom and per-query configurations, highlights, space lists, rank fusion or a reranking provider, more scopes and kinds, access labels, expiry sweeps, sealed content and built-in semantic recall. |
+| Documents and citations | PDF, office documents, other encodings, headings, links, source offsets, inline markers, cross-item quotes and approximate matches each need their own evidence. |
+| Knowledge ingestion | Consider parallel batches, vector reuse by digest and descriptor, step deadlines, smaller chunks, stranded-work recovery, scheduled refresh, internal metering, terminal purge and pinning the artifact head. Web and database connectors can submit artifacts. Drive also needs user OAuth and permission mirroring. |
+| Mail | Options include host validators, declaration changes at rollover, member addresses, refused-mail dead letters, expiry, purge, priority, push notifications and link archiving. |
+| Rooms | Consider a guarded rule switch with grant restrictions, member pause and resume, richer speaker decisions and turn payloads, a reusable agent answer wrapper, concurrent turns, summary carry, lifetime action reporting, timed rollover, nested rooms and chain deletion. Shared facts can use space memory. |
+| Delegation and work | Deeper authority, parent fan-out, child deadlines, a child action, busy-child control and resource transfer need explicit bounds. External A2A needs a peer and completion and cancellation rules. Human assignment and approval, dependencies, leases, schema criteria and intent deletion are separate choices. |
+| Expiry reports | Consider per-callable selection, root or ancestor delivery, other closure reasons, more slot facts, engine timers and held-report visibility in status or transcript. |
+| OAuth and MCP | Options include individual connections and lists, discovery, dynamic registration, private-key JWT and device flows, resources, prompts, tool-level exposure, idempotency metadata, progress, server authorization and stdio. OpenAPI tools and package vetting need their own trust checks. |
+| Webhooks and retry | Consider endpoint disablement, overlapping signatures for rotation, asymmetric signing, payload filters and tenant fan-out limits. Failure delays, additional jitter strategies and model retry integration must preserve dispatch uncertainty. |
+| Models | Evaluate document, audio, video, inline and output media, older-turn and tool-result images, streaming, batch, Vertex credentials and model-specific capabilities separately. Cost, health, latency, region, hedging and per-reason routing need explicit policy. Unknown dispatch stops automatic fallback. |
+| Billing | Authorization, capture, void, split settlement, disputes, multiple providers and currencies, proration, additional intervals, local anchors, stacking, minimums, dunning, tax, discounts, incomplete invoices and rendering need product rules. |
+| Checkout | Inventory reservations, step deadlines, operator resolution and a reusable saga boundary need evidence beyond the checkout log. |
+
 ## Composing plan types
 
-Each plan type is a composition of Pieces in your host. The planned Wave 6 root
-acceptance has one named group for each
-([ELZ-323](../tasks/ELZ-323-wave6-count-and-see-acceptance.md), group 7;
-[wave plan, Level 3](plans/bot-platform-wave6.md#level-3--mandatory-wave-6-root-consumer-acceptance-no-piece-output)).
-`domain/quota` and `domain/pricing` are published as Level 2 tasks
-([ELZ-303](../tasks/ELZ-303-quota.md), [ELZ-304](../tasks/ELZ-304-pricing.md)).
+Each plan type is a composition of Pieces in your host. See group 7 of the
+[Wave 6 acceptance](research/wave6-count-and-see.md) for tested combinations.
 
 - **Pay-as-you-go.** Record each Run's usage with `domain/metering`
   (unknown kept apart), price the period's totals with a `domain/pricing` card,
@@ -681,10 +678,6 @@ pay-as-you-go.
 
 ## Wave 7 owner choices (2026-11-22)
 
-Sources: the 2026-11-22 entries in
-[bot-platform.md](plans/bot-platform.md#owner-decisions-that-are-still-open)
-and the questions in
-[bot-platform-wave7.md](plans/bot-platform-wave7.md#provider-prerequisites-and-open-questions).
 The owner took every recommendation: option A for Q1–Q9 and option B for Q10.
 The 2026-11-22 answer did not restate the standing "no corner" rule of
 Wave 6 (above); the coordinator applies it to each Wave 7 Contract at
@@ -708,7 +701,7 @@ publication, and each task lists the options it keeps open.
 
 - **Chosen.** `integration/search-data` gains a lexical query in place over the
   same chunk rows, with one text search configuration declared per index
-  ([ELZ-331](../tasks/ELZ-331-search-data-text-delete-floor.md)). No `pg_trgm`.
+  ([ELZ-331](https://github.com/balungpisah/elzoo/issues/768)). No `pg_trgm`.
 - **Why.** Words and stems cover keyword search with no new extension; a
   separate Piece would copy every source and the filters.
 - **For you.** Declare the configuration (for example `simple`, `english` or
@@ -733,7 +726,7 @@ publication, and each task lists the options it keeps open.
 - **Chosen.** A `state/memory-record` record has exactly one scope of the closed
   set `{:tenant}`, `{:space, id}`, `{:subject, id}` and `{:bot, id}`; recall
   names the scopes that the caller may read
-  ([ELZ-332](../tasks/ELZ-332-memory-record.md)).
+  ([ELZ-332](https://github.com/balungpisah/elzoo/issues/769)).
 - **Why.** Bots need tenant knowledge and per-user preferences alike, and a
   closed set keeps erasure by subject defined.
 - **For you.** Choose the scope when you write; check in your host that the
@@ -770,7 +763,7 @@ publication, and each task lists the options it keeps open.
 - **Chosen.** A search-data binding that names a `state/tenant-isolation` prefix
   runs every statement under the tenant scope over protected tables; a binding
   without it is unchanged
-  ([ELZ-331](../tasks/ELZ-331-search-data-text-delete-floor.md)).
+  ([ELZ-331](https://github.com/balungpisah/elzoo/issues/768)).
 - **Why.** Knowledge chunks and memory indexes hold tenant content, and the
   floor guards against a forgotten filter, as for the Wave 6 tables.
 - **For you.** Protect the tables in an Ecto migration after the index is
@@ -813,15 +806,13 @@ publication, and each task lists the options it keeps open.
 
 ## Limits of the Wave 7 acceptance (ELZ-338)
 
-[ELZ-338](../tasks/ELZ-338-wave7-remember-and-know-acceptance.md) runs the
+[ELZ-338](https://github.com/balungpisah/elzoo/issues/810) runs the
 Wave 7 Pieces together on PostgreSQL with pgvector (16 when the task ran;
 hosted CI now runs the pinned PostgreSQL 19 image) and the disposable S3
 test server, with every Piece call and every RunEngine Store on the
 `elzoo_app` role. It shows only its finite tested composition; its
-[report's Limits](research/wave7-remember-and-know.md#limits) and its task's
-"Limits to state" are the full list, and the
-[wave closure](plans/bot-platform-wave7.md#wave-7-closure-and-open-handoff)
-restates them. Races inside one Piece, and the outcomes that the host maps
+[report's Limits](research/wave7-remember-and-know.md#limits) are the full list.
+Races inside one Piece, and the outcomes that the host maps
 but the acceptance does not reach, are that Piece's tests. An acceptance has
 no Piece output, so a later acceptance task that adds what is missing needs
 no Piece ID; only a change of a Piece follows the ID rule.
@@ -954,9 +945,6 @@ no Piece ID; only a change of a Piece follows the ID rule.
 
 ## Wave 7 coordinator decisions
 
-These are set in the published task texts
-([wave plan](plans/bot-platform-wave7.md#status-and-scope)).
-
 ### Each knowledge-ingest step bounds itself
 
 - **Chosen.** In `assembly/knowledge-ingest`, each Oban job keeps Oban's
@@ -972,7 +960,7 @@ These are set in the published task texts
   a late job never moves an ingest that another job has moved on. Oban's
   Lifeline `rescue_after` must exceed the largest deadline plus 60 s; its
   default of 60 minutes does
-  ([ELZ-334](../tasks/ELZ-334-knowledge-ingest.md)).
+  ([ELZ-334](https://github.com/balungpisah/elzoo/issues/797)).
 - **Why.** A deadline that the Piece owns holds whatever the host's Oban
   configuration; Lifeline then rescues only jobs whose node died.
 - **For you.** Keep Lifeline's `rescue_after` above the stated bound. On a slow
@@ -989,7 +977,7 @@ These are set in the published task texts
   admits nothing; under a volatile Memory Store an intent that is not found is
   `:unknown`, not `:not_dispatched`. `submit/3` names an artifact version, not `:head`. A
   cancel while the index write runs is refused `:indexing`
-  ([ELZ-334](../tasks/ELZ-334-knowledge-ingest.md)).
+  ([ELZ-334](https://github.com/balungpisah/elzoo/issues/797)).
 - **Why.** One call at a time keeps the provider's load and the attempt record
   simple; a volatile Store's lost intent is no evidence of no send; a pinned
   version makes every re-run read the same bytes; the index write cannot be
@@ -1000,9 +988,6 @@ These are set in the published task texts
 
 ## Wave 8 owner choices (2026-11-23)
 
-Sources: the 2026-11-23 entries in
-[bot-platform.md](plans/bot-platform.md#owner-decisions-that-are-still-open)
-and [the Wave 8 answers](plans/bot-platform-wave8.md#owner-answers-2026-11-23).
 The owner confirmed every recommendation ("Yes. Go"): option A for Q1–Q8,
 with Q2 and Q8 expanded. The standing "no corner" rule of Wave 6 (above)
 applies; each Wave 8 task lists the options it keeps open.
@@ -1012,7 +997,7 @@ applies; each Wave 8 task lists the options it keeps open.
 - **Chosen.** Each link of a room's chain is one Run on its own fresh Unit;
   the room rolls over before the 256 lifetime actions of `assembly/run-engine`
   and carries the turn-policy state over. The chain lives in
-  `delivery/durable-mailbox` ([ELZ-344](../tasks/ELZ-344-durable-mailbox.md));
+  `delivery/durable-mailbox` ([ELZ-344](https://github.com/balungpisah/elzoo/issues/822));
   its link transaction is the "one atomic step" of the 2026-11-21 chain
   decision: the old Run is terminal before it and the successor starts after
   it (the coordinator's reading).
@@ -1024,7 +1009,7 @@ applies; each Wave 8 task lists the options it keeps open.
 ### Four turn rules through one plug (Q2 A, expanded)
 
 - **Chosen.** `workflow/turn-policy`
-  ([ELZ-345](../tasks/ELZ-345-turn-policy.md)) has the rules `"addressed"`
+  ([ELZ-345](https://github.com/balungpisah/elzoo/issues/823)) has the rules `"addressed"`
   (presets lead bot and mention-only, with an optional host-vouched
   `reply_to_member`), `"round_robin"`, a bounded `"everyone"` and `"decided"`
   (strings in the policy's `"rule"` key, not atoms; one decision action
@@ -1053,7 +1038,7 @@ applies; each Wave 8 task lists the options it keeps open.
 
 ### One work item per child Run (Q4 A)
 
-- **Chosen.** `workflow/work-item` ([ELZ-347](../tasks/ELZ-347-work-item.md))
+- **Chosen.** `workflow/work-item` ([ELZ-347](https://github.com/balungpisah/elzoo/issues/825))
   keeps one item per child Run: intent, assignee, parent-close rule, the
   child's result as evidence, and acceptance by the parent Run's principal.
   It replaces RC-11.
@@ -1077,7 +1062,7 @@ applies; each Wave 8 task lists the options it keeps open.
 
 - **Chosen.** Every child agent is delegated from the root person or service
   with scopes inside its parent's; `workflow/delegation`
-  ([ELZ-346](../tasks/ELZ-346-delegation.md)) keeps the lineage and a declared
+  ([ELZ-346](https://github.com/balungpisah/elzoo/issues/824)) keeps the lineage and a declared
   `max_depth` (1..8). The default parent-close rule `:request_cancel` reaches
   a child only when it is idle, so a busy agent-loop child sees no cancel
   request before it ends (the coordinator's reading).
@@ -1111,15 +1096,13 @@ applies; each Wave 8 task lists the options it keeps open.
 
 ## Limits of the Wave 8 acceptance (ELZ-349)
 
-[ELZ-349](../tasks/ELZ-349-wave8-bots-talk-acceptance.md) runs the Wave 8
+[ELZ-349](https://github.com/balungpisah/elzoo/issues/835) runs the Wave 8
 Pieces together on PostgreSQL (16 when the task ran; hosted CI now runs the
 pinned PostgreSQL 19 image) and the disposable S3 test server, with
 every Piece call and every RunEngine and recipe-store Store on the
 `elzoo_app` role. It shows only its finite tested composition; its
-[report's Limits](research/wave8-bots-talk.md#limits) and its task's
-"Limits to state" are the full list, and the
-[wave closure](plans/bot-platform-wave8.md#wave-8-closure-and-open-handoff)
-restates them. Races inside one Piece, and the outcomes that the host maps
+[report's Limits](research/wave8-bots-talk.md#limits) are the full list.
+Races inside one Piece, and the outcomes that the host maps
 but the acceptance does not reach, are that Piece's tests. An acceptance has
 no Piece output, so a later acceptance task that adds what is missing needs
 no Piece ID; only a change of a Piece follows the ID rule.
@@ -1168,7 +1151,7 @@ no Piece ID; only a change of a Piece follows the ID rule.
   paragraph that begins "An input that settles no slot").
 - **For you.** Give each turn a deadline that you can wait for.
 - **To change.** Start the engine with the option `expiry_reports: :owner`
-  ([ELZ-351](../tasks/ELZ-351-run-engine-expiry-reports.md)), which gives
+  ([ELZ-351](https://github.com/balungpisah/elzoo/issues/841)), which gives
   each expired settlement to its owning callable.
 
 ### One message at a time, at most once per Run
@@ -1256,8 +1239,7 @@ and limits, and the
   reaches 256 lifetime actions; the recommended default is to start a new host
   identity before then and carry bounded summary state over, which the owner
   confirmed for Wave 8 on 2026-11-23
-  ([room decision](plans/bot-platform.md#a-decision-that-wave-8-waits-for-the-life-of-a-room);
-  [Q1 A](#a-room-is-a-chain-of-runs-on-fresh-units-q1-a)).
+  ([Q1 A](#a-room-is-a-chain-of-runs-on-fresh-units-q1-a)).
 - **To change.** `request_cap` is a host option within 1 to 256. A larger cap
   or a reset changes the Contract: under the ID rule.
 
@@ -1283,10 +1265,6 @@ and limits, and the
 
 ## Earlier owner decisions still in force
 
-Source: the
-[owner decisions](plans/bot-platform.md#owner-decisions-that-are-still-open)
-of `bot-platform.md`, unless an entry names another.
-
 ### A ready Piece improves in place (2026-11-26)
 
 - **Chosen.** A Piece ID names one capability. From the release commit on, a
@@ -1296,7 +1274,7 @@ of `bot-platform.md`, unless an entry names another.
   stated migration step. A new Piece ID is only for a new capability or a
   split; the
   [capability model](capability-model.md#admission-and-splitting-rules)
-  decides which ([ELZ-415](../tasks/ELZ-415-ready-piece-improves-in-place.md)).
+  decides which ([ELZ-415](https://github.com/balungpisah/elzoo/issues/1012)).
   This replaces the rule that a changed ready Contract gets a new Piece ID.
 - **Why.** A consumer is safe because it owns a copy, not because the ID
   changes: the copy changes only when the consumer takes again, the receipt
@@ -1315,9 +1293,7 @@ of `bot-platform.md`, unless an entry names another.
   already locked `jose 1.11.13`; no Ash wrapper.
 - **Why.** The ready Pieces of Waves 1 to 4 use no Ash at runtime, and
   [ADR-0005](adr/0005-ash-foundation-and-upstream-first.md) requires
-  AshPostgres and AshOban durability proof before production adoption
-  (posture 1 of the
-  [Wave 5 plan](plans/bot-platform-wave5.md#wave-5-green-flag-readiness-and-locked-design-posture)).
+  AshPostgres and AshOban durability proof before production adoption.
 - **For you.** Ash stays an optional choice of your application.
 - **To change.** Use Ash in your application around the copied Pieces. Ash in
   a core Piece is a new dependency, so its own task merges first, and the
@@ -1365,8 +1341,8 @@ of `bot-platform.md`, unless an entry names another.
 - **Chosen.** `integration/mcp-multi` keeps its server bindings fixed at build
   time. A server that a tenant adds goes through one-server runtime Pieces
   under `integration/egress-policy`, with a bearer token first
-  ([ELZ-282](../tasks/ELZ-282-mcp-client-runtime-endpoint.md),
-  [ELZ-283](../tasks/ELZ-283-mcp-runtime.md)). OAuth was left to Wave 9 and
+  ([ELZ-282](https://github.com/balungpisah/elzoo/issues/646),
+  [ELZ-283](https://github.com/balungpisah/elzoo/issues/647)). OAuth was left to Wave 9 and
   is there now: `integration/mcp-runtime` also takes the credential form
   `%{oauth: connection_id}` and asks the host's OAuth Need, which wraps
   `integration/oauth-client`, for the token.
@@ -1408,7 +1384,7 @@ Contracts.
 - **Chosen.** The `Amp-Thread-ID` trailer that Amp adds to its commits is
   allowed metadata; it needs no approval, and published history is not
   rewritten to remove it
-  ([ELZ-292](../tasks/ELZ-292-amp-thread-id-trailer.md)).
+  ([ELZ-292](https://github.com/balungpisah/elzoo/issues/674)).
 - **Why.** The rules allowed automatic authorship metadata but forbade session
   identifiers, so the status of the trailer was unclear.
 - **For you.** Commits may carry it. Authored content, commit-message prose

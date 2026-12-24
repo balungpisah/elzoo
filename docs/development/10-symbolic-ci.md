@@ -18,7 +18,7 @@ on every push to `main`, so a conflict between two merged changes shows there.
      `scripts/aggregate-shards.py`, and classifies the PR via
      `scripts/ci-change-class.py`.
    - **Routing on `pull_request`:**
-     - **Docs only** (`docs/**`, `tasks/**`, `README.md`, `GOAL.md`,
+     - **Docs only** (`docs/**`, `README.md`, `GOAL.md`,
        `AGENTS.md`, `CLAUDE.md`—excluding `docs/consuming.md`, which
        `Elzoo.Export` reads—or strictly planned-only catalogue additions): skips
        Elixir/OTP jobs (~1 min).

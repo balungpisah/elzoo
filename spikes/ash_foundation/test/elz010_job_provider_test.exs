@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # ELZ-010 job-provider comparison: AshOban 0.10.3 triggers (A1–A4) and Reactor
-# 1.0.7 inside an Oban 2.24.2 worker (O9). Exploration evidence recorded in
-# docs/work/ELZ-010.md; not a shipped adapter.
+# 1.0.7 inside an Oban 2.24.2 worker (O9). Exploratory comparison only.
 defmodule ElzooAshSpike.Elz010JobProviderTest do
   use ExUnit.Case, async: false
   import Ecto.Query

@@ -29,17 +29,10 @@ Open these only when your change touches their subject:
 
 GitHub issues and pull requests are the live tracking system;
 `registry/catalogue.json`, per-Piece `piece.json`, and `LEDGER.md` are the live
-catalogue index. Most bootstrap records are no longer in the tree: the task
-files (`tasks/ELZ-###-*.md`) and the work records (`docs/work/`), except the
-few that a live document cites; `PLAN.md`, `GATES.md`, `gates/` and the
-generated plan indexes (`docs/plans/release-plan.json`, `views.md`,
-`dependencies.mmd`). An `ELZ-###` identifier in a comment, a test name or a
-`## Changes` entry names one of those tasks. Its text is in Git history at the
-last commit that held them all, for example
-`git show 47aabad7929852d7abaee840215883d23adc6a81:tasks/ELZ-411-first-release-mark.md`
-(list them with `git ls-tree --name-only 47aabad7929852d7abaee840215883d23adc6a81 tasks/`).
-What remains under `tasks/`, `docs/plans/` and `docs/work/` is a historical
-record, not a workflow rule; do not plan from it.
+catalogue index.
+An `ELZ-###` identifier in a comment, test or change note names a historical
+task. Search GitHub issues by that identifier or consult Git history at
+`47aabad7929852d7abaee840215883d23adc6a81` for the bootstrap records.
 
 ## 2. Branches, scope and Git hygiene
 
@@ -101,7 +94,7 @@ record, not a workflow rule; do not plan from it.
 Hosted CI on GitHub (`check-hosted` and `gleam-hosted`) is the required merge
 gate. `scripts/ci-change-class.py` routes each PR automatically:
 
-- **Docs only** (`docs/**` excluding `docs/consuming.md`, `tasks/**`,
+- **Docs only** (`docs/**` excluding `docs/consuming.md`,
   `README.md`, `GOAL.md`, `AGENTS.md`, `CLAUDE.md`, or strictly
   planned-only catalogue additions): fast docs check (~1 minute).
 - **Piece only** (`pieces/<family>/<name>/**`, `registry/catalogue.json`,

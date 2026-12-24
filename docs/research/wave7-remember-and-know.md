@@ -3,7 +3,7 @@
 ## Scope
 
 ELZ-338 ([issue #810](https://github.com/balungpisah/elzoo/issues/810)) is the mandatory
-Wave 7 root consumer acceptance (Level 4 of [the Wave 7 plan](../plans/bot-platform-wave7.md)).
+Wave 7 root consumer acceptance.
 It adds no Piece, runtime, provider or generic framework. It calls the public interfaces of
 `workflow/citation`, `integration/search-data` (its lexical query, source delete, version guard
 and floor), `state/memory-record`, `integration/document-parse` and `assembly/knowledge-ingest`,

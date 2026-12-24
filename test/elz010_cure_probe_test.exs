@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # ELZ-010 Contract-proposal probe: compiles test/fixtures/elz010_job_run_probe.cure
 # with the unchanged Elzoo.RetryPolicy, audits it and checks negative controls.
-# Exploration evidence for docs/work/ELZ-010.md; not a ready Piece.
+# Exploratory probe only.
 defmodule Elzoo.Elz010CureProbeTest do
   use ExUnit.Case, async: false
   @roots Mix.Project.config() |> Keyword.get(:cure_paths, ["cure"]) |> Enum.map(&Path.expand/1)

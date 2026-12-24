@@ -3,7 +3,7 @@
 ## Scope
 
 ELZ-349 ([issue #835](https://github.com/balungpisah/elzoo/issues/835)) is the mandatory Wave 8
-root consumer acceptance (Level 3 of [the Wave 8 plan](../plans/bot-platform-wave8.md)). It adds
+root consumer acceptance. It adds
 no Piece, runtime, provider or generic framework. It calls the public interfaces of the five
 Wave 8 Pieces, `delivery/durable-mailbox`, `workflow/turn-policy`, `workflow/delegation`,
 `workflow/work-item` and `delivery/room`, together with the ready `assembly/run-engine`,

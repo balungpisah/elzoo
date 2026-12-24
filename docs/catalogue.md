@@ -54,12 +54,49 @@ ELZ-050 records the owner's admission rule of 2026-11-08: every planned and
 deferred entry is part of the build plan, not a parking lot; demand-led
 admission applies only to gaps found outside the catalogue; adopt a maintained
 library by default, and copy or clean-room only for a concrete recorded reason.
-Before claiming any planned or deferred entry, read its record in
-[catalogue dispositions](plans/catalogue-dispositions.md): disposition with
-reason, library and version or clean-room idea source, the owner decision it
-rests on, dependencies, caller and invariant, and open questions. Those
-records are admission decisions, not readiness; the inventory table below and
-the generated ledger are unchanged by them.
+Before claiming an entry, check the [admission decisions](#admission-decisions)
+and the [ledger](../LEDGER.md). Record the caller, invariant, dependencies,
+owner choices, open questions and reason for the selected library and version
+or independent implementation in the proposal.
+
+## Admission decisions
+
+The owner selected reuse first. The candidates below need a fresh version,
+license and fit check before adoption. The [ledger](../LEDGER.md) tracks
+readiness. For the bot platform the owner chose to compose model calls,
+routing, usage and budgets from Pieces. Treat Jido as design material
+until a concrete module and its dependency compatibility are reviewed.
+The [coverage cases](capability-coverage.md) describe callers.
+
+| Entry | Boundary or question to settle |
+| --- | --- |
+| `core/grounding` | Index the [evidence kinds](development/03-claims-and-evidence.md), [checks](../lib/mix/tasks/check.ex), manifests, ledger, [operational declarations](operational-contracts.md) and [receipts](consuming.md). A reusable verifier requires separate admission. |
+| `domain/value-types`, `domain/saas-controls` | Keep these as indexes. Add concrete types such as units when needed. Compose membership, authorization, entitlement and quota directly. |
+| `runtime/faces` | Wait for a Config schema needing executable validation before considering NimbleOptions. Keep settings, health, drain and stop distinct. |
+| `delivery/pubsub`, `integration/message-broker` | Compare OTP pg and Phoenix PubSub for volatile broadcast. A broker needs a named caller and provider before evaluating Broadway. Specify loss, replay and acknowledgement separately. |
+| `delivery/resequence` | Wait for an ordered join. Specify sequence identity, a bounded window and gap timeout over Envelope and deduplication. |
+| `domain/policy-rules` | Require finite versioned rules, conflict policy and audit needs before comparing Ash policies and LetMe. |
+| `integration/agent-runner` | For an external runner, evaluate the Claude Code and Codex CLIs through OS isolation. Pin versions and operational Needs, separate session from business identity and check cancellation independently of model output. |
+| `integration/identity`, `integration/auth-policy` | Login, session and tenant mapping belong to the application. An outside policy provider needs a named caller and fresh authority at the action, without widening grants. |
+| `integration/payments` | The provider is open. Evaluate regional fit, verified webhook deduplication and reconciliation against payment-lifecycle before choosing a client. |
+| `integration/sdk` | Require a real foreign consumer beyond the MCP boundary. Discovery confers no execution authority. |
+| `state/crdt`, `state/replication` | Wait for a replication caller. Compare delta_crdt and Horde for merge laws and clocks, ra and Khepri for consensus. Check the Apache license option across dependencies and establish writer fencing separately. |
+| `state/schema-evolution` | Require a real format change, pinned fixtures per version, a frozen older reader and explicit refusal of unwritable versions. |
+| `ui/component` | Screens stay with the host. LiveView is the default application choice and the [Lustre experiment](research/gleam-libraries.md) remains optional. |
+| `workflow/build-graph` | Require a product workload with explicit rebuild semantics. |
+| `assembly/agent-product` | Compose tools, model and runner with approval, authority and budget. Bound child depth, fan-out and cost without privilege escalation. |
+| `assembly/consent-records` | Require a healthcare caller before FHIR work. Bind consent to purpose, scope and expiry. |
+| `assembly/data-pipeline` | Require a concrete workload before comparing Explorer and Broadway. Separate storage from transformation. |
+| `assembly/device-ingest` | Require device identity, protocol, broker and rollout choices before composing deduplication, windows and backpressure. |
+| `assembly/task-workflow` | Compose work items, dependencies, leases, Runs and notification. Product status stays with the caller. Ash, Oban and Swoosh are comparison points. |
+| `assembly/tenant-edge` | Check isolation at every authority and billing boundary. The product supplies billing semantics. |
+
+Two composition questions remain outside the inventory. For durable operation
+deduplication beyond checked commands and effect intents, first test provider
+uniqueness with the domain and result transaction across restart, concurrent
+claims, conflicting payloads, ambiguous commits and retention expiry. For
+[HTTP publication](architecture.md#volatile-durable-and-external-state),
+the host needs recovery between intent creation and job submission.
 
 ## Dispositions and grounding
 
@@ -96,7 +133,7 @@ supplies `workflow/state-machine`, `integration/jobs` and `assembly/durable-job`
 (tally job over Oban 2.24.2 and the ELZ-009 Store); schema upcast is explicitly
 deferred (`state/schema-evolution` stays planned) and Effect dispatch remains
 ELZ-011/023. No exactly-once or disk
-durability claim; see [ELZ-009](work/ELZ-009.md).
+durability claim; see [the Store Contract](../pieces/state/event-log/README.md).
 
 Phases end at a working assembly, not at a row count:
 

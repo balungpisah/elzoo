@@ -20,9 +20,21 @@ identity, money, task management and agent orchestration workflows. These cases
 identify missing responsibilities without claiming implementation or extending
 all of them into the execution kernel. Work Item, Run and Attempt keep business
 intent separate from execution. Existing ready subsets keep their present claims.
-The [product-led roadmap](plans/roadmap.md) permits independently useful,
+The [selection policy](capability-model.md#how-coverage-drives-work) permits independently useful,
 admitted Pieces for a concrete product aim before new integration examples;
 live issue Contracts and the capability admission rules still gate implementation.
+
+### Recipe-driven bots
+
+The first bot platform design puts composition in the consumer. Elixir
+assembles Pieces into modules and Lua returns recipe data at load time.
+A pure pattern reads recorded inputs and requests actions through
+[PatternStep](../pieces/workflow/pattern-step/README.md). The
+[Run engine](../pieces/assembly/run-engine/README.md) performs actions.
+Keep model proposals separate from approval of an exact action, treat tool
+and peer content as untrusted, and require evidence of completion. The host
+must bound spend and child authority, keep secrets out of model context and
+records, and account for live resources at shutdown.
 
 ## Application foundation direction
 
@@ -288,7 +300,7 @@ indeterminate write stops the Writer and absence on readback never proves
 non-commit. Outbox offers are at-least-once until the CAS ack, the only
 acknowledgement point. These subsets do not by themselves make a unit
 `durable`, and disk/fsync/replication behaviour is PostgreSQL's contract
-under the consumer's configuration. See [ELZ-009](work/ELZ-009.md).
+under the consumer's configuration. See the [Store Contract](../pieces/state/event-log/README.md).
 
 ELZ-010 adds `workflow/state-machine` (Cure job-Run decision), `integration/jobs`
 (Oban 2.24.2 translation and outbox relay) and `assembly/durable-job`: a tally
@@ -296,7 +308,18 @@ job whose attempt count, absolute deadline and outcome persist in an ELZ-009
 Run stream, fenced by the Store CAS and attempt identity, with Oban supplying
 claim, retry staging and rescue. Schema upcast is explicitly deferred (only
 schema_version 1; other versions refused). Delivery stays at-least-once; a
-rescued live attempt may run concurrently. See [ELZ-010](work/ELZ-010.md).
+rescued live attempt may run concurrently. See [durable-job](../pieces/assembly/durable-job/README.md).
+
+For [HTTP jobs](../pieces/assembly/http-job/README.md), a host can crash
+between persisting the intent and enqueueing the job. The host needs a way
+to rediscover the same intent and payload until a durable wake-up exists,
+including after an ambiguous enqueue. Check the existing outbox and Jobs
+relay before designing another dispatcher. Recovery grants no send authority
+and queue acknowledgement does not settle the external effect.
+
+A handoff test should cover both sides of enqueue and acknowledgement,
+duplicate relay offers, lock contention, a lost provider receipt, cancellation
+around dispatch, stale owners and bounded discovery past exhausted jobs.
 
 ## Effects and adapters
 
@@ -377,8 +400,7 @@ can ask a unit to drain; it cannot silently invent a business transition.
 
 The bootstrap foundation uses running Assembly boundaries. These phase gates
 retain their published acceptance; they do not require every later admitted
-Piece to wait for a new Assembly example. Product-led selection and later
-example/release gates live in the canonical roadmap, not catalogue row counts:
+Piece to wait for a new Assembly example. Catalogue counts alone establish no phase gate.
 
 | Phase | Working assembly / exit evidence | New contract boundary |
 | --- | --- | --- |
@@ -392,7 +414,7 @@ example/release gates live in the canonical roadmap, not catalogue row counts:
 No later phase is implied by a row's existence. Existing Assembly phases need
 their named failure cases and evidence. Later Piece work needs its own admitted
 product aim and scoped boundary evidence; new integration examples can follow
-in the roadmap's explicitly deferred examples stage.
+when a consumer needs them.
 
 ## Claim and evidence ledger
 
@@ -434,13 +456,13 @@ task. Each row is kept as the record of what its task was to settle; the
   Effect/job boundary, including application-specific limits and failure
   translation. The narrow recipe does not complete that Assembly.
 * `ELZ-009`: the durable-state boundary and its PostgreSQL (Ecto SQL/Postgrex)
-  Store selection are recorded in [ELZ-009](work/ELZ-009.md), with K1–K11
+  Store selection are recorded in [the SQL Adapter](../pieces/integration/sql/README.md), with Store
   conformance and crash/recovery scenarios. Disk/fsync semantics remain
   upstream.
 * `ELZ-010`: Oban 2.24.2 selected (`adapt`) by executable comparisons with
   AshOban and Reactor; transaction scope (submission stream, Run-stream CAS,
   caller-transaction refusal), idempotency and the schema-upcast deferral are
-  recorded in [ELZ-010](work/ELZ-010.md).
+  recorded in [durable-job](../pieces/assembly/durable-job/README.md).
 
 P4 OS-process isolation, telemetry redaction, and generated manifest are
 deferred catalogue work. If a product pulls one forward, the workflow must

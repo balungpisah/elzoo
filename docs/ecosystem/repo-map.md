@@ -30,8 +30,7 @@ developer copies the Pieces they need into their own application and owns the co
 - **Author:** "Build a source catalogue of honest, composable Cure/Elixir Pieces for
   reliable systems" ([GOAL.md](../../GOAL.md)).
 - **Author:** the owner chose a recipe-driven bot platform as the first product aim on
-  2026-11-11 ([bot platform plan](../plans/bot-platform.md)). That plan and the first
-  release have merged.
+  2026-11-11. See the [first release evidence](../research/first-release-acceptance.md).
 - **Inference:** since mid-December the work has been mostly hardening. No current document
   says what comes next. Success is defined per task ("grounded and bounded"), not for the
   catalogue as a whole.
@@ -158,7 +157,7 @@ diff and its pull request, not re-run for this update.
 | 10, `run-host` retained results | Closed | #1815 |
 | 10, SQL migration and jobs function | Closed | #1811: upgrade notes with the statements to run |
 | 10, stale text | Closed | #1812 |
-| 10, older plan pages | Closed | #1812: a dated correction note on each page |
+| 10, Piece ID policy | Closed | #1812 clarified that a breaking change keeps the ID. See [the current rule](../../AGENTS.md#3-build-standards). |
 
 ### 1. Checkout can finish as compensated while the wallet keeps the credit
 
@@ -261,7 +260,6 @@ diff and its pull request, not re-run for this update.
 | The SQL migration cannot be rerun, and three newer indexes have no upgrade note | `pieces/integration/sql/README.md:132` | Read |
 | The hardened jobs function reaches existing databases only if reinstalled, and no note says so | `9f141f73` | Read |
 | Stale text: open design tasks that are closed (`docs/architecture.md:68-69,418-440`), security tests described as not running (`docs/choices.md:178-188`), money and identity as unimplemented (`docs/capability-coverage.md:15`), the old codec (`effect-intent/README.md:172`), old checkpoint witnesses (`durable-unit/README.md:164-165`) | As listed | Read |
-| Older plan pages still require a new ID for a breaking change (`docs/plans/bot-platform.md:379`, `docs/plans/first-release.md:26`, `docs/plans/roadmap.md:76-77`) against `AGENTS.md:77-83` | As listed | Read |
 
 **A recurring pattern (inference).** Fixes often land in one Piece without a check of its
 siblings. The webhook and AI text fixes both left a sibling behind.

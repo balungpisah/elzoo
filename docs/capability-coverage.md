@@ -4,7 +4,7 @@ These cases test the [capability model](capability-model.md), not the current
 implementation. The [Piece Ledger](../LEDGER.md) is authoritative for readiness.
 Handles introduced by ELZ-014 began **deferred**; their inventory presence
 implies no source bundle, provider adoption or assignment. The
-[product-led roadmap](plans/roadmap.md) selects admitted, published Piece work
+[selection policy](capability-model.md#how-coverage-drives-work) selects admitted, published Piece work
 for concrete aims before new Assembly examples exist. Existing foundation
 work keeps its published prerequisites. The references and candidate discovery
 are recorded in the [research study](research/orchestration-references.md).
@@ -274,8 +274,6 @@ to expose assumptions rather than adding every field to one universal record.
 Then select the smallest useful Piece or Assembly for a concrete product aim
 and publish its admitted task with only its actual prerequisites. New Assembly
 examples may follow later; Piece boundary tests and failure evidence may not.
-The product-led roadmap records conditional consumer possibilities and release
-gates, not completed products or automatically published implementation work.
 
 The P0–P3 tasks retain their published foundation scope; inventory rows have
 no promised implementation order. Money, identity and agent-specific tasks must

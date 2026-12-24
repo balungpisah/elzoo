@@ -50,7 +50,7 @@ The experiment pins Gleam 1.19.2, gleam_stdlib 1.3.1, gleam_json 3.1.0, gleeunit
 Node 26.13.1 and Playwright 1.65.2, plus transitive packages in `manifest.toml`
 and `package-lock.json`. The verified compiler installer and separate CI job
 make the additional build cost visible. Root Mix checks remain unchanged.
-The [work report](../work/ELZ-017.md) records commands and bounded results.
+See the [Gleam spike](../../spikes/gleam_ui/README.md) for reproduction steps.
 
 ## Adoption boundary
 
