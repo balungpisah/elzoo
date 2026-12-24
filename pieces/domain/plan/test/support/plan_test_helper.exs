@@ -218,7 +218,7 @@ defmodule Elzoo.PlanTest.Harness do
     [[n]] =
       q!(
         OwnerRepo,
-        "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.application_name = $1",
+        "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database() AND a.application_name = $1",
         [@app_name]
       )
 
