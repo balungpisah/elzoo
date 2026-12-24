@@ -5,9 +5,23 @@ defmodule Elzoo.DurableLog.Writer do
   alias Elzoo.DurableLog, as: Log
   alias Elzoo.DurableLog.{Codec, Record, Store}
 
+  # The largest timer OTP accepts. GenServer.call/3 sends its request before it
+  # arms the timer, so a larger integer raised in the caller only after the
+  # Writer had the request, with the outcome unknown to the caller.
+  @max_call_timeout 4_294_967_295
+  defguardp call_timeout(timeout)
+            when timeout == :infinity or
+                   (is_integer(timeout) and timeout >= 0 and timeout <= @max_call_timeout)
+
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
-  def append(writer, records, items \\ [], timeout \\ 5_000),
+  @doc """
+  Append `records` and outbox `items` through the Writer. `timeout` is
+  `:infinity` or `0..4_294_967_295` ms here and in `query/3` and
+  `checkpoint/5`; any other value raises `FunctionClauseError` before a
+  request is sent.
+  """
+  def append(writer, records, items \\ [], timeout \\ 5_000) when call_timeout(timeout),
     do: GenServer.call(writer, {:append, records, items}, timeout)
 
   @doc """
@@ -15,7 +29,8 @@ defmodule Elzoo.DurableLog.Writer do
   caller copies the answer and not the replay state. A `fun` that raises,
   throws or exits replies `{:error, :query_failed}`; the Writer keeps its state.
   """
-  def query(writer, fun, timeout \\ 5_000), do: GenServer.call(writer, {:query, fun}, timeout)
+  def query(writer, fun, timeout \\ 5_000) when call_timeout(timeout),
+    do: GenServer.call(writer, {:query, fun}, timeout)
 
   @doc """
   Take a checkpoint of the Writer's model for `stream` at fold `version`,
@@ -27,7 +42,7 @@ defmodule Elzoo.DurableLog.Writer do
   `{:rejected, :invalid_stream}` for another stream, and otherwise what
   `take` replies; an indeterminate write stops the Writer, as before.
   """
-  def checkpoint(writer, stream, version, encode, timeout \\ 5_000),
+  def checkpoint(writer, stream, version, encode, timeout \\ 5_000) when call_timeout(timeout),
     do: GenServer.call(writer, {:checkpoint, stream, version, encode}, timeout)
 
   @impl true
