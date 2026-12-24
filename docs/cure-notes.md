@@ -85,10 +85,12 @@ negative compile test when an interface is important.
 ### Foreign calls are assumptions
 
 [`pieces/integration/cure-json/cure/elzoo/adapter.cure`](../pieces/integration/cure-json/cure/elzoo/adapter.cure) declares
-`@extern(Elixir.Jason, :encode!, 1)`. The runtime test confirms the call,
+`@extern(Elixir.Elzoo.JsonBoundary, :encode_cure_string!, 1)`. This bridge
+converts Cure strings to UTF-8 binaries for `Jason.encode!/1` and wraps the
+result as a Cure string. The runtime test confirms the call,
 round-trips selected strings through Jason and checks explicit invalid-input
 and failing-library results in [`pieces/integration/cure-json/lib/elzoo/json_boundary.ex`](../pieces/integration/cure-json/lib/elzoo/json_boundary.ex).
-The Cure audit sees Jason as a foreign axiom. That is the correct result: it
+The Cure audit sees the bridge as a foreign axiom. That is the correct result: it
 separates the pure Cure evidence from the upstream implementation instead of
 claiming to prove Jason.
 
