@@ -6,18 +6,18 @@ defmodule Elzoo.ReceiveLimitsTest do
   # test/test_helper.exs); `refute_receive` with no limit keeps its own 100 ms default.
   describe "receive_limits" do
     test "receive_limits: assert_receive with no limit receives a message sent after 300 ms" do
+      assert ExUnit.configuration()[:assert_receive_timeout] == 5_000
       Process.send_after(self(), :late_for_assert, 300)
 
       assert_receive :late_for_assert
     end
 
-    test "receive_limits: refute_receive with no limit returns before a message sent after 300 ms" do
-      Process.send_after(self(), :late_for_refute, 300)
+    test "receive_limits: refute_receive keeps the independent 100 ms default" do
+      assert ExUnit.configuration()[:refute_receive_timeout] == 100
+      refute_receive :unexpected
 
-      refute_receive :late_for_refute
-
-      # The message did arrive later, so the refute above was not vacuous.
-      assert_receive :late_for_refute, 5_000
+      send(self(), :unexpected)
+      assert_raise ExUnit.AssertionError, fn -> refute_receive :unexpected end
     end
   end
 

@@ -149,8 +149,10 @@ defmodule Elzoo.Elz010ProviderProbeTest do
     oban(O1a, queues: [])
     {:ok, job} = Oban.insert(O1a, Flaky.new(%{"fail_until" => 3}))
     stop_supervised!(O1a)
-    oban(O1b)
-    P.poll(fn -> P.job(job.id).state == "retryable" end)
+    # Only the replacement instance may stage the retry, even if the test
+    # process is descheduled for longer than the worker's backoff.
+    oban(O1b, queues: [], stager: false)
+    assert %{failure: 1} = Oban.drain_queue(O1b, queue: :probe, with_limit: 1)
     stop_supervised!(O1b)
     first = P.job(job.id)
     oban(O1c)
