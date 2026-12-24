@@ -75,7 +75,10 @@ View fields: phase, paused, run_ended, active_action_id, waiting_action_ids,
 opened_at_ms, observed_through_ms, closed_at_ms, accrued_ms, final_actual.
 Entries after the Store cursor skip lease records and expose seq, tagged
 command_id, receipt, effects, inputs, budget_command. Historical descriptors
-are suppressed when obsolete; **read is not a dispatch permit**. Inputs are
+are suppressed when obsolete (sent, resolved, or of a phase that has ended). A
+pause does not make an admitted open or the active use obsolete: its
+descriptor stays in its entry while the dispatch is `{:refused, :paused}`.
+**Read is not a dispatch permit**. Inputs are
 neutral v1 PatternStep maps; decode before accept. Resource identity stays in
 the result payload (`run_id`, `resource_name`, `reason`, `data`, plus event_id
 for events). Lifecycle event IDs derive from stream/sequence/input index.
@@ -175,12 +178,20 @@ retains/applies pure Budget state, never restarts Budget.Owner to reset spend.
 
 ## Grounding, operations and limits
 
-`mix test pieces/workflow/run-resource/test` runs exactly ten named groups:
+`mix test pieces/workflow/run-resource/test` runs eleven named groups:
 serial_use_and_bounded_wait, same_run_typed_name_grant,
 open_unknown_never_reopens, run_end_close_and_late_event,
 orphan_cleanup_requires_host_grant, pause_stay_close_and_deadline,
-paused_usage_survives_empty_budget, unsent_open_close_releases,
-settled_queued_use_frees_fifo, idle_timer_keeps_records_bounded. One controllable test provider uses the
+paused_live_intent_stays_readable, paused_usage_survives_empty_budget,
+unsent_open_close_releases, settled_queued_use_frees_fifo,
+idle_timer_keeps_records_bounded, and seven further cases:
+read_fences_ownership_and_expiry,
+transient_unavailable_preserves_owner_within_ttl_and_entries_remain_ascending,
+post_renew_unavailable_on_expire_first_preserves_revision,
+deadline_unavailable_retries_with_backoff_without_spawning_renew_chains,
+post_dispatch_unavailable_returns_unknown_and_stops_owner,
+unknown_reply_keeps_any_command_shape and the refusal of structs and improper
+lists (R11-6). One controllable test provider uses the
 existing Binding/Adapter and StoreHost activation boundaries. Memory recovery,
 host crash/replay consumption, physical-fence simulation and accounting edges
 are finite tests, **not production durability or universal proofs**. The small
@@ -250,6 +261,18 @@ Apache-2.0 application-owned source bundle; see [consuming](../../../docs/consum
   (so an open reported unknown before its dispatch keeps its cleanup); the
   next write is version 2. Do not roll back to earlier code after a version-2
   record is written.
+- **2026-12-24 (breaking):** `read/2` no longer hides the descriptor of an
+  admitted open or of the active use while the resource is paused with
+  `pause_policy: :stay`. Before, a read during the pause gave that entry with
+  `effects: []`, and `:continue` wrote no entry that held the descriptor
+  again, so a host that follows the entries by cursor and read during the
+  pause never saw it: the use kept its slot, or the open stayed in `opening`,
+  until the deadline. **What breaks:** an entry read during a pause can now
+  hold a descriptor whose dispatch is `{:refused, :paused}`. **How to move:**
+  treat `{:refused, :paused}` as "not yet" and dispatch again after
+  `:continue` (`assembly/run-engine` already takes that refusal as not yet).
+  Dispatch rules, stored records and every other suppression (sent, resolved,
+  closing, closed, lost) are unchanged.
 - **2026-12-14 (breaking):** `Elzoo.RunResource.json?/1` now rejects structs
   (including empty `Enumerable` structs such as `MapSet.new()` and empty ranges)
   and improper lists in command payloads instead of accepting empty `Enumerable`
