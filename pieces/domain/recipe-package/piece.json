@@ -34,7 +34,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/recipe_package_test.exs",
-      "claim": "Named groups manifest_identity_and_roundtrip, ready_graph_and_settings_reuse, skill_refusal_before_load, trust_and_bounds and redaction_and_no_effects exercise public identity/1 (canonical round-trip with decode/1, identity-key exclusion, UTF-8 vs UTF-16 key ordering, non-plain/struct/oversized refusals, and redaction/no-effects), content mutations, exact caps, actual ready API calls, fixed refusals, captured logs and traced effect absence, and the checked example. Temporary production mutations are negative controls; finite tests only."
+      "claim": "Named groups manifest_identity_and_roundtrip, ready_graph_and_settings_reuse, skill_refusal_before_load, trust_and_bounds and redaction_and_no_effects exercise public identity/1 (canonical round-trip with decode/1, identity-key exclusion, UTF-8 vs UTF-16 key ordering, non-plain/struct/oversized refusals, and redaction/no-effects), content mutations, exact caps, actual ready API calls, fixed refusals and the check order among several faults in one package, captured logs and traced effect absence, and the checked example. Temporary production mutations are negative controls; finite tests only."
     },
     {
       "kind": "upstream",

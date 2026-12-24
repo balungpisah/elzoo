@@ -112,7 +112,21 @@ subdocuments can fill it: their smaller caps still apply.
 | Any RecipeConfig.build refusal, including its descriptor byte/depth/count limits | `invalid_settings_descriptor` |
 | Malformed, uppercase or mismatched content digest after valid declarations | `invalid_identity` |
 
-The first refusal in that order wins. Graph bounds remain 64 callables, 1,000
+The rows group refusals by reason; they are not the check order. `decode/1`
+runs these checks in sequence and returns the first refusal: (1) plain data
+with the package byte and depth caps, over the whole value (when one value
+holds both a nonplain term and a cap overflow, whichever the walk meets
+first); (2) the exact key set; (3) `format_version`; (4) `name`, then
+`version`; (5) `needs`, then `permissions`, each as a list, its count cap,
+every entry, then duplicates; (6) `skills`: a list and its count cap, every
+skill in list order with all its fields, then duplicate names, the tool union
+cap and the body total cap; (7) the graph; (8) the settings descriptor; (9)
+the content digest. So a package with `format_version` 2 and an empty name is
+`unsupported_version`, duplicate needs are `invalid_shape` although `skills`
+is over its count cap, and a malformed skill is `invalid_skill` although the
+bodies together exceed their cap.
+
+Graph bounds remain 64 callables, 1,000
 nodes, 10,000 links, nesting 16 and 1 MiB, with all its other rules unchanged.
 Settings retains its 65,536-byte descriptor/64-setting limits. Host-approved
 schema complexity remains a Need: byte caps do not bound schema compilation

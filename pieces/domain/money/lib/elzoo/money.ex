@@ -13,8 +13,9 @@ defmodule Elzoo.Money do
   `:currency_mismatch`, `:unknown_currency`, `:malformed_code`,
   `:retired_currency`, `:scale_overflow`, `:malformed_amount`,
   `:invalid_ratios`, `:unknown_rounding_mode`, `:unknown_placement`,
-  `:no_minor_unit`, `:forged_currency`, `:unknown_registry_version` and
-  `:invalid_registry`.
+  `:no_minor_unit`, `:forged_currency`, `:unknown_registry_version`,
+  `:invalid_registry` and `:invalid_options` (an `opts` that is not a keyword
+  list; detail `nil`).
 
   Options (per call; no default changes at runtime): `registry:` a registry
   value (default `Elzoo.Money.Registry.default/0`), checked first by
