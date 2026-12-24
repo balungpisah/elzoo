@@ -364,29 +364,43 @@ refused or unchanged replies `{:error, {:run_control, _}}` and does not drain. A
 pause or continue control whose ID is the ID of a recorded input of another kind
 gives `{:error, :input_id_conflict}`, commits nothing, and the engine goes on.
 
-An applied pause or continue control gives each bound RunResource one command,
-and that command is a function of the control's own journal record. Its body is
-`pause` when the control's own step left the Run paused and `continue` when it
-did not (so a continue that an exhausted Budget leaves paused gives `pause`), its
-time is the recorded time of the control, and its ID is derived from the Run, the
-Resource's name, the control ID, that body and that time. The engine sends it
-only while that body is still the phase of the Run. The same control sent again
-therefore gives a Resource the command of the first delivery: a Resource that
-kept its receipt answers from it and writes nothing, and a Resource that never
-received it (the engine stopped after the commit, or the first call replied
-`{:error, :resource_control_unknown}`) applies it. Once a later record has changed
-the phase (another control, an internal pause or the end of the Run), the control
-sent again replies `{:ok, :applied}` and gives the Resources no command, so it
-neither pauses nor resumes a Resource against the present phase; the control that
-decides the phase delivers its own command when it is sent again. Any reply of a
-Resource other than `{:ok, _}` ends the call with
+An applied pause or continue control gives each bound RunResource at most one
+command, and that command is a function of the control's record alone. Its body
+is the control's own kind (`pause` or `continue`), its time is the recorded time
+of the control, and its ID is derived from the Run, the Resource's name, the
+control ID, that body and that time, so every call of one control names one
+command. The engine sends it only while the phase of the Run is the one that the
+control asks for: `:paused` for a pause, `:active` or `:waiting` for a continue.
+A terminal Run gives its Resources no pause and no continue, also while their
+cleanup is pending. A control whose own step leaves another phase gives no
+command the first time either: a continue that an exhausted Budget leaves paused,
+or a pause on a Run that is terminal or that the pause does not pause.
+
+The same control sent again therefore gives a Resource the command of the first
+delivery: a Resource that kept its receipt answers from it and writes nothing,
+and a Resource that never received it (the engine stopped after the commit, or
+the first call replied `{:error, :resource_control_unknown}`) applies it. While
+the phase is not the control's own (after another control, an internal pause or
+the end of the Run), the control sent again replies `{:ok, :applied}` and gives
+the Resources no command, so it never pauses or resumes a Resource against the
+present phase. This is a match of the phase, not of the history: the engine
+keeps no record of which control decided the phase. A control whose command
+never arrived is therefore delivered when it is sent again at any later time at
+which the phase is its own again, also when other records changed the phase in
+between. For example a pause whose delivery was lost and that a continue
+replaced is delivered when that pause is sent again after an internal pause has
+paused the Run, and a Resource with `pause_policy: :close` then closes. A host
+that must not deliver an old control does not send it again; it sends a new
+control under a new ID.
+
+Any reply of a Resource other than `{:ok, _}` ends the call with
 `{:error, :resource_control_unknown}`: the control's record stays committed, the
 Resources that already took the command keep it, the engine does not halt, and
-the caller sends the same control again under the same ID. For a recorded ID the
-engine reads the state that the control's step left from the journal (the result
-row after the control's input row); when that read fails, the reply is
-`{:error, :unavailable}` and no command is sent. An internal pause gives the
-Resources no command.
+the caller sends the same control again under the same ID. The engine reads no
+journal row to build the command; `{:error, :unavailable}` on a pause or continue
+is the failed lookup of the control ID before anything is committed or sent
+(Failure, size and audit limits), and the same call can be sent again. An
+internal pause gives the Resources no command.
 
 `input/4`, `control/4`, `status/1` and `deadlines/1` each wait for the engine
 process for at most 60,000 ms (one fixed limit; the functions take no limit
@@ -1815,19 +1829,27 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
 
 ## Changes
 
-- **2026-12-24 (breaking for a host that sent a control again to move a
-  Resource)**. A pause or continue control sent again under its ID no longer
-  gives a RunResource a command built from the present phase. Before, a pause
-  sent again after a continue gave the Resource a third command (a continue,
-  under an ID that named the pause), and the Resource wrote another receipt; a
-  continue sent again after an internal pause paused the Resource. Now the
-  command of a control is fixed by its own journal record and is sent only while
-  its body is still the phase of the Run ("Input and controls"). The stored
-  format, the reply `{:ok, :applied}` and the command ID of a first delivery are
-  unchanged, so receipts already written still match. To pause or resume a
-  Resource to the present phase, send a new control under a new ID. A control
-  sent again can now reply `{:error, :unavailable}` when the journal row that
-  holds the state after its first step cannot be read; send it again.
+- **2026-12-24 (breaking)**. The RunResource command of a pause or continue
+  control is now fixed by the control's record: its body is the control's own
+  kind, and it is sent only while the phase of the Run is that kind's ("Input and
+  controls"). Before, the body was the phase after the call, also for a control
+  sent again. What changes for a host:
+  - A control sent again no longer gives a Resource a command built from the
+    present phase. Before, a pause sent again after a continue gave the Resource
+    a third command (a continue under an ID that named the pause) and another
+    receipt, and a continue sent again after an internal pause paused the
+    Resource. To move a Resource to the present phase, send a new control under
+    a new ID.
+  - A control whose own step leaves another phase gives no command. Before, a
+    continue that an exhausted Budget left paused paused the Resources, and a
+    pause or continue on a terminal Run gave them a continue. To pause the
+    Resources of a Run that a Budget paused, send a pause control.
+  - Command IDs keep the scheme of the entry of this date below (Run, Resource
+    name, control ID, body, time) for every command whose body is the control's
+    own kind, so a receipt written under that scheme for such a command still
+    matches. A receipt of the scheme before it, and a receipt whose body was
+    not the control's kind, match no command that the engine sends now.
+  The stored format and the reply `{:ok, :applied}` are unchanged.
 
 - **2026-12-24 (breaking)**. When a same-ID replay differs from the original
   journal record only in numeric types, the engine refuses the replay without
