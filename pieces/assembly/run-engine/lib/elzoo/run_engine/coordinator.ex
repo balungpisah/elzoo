@@ -1431,10 +1431,19 @@ defmodule Elzoo.RunEngine.Coordinator do
   # The host retains full history; a changed same-ID retry is not a fresh call.
   # `again` may give a second candidate for a recorded protocol input that differs.
   # A failed journal read is {:error, :unavailable}: nothing is known about the ID.
-  defp original_record(s, id, candidate, again \\ fn _ -> nil end) do
+  defp original_record(s, id, candidate, again) do
+    with {origin, record} when origin in [:new, :recorded] <-
+           lookup_record(s, id, candidate, again),
+         do: {:ok, record}
+  end
+
+  # The lookup's own answer on whether the journal holds the ID: {:new, candidate} when it
+  # holds no input of the ID, {:recorded, original} when it holds one that the candidate
+  # equals.
+  defp lookup_record(s, id, candidate, again \\ fn _ -> nil end) do
     case find_input(s.opts.store, s.opts.identity, id, 1) do
       nil ->
-        {:ok, candidate}
+        {:new, candidate}
 
       {:error, :unavailable} = error ->
         error
@@ -1444,7 +1453,7 @@ defmodule Elzoo.RunEngine.Coordinator do
         comparable = fn r -> r |> put_in([:input, "at_ms"], 0) end
 
         if comparable.(original) === comparable.(candidate) do
-          {:ok, original}
+          {:recorded, original}
         else
           case again.(original) do
             {:error, :unavailable} = error ->
@@ -1452,7 +1461,7 @@ defmodule Elzoo.RunEngine.Coordinator do
 
             second ->
               if second && comparable.(original) === comparable.(second),
-                do: {:ok, original},
+                do: {:recorded, original},
                 else: {:error, :input_id_conflict}
           end
         end
@@ -1461,7 +1470,7 @@ defmodule Elzoo.RunEngine.Coordinator do
         comparable = fn r -> put_in(r.command.at_ms, 0) end
 
         if comparable.(original) === comparable.(candidate),
-          do: {:ok, original},
+          do: {:recorded, original},
           else: {:error, :input_id_conflict}
 
       _ ->
@@ -3684,6 +3693,18 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   # A pause or a continue is recorded at `at`, the clock sample that control_time/3 took and
   # checked before current/1, as it checked the command's and the context's deadlines.
+  #
+  # Its command to each RunResource is a function of its record alone: the body is the
+  # control's own kind and the time is the `at_ms` of the record, so every call of one
+  # control names one command ID. The command is sent only while the Run's phase is that
+  # kind's (control_agrees?/2). So a control that comes again gives the Resource the same
+  # command, which the Resource answers from its receipt or, when it never arrived,
+  # applies; and a control whose step left another phase, or whose phase a later record
+  # replaced, gives it nothing.
+  #
+  # Whether the journal already holds the control is the lookup's own answer
+  # (lookup_record/4); record_control/5 decides and commits every control but one that
+  # the fold lists as accepted.
   defp apply_control(s, id, %{kind: kind} = command, context, at)
        when kind in [:pause, :continue] and not is_struct(command) and is_map(context) and
               not is_struct(context) do
@@ -3697,35 +3718,20 @@ defmodule Elzoo.RunEngine.Coordinator do
 
       context = Map.take(context, [:verified_person, :pause_deadline])
 
-      with {:ok, record} <-
-             original_record(s, id, %{
+      with {origin, record} when origin in [:new, :recorded] <-
+             lookup_record(s, id, %{
                version: protocol_version(s),
                id: id,
                kind: :lifecycle,
                command: event,
                context: context
              }),
-           {:ok, _, _} <-
-             lifecycle_decide(
-               lifecycle(state, nil),
-               record.command,
-               life_context(
-                 state,
-                 record.context,
-                 state.control.attempt_id,
-                 false,
-                 record.command.at_ms
-               ),
-               state.version
-             ),
-           {:ok, _, s} <- commit(s, id, record),
+           {:ok, s} <- record_control(s, id, origin, record, state),
            {:ok, state_after, s} <- read_state_or_halt(s),
            {:ok, s} <-
-             resource_control(
-               s,
-               id,
-               if(state_after.control.lifecycle.phase == :paused, do: :pause, else: :continue),
-               record.command.at_ms
+             if(control_agrees?(kind, state_after.control.lifecycle.phase),
+               do: resource_control(s, id, kind, record.command.at_ms),
+               else: {:ok, s}
              ),
            {:ok, s} <- consume_resources(s) do
         drain(s)
@@ -3776,6 +3782,37 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   defp apply_control(s, _, _, _, _), do: {:error, :invalid_control, s}
+
+  # A control is decided and committed once. One that the journal holds and whose ID the
+  # fold lists as an accepted lifecycle step (`lifecycle_ids` of the state) was decided and
+  # stepped by its first call: it is neither decided again, on facts that have changed
+  # since (a Budget used up meanwhile would refuse an accepted continue), nor given to the
+  # Unit again, which would append and step it a second time once the Unit no longer
+  # retains its ID. It goes on to the delivery of its command, after the sweep of settled
+  # intents that a commit runs.
+  #
+  # An input row alone is not an accepted step: a Unit that quarantines can hold a rejected
+  # one, and the fold lists no ID that had no room or that an older engine recorded. Such a
+  # recorded control is decided and given to the Unit as a new one, so the Unit answers a
+  # retained rejection with its own error.
+  defp record_control(s, id, origin, record, state) do
+    if origin == :recorded and is_map_key(Map.get(state.control, :lifecycle_ids, %{}), id) do
+      {:ok, closed_work(s, %{}, id)}
+    else
+      context =
+        life_context(state, record.context, state.control.attempt_id, false, record.command.at_ms)
+
+      case lifecycle_decide(lifecycle(state, nil), record.command, context, state.version) do
+        {:ok, _, _} -> with({:ok, _, s} <- commit(s, id, record), do: {:ok, s})
+        _ -> {:error, :invalid_control, s}
+      end
+    end
+  end
+
+  # Whether the phase of the Run is the one that a pause or a continue asks for. A terminal
+  # Run agrees with neither: its Resources are ended, not paused or resumed.
+  defp control_agrees?(:pause, phase), do: phase == :paused
+  defp control_agrees?(:continue, phase), do: phase in [:active, :waiting]
 
   defp release_waiting(s, id, context, event_key \\ nil) do
     with {:ok, state, s} <- read_state_or_halt(s) do
