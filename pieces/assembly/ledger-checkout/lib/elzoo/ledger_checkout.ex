@@ -157,13 +157,45 @@ defmodule Elzoo.LedgerCheckout do
                    "SELECT declaration FROM #{table(b, :checkouts)} WHERE tenant = $1 AND checkout_id = $2",
                    [tenant, d.checkout_id]
                  ) do
-              [[^bytes]] -> {:ok, :duplicate}
-              [_] -> {:error, :conflict}
-              [] -> {:error, :unavailable}
+              [[^bytes]] ->
+                {:ok, :duplicate}
+
+              [[stored]] ->
+                if equal_declarations?(stored, bytes),
+                  do: {:ok, :duplicate},
+                  else: {:error, :conflict}
+
+              [] ->
+                {:error, :unavailable}
             end
           end
         end
       end)
+    end
+  end
+
+  # Two declarations are equal when they differ at most in the registry version that their
+  # two amounts were resolved under: the version is the second token of an amount's
+  # canonical bytes (Elzoo.Money.Codec), and the rest of them is the currency's alphabetic
+  # code, numeric code, minor unit and the units. A registry that gains an extract resolves
+  # an unchanged currency under the newer version, so a replayed open/3 then carries other
+  # bytes for the same amount.
+  defp equal_declarations?(stored, request) do
+    case {unframe(stored), unframe(request)} do
+      {{:ok, a}, {:ok, b}} -> version_free(a) == version_free(b)
+      _ -> false
+    end
+  end
+
+  defp version_free([tag, kind, id, amount, recipient, approved | rest]),
+    do: [tag, kind, id, drop_version(amount), recipient, drop_version(approved) | rest]
+
+  defp version_free(other), do: other
+
+  defp drop_version(bytes) do
+    case :binary.split(bytes, " ", [:global]) do
+      [format, _version | value] -> [format | value]
+      other -> other
     end
   end
 

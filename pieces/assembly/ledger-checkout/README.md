@@ -87,7 +87,11 @@ Connect as a non-owner, non-`BYPASSRLS` role at READ COMMITTED.
   journal value and the binding again with `new/1` and calls `resume/3`, which continues the
   same checkout.
 - `open(b, tenant, request)` stores the checkout `:running`, idempotent by `checkout_id`: an
-  equal request is `{:ok, :duplicate}`, another `{:error, :conflict}`. `checkout_id` is 1..64
+  equal request is `{:ok, :duplicate}`, another `{:error, :conflict}`. Two requests are equal
+  when every field is, an amount by its currency (alphabetic code, numeric code, minor unit)
+  and units: the registry version that an amount was resolved under does not count, so the
+  same request replayed after a currency registry update is a duplicate, and the stored
+  declaration keeps the bytes of the first request. `checkout_id` is 1..64
   bytes of `[A-Za-z0-9._-]`. Every field is checked against the bound of the Piece that takes
   it before anything is stored, so a shape fault costs no charge: `amount` and the approved
   amount are positive `domain/money` amounts that payment-lifecycle encodes and the journal
@@ -400,6 +404,15 @@ own; the host owns the intents, the Needs and when to resume.
 
 ## Changes
 
+- **2026-12-24 (breaking):** `open/3` answers `{:ok, :duplicate}` for a stored
+  `checkout_id` whose request is equal except for the currency registry version of its
+  amounts. Before, it compared the stored declaration bytes, which carry that version, so a
+  host that replayed an unchanged request after a registry update (the amount resolved
+  again, under the newer version) got `{:error, :conflict}` for its own checkout. No money
+  step was affected: the charge already compared version-free values. **What breaks:** that
+  one answer changes from `{:error, :conflict}` to `{:ok, :duplicate}`; a request with
+  another currency, units or other field is still a conflict. **To move:** copy the updated
+  source; no stored format or migration changes.
 - **2026-12-23 (breaking):** a stale holder's effect that committed with nobody left to
   reconcile it (the holder died at its commit, or its own writes failed) is now found. Before,
   the wallet kept the credit, or the invoice the payment, while the checkout read
