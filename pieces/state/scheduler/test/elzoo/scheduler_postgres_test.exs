@@ -678,7 +678,7 @@ defmodule Elzoo.SchedulerPostgresTest do
       raise "simulated crash before retain"
     end)
 
-    assert {:error, :store_unavailable} = Scheduler.compact(hooked_s, "retry-drop")
+    assert {:error, :store_indeterminate} = Scheduler.compact(hooked_s, "retry-drop")
 
     assert {:ok, %{revision: ^rev, low_water: 0}} =
              Elzoo.DurableLog.Store.read(ctx.store, :head, [stream])
