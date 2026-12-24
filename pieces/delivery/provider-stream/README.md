@@ -82,7 +82,8 @@ included), at once. `seq` starts at 0 and advances on offer.
 - `:text_delta`, payload a text, and `:tool_delta`, payload `%{index, delta}`
   with a delta that is not empty: valid `Elzoo.AiModel.StreamChunk` values.
 - `:tool_start`, payload `%{index, id, name}`: a shape this Piece owns,
-  checked by `Elzoo.ProviderStream.Chunk.validate/1`. `StreamChunk` is unchanged
+  which `Elzoo.ProviderStream.Chunk.validate/1` describes (the Piece builds the
+  frame in that shape and does not call the validator). `StreamChunk` is unchanged
   and does not accept it. The start of a call is acknowledged before its first
   delta is offered.
 

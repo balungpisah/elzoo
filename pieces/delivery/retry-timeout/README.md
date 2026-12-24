@@ -148,7 +148,8 @@ is not redacted by this Piece; consumers own Logger policy.
 
 Pinned Cure checks the production types and thirteen selected helper laws
 across backpressure/retry policy (ten here: permanent_never_retried,
-completed_never_retried, dispatched_not_retried_when_forbidden,
+completed_never_retried, dispatched_not_retried_when_forbidden (one closed
+case, no quantified variable),
 delay_completed_is_backoff, delay_permanent_is_backoff,
 delay_dispatched_is_backoff, delay_retryable_none_without_failure_is_backoff,
 delay_retryable_none_with_failure_is_max,

@@ -224,7 +224,7 @@ state/checkpoint, integration/sql and state/event-log (thus outbox); ELZ-006 fai
 semantics are consumed without importing its retry Runner.
 
 The pinned cure, elixir and otp providers (registry/providers.json),
-ETF, crypto SHA-256, task/process semantics and PostgreSQL durability remain
+crypto SHA-256, task/process semantics and PostgreSQL durability remain
 upstream contracts. Adapter authentication, final certificates, physical retry
 configuration, identity, trusted clocks, live-owner fencing and storage retention
 are Needs. Hidden auth-refresh/redirect/transport retries must be disabled; when
