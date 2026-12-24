@@ -187,11 +187,12 @@ bound follows from a health permit or its retirement.
 
 ## Grounding
 
-Four selected **production Cure decision laws**:
+Cure checks three production decision laws and one fixed case. The laws are
 `stale_observation_cannot_change_health`, `busy_probe_never_admits`,
-`open_before_target_never_admits` (explicit comparison hypothesis),
-`neutral_probe_never_closes` (one closed case with no quantified variable: a
-current Neutral observation of the held half-open probe keeps HalfOpen). Audit, false-law, hole and four production
+`open_before_target_never_admits` (explicit comparison hypothesis).
+The type check `neutral_probe_never_closes` covers one case where a current
+Neutral observation of the held half-open probe keeps HalfOpen.
+Audit, false-law, hole and four production
 mutations run with the shipped tests. These laws do not prove token identity,
 time arithmetic, concurrency, fuse or complete runtime invariants.
 

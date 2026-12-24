@@ -150,15 +150,16 @@ is not redacted by this Piece; consumers own Logger policy.
 
 ## Grounding and limits
 
-Pinned Cure checks the production types and thirteen selected helper laws
-across backpressure/retry policy (ten here: permanent_never_retried,
-completed_never_retried, dispatched_not_retried_when_forbidden (one closed
-case, no quantified variable),
+Pinned Cure checks the production types and twelve selected helper laws
+across backpressure/retry policy (nine here, including permanent_never_retried,
+completed_never_retried,
 delay_completed_is_backoff, delay_permanent_is_backoff,
 delay_dispatched_is_backoff, delay_retryable_none_without_failure_is_backoff,
 delay_retryable_none_with_failure_is_max,
 delay_retryable_full_without_failure_is_spread,
-delay_retryable_full_with_failure_is_max_plus_spread). Laws constrain
+delay_retryable_full_with_failure_is_max_plus_spread). The additional type
+check `dispatched_not_retried_when_forbidden` covers the single combination
+of RedispatchForbidden and ClassDispatched. Laws constrain
 production retry_permitted and the delay equalities by class and jitter kind,
 not the full decide/runner invariant, the jitter ranges or boundary
 validation. Audits reject

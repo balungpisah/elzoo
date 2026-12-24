@@ -35,7 +35,7 @@ defmodule Elzoo.CircuitPolicyTest do
     end
   end
 
-  test "C2 four production laws audit cleanly and each production mutation fails at its law" do
+  test "C2 three laws and one fixed case audit cleanly and each production mutation fails at its check" do
     assert {:ok, env} = Cure.Compiler.check_source(@source, source_roots: @roots)
     report = Cure.Audit.Ledger.audit_env(env)
 
