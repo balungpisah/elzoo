@@ -119,6 +119,9 @@ and one request map with exactly the listed keys.
   revision}`: `grant` `:authorization_code` or `:client_credentials`; `state` `:pending`,
   `:active`, `:reauthorization_required` or `:revoked`; `expires_at_ms` `nil` or the access
   token's expiry by the trusted clock; `revision` from 1, bumped by every change of the row.
+  `scopes` records what the client requested. The Adapter checks only that a token
+  response's optional `scope` is a string. Do not use the connection's scopes as
+  evidence of which permissions the provider granted.
 - `begin_authorization(b, tenant, %{connection_id, provider_id, scopes})` creates the connection
   `:pending` (grant `:authorization_code`), or takes an existing one of the same provider and
   grant in any state but `:revoked` (`:revoked` is returned); another provider or grant is
@@ -405,5 +408,4 @@ private-key JWT client authentication; the device code grant.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19; its tests now require a PostgreSQL 19 server.
   A host on an older server upgrades to PostgreSQL 19 before taking this
-  revision. No code or API change: only the module documentation names the new
-  server and the README names the current provider pins.
+  revision. No code or API change.

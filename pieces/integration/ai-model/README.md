@@ -27,7 +27,7 @@ configuration, no external dependency (Elixir and OTP only). Apache-2.0.
   response_id | :absent, request_id | :absent, provider_piece}`.
 - **Failure classes** (`Elzoo.AiModel.Failure`): `{:refused, reason}` (attested
   not sent, or rejected by the provider before work) and `{:unknown, reason}`
-  (may have been processed and charged). Each type interface owns its reason sets.
+  (may have been processed and charged). Each type interface supplies a plain map of reason lists keyed by class.
 - **Job** (`Elzoo.AiModel.Job`): `job_ref` `%{provider, provider_job_id,
   submitted_at}` and `job_state` `:pending | :running | :ending | {:ended, counts}
   | :expired | :cancelled | :failed`, counts `%{succeeded, errored, cancelled,
@@ -72,3 +72,10 @@ examples of Anthropic ("Prompt caching", "1-hour cache duration") and OpenAI
 each missing component, the cross-tenant refusal and the validators. Finite
 scenarios, not a proof. Telemetry, Config and Control are not applicable: these
 are pure values with no ambient configuration, observation or lifecycle.
+
+## Changes
+
+- **2026-12-14 (breaking)** `Failure.validate/2` now requires a plain map
+  and a proper list for the selected class. A reason set such as
+  `%{unknown: MapSet.new([:timeout])}` now gives `{:error, :failure}`.
+  Convert each set to a list with `MapSet.to_list/1` before validation.

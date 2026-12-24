@@ -159,7 +159,8 @@ has `name`, `description` and `inputSchema` (the start schema).
    `invalid_arguments`. No Run starts and no violation is echoed.
 3. One `start` call with a fresh `call_id` (16 random bytes, lowercase hex).
    An error, a malformed answer, a Run ID outside 1..128 bytes, or a raise,
-   throw or exit is the tool error `start_failed`.
+   throw or exit is the tool error `start_failed`. The start Need can fail after
+   creating a Run. Reconcile with the host before retrying to avoid duplicate work.
 4. The `result` Need is called at once, then every `poll_interval_ms` until
    `call_timeout_ms` after the start. Each text below is canonical JSON (keys
    in byte order, no whitespace) in one text content:
