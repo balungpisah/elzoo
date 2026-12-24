@@ -244,6 +244,13 @@ so they do not change a `:complete` result.
 
 ## Changes
 
+- **2026-12-03 (breaking)**. A sink process that exits without replying,
+  including one killed during a call, now returns
+  `{:incomplete, :sink_failed}` immediately instead of waiting for
+  `{:incomplete, :sink_timeout}`. Handle both reasons and include
+  `runtime/bounded-call` when updating a manual copy. The call now runs
+  without linking the exchange to the caller.
+
 - **2026-12-24 (breaking):** a call the provider answers with one of the nine
   refusing statuses now returns `{:refused, reason, %{status: status,
   error_type: error_type}}` instead of `{:refused, reason}`. Before, the
