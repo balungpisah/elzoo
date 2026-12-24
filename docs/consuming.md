@@ -185,8 +185,44 @@ outcomes; the recipe makes retries, redirects and timeout choices explicit.
 
 ## Verify and customize
 
-After merging dependency/configuration instructions, run `mix deps.get` and
-`mix test` in your application. Copying source does not automatically preserve
+In `test/test_helper.exs`, replace the `ExUnit.start()` from `mix new` or merge
+these options into your existing call. They apply to the whole test suite.
+
+```elixir
+ExUnit.start(seed: 0, assert_receive_timeout: 5_000)
+```
+
+The copied tests allow 5 seconds for an unqualified `assert_receive`. The
+100 ms default can fail while a database transaction is still running.
+Leave `refute_receive_timeout` at its default. Seed 0 reproduces the standard
+copied-consumer test order. No tag exclusions or global test timeout override
+are needed for that setup. The catalogue gives some larger runs a longer
+per-test timeout.
+
+If your selection or its dependencies include PostgreSQL or MinIO tests,
+use disposable services. With Docker available, run these commands from the
+Elzoo checkout and keep the generated credentials out of your project.
+
+```sh
+python3 scripts/worker-services.py up
+. .elzoo-services/env.sh
+```
+
+This sets the service variables for the current shell.
+
+- PostgreSQL tests such as those in `assembly/run-engine` use
+  `ELZOO_TEST_DATABASE_URL` and `ELZOO_TEST_APP_ROLE`. For admin checks set
+  `ELZOO_TEST_ADMIN_DATABASE_URL` for the same disposable database. See
+  `docs/development/01-workflow.md` in the checkout for role and vector setup.
+- MinIO tests in `integration/object-store` use `ELZOO_TEST_S3_URL`,
+  `ELZOO_TEST_S3_BUCKET`, `ELZOO_TEST_S3_REGION`, `ELZOO_TEST_S3_ACCESS_KEY_ID`
+  and `ELZOO_TEST_S3_SECRET_ACCESS_KEY`.
+
+After merging the dependency and configuration instructions, run `mix deps.get`
+and `mix test` in your application in the same shell. If you started services,
+run `python3 scripts/worker-services.py down` from the Elzoo checkout afterwards.
+
+Copying source does not automatically preserve
 its evidence after edits. Selected Cure laws must compile, translated
 boundaries need their tests, and upstream assumptions stay visible. A
 successful source installation is not proof of the consuming application's

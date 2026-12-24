@@ -405,6 +405,9 @@ defmodule Elzoo.Export do
     """
   end
 
+  @doc false
+  def consumer_test_helper, do: "ExUnit.start(seed: 0, assert_receive_timeout: 5_000)"
+
   defp instructions(pieces, providers, all_providers, has_cure, configuration) do
     dependencies =
       providers
@@ -495,7 +498,13 @@ defmodule Elzoo.Export do
     Additional OTP applications to include in extra_applications: [#{Enum.map_join(applications, ", ", &(":" <> &1))}].
 
     #{configuration_section(configuration)}#{compiler}
-    Ensure test/test_helper.exs starts ExUnit, then run mix deps.get and mix test.
+    In test/test_helper.exs, merge these options into the existing ExUnit.start call:
+
+        #{consumer_test_helper()}
+
+    For PostgreSQL or MinIO tests, set up disposable services as described in
+    .elzoo/docs/consuming.md under "Verify and customize". Run mix deps.get and mix test.
+
     Examples are under examples/. Read the selected contracts in
     .elzoo/pieces/ before weaving these into application behavior. Package/OTP
     implementations remain upstream-owned; copied source is Apache-2.0 (see

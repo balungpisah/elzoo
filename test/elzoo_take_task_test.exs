@@ -11,7 +11,14 @@ defmodule Elzoo.TakeTaskTest do
 
   test "Mix command writes the exact planned export", %{destination: destination} do
     plan = Elzoo.Export.plan!(Elzoo.Registry.load!(), ["core/envelope"], destination)
-    capture_io(fn -> Mix.Task.rerun("elzoo.take", ["core/envelope", "--to", destination]) end)
+
+    output =
+      capture_io(fn -> Mix.Task.rerun("elzoo.take", ["core/envelope", "--to", destination]) end)
+
+    helper = Elzoo.CureConsumerCase.consumer_test_helper(:error) |> String.trim()
+    assert output =~ helper
+    assert plan.files[plan.instructions] =~ helper
+    assert plan.files[".elzoo/docs/consuming.md"] =~ helper
 
     for {path, bytes} <- plan.files do
       assert File.read!(Path.join(destination, path)) == bytes

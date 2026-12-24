@@ -32,7 +32,8 @@ defmodule Mix.Tasks.Elzoo.Take do
       Elzoo.Export.write!(plan)
 
       Mix.shell().info(
-        "Copied sources to #{plan.destination}; merge dependencies and run the copied tests"
+        "Copied sources to #{plan.destination}. Merge the dependencies and update test/test_helper.exs:\n" <>
+          Elzoo.Export.consumer_test_helper()
       )
     end
   rescue
