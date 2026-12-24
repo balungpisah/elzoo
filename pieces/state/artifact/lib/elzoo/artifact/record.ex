@@ -49,8 +49,6 @@ defmodule Elzoo.Artifact.Record do
   def deleted, do: @deleted
   def absent, do: @absent
   def index_kind, do: @index_kind
-  def max_segment, do: @max_segment
-  def states, do: @states
 
   @doc """
   A safe object-key and stream-name segment: UTF-8 alphanumerics plus `-_.`,
@@ -294,15 +292,33 @@ defmodule Elzoo.Artifact.Record do
     end
   end
 
-  # The read-side mirror of the write-path edges `Cure.Elzoo.Artifact.step/2`
-  # admits: staging→committed (EvCommit), staging→deleted (EvAbort/EvReap),
-  # committed→committed (idempotent EvCommit), committed→deleted
-  # (EvDelete/EvReap). Deleted is terminal; nothing returns to staging.
-  defp legal_transition?(:staging, :committed), do: true
-  defp legal_transition?(:staging, :deleted), do: true
-  defp legal_transition?(:committed, :committed), do: true
-  defp legal_transition?(:committed, :deleted), do: true
-  defp legal_transition?(_, _), do: false
+  @doc false
+  def state_tag(:staging), do: :VStaging
+  def state_tag(:committed), do: :VCommitted
+  def state_tag(:deleted), do: :VDeleted
+
+  @doc false
+  def step(rec, event, now) do
+    case next_state(rec.state, event) do
+      {:GoTo, :VCommitted} -> {:ok, %{rec | state: :committed, state_at: now}}
+      {:GoTo, :VDeleted} -> {:ok, %{rec | state: :deleted, state_at: now}}
+      :RefuseDeleted -> {:error, :deleted}
+      :RefuseInvalid -> {:error, {:invalid, :state}}
+    end
+  end
+
+  defp next_state(from, event), do: apply(:"Cure.Elzoo.Artifact", :step, [state_tag(from), event])
+
+  # Rows store the destination only. Accept an edge if a matching event exists.
+  defp legal_transition?(_from, :staging), do: false
+
+  defp legal_transition?(from, to) do
+    events = if to == :committed, do: [:EvCommit], else: [:EvAbort, :EvDelete, :EvReap]
+
+    Enum.any?(events, fn event ->
+      next_state(from, event) == {:GoTo, state_tag(to)}
+    end)
+  end
 
   defp finish(acc) do
     versions = acc.versions

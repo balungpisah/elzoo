@@ -151,14 +151,11 @@ construction.
 
 Every operation presents `caller = %{tenant, principal, scopes}` —
 consumer-vouched attribution, not authentication (`state/lease` precedent).
-Read paths (`head`, `get`, `list`, `versions`, `status`) enforce the
-recorded terms and `access_expires_at_unix_ms` through the law-covered pure table
-(deny before expiry); mutating operations (`stage`, `commit`, `abort`,
-`delete`, `reap`) require `caller.tenant == record.tenant`, which the
-tenant-scoped stream makes structural — plus the recorded terms for
-`delete`, and for a repeated `commit` of an already committed version,
-which writes nothing and returns the record only to a caller that version's
-own terms and expiry admit. A content hash never grants access. Cross-tenant `artifact_id`
+Read paths (`head`, `get`, `list`, `versions`, `status`) and direct calls to
+`commit`, `abort` and `delete` enforce the target record's terms and
+`access_expires_at_unix_ms` before reporting its state. Denial takes
+precedence over expiry. The tenant-scoped stream requires a matching
+tenant for every operation. A content hash never grants access. Cross-tenant `artifact_id`
 lookup returns `:not_found`, never `:access_denied`.
 
 **Appending to an artifact with a committed head enforces that head's
@@ -166,13 +163,17 @@ recorded terms.** `new_version` checks the gate before staging anything;
 `commit` re-checks it before every `staging → committed` transition, so a
 caller denied by the current head cannot append a new head through `put`,
 `new_version` or a manual `stage`+`commit`. With no committed head there is
-no access face yet — appends follow the base tenant rule and the first
-commit establishes the face. A caller who passes the head's terms may
+no additional head gate. The first commit establishes the face. A caller who passes the head's terms may
 declare the new version's `access` freely: narrowing or widening is the
 caller's own declaration (widening policy beyond the recorded terms is
 consumer-owned; the identity is vouched, not authenticated). `stage`
 itself stays tenant-scoped — a staging record never becomes a head without
 passing the gate, and it expires through `staging_ttl_ms`/`reap`.
+A single `put` or `new_version` can still write for another principal.
+Only its own staging key authorizes its internal promotion or cleanup
+without the new terms. A separate `commit` or `abort` has no such authority.
+Tenant maintenance (`reap` and the staging cleanup in `delete_all`) still
+operates across principals. Restrict those commands to trusted maintenance callers.
 
 `versions` enforces the head's (or latest record's) terms first, then
 filters *each* returned record by its own recorded terms and expiry —
@@ -532,7 +533,7 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
 
 ## Evidence and grounding
 
-- `cure/elzoo/artifact.cure`: 18 laws over the access-decision and
+- `cure/elzoo/artifact.cure`: 18 equalities that together exhaust the access-decision and
   state-transition tables (access: A1–A6; transitions: T1–T9; `delete_all`
   events E1–E3: every event that `erase_event/2` gives for a staging or a
   committed version, due or not, steps to `VDeleted`); checked by the pinned
@@ -605,6 +606,13 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
   Jason encoding; `telemetry` synchronous `execute/3`.
 
 ## Changes
+
+- 2026-12-24 — Direct `commit` and `abort` now require the target version's
+  access terms and expiry. These operations, `get` and `delete` may return
+  `:access_denied` or `:expired` before a state error such as `:deleted`.
+  Use an admitted principal for a separate commit or abort. For a write
+  granting access only to someone else, use `put` or `new_version`.
+  Use trusted tenant maintenance for expired staging records.
 
 - **2026-12-24:** `status/3` now emits the declared
   `[:elzoo, :artifact, :integrity_failure]` event with `via: :status` when it

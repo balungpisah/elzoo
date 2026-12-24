@@ -790,6 +790,40 @@ defmodule Elzoo.ArtifactTest do
     assert {:ok, %{bytes: "v2"}} = Artifact.get(art, bob, aid, 2)
   end
 
+  for {state, operation} <- [
+        {:staging, :abort},
+        {:staging, :get},
+        {:staging, :commit},
+        {:committed, :abort},
+        {:deleted, :abort},
+        {:deleted, :get},
+        {:deleted, :commit},
+        {:deleted, :delete}
+      ] do
+    test "denied #{operation} cannot disclose #{state} or change the version" do
+      assert_private_version(unquote(state), unquote(operation))
+    end
+  end
+
+  defp assert_private_version(state, operation) do
+    {%{art: art}, _} = fake_memory()
+    t = id("tenant")
+    aid = id("private")
+    owner = caller(t, principal: "owner")
+    denied = caller(t, principal: "other")
+    request = %{artifact_id: aid, version: 1}
+    input = H.input("private", access: %{tenant: t, principals: ["owner"], scopes: :any})
+    assert {:ok, _} = Artifact.stage(art, owner, aid, input)
+    if state != :staging, do: assert({:ok, _} = Artifact.commit(art, owner, aid, 1))
+    if state == :deleted, do: assert({:ok, _} = Artifact.delete(art, owner, aid, 1))
+
+    assert {:ok, before} = Artifact.status(art, owner, request)
+    assert before.record.state == state
+    args = if operation == :abort, do: [request], else: [aid, 1]
+    assert {:error, :access_denied} = apply(Artifact, operation, [art, denied | args])
+    assert {:ok, ^before} = Artifact.status(art, owner, request)
+  end
+
   test "a repeated commit of a committed version passes that version's own terms" do
     {m, _pid} = fake_memory()
     %{art: art, clock: clock} = m

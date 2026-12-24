@@ -17,8 +17,8 @@ defmodule Elzoo.Artifact do
   blind re-put.
 
   Every operation presents `caller = %{tenant, principal, scopes}` — a
-  consumer-vouched identity (attribution, not authentication). Read paths
-  enforce the recorded access terms and `access_expires_at_unix_ms`; mutating
+  consumer-vouched identity (attribution, not authentication). Reads and
+  direct commit, abort and delete calls enforce the recorded access terms and `access_expires_at_unix_ms`; mutating
   operations require `caller.tenant` to equal the record tenant, which is
   structural (the stream is tenant-scoped). Cross-tenant `artifact_id`
   lookup reads a different stream and returns `:not_found`.
@@ -347,15 +347,23 @@ defmodule Elzoo.Artifact do
         # origin: :local is attested no-send (no HTTP PUT was dispatched); abort the
         # staging record without issuing an HTTP DELETE (which would otherwise target a
         # key never uploaded or honor a mismatched caller "delete" declaration).
-        _ = abort_without_delete(art, caller, rec.artifact_id, rec.version)
+        _ =
+          terminate(art, caller, rec.artifact_id, rec.version, :abort,
+            staged_key: rec.object_key,
+            delete_object?: false
+          )
+
         {:error, {:object_store_refused, reason}}
 
       {:refused, _origin, reason} ->
         _ =
-          abort(
+          terminate(
             %{art | object_opts: delete_after_put_opts(art.object_opts)},
             caller,
-            %{artifact_id: rec.artifact_id, version: rec.version}
+            rec.artifact_id,
+            rec.version,
+            :abort,
+            staged_key: rec.object_key
           )
 
         {:error, {:object_store_refused, reason}}
@@ -384,21 +392,21 @@ defmodule Elzoo.Artifact do
   the version's own recorded terms and expiry admit, and the typed read
   refusal (`:access_denied`, `:expired`) to any other caller of the tenant.
   """
-  def commit(art, caller, artifact_id, version) do
+  def commit(art, caller, artifact_id, version),
+    do: do_commit(art, caller, artifact_id, version, nil)
+
+  defp do_commit(art, caller, artifact_id, version, staged_key) do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
          {:ok, view} <- load(art, caller.tenant, artifact_id, [:head, {:version, version}]),
          {:ok, rec} <- fetch(view, artifact_id, version),
-         {:ok, now} <- read_clock(art) do
+         {:ok, now} <- read_clock(art),
+         :ok <- version_access(rec, caller, now, staged_key) do
       cond do
-        # No transition happens here: the answer is a read of the record, so
-        # it passes the record's own terms like get/4 and status/3.
-        rec.state == :committed ->
-          access(rec, caller, now)
-
-        rec.state == :deleted ->
-          {:error, :deleted}
+        rec.state != :staging ->
+          # Idempotent commits keep the original timestamp and write nothing.
+          Record.step(rec, :EvCommit, rec.state_at)
 
         rec.state_at + art.staging_ttl_ms <= now ->
           {:error, :staging_expired}
@@ -428,12 +436,7 @@ defmodule Elzoo.Artifact do
   # without passing this gate, and it expires through `staging_ttl_ms`/`reap`.
   defp append_gate(nil, _caller, _now), do: :ok
 
-  defp append_gate(head, caller, now) do
-    case access(head, caller, now) do
-      {:ok, _} -> :ok
-      {:error, _} = failure -> failure
-    end
-  end
+  defp append_gate(head, caller, now), do: mutate_access(head, caller, now)
 
   defp commit_record(art, view, rec, now) do
     case transition(art, view, rec, :commit, now) do
@@ -487,13 +490,13 @@ defmodule Elzoo.Artifact do
 
     case do_stage(art_put, caller, artifact_id, input) do
       {:ok, rec, upload} ->
-        case commit(art_verify, caller, artifact_id, rec.version) do
+        case do_commit(art_verify, caller, artifact_id, rec.version, rec.object_key) do
           {:ok, _} = ok ->
             ok
 
           {:error, reason} = failure ->
             if abandon?(reason, upload),
-              do: _ = abandon(art_abandon, caller, artifact_id, rec.version, @put_retries)
+              do: _ = abandon(art_abandon, caller, rec, @put_retries)
 
             case reason do
               {:commit_failed, %{observed: _}} when retries > 0 ->
@@ -515,10 +518,10 @@ defmodule Elzoo.Artifact do
   # The abort of an abandoned version. An abort that loses its own CAS to another writer is
   # tried again (it reloads), at most #{@put_retries} more times; then the version stays
   # staging, reported by no event, for delete_all/3 or reap/3. Its result never changes put's.
-  defp abandon(art, caller, artifact_id, version, tries) do
-    case abort(art, caller, %{artifact_id: artifact_id, version: version}) do
+  defp abandon(art, caller, rec, tries) do
+    case terminate(art, caller, rec.artifact_id, rec.version, :abort, staged_key: rec.object_key) do
       {:error, {:commit_failed, %{expected: _, observed: _}}} when tries > 0 ->
-        abandon(art, caller, artifact_id, version, tries - 1)
+        abandon(art, caller, rec, tries - 1)
 
       result ->
         result
@@ -581,6 +584,7 @@ defmodule Elzoo.Artifact do
 
   @doc """
   `head/3` of the Contract: `head(art, caller, artifact_id, opts \\ [])`.
+  The optional fourth argument is ignored for compatibility.
   The artifact's head — its highest committed non-`deleted` version — with
   the recorded access terms and `access_expires_at_unix_ms` enforced.
   """
@@ -611,22 +615,12 @@ defmodule Elzoo.Artifact do
          :ok <- check_version(version),
          {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
          {:ok, rec} <- fetch(view, artifact_id, version),
-         {:ok, now} <- read_clock(art) do
-      cond do
-        rec.state == :deleted ->
-          {:error, :deleted}
-
-        rec.state != :committed ->
-          {:error, {:invalid, :state}}
-
-        true ->
-          case access(rec, caller, now) do
-            {:ok, _} ->
-              download(art, rec)
-
-            {:error, _} = failure ->
-              failure
-          end
+         {:ok, now} <- read_clock(art),
+         {:ok, rec} <- access(rec, caller, now) do
+      case rec.state do
+        :deleted -> {:error, :deleted}
+        :staging -> {:error, {:invalid, :state}}
+        :committed -> download(art, rec)
       end
     end
   end
@@ -780,18 +774,8 @@ defmodule Elzoo.Artifact do
     with :ok <- check_caller(caller),
          :ok <- check_segment(:artifact_id, artifact_id),
          :ok <- check_version(version),
-         {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
-         {:ok, rec} <- fetch(view, artifact_id, version) do
-      cond do
-        rec.state == :deleted ->
-          {:error, :deleted}
-
-        true ->
-          with {:ok, now} <- read_clock(art),
-               :ok <- mutate_access(rec, caller, now) do
-            terminate(art, caller, artifact_id, version, :delete, view, rec)
-          end
-      end
+         :ok <- check_version(version) do
+      terminate(art, caller, artifact_id, version, :delete)
     end
   end
 
@@ -816,7 +800,7 @@ defmodule Elzoo.Artifact do
         |> Map.values()
         |> Enum.filter(&due?(&1, now, art.staging_ttl_ms))
         |> Enum.sort_by(& &1.version)
-        |> Enum.map(&%{&1 | state: :deleted, state_at: now})
+        |> Enum.map(&deletion(&1, :EvReap, now))
 
       {reaped, next, interruption} =
         due
@@ -1069,14 +1053,14 @@ defmodule Elzoo.Artifact do
       |> Enum.reduce({[], %{}}, fn rec, {due, refused} ->
         event =
           apply(@cure, :erase_event, [
-            state_tag(rec.state),
+            Record.state_tag(rec.state),
             past?(rec.access_expires_at_unix_ms, now) or past?(rec.retain_until_unix_ms, now)
           ])
 
         allowed = if event == :EvDelete, do: mutate_access(rec, caller, now), else: :ok
 
         case allowed do
-          :ok -> {[{rec, cause(event)} | due], refused}
+          :ok -> {[{deletion(rec, event, now), cause(event)} | due], refused}
           {:error, reason} -> {due, Map.put(refused, rec.version, reason)}
         end
       end)
@@ -1089,18 +1073,12 @@ defmodule Elzoo.Artifact do
       |> Enum.reduce_while({:ok, view, moved}, fn batch, {:ok, append_view, acc} ->
         specs =
           Enum.map(batch, fn {rec, _cause} ->
-            {Record.deleted(), Record.version(),
-             Record.payload(%{rec | state: :deleted, state_at: now})}
+            {Record.deleted(), Record.version(), Record.payload(rec)}
           end)
 
         case append(art, append_view, specs) do
           {:committed, next} ->
-            moved =
-              Enum.map(batch, fn {rec, cause} ->
-                {%{rec | state: :deleted, state_at: now}, cause}
-              end)
-
-            {:cont, {:ok, next, acc ++ moved}}
+            {:cont, {:ok, next, acc ++ batch}}
 
           {:error, reason} ->
             {:halt, {:error, reason, append_view, acc}}
@@ -1301,89 +1279,55 @@ defmodule Elzoo.Artifact do
 
   # ── shared internals ─────────────────────────────────────────────────
 
-  defp abort_without_delete(art, caller, artifact_id, version) do
-    terminate(art, caller, artifact_id, version, :abort, delete_object?: false)
-  end
+  # Only the call that just wrote this staging record can finish its own put or
+  # clean up a failed upload when it chose terms excluding the writer.
+  defp version_access(%{state: :staging, object_key: key}, _caller, _now, key) when is_binary(key),
+    do: :ok
+
+  defp version_access(rec, caller, now, _key), do: mutate_access(rec, caller, now)
 
   defp terminate(art, caller, artifact_id, version, cause, opts \\ []) do
     with {:ok, view} <- load(art, caller.tenant, artifact_id, [version_need(version)]),
-         {:ok, rec} <- fetch(view, artifact_id, version) do
-      terminate(art, caller, artifact_id, version, cause, view, rec, opts)
-    end
-  end
+         {:ok, rec} <- fetch(view, artifact_id, version),
+         {:ok, now} <- read_clock(art),
+         :ok <- version_access(rec, caller, now, opts[:staged_key]),
+         {:ok, deleted, next} <- transition(art, view, rec, cause, now) do
+      {outcome, confirmed} =
+        if Keyword.get(opts, :delete_object?, true) do
+          outcome = delete_object(art, rec.object_key)
 
-  defp terminate(art, _caller, _id, _version, cause, view, rec, opts \\ []) do
-    with {:ok, now} <- read_clock(art) do
-      event = if cause == :abort, do: :EvAbort, else: :EvDelete
+          {_view, confirmed_versions, _interruption} =
+            confirm_absences(art, next, %{deleted.version => outcome}, now)
 
-      case apply(@cure, :step, [state_tag(rec.state), event]) do
-        {:GoTo, :VDeleted} ->
-          case transition(art, view, rec, cause, now) do
-            {:ok, deleted, next} ->
-              {outcome, confirmed} =
-                if Keyword.get(opts, :delete_object?, true) do
-                  outcome = delete_object(art, rec.object_key)
+          {outcome, deleted.version in confirmed_versions}
+        else
+          {:absent, false}
+        end
 
-                  {_view, confirmed_versions, _interruption} =
-                    confirm_absences(art, next, %{deleted.version => outcome}, now)
-
-                  {outcome, deleted.version in confirmed_versions}
-                else
-                  {:absent, false}
-                end
-
-              Telemetry.deleted(rec, cause, outcome, confirmed)
-              {:ok, %{record: deleted, object: outcome}}
-
-            {:error, _} = failure ->
-              failure
-          end
-
-        :RefuseDeleted ->
-          {:error, :deleted}
-
-        :RefuseInvalid ->
-          {:error, {:invalid, :state}}
-      end
+      Telemetry.deleted(rec, cause, outcome, confirmed)
+      {:ok, %{record: deleted, object: outcome}}
     end
   end
 
   defp transition(art, view, rec, cause, now) do
-    {kind, cure_event} =
+    {kind, event} =
       case cause do
         :commit -> {Record.committed(), :EvCommit}
         :abort -> {Record.deleted(), :EvAbort}
         :delete -> {Record.deleted(), :EvDelete}
-        :reap -> {Record.deleted(), :EvReap}
       end
 
-    case apply(@cure, :step, [state_tag(rec.state), cure_event]) do
-      {:GoTo, next} ->
-        transitioned = %{rec | state: state_name(next), state_at: now}
-
-        case append(art, view, [
-               {kind, Record.version(), Record.payload(transitioned)}
-             ]) do
-          {:committed, next} ->
-            {:ok, transitioned, next}
-
-          {:error, _} = failure ->
-            failure
-        end
-
-      :RefuseDeleted ->
-        {:error, :deleted}
-
-      :RefuseInvalid ->
-        {:error, {:invalid, :state}}
+    with {:ok, transitioned} <- Record.step(rec, event, now),
+         {:committed, next} <-
+           append(art, view, [{kind, Record.version(), Record.payload(transitioned)}]) do
+      {:ok, transitioned, next}
     end
   end
 
-  defp state_tag(:staging), do: :VStaging
-  defp state_tag(:committed), do: :VCommitted
-  defp state_tag(:deleted), do: :VDeleted
-  defp state_name(:VCommitted), do: :committed
-  defp state_name(:VDeleted), do: :deleted
+  defp deletion(rec, event, now) do
+    {:ok, %{state: :deleted} = deleted} = Record.step(rec, event, now)
+    deleted
+  end
 
   defp version_need(:head), do: :head
   defp version_need(version), do: {:version, version}
@@ -1398,9 +1342,6 @@ defmodule Elzoo.Artifact do
     end
   end
 
-  # delete enforces the recorded terms and access_expires_at_unix_ms (the Contract
-  # lists it among the enforced operations) in addition to the structural
-  # tenant match every mutation requires; abort and reap are tenant-match only.
   defp mutate_access(rec, caller, now) do
     case access(rec, caller, now) do
       {:ok, _} -> :ok
