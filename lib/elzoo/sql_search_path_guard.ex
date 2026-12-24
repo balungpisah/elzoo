@@ -419,7 +419,8 @@ defmodule Elzoo.SqlSearchPathGuard do
           {kind, _, _} = node, {[_ | rest], acc} when kind not in [:alias, :import] ->
             {node, {rest, acc}}
 
-          other, state -> {other, state}
+          other, state ->
+            {other, state}
         end
       )
 
