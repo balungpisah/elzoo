@@ -149,7 +149,7 @@ integers 0..2^63−1. A period that would end after 2^63−1 ms is `:invalid`.
 
 Errors are `{:error, reason}` with a fixed atom that never echoes an ID: `:invalid`,
 `:in_transaction`, `:isolation`, `:conflict`, `:subscription_exists`, `:grant_overlap`, `:unknown_subscription`,
-`:not_due`, `:stale_period`, `:stale_revision`, `{:state, state}`, `:unavailable`. The interval,
+`:not_due`, `:stale_period`, `:stale_revision`, `{:state, state}`, `:unreadable`, `:unavailable`. The interval,
 state and error sets, and the subscription, request and result maps, may gain members and
 optional keys in a later in-place version; match on the members and keys you use.
 
@@ -287,6 +287,10 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
   controls).
 
 ## Changes
+
+- 2026-12-24 — If a stored amount needed for arithmetic or display cannot be decoded,
+  the transaction now rolls back with `{:error, :unreadable}` instead of raising
+  `MatchError`. Handle the refusal explicitly. Restore the referenced Money registry snapshot or migrate the amount using its original snapshot before retrying.
 
 - **2026-12-15:** `Elzoo.Plan.create/3` idempotency now compares `created_fee` using
   version-free `Elzoo.Money.Codec.value_bytes/1` so identical retries across an ISO 4217

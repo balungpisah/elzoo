@@ -117,7 +117,7 @@ under the same rule. `unit` is one of `Elzoo.AiModel.Usage.units/0` or
 Errors are `{:error, reason}` with a fixed atom that never echoes an ID or amount: `:invalid`,
 `:resolution`, `:in_transaction`, `:isolation`, `:conflict`, `:no_allowance`, `:settle_only`,
 `:expiry`, `:insufficient`, `:unknown_reservation`, `:not_held`, `:expired`,
-`:already_settled`, `:unavailable`. The window tag, `basis`, unit and error sets, and the
+`:already_settled`, `:unreadable`, `:unavailable`. The window tag, `basis`, unit and error sets, and the
 returned maps, may gain members and keys in a later in-place version; match on the members and
 keys you use.
 
@@ -233,6 +233,10 @@ decide, stay equal.
   migrations and the roles.
 
 ## Changes
+
+- 2026-12-24 — If a stored counter or reservation unit is unknown,
+  the transaction now rolls back with `{:error, :unreadable}` instead of raising
+  `MatchError`. Handle the refusal explicitly. Restore support for that unit or migrate the affected counters and reservations together.
 
 - **2026-12-15:** Runtime SQL array and scalar casts in `Elzoo.Quota` now qualify
   `pg_catalog` types (`::pg_catalog.text[]`, `::pg_catalog.numeric[]`, `::pg_catalog.bool[]`,

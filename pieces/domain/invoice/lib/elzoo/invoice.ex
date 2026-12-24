@@ -33,6 +33,7 @@ defmodule Elzoo.Invoice do
            &{Atom.to_string(&1), &1}
          )
   @refusals [
+    :unreadable,
     :invalid,
     :isolation,
     :conflict,
@@ -140,7 +141,7 @@ defmodule Elzoo.Invoice do
         {:ok, :duplicate}
 
       {:ok, %{kind: :invoice, currency: stored_currency, digest: stored_digest}} ->
-        if same_amount?(stored_currency, r.zero_value_bytes) and
+        if same_amount?(b, stored_currency, r.zero_value_bytes) and
              digest([
                "elzoo-invoice/create/1",
                r.invoice_id,
@@ -265,7 +266,7 @@ defmodule Elzoo.Invoice do
 
       [[kind, description, amount_bytes, source_ref]] ->
         if kind == Atom.to_string(line.kind) and description == line.description and
-             source_ref == line.source_ref and same_amount?(amount_bytes, line.value_bytes),
+             source_ref == line.source_ref and same_amount?(b, amount_bytes, line.value_bytes),
            do: {:ok, :duplicate},
            else: {:error, :conflict}
     end
@@ -487,7 +488,7 @@ defmodule Elzoo.Invoice do
         :fresh
 
       bytes ->
-        if same_amount?(bytes, r.value_bytes),
+        if same_amount?(b, bytes, r.value_bytes),
           do: {:ok, :duplicate},
           else: {:error, :conflict}
     end
@@ -568,23 +569,19 @@ defmodule Elzoo.Invoice do
         :fresh
 
       [[ref, requested]] ->
-        if ref == r.payment_ref and same_requested?(requested, r.requested_value),
+        if ref == r.payment_ref and same_requested?(b, requested, r.requested_value),
           do: {:ok, :duplicate},
           else: {:error, :conflict}
     end
   end
 
-  defp same_requested?("remaining", :remaining), do: true
-
-  defp same_requested?(stored, value_bytes) when is_binary(stored) and is_binary(value_bytes),
-    do: same_amount?(stored, value_bytes)
-
-  defp same_requested?(_, _), do: false
+  defp same_requested?(_b, "remaining", requested), do: requested == :remaining
+  defp same_requested?(b, stored, requested), do: same_amount?(b, stored, requested)
 
   defp applied(b, tenant, r) do
     case application_bytes(b, tenant, r.invoice_id, r.payment_ref) do
       nil -> {:error, :unknown_payment}
-      bytes -> {:ok, decode!(bytes)}
+      bytes -> {:ok, decode!(b, bytes)}
     end
   end
 
@@ -595,7 +592,7 @@ defmodule Elzoo.Invoice do
       "SELECT amount FROM #{t(b, :reversals)} WHERE tenant = $1 AND invoice_id = $2 AND payment_ref = $3",
       [tenant, r.invoice_id, r.payment_ref]
     )
-    |> Enum.reduce(applied, fn [bytes], rest -> sub!(rest, decode!(bytes)) end)
+    |> Enum.reduce(applied, fn [bytes], rest -> sub!(rest, decode!(b, bytes)) end)
   end
 
   defp taken(:remaining, rest),
@@ -734,7 +731,10 @@ defmodule Elzoo.Invoice do
       |> Map.new(fn [line_id, amount] -> {line_id, amount} end)
 
     if map_size(stored_amounts) == length(r.lines) and
-         Enum.all?(r.lines, &same_amount?(Map.fetch!(stored_amounts, &1.line_id), &1.value_bytes)) do
+         Enum.all?(
+           r.lines,
+           &same_amount?(b, Map.fetch!(stored_amounts, &1.line_id), &1.value_bytes)
+         ) do
       v1_digest =
         digest([
           "elzoo-invoice/credit-note/1",
@@ -844,7 +844,7 @@ defmodule Elzoo.Invoice do
              ) do
           [] -> {:error, :unknown_invoice}
           [[nil]] -> {:error, :unknown_payment}
-          [[bytes]] -> {:ok, %{invoice_id: id, payment_ref: ref, amount: decode!(bytes)}}
+          [[bytes]] -> {:ok, %{invoice_id: id, payment_ref: ref, amount: decode!(b, bytes)}}
         end
       end)
     end
@@ -862,7 +862,7 @@ defmodule Elzoo.Invoice do
           line_id: line_id,
           kind: atom(kind),
           description: description,
-          amount: decode!(amount),
+          amount: decode!(b, amount),
           source_ref: ref
         }
       end)
@@ -978,13 +978,13 @@ defmodule Elzoo.Invoice do
            invoice_id: id,
            kind: atom(kind),
            billing_account: ba,
-           zero: decode!(zero),
+           zero: decode!(b, zero),
            series: series,
            number: number,
            state: atom(state),
-           total: decode!(total),
-           paid: decode!(paid),
-           credited: decode!(credited),
+           total: decode!(b, total),
+           paid: decode!(b, paid),
+           credited: decode!(b, credited),
            issued_at_ms: issued,
            due_at_ms: due,
            corrects: corrects,
@@ -1072,21 +1072,24 @@ defmodule Elzoo.Invoice do
     bytes
   end
 
-  defp decode!(bytes) do
-    {:ok, amount} = Codec.decode(bytes)
-    amount
+  defp decode!(b, bytes) do
+    case Codec.decode(bytes) do
+      {:ok, amount} -> amount
+      {:error, _} -> b.repo.rollback(:unreadable)
+    end
   end
 
-  defp same_amount?(stored_bytes, request_value_bytes) do
-    case Codec.decode(stored_bytes) do
-      {:ok, stored_amount} ->
-        Codec.value_bytes(stored_amount) == {:ok, request_value_bytes}
+  defp same_amount?(b, stored_bytes, request_value_bytes) do
+    value =
+      case Codec.decode(stored_bytes) do
+        {:ok, amount} -> Codec.value_bytes(amount)
+        {:error, {:unknown_registry_version, _}} -> stored_value_bytes(stored_bytes)
+        {:error, _} -> :error
+      end
 
-      {:error, {:unknown_registry_version, _}} ->
-        stored_value_bytes(stored_bytes) == {:ok, request_value_bytes}
-
-      _ ->
-        false
+    case value do
+      {:ok, bytes} -> bytes == request_value_bytes
+      _ -> b.repo.rollback(:unreadable)
     end
   end
 

@@ -244,6 +244,61 @@ defmodule Elzoo.PaymentLifecycleTest do
 
   # ------------------------------------------------------------ 1
 
+  test "an unavailable payment snapshot refuses reads, refunds and duplicate creates", %{
+    p: p,
+    lc: lc
+  } do
+    paid!(lc, "old")
+
+    assert {:ok, _} =
+             TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+               {:ok,
+                Harness.q!(
+                  OwnerRepo,
+                  "UPDATE #{Harness.table(p, :payments)} SET amount = $1 WHERE tenant = 'T1'",
+                  ["elzoo-money/1 2000-01-01 EUR 978 2 100"]
+                )}
+             end)
+
+    before = Harness.truth(p)
+    assert {:error, :unreadable} = PL.get(lc, "T1", %{payment_id: "old"})
+
+    assert {:error, :unreadable} =
+             PL.refund(lc, "T1", %{payment_id: "old", refund_id: "r", amount: :remaining})
+
+    for ref <- ["approval-old", "changed"] do
+      assert {:error, :unreadable} =
+               PL.create(lc, "T1", %{
+                 payment_id: "old",
+                 approved: %{amount: eur(100), recipient: "merchant-1"},
+                 approval_ref: ref
+               })
+    end
+
+    assert Harness.truth(p) == before
+  end
+
+  test "a malformed refund request cannot be classified as a duplicate or conflict", %{p: p, lc: lc} do
+    paid!(lc, "paid")
+    request = %{payment_id: "paid", refund_id: "r", amount: eur(20)}
+    assert {:ok, _} = PL.refund(lc, "T1", request)
+
+    assert {:ok, _} =
+             TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+               {:ok,
+                Harness.q!(
+                  OwnerRepo,
+                  "UPDATE #{Harness.table(p, :refunds)} SET requested = $1 WHERE tenant = 'T1'",
+                  ["bad"]
+                )}
+             end)
+
+    before = Harness.truth(p)
+    assert {:error, :unreadable} = PL.refund(lc, "T1", request)
+    assert {:error, :unreadable} = PL.refund(lc, "T1", %{request | amount: :remaining})
+    assert Harness.truth(p) == before
+  end
+
   describe "1 RC-24 unknown outcomes reconciled" do
     test "a charge that times out is :unknown, a poll succeeded makes it :succeeded with the compensation",
          ctx do

@@ -35,6 +35,7 @@ defmodule Elzoo.PaymentLifecycle do
   @charge_adapter "elzoo/payment-lifecycle/charge"
   @refund_adapter "elzoo/payment-lifecycle/refund"
   @refusals [
+    :unreadable,
     :invalid,
     :in_transaction,
     :isolation,
@@ -137,13 +138,11 @@ defmodule Elzoo.PaymentLifecycle do
                    "SELECT amount, recipient, approval_ref FROM #{table(lc, :payments)} WHERE tenant = $1 AND payment_id = $2",
                    [tenant, r.payment_id]
                  ) do
-              [[a, rc, ref]] when rc == r.recipient and ref == r.approval_ref ->
-                if same_amount?(a, r.value_bytes),
-                  do: {:ok, :duplicate},
-                  else: {:error, :conflict}
-
-              [_] ->
-                {:error, :conflict}
+              [[a, rc, ref]] ->
+                if same_amount?(lc, a, r.value_bytes) and rc == r.recipient and
+                     ref == r.approval_ref,
+                   do: {:ok, :duplicate},
+                   else: {:error, :conflict}
 
               [] ->
                 {:error, :unavailable}
@@ -154,15 +153,8 @@ defmodule Elzoo.PaymentLifecycle do
     end
   end
 
-  defp same_amount?(stored_bytes, request_value_bytes) do
-    case Codec.decode(stored_bytes) do
-      {:ok, stored_amount} ->
-        Codec.value_bytes(stored_amount) == {:ok, request_value_bytes}
-
-      _ ->
-        false
-    end
-  end
+  defp same_amount?(lc, stored_bytes, request_value_bytes),
+    do: Codec.value_bytes(decode!(lc, stored_bytes)) == {:ok, request_value_bytes}
 
   defp create_shape(tenant, %{payment_id: id, approved: approved, approval_ref: ref} = r)
        when map_size(r) == 3 do
@@ -292,7 +284,7 @@ defmodule Elzoo.PaymentLifecycle do
                  [tenant, p.payment_id, r.refund_id]
                ) do
             [[requested, amount, deadline]] ->
-              if same_requested?(requested, r),
+              if same_requested?(lc, requested, r),
                 do: {:ok, admission(lc, tenant, :refund, ref, amount, p.recipient, deadline)},
                 else: {:error, :conflict}
 
@@ -346,17 +338,14 @@ defmodule Elzoo.PaymentLifecycle do
     end
   end
 
-  defp same_requested?("remaining", %{amount: :remaining}), do: true
+  defp same_requested?(_lc, "remaining", %{amount: amount}), do: amount == :remaining
 
-  defp same_requested?(stored, %{value_bytes: value_bytes})
-       when is_binary(stored) and is_binary(value_bytes),
-       do: same_amount?(stored, value_bytes)
-
-  defp same_requested?(_, _), do: false
+  defp same_requested?(lc, stored, %{value_bytes: value_bytes}),
+    do: same_amount?(lc, stored, value_bytes)
 
   # The refund's amount, fixed now: held is every refund that is not :failed.
   defp refund_amount(lc, tenant, p, requested) do
-    {:ok, total} = Codec.decode(p.amount)
+    total = decode!(lc, p.amount)
     held = held(lc, tenant, p.payment_id, total)
 
     case requested do
@@ -393,7 +382,7 @@ defmodule Elzoo.PaymentLifecycle do
       [tenant, payment_id]
     )
     |> Enum.reduce(zero, fn [bytes], acc ->
-      {:ok, amount} = Codec.decode(bytes)
+      amount = decode!(lc, bytes)
       {:ok, sum} = Money.add(acc, amount)
       sum
     end)
@@ -502,7 +491,7 @@ defmodule Elzoo.PaymentLifecycle do
 
           case stored_event(lc, tenant, e.event_id) do
             nil ->
-              {applied, next} = event_step(t, e)
+              {applied, next} = event_step(lc, t, e)
 
               inserted =
                 query(
@@ -550,7 +539,7 @@ defmodule Elzoo.PaymentLifecycle do
 
   # The provider Need checks the signature over the raw body before parsing; a refusal, a raise
   # or an event outside the Contract's shape is verification_failed. The event keeps the amount's
-  # Codec bytes, which event_step/2 decodes, and its version-free value bytes for event_bytes/1.
+  # Codec bytes, which event_step/3 decodes, and its version-free value bytes for event_bytes/1.
   defp verified(lc, raw, headers) do
     case lc.provider.verify_event(raw, headers) do
       {:ok, %{event_id: id, operation: op, state: s, amount: amount, provider_ref: ref} = e}
@@ -657,10 +646,11 @@ defmodule Elzoo.PaymentLifecycle do
 
   # An event for an unknown operation, of another amount or currency, or whose state is not a
   # forward transition is stored with applied false and changes nothing.
-  defp event_step(nil, _e), do: {false, nil}
+  defp event_step(_lc, nil, _e), do: {false, nil}
 
-  defp event_step(t, e) do
-    if t.amount == e.amount or Money.compare(decode!(t.amount), decode!(e.amount)) == {:ok, :eq} do
+  defp event_step(lc, t, e) do
+    if t.amount == e.amount or
+         Money.compare(decode!(lc, t.amount), decode!(lc, e.amount)) == {:ok, :eq} do
       next = transition(t.kind, {t.state, t.provider_ref}, {:result, e.state, e.provider_ref})
       {elem(next, 0) != t.state, next}
     else
@@ -691,10 +681,15 @@ defmodule Elzoo.PaymentLifecycle do
               [tenant, id]
             )
             |> Enum.map(fn [rid, amount, state, ref] ->
-              %{refund_id: rid, amount: decode!(amount), state: @states[state], provider_ref: ref}
+              %{
+                refund_id: rid,
+                amount: decode!(lc, amount),
+                state: @states[state],
+                provider_ref: ref
+              }
             end)
 
-          {:ok, total} = Codec.decode(p.amount)
+          total = decode!(lc, p.amount)
           {:ok, zero} = Money.from_minor_units(total.currency, 0)
 
           refunded =
@@ -1078,9 +1073,11 @@ defmodule Elzoo.PaymentLifecycle do
 
   defp positive(_), do: :error
 
-  defp decode!(bytes) do
-    {:ok, amount} = Codec.decode(bytes)
-    amount
+  defp decode!(lc, bytes) do
+    case Codec.decode(bytes) do
+      {:ok, amount} -> amount
+      {:error, _} -> lc.repo.rollback(:unreadable)
+    end
   end
 
   # Fields as a 32-bit big-endian byte length and the bytes, in order.

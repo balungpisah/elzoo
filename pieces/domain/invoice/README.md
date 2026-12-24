@@ -152,7 +152,7 @@ Errors are `{:error, reason}` with a fixed atom that never echoes an ID or amoun
 `:in_transaction`, `:isolation`, `:conflict`, `:unknown_invoice`, `{:state, state}`,
 `:currency`, `:incomplete_charge`, `:invalid_total`, `:over_payment`, `:over_reversal`,
 `:nothing_applied`, `:unknown_payment`, `:paid_amount`, `:credited`, `:over_credit`,
-`:stale_revision`, `:unavailable`. The line kind, state and error sets and the returned maps
+`:stale_revision`, `:unreadable`, `:unavailable`. The line kind, state and error sets and the returned maps
 may gain members and keys in a later in-place version (tax and discount lines, an
 issue-with-incomplete option); match on the members and keys you use.
 
@@ -241,6 +241,12 @@ checks and cannot set. Concurrency and row-security evidence are finite scenario
 PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 
 ## Changes
+
+- 2026-12-24 — If a stored amount needed for arithmetic or display cannot be decoded,
+  the transaction now rolls back with `{:error, :unreadable}` instead of raising
+  `MatchError`. When a duplicate comparison reaches a malformed stored amount, it returns `{:error, :unreadable}`. A matching request digest can establish a duplicate without decoding amounts, and an earlier field mismatch can still return `{:error, :conflict}`. Valid older snapshots still compare by version-free value.
+  Handle the refusal explicitly. Repair malformed values or restore the original
+  Money snapshot and migrate the amount before retrying.
 
 - **2026-12-23:** adds `application/3`, a read of one payment application by
   `(invoice_id, payment_ref)` with its amount. Read-only, at most one row by primary key,
