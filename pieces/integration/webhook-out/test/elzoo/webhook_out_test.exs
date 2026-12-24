@@ -10,7 +10,7 @@ end
 defmodule Elzoo.WebhookOutTest do
   # Scenarios 1-13 of the ELZ-362 Contract on the worker's own PostgreSQL 19 database. The
   # receiver is a Req.Test function plug given through the transport Need behind a resolver
-  # double; no socket is opened. Effect-intent owners run on the volatile Memory Store.
+  # double or a loopback socket. Effect-intent owners run on the volatile Memory Store.
   use ExUnit.Case, async: false
 
   alias Elzoo.{DeadLetterStore, EgressPolicy, RetryTimeout, TenantIsolation, WebhookOut}
@@ -332,6 +332,52 @@ defmodule Elzoo.WebhookOutTest do
                :ets.lookup(ctx.env, :target)
 
       assert [[1, 1, "delivered", true]] = observations(ctx)
+    end
+  end
+
+  describe "final HTTP status" do
+    for {code, outcome} <- [
+          {200, "delivered"},
+          {400, "failed:permanent"},
+          {429, "failed:retryable"}
+        ],
+        ending <- [:stall, :close] do
+      @tag :final_headers
+      test "HTTP #{code} survives a #{ending} before the first body byte", %{ctx: ctx} do
+        {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+        {:ok, port} = :inet.port(listen)
+
+        server =
+          Task.async(fn ->
+            {:ok, socket} = :gen_tcp.accept(listen, 5_000)
+            _ = recv_http_request(socket, "")
+
+            if unquote(ending) == :stall,
+              do: :ok = :gen_tcp.send(socket, "HTTP/1.1 103 Early Hints\r\n\r\n")
+
+            :ok =
+              :gen_tcp.send(socket, "HTTP/1.1 #{unquote(code)} Test\r\nContent-Length: 5\r\n\r\n")
+
+            case unquote(ending) do
+              :close -> :gen_tcp.close(socket)
+              :stall -> :gen_tcp.recv(socket, 0, 5_000)
+            end
+          end)
+
+        {:ok, b} =
+          hooks(ctx,
+            send_timeout_ms: 1_500,
+            transport: fn _ ->
+              {:ok, [url: "http://127.0.0.1:#{port}"]}
+            end
+          )
+
+        assert {:ok, :applied} = register(b, endpoint("headers"))
+        assert {:ok, %{deliveries: 1}} = enqueue(b, "evt-headers", %{"ok" => true})
+        assert [{_, {:ok, :applied}}] = round!(ctx, b)
+        assert [[1, 1, unquote(outcome), true]] = observations(ctx)
+        assert Task.await(server) in [:ok, {:error, :closed}]
+      end
     end
   end
 

@@ -191,7 +191,7 @@ defmodule Elzoo.WebhookOut.Harness do
     [[n]] =
       q!(
         OwnerRepo,
-        "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND strpos(a.query, $1) > 0",
+        "SELECT count(DISTINCT l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database() AND strpos(a.query, $1) > 0",
         [~s("#{prefix}".elzoo_webhook_observations)]
       )
 
