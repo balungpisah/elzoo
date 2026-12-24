@@ -47,6 +47,10 @@ the trusted host, including in a supervised task with explicit context.
 Members could create and read work in their tenant. Only workers could
 complete it. A second completion using a freshly read record failed.
 
+The host supplied trusted Elixir code that could bypass framework
+authorization. The policies checked untrusted arguments and did not sandbox
+code running in the VM.
+
 These were sequential tests against volatile ETS. They did not establish
 safe concurrent transitions, authentication, crash recovery or production
 tenant isolation. AshAi brought AshJsonApi and Phoenix into the dependency
@@ -58,7 +62,12 @@ AshPostgres comparison (K1–K5 and K8) and the loss of Reactor progress on
 restart. [ELZ-010](../work/ELZ-010.md) records AshOban triggers (A1–A4)
 and a completed Reactor step running again on job retry (O9). These historical
 comparisons no longer run in CI. The root Oban and Cure probes remain.
-The experiment and its lockfile are available in Git at `403fc776`.
+
+The final lockfile at `403fc776` pinned Ash 3.40.1, AshAi 1.5.6,
+AshStateMachine 0.3.1, AshPostgres 2.16.0 and AshOban 0.10.3. The earlier
+comparisons above record their own versions. The experiment reported
+compiler warnings in some upstream packages on Elixir 1.20.5 and OTP 29.2.
+Only the experiment’s own modules had to compile without warnings.
 
 ## Admission before production use
 
