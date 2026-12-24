@@ -123,9 +123,6 @@ defmodule Elzoo.DataStream.Transport do
   end
 
   defp receive_http(session, token, body, key, config, seam) do
-    slot = make_ref()
-    Process.put(slot, {Framer.new(), false, false})
-
     block = fn bytes, _ ->
       case GenServer.call(session, {:block, token, self(), bytes}, :infinity) do
         :ok -> {:ok, nil}
@@ -134,66 +131,85 @@ defmodule Elzoo.DataStream.Transport do
       end
     end
 
-    into = fn {:data, bytes}, {req, resp} ->
-      {framer, _, _} = Process.get(slot)
-
-      case GenServer.call(
-             session,
-             {:received, token, self(), byte_size(bytes), resp.status, resp.headers},
-             :infinity
-           ) do
-        :ok ->
-          case Framer.feed(framer, bytes, nil, block) do
-            {:ok, f, _} ->
-              Process.put(slot, {f, true, false})
-              {:cont, {req, resp}}
-
-            {:halt, f, _} ->
-              Process.put(slot, {f, true, true})
-              {:halt, {req, resp}}
-
-            {:error, r, f, _} ->
-              Process.put(slot, {f, true, false})
-              GenServer.call(session, {:http_failure, token, self(), r}, :infinity)
-              {:halt, {req, resp}}
-          end
-
-        {:error, _} ->
-          Process.put(slot, {framer, true, false})
-          {:halt, {req, resp}}
-      end
+    received = fn n, status, headers ->
+      GenServer.call(session, {:received, token, self(), n, status, headers}, :infinity)
     end
 
-    response = request(body, key, config, into, seam) |> Req.request()
-    {framer, called, stopped} = Process.delete(slot)
+    # Req's function-into callback sees only data. Let the session classify
+    # final headers even if the body never starts.
+    receive_part = fn
+      {:status, status}, _ ->
+        {:cont, {:status, status}}
 
-    cond do
-      stopped and match?({:ok, %Req.Response{}}, response) ->
-        :source_stop
+      {:headers, _}, {:status, status} when status in 100..199 and status != 101 ->
+        {:cont, :waiting}
 
-      match?({:error, %Req.TransportError{reason: :timeout}}, response) ->
-        :timeout
+      {:headers, fields}, {:status, status} ->
+        headers = Req.Response.new(headers: fields).headers
 
-      match?({:error, _}, response) ->
-        :transport
+        case received.(0, status, headers) do
+          :ok -> {:cont, {:stream, Framer.new(), headers}}
+          {:error, r} -> {:halt, {:failure, r}}
+        end
 
-      true ->
-        {:ok, resp} = response
+      {:data, bytes}, {:stream, framer, headers} ->
+        with :ok <- received.(byte_size(bytes), 200, headers) do
+          case Framer.feed(framer, bytes, nil, block) do
+            {:ok, f, _} ->
+              {:cont, {:stream, f, headers}}
 
-        if not called,
-          do:
-            GenServer.call(
-              session,
-              {:received, token, self(), 0, resp.status, resp.headers},
-              :infinity
-            )
+            {:halt, _, _} ->
+              {:halt, :source_stop}
 
+            {:error, r, _, _} ->
+              GenServer.call(session, {:http_failure, token, self(), r}, :infinity)
+              {:halt, {:failure, r}}
+          end
+        else
+          {:error, r} -> {:halt, {:failure, r}}
+        end
+
+      {:trailers, _}, acc ->
+        {:cont, acc}
+    end
+
+    case stream_http(request(body, key, config, nil, seam), receive_part) do
+      {:ok, {:stream, framer, _}} ->
         case Framer.eof(framer, nil, block) do
           {:halt, _, _} -> :source_stop
           {:error, r, _, _} -> r
           _ -> :missing_completion
         end
+
+      {:ok, :source_stop} ->
+        :source_stop
+
+      {:ok, {:failure, reason}} ->
+        reason
+
+      {:error, %{reason: :timeout}, _} ->
+        :timeout
+
+      _ ->
+        :transport
     end
+  end
+
+  defp stream_http(request, receive_part) do
+    {opts, pool} = Keyword.split(request.options.finch, [:pool_timeout])
+    name = Req.Finch.pool_name(pool)
+    child = {Finch, name: name, pools: %{default: pool}}
+
+    case DynamicSupervisor.start_child(Req.FinchSupervisor, child) do
+      {:ok, _} -> :ok
+      {:error, {:already_started, _}} -> :ok
+    end
+
+    request.method
+    |> Finch.build(request.url, Req.get_headers_list(request), request.body)
+    |> Finch.stream_while(name, :waiting, receive_part, [
+      {:receive_timeout, request.options.receive_timeout} | opts
+    ])
   end
 
   defp credentials(fun) do

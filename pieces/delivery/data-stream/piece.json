@@ -70,7 +70,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/data_stream_owner_test.exs",
-      "claim": "Actual HTTP1 callback/peer-close, serialized caller custody/controls/capacity, source-versus-delivery races, delayed timers, abrupt kill and verified TLS with HTTP1-only pool. The recorded direct stream through start on loopback is complete, with the request body equal to the recorded one; unknown event types give no frame and the same terminal."
+      "claim": "Actual HTTP1 callback/peer-close, 429 and Retry-After on stalls and closes before the first byte, serialized caller custody/controls/capacity, source-versus-delivery races, delayed timers, abrupt kill and verified TLS with HTTP1-only pool. The recorded direct stream through start on loopback is complete, with the request body equal to the recorded one; unknown event types give no frame and the same terminal."
     },
     {
       "kind": "test",
@@ -106,7 +106,7 @@
       "kind": "upstream",
       "provider": "req",
       "page": "Req.html",
-      "claim": "Pinned synchronous function-into, built-in steps and Finch pool/HTTP1 option translation; Finch/Mint are its transitive transport."
+      "claim": "Pinned Req request construction and Finch pool/HTTP1 option translation. Synchronous streaming uses the transitive Finch transport directly."
     },
     {
       "kind": "upstream",

@@ -79,7 +79,7 @@ Sinks get one redacted Frame struct at a time. Return
 `{:ack, frame.callback_ref, frame.seq}`, `{:cancel, :caller_cancelled}` or
 `{:error, :disconnected}`. Every other return/exception is sink_failed. Sequence
 advances on offer. A block is processed before scanning another block, and the
-Req callback waits for each ack. No decoded backlog or text history exists.
+Finch callback waits for each ack. No decoded backlog or text history exists.
 
 A valid delimited message_stop freezes source completion and provider usage,
 then halts HTTP. Only its matching normal halted result **and** request-worker
@@ -92,8 +92,8 @@ Only the surviving submitting caller receives
 
 ## Protocol and accounting
 
-Req synchronous function-into is configured with retry/redirect off, raw
-and decode_body false. Fixed connection options select only HTTP1, connect
+Req builds the request. Finch streams raw bytes synchronously without retries
+or redirects, so final headers reach the session before the first body byte. Fixed connection options select only HTTP1, connect
 5,000 ms and pool idle 60,000 ms. They pass through Req.Finch.pool_options to
 the current Finch options interface, avoiding deprecated request options.
 Req's application owns the pools. No global Req defaults/plugins are imported.
@@ -123,7 +123,7 @@ stop_sequence that is not null and a thinking_tokens amount other than 0 or
 null fail unsupported_response. Four finish reasons map to stop, length,
 refusal, context_limit. Zero text is allowed with the valid final sequence.
 Post-200 errors are partial/stream_error, even overloaded_error. No raw error
-message survives translation. HTTP EOF/Req success is not completion.
+message survives translation. HTTP EOF/Finch success is not completion.
 
 The Piece ignores what it does not read (ELZ-155, a decision of the owner):
 
@@ -261,7 +261,17 @@ the catalogue namespace and provenance rules.
     prevent negative `Process.send_after/3` delays.
   - **How to move:** handle `{:refused, :invalid_request}` for malformed requests regardless of
     their `deadline_unix_ms`, and ensure configured Store limits are integers.
-- **2026-12-15 (non-breaking fix):** `Transport.receive_http/6` now matches
-  `%Req.TransportError{reason: :timeout}` ahead of generic `:transport` errors, so mid-stream
-  inactivity timeouts (`receive_timeout_ms < total_timeout_ms`) surface as `:timeout` and
-  settle `EffectIntent` as `"timed_out"` instead of `:transport` / `"unknown"`.
+- **2026-12-14 (breaking)**. A session that stops or starts closing before go
+  now leaves the shared owner running. Match `{:refused, :unavailable}` from
+  `start/3` for this pre-dispatch refusal. Keep handling `{:error, :unavailable}`
+  when the owner itself is unavailable.
+- **2026-12-15 (breaking)**. Mid-stream receive inactivity before the total
+  deadline now yields `:timeout` and settles EffectIntent as `"timed_out"`.
+  Match that pair in addition to `:transport` and `"unknown"` for other
+  transport errors. Dispatch remains unknown in both cases.
+- **2026-12-24 (breaking)**. A final non-200 response now determines the
+  terminal reason and Retry-After even when the body stalls or closes before
+  its first byte. Handle the status-specific reason (for example `:throttled`
+  for 429) in place of `:transport` or `:timeout` in these cases. Discarded
+  refusal bodies contribute zero to `received_body_bytes`. Invalid 200 headers
+  also fail immediately. A refusal does not authorize replay.
