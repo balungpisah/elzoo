@@ -47,6 +47,26 @@ defmodule Elzoo.QuotaTest do
     assert {:error, :unreadable} = Quota.status(q, "T1", %{window: @nov, resolution: nil})
   end
 
+  test "an unreadable reservation unit rolls back settlement and release", %{p: p, q: q} do
+    assert {:ok, :applied} = reserve(q, "future-run", images: 3)
+
+    assert {:ok, :updated} =
+             TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+               for table <- [:units, :counters] do
+                 [["future"]] =
+                   Harness.q!(
+                     OwnerRepo,
+                     "UPDATE #{Harness.table(p, table)} SET unit = 'future' WHERE tenant = 'T1' RETURNING unit"
+                   )
+               end
+
+               {:ok, :updated}
+             end)
+
+    refused(p, :unreadable, fn -> settle(q, "future-run", images: 2) end)
+    refused(p, :unreadable, fn -> release(q, "future-run") end)
+  end
+
   # ------------------------------------------------------------ fixtures
 
   defp all_units, do: Enum.sort(Usage.units() ++ Enum.map(Usage.ttls(), &{:cache_write_tokens, &1}))

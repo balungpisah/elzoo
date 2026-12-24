@@ -1194,7 +1194,26 @@ defmodule Elzoo.InvoiceTest do
         {:ok, :updated}
       end)
 
+    # Compare raw rows because the normal truth helper decodes the old snapshot.
+    snapshot = fn ->
+      {:ok, rows} =
+        TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+          rows =
+            for table <- Harness.tables() do
+              Harness.q!(OwnerRepo, "SELECT * FROM #{Harness.table(p2, table)} WHERE tenant = 'T1'")
+              |> Enum.sort()
+            end
+
+          {:ok, rows}
+        end)
+
+      rows
+    end
+
+    before = snapshot.()
     assert application(inv2, "inv-pay", "p1") == {:error, :unreadable}
+    assert reverse(inv2, "inv-pay", "fresh", "p1", 1) == {:error, :unreadable}
+    assert snapshot.() == before
     assert pay(inv2, "inv-pay", "p1", 60) == {:ok, :duplicate}
     assert pay(inv2, "inv-pay", "p1", 61) == {:error, :conflict}
     assert pay(inv2, "inv-pay", "p1", 60, "USD") == {:error, :conflict}
