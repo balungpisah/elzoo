@@ -357,9 +357,16 @@ defmodule Elzoo.ProviderStream do
     receive do
       {^tag, ^http, {:headers, status, headers}} ->
         case Transport.headers(status, headers) do
-          {:ok, request_id, _} -> reply(%{s | request_id: request_id}, :ok)
-          {:error, reason, _} when reason in @refused -> refusal(s, reason, status)
-          {:error, reason, _} -> close(s, {:incomplete, reason})
+          {:ok, request_id, _} ->
+            reply(%{s | request_id: request_id}, :ok)
+
+          {:error, reason, _} when reason in @refused ->
+            if Map.get(headers, "content-encoding", []) in [[], ["identity"]],
+              do: refusal(s, reason, status),
+              else: close(s, refused(reason, status, nil))
+
+          {:error, reason, _} ->
+            close(s, {:incomplete, reason})
         end
 
       {^tag, ^http, {:block, raw}} ->
@@ -548,97 +555,81 @@ defmodule Elzoo.ProviderStream do
       end
     end
 
-    # :ok for a stream to read, :error_body for a refusing status whose body
-    # is collected instead of framed.
-    headers = fn resp -> ask.({:headers, resp.status, resp.headers}) end
+    # Req's into callback sees only data. Use its synchronous HTTP/1 backend
+    # directly so the exchange owns the final status before the first byte.
+    receive_part = fn
+      {:status, status}, _ ->
+        {:cont, {:status, status}}
 
-    Process.put(tag, %{
-      framer: Framer.new(),
-      called: false,
-      received: 0,
-      halted: false,
-      error: nil
-    })
+      {:headers, _}, {:status, status} when status in 100..199 and status != 101 ->
+        {:cont, :waiting}
 
-    stream = fn bytes, st, {req, resp} ->
-      received = st.received + byte_size(bytes)
-      if received > @max_received, do: ask.({:fail, :receive_limit})
+      {:headers, fields}, {:status, status} ->
+        headers = Req.Response.new(headers: fields).headers
 
-      case Framer.feed(st.framer, bytes, nil, block) do
-        {:ok, f, _} ->
-          Process.put(tag, %{st | framer: f, called: true, received: received})
-          {:cont, {req, resp}}
-
-        {:halt, f, _} ->
-          Process.put(tag, %{st | framer: f, called: true, received: received, halted: true})
-          {:halt, {req, resp}}
-
-        {:error, reason, _, _} ->
-          ask.({:fail, reason})
-      end
-    end
-
-    collect = fn bytes, st, acc ->
-      if is_binary(st.error) and byte_size(st.error) + byte_size(bytes) <= @max_error_body do
-        Process.put(tag, %{st | error: st.error <> bytes})
-        {:cont, acc}
-      else
-        Process.put(tag, %{st | error: :oversized})
-        {:halt, acc}
-      end
-    end
-
-    into = fn {:data, bytes}, acc ->
-      st = Process.get(tag)
-
-      st =
-        if st.called do
-          st
-        else
-          case headers.(elem(acc, 1)) do
-            :ok -> %{st | called: true}
-            :error_body -> %{st | called: true, error: ""}
-          end
+        case ask.({:headers, status, headers}) do
+          :ok -> {:cont, {:stream, Framer.new(), 0}}
+          :error_body -> {:cont, {:error_body, ""}}
         end
 
-      if st.error == nil, do: stream.(bytes, st, acc), else: collect.(bytes, st, acc)
+      {:data, bytes}, {:error_body, acc} ->
+        if byte_size(acc) + byte_size(bytes) <= @max_error_body,
+          do: {:cont, {:error_body, acc <> bytes}},
+          else: {:halt, {:error_body, nil}}
+
+      {:data, bytes}, {:stream, framer, received} ->
+        received = received + byte_size(bytes)
+        if received > @max_received, do: ask.({:fail, :receive_limit})
+
+        case Framer.feed(framer, bytes, nil, block) do
+          {:ok, f, _} -> {:cont, {:stream, f, received}}
+          {:halt, _, _} -> {:halt, :source_stop}
+          {:error, reason, _, _} -> ask.({:fail, reason})
+        end
+
+      {:trailers, _}, acc ->
+        {:cont, acc}
     end
 
-    response =
-      Transport.request(body, key, %{receive_timeout_ms: c.receive_timeout_ms}, into, seam)
-      |> Req.request()
+    request = Transport.request(body, key, c, nil, seam)
 
-    st = Process.delete(tag)
+    case stream_http(request, receive_part) do
+      {:ok, {:stream, framer, _}} ->
+        case Framer.eof(framer, nil, block) do
+          {:halt, _, _} -> :source_stop
+          {:error, reason, _, _} -> reason
+          {:ok, _, _} -> :missing_completion
+        end
 
-    case response do
-      {:ok, _} when is_binary(st.error) ->
-        {:error_body, st.error}
-
-      _ when st.error != nil ->
-        {:error_body, nil}
-
-      {:error, %Req.TransportError{reason: :timeout}} ->
-        :timeout
-
-      {:error, _} ->
-        :transport
-
-      {:ok, _} when st.halted ->
+      {:ok, :source_stop} ->
         :source_stop
 
-      {:ok, resp} ->
-        case if(st.called, do: :ok, else: headers.(resp)) do
-          :error_body ->
-            {:error_body, nil}
+      {:ok, {:error_body, _} = result} ->
+        result
 
-          :ok ->
-            case Framer.eof(st.framer, nil, block) do
-              {:halt, _, _} -> :source_stop
-              {:error, reason, _, _} -> reason
-              {:ok, _, _} -> :missing_completion
-            end
-        end
+      {:error, %{reason: :timeout}, _} ->
+        :timeout
+
+      _ ->
+        :transport
     end
+  end
+
+  defp stream_http(request, receive_part) do
+    {opts, pool} = Keyword.split(request.options.finch, [:pool_timeout])
+    name = Req.Finch.pool_name(pool)
+    child = {Finch, name: name, pools: %{default: pool}}
+
+    case DynamicSupervisor.start_child(Req.FinchSupervisor, child) do
+      {:ok, _} -> :ok
+      {:error, {:already_started, _}} -> :ok
+    end
+
+    request.method
+    |> Finch.build(request.url, Req.get_headers_list(request), request.body)
+    |> Finch.stream_while(name, :waiting, receive_part, [
+      {:receive_timeout, request.options.receive_timeout} | opts
+    ])
   end
 
   defp key(credentials) do

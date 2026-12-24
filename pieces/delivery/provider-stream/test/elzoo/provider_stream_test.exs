@@ -564,7 +564,35 @@ defmodule Elzoo.ProviderStreamTest do
                 %{status: 401, error_type: "authentication_error"}}
     end
 
-    test "a body that never arrives ends at the deadline as the refusal with its status" do
+    for framing <- ["content-length: 60", "transfer-encoding: chunked"],
+        ending <- [:stall, :close] do
+      test "#{framing} with no body byte before #{ending} keeps the refusal" do
+        writer = fn s, status ->
+          :ok = :gen_tcp.send(s, "HTTP/1.1 #{status} Refused\r\n#{unquote(framing)}\r\n\r\n")
+          if unquote(ending) == :close, do: :gen_tcp.shutdown(s, :write)
+        end
+
+        assert refuse(401, writer, receive_timeout_ms: 300) ==
+                 {:refused, :authentication_failed, %{status: 401, error_type: nil}}
+      end
+    end
+
+    test "plain JSON labelled gzip is not inspected" do
+      body = error_json("authentication_error")
+
+      writer = fn s, status ->
+        :gen_tcp.send(
+          s,
+          "HTTP/1.1 #{status} Refused\r\ncontent-encoding: gzip\r\n" <>
+            "content-length: #{byte_size(body)}\r\n\r\n" <> body
+        )
+      end
+
+      assert refuse(401, writer) ==
+               {:refused, :authentication_failed, %{status: 401, error_type: nil}}
+    end
+
+    test "a partially received body ends at the deadline as the refusal with its status" do
       writer = fn s, status ->
         :gen_tcp.send(
           s,

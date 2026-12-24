@@ -130,7 +130,8 @@ JSON error body, or `nil`. No frame was offered. The error body is read up to
 16,384 bytes inside the call's deadline; its message text and raw bytes are
 never returned or logged. `error_type` is kept only when it is a string of 1
 to 64 bytes matching `[a-z][a-z0-9_]*`; a body that is missing, slow, cut,
-larger than the limit, not JSON, or without such a member gives `nil`, and
+larger than the limit, not JSON, labelled with a content encoding other than
+`identity`, or without such a member gives `nil`, and
 the refusal stands with its status. `error_type` is the provider's word, not
 checked against the status. Any other non-200 status stays
 `{:incomplete, reason}` with no detail, and an `error` event after the stream
@@ -206,7 +207,11 @@ providers: Req, Jason, server_sent_events, Elixir, OTP.
   model on one day, not a proof and not the provider's Contract.
   `PROVENANCE.md` there lists the request, the members and the form. The Piece
   did not build the recorded request body.
-- Upstream: Req through the reused `Transport`; server_sent_events
+- Upstream: Req builds the request through the reused `Transport`. Its Finch
+  dependency runs `stream_while/5` synchronously, reporting status and headers
+  before data. This assumes the pinned Req pool naming and supervisor internals.
+  Recheck these and the Finch callback contract when updating dependencies.
+  The Piece uses server_sent_events
   on each raw block; Anthropic's
   [Streaming messages](https://platform.claude.com/docs/en/build-with-claude/streaming),
   [Claude API errors](https://platform.claude.com/docs/en/api/errors) and
@@ -216,7 +221,7 @@ providers: Req, Jason, server_sent_events, Elixir, OTP.
 
 ## Telemetry, Config, Control
 
-Telemetry is planned: no Elzoo event. Req and Finch emit their own upstream
+Telemetry is planned: no Elzoo event. Finch emits its own upstream
 telemetry, including transport request metadata; a host that installs handlers
 must redact it. Config is the settings above, for the construction of one call.
 Control is the sink's return: cancel or disconnect closes the local request.
