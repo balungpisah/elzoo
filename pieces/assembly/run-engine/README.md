@@ -266,6 +266,15 @@ of Attempt or the end of the Run). A slot that a change of Attempt or the end of
 closes during the recovery has its task cancelled by the rule below (ELZ-496). Observed:
 `replacement_keeps_held_work` (v1 and v2, AsyncWork at `max_concurrency: 1`).
 
+A raise from the host's `clock`, `context` or binding `facts` callback in the
+ordinary path of a public `input/4` or `control/4` call stops the engine process
+and the call exits. If the clock raises before the engine reads the owner's Run
+view, the call has written nothing. If `facts` raises while draining an accepted
+input, that input is already committed. On restart the engine replays the same
+drain and calls `facts` again if the action is still pending admission.
+The refusal drain and version 2 mailbox delivery have separate handling below.
+During version 2 event wait activation, a clock raise gives `:source_unavailable`.
+
 Every ingress refusal that `input/4` gives after it has
 reconciled the owner's Run view and the Resources (`current/1`): a record that is too
 large, an ID conflict, an invalid correlation or payload, `record_size`, writes nothing of
@@ -284,7 +293,7 @@ command then names); when the drain exits or raises the engine halts
 `:delivery_unknown` with its cached state cleared, and the outcome is unknown: an owner
 command may already have been sent and committed (the forward-then-exit test below sees
 the owner's terminal row), so the halt does not imply that nothing was sent. The raise
-case is read from the source (no test makes the drain raise); the exit and the Writer's
+case is read from the source (no test makes this refusal drain raise); the exit and the Writer's
 indeterminate reply are tested. A refused outcome from
 the engine's mailbox is drained the same way, and a v2
 mailbox delivery whose work after `current/1` exits or raises halts the engine the same way rather
