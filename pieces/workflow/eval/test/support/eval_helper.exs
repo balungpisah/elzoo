@@ -437,7 +437,7 @@ defmodule Elzoo.Eval do
     do: unless(length(actions) <= n, do: :steps)
 
   defp calls(actions, name),
-    do: Enum.count(actions, &(&1["kind"] == "tool_call" and &1["payload"]["alias"] == name))
+    do: Enum.count(actions, &match?(%{"kind" => "tool_call", "payload" => %{"alias" => ^name}}, &1))
 
   # The last finish action of a completed record.
   defp root_finish(%{outcome: :completed, steps: steps}) do

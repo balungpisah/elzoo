@@ -508,6 +508,44 @@ defmodule Elzoo.EvalTest do
                ]
              }
     end
+
+    test "a tool_call action whose payload is not a map is not a call of an alias" do
+      {:ok, dataset} =
+        Eval.decode(
+          dataset("pure", [ds_case("c", "x", [], [called("read", 1), not_called("read")])])
+        )
+
+      [%{checks: checks}] = dataset.cases
+      call = %{"kind" => "tool_call", "payload" => %{"alias" => "read"}}
+
+      for payload <- ["read", 7, true, ["alias"], nil] do
+        steps =
+          for action <- [call, %{"kind" => "tool_call", "payload" => payload}],
+              do: %{step: :action, occurrence: {0, 0}, action: action}
+
+        assert Eval.score(%{outcome: :failed, steps: steps}, checks) == %{
+                 status: :failed,
+                 checks: [
+                   %{kind: :tool_called, status: :passed, reason: nil},
+                   %{kind: :tool_not_called, status: :failed, reason: :tool_called}
+                 ]
+               }
+      end
+
+      # Alone, such an action is no call at all.
+      for payload <- ["read", 7, true, ["alias"], nil] do
+        action = %{"kind" => "tool_call", "payload" => payload}
+        steps = [%{step: :action, occurrence: {0, 0}, action: action}]
+
+        assert Eval.score(%{outcome: :failed, steps: steps}, checks) == %{
+                 status: :failed,
+                 checks: [
+                   %{kind: :tool_called, status: :failed, reason: :tool_count},
+                   %{kind: :tool_not_called, status: :passed, reason: nil}
+                 ]
+               }
+      end
+    end
   end
 
   ## Acceptance 3
