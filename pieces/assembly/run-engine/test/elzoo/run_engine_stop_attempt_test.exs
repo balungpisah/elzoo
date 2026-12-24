@@ -3652,6 +3652,61 @@ defmodule Elzoo.RunEngineStopAttemptTest do
     key
   end
 
+  describe "host callback failures" do
+    @tag capture_log: true
+    test "a clock raise before the control reads the Run view stops the engine without writing" do
+      c = run_fixture(fn _frame -> [] end, 1)
+      clock = fn -> Agent.get(c.clock, & &1) || raise "clock failed" end
+      engine = start(c, clock: clock)
+      assert {:ok, :applied} = start_run(c, engine)
+      create_other(c)
+      before = rows(c)
+      Agent.update(c.clock, fn _ -> nil end)
+      monitor = Process.monitor(engine)
+      pause = %{kind: :pause, pause_deadline: 50_000}
+      catch_exit(RunEngine.control(engine, "pause", pause, verified()))
+
+      assert_receive {:DOWN, ^monitor, :process, ^engine,
+                      {%RuntimeError{message: "clock failed"}, _}},
+                     5_000
+
+      assert rows(c) == before
+    end
+
+    @tag capture_log: true
+    test "a facts raise stops the engine after commit and restart drains the pending action" do
+      c = run_fixture(fn frame -> [frame.([action("ask", "ask_person")])] end, 1)
+      person = c.opts[:bindings]["ask_person"]
+      broken = %{person | facts: fn _ -> raise "facts failed" end}
+      engine = start(c, bindings: Map.put(c.opts[:bindings], "ask_person", broken))
+      monitor = Process.monitor(engine)
+      catch_exit(start_run(c, engine))
+
+      assert_receive {:DOWN, ^monitor, :process, ^engine,
+                      {%RuntimeError{message: "facts failed"}, _}},
+                     5_000
+
+      start_record = &match?(%{kind: :protocol, input: %{"kind" => "start"}}, &1)
+      assert {_, "start", _} = committed = input_row(c, start_record)
+      assert %{phase: :allowed} = unit_state(c).slots[{1, 0}]
+
+      test = self()
+
+      restored = %{
+        person
+        | facts: fn action ->
+            send(test, {:facts, action["id"]})
+            person.facts.(action)
+          end
+      }
+
+      restarted = start(c, bindings: Map.put(c.opts[:bindings], "ask_person", restored))
+      assert_received {:facts, "ask"}
+      assert {{1, 0}, %{phase: :waiting}} = slot_of(view(restarted), "ask")
+      assert input_row(c, start_record) == committed
+    end
+  end
+
   describe "bounded_times" do
     test "a time above 2^63 - 1 is refused with no write: the run_deadline start option, a pause or continue control, an input's context pause_deadline and a clock sample" do
       c = run_fixture(fn _frame -> [] end, 1)
