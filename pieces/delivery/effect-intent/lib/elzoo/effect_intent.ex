@@ -13,9 +13,13 @@ defmodule Elzoo.EffectIntent do
 
   @doc """
   Serializes one command: `:dispatch`, `:rearm`, `:poll`, `:expire`, or
-  `{:dispatch, reply_to}`. The last is `:dispatch` whose send request carries
-  `reply_to`, an opaque term for the Adapter. It lives only in memory with that
-  one attempt: it is not in the intent key, a digest, a record or a checkpoint.
+  `{:dispatch, reply_to}`. The last is `:dispatch` whose `send_effect/1` request
+  has the extra key `reply_to`, an opaque term for the Adapter. No other request
+  has that key. The owner keeps the term only in memory with that one attempt and
+  does not put it into the intent key, the arguments digest or anything it stores
+  itself. It stores a digest of what the Adapter returns, so an Adapter must not
+  return `reply_to`, or anything derived from it, in a result, evidence or failure
+  detail.
   """
   def advance(pid, command), do: GenServer.call(pid, {:advance, command}, :infinity)
 
@@ -173,10 +177,10 @@ defmodule Elzoo.EffectIntent do
     end
   end
 
-  def handle_call({:advance, :dispatch}, _, s), do: reply_advance(advance_event(s, {:Arm, nil}))
+  def handle_call({:advance, :dispatch}, _, s), do: reply_advance(advance_event(s, {:Arm, %{}}))
 
   def handle_call({:advance, {:dispatch, reply_to}}, _, s),
-    do: reply_advance(advance_event(s, {:Arm, reply_to}))
+    do: reply_advance(advance_event(s, {:Arm, %{reply_to: reply_to}}))
 
   def handle_call({:advance, :rearm}, _, s), do: reply_advance(advance_event(s, :Rearm))
   def handle_call({:advance, :expire}, _, s), do: reply_advance(advance_event(s, :Expired))
@@ -204,7 +208,7 @@ defmodule Elzoo.EffectIntent do
   defp reply_advance({:ok, s, action}), do: {:reply, {:ok, action}, s}
   defp reply_advance({:error, r, s}), do: {:reply, {:error, r}, s}
 
-  defp advance_event(s, {:Arm, reply_to}) do
+  defp advance_event(s, {:Arm, reply}) do
     m = s.snapshot.model
     schema = safe(fn -> s.binding.adapter.schema() end)
 
@@ -213,7 +217,7 @@ defmodule Elzoo.EffectIntent do
            true <- Policy.permitted?(m.policy, :Arm, config) do
         case commit(s, Model.transition(:Arm, current(s), elem(config, 1)), true) do
           {:ok, s, :Dispatch} ->
-            case launch(s, :send, reply_to) do
+            case launch(s, :send, reply) do
               {:ok, s} -> {:ok, s, :dispatched}
               {:error, r, s} -> {:error, r, s}
             end
@@ -280,14 +284,14 @@ defmodule Elzoo.EffectIntent do
     end
   end
 
-  defp launch(s, operation, reply_to \\ nil) do
+  defp launch(s, operation, reply \\ %{}) do
     m = s.snapshot.model
     n = current(s)
 
     if n == 0 or (operation == :poll and not match?({:Dispatched, _, _}, Policy.phase(m.policy))) do
       {:error, :not_pollable, s}
     else
-      request = Map.put(request(s, n), :reply_to, reply_to)
+      request = Map.merge(request(s, n), reply)
 
       task =
         Task.Supervisor.async_nolink(
@@ -321,8 +325,7 @@ defmodule Elzoo.EffectIntent do
       arguments_digest: digest,
       schema: schema,
       binding: binding,
-      context: s.context,
-      reply_to: nil
+      context: s.context
     }
   end
 

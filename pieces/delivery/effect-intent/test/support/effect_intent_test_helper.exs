@@ -68,3 +68,55 @@ defmodule Elzoo.EffectIntent.TestNoReplayBinding do
       |> Map.delete(:digest)
       |> Map.put(:replay, :none)
 end
+
+defmodule Elzoo.EffectIntent.TestStrictAdapter do
+  @moduledoc """
+  An Adapter copied before `{:dispatch, reply_to}` existed: every callback
+  refuses a request whose keys are not exactly the original eight. With
+  `allow_reply: true` in the context, `send_effect/1` alone also takes
+  `reply_to`. Each request's callback is reported to the test process.
+  """
+  alias Elzoo.EffectIntent.TestAdapter
+
+  @keys Enum.sort([
+          :key,
+          :attempt,
+          :attempt_id,
+          :arguments,
+          :arguments_digest,
+          :schema,
+          :binding,
+          :context
+        ])
+
+  defdelegate failure_tags, to: TestAdapter
+  defdelegate schema, to: TestAdapter
+  defdelegate validate(bytes, schema), to: TestAdapter
+
+  def send_effect(req) do
+    if req.context[:allow_reply],
+      do: strict(:send_effect, Map.delete(req, :reply_to)),
+      else: strict(:send_effect, req)
+
+    TestAdapter.send_effect(req)
+  end
+
+  def poll(req), do: TestAdapter.poll(strict(:poll, req))
+  def authenticate(result, req), do: TestAdapter.authenticate(result, strict(:authenticate, req))
+
+  def validate_result(result, req),
+    do: TestAdapter.validate_result(result, strict(:validate_result, req))
+
+  defp strict(callback, req) do
+    if Enum.sort(Map.keys(req)) != @keys, do: raise(ArgumentError, "request keys")
+    send(req.context.parent, {:strict, callback})
+    req
+  end
+end
+
+defmodule Elzoo.EffectIntent.TestStrictBinding do
+  use Elzoo.EffectIntent.Binding,
+      Elzoo.EffectIntent.TestBinding.__effect_intent_binding__()
+      |> Map.delete(:digest)
+      |> Map.put(:adapter, Elzoo.EffectIntent.TestStrictAdapter)
+end

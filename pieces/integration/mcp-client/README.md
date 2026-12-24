@@ -180,10 +180,13 @@ that needs durable content retains it after receipt.
 `call_tool/3` dispatches with `Elzoo.EffectIntent.advance(owner, {:dispatch,
 reply_to})`, where `reply_to` is the calling process and a process alias made for
 this one attempt. The attempt carries the address, however late it starts. When
-the caller is the context's recipient, the Adapter sends only to the alias.
+the caller is the context's recipient, the Adapter sends only to the alias. The
+Adapter trusts the dispatcher that the alias belongs to that recipient; it cannot
+check it.
 Returning from `call_tool/3` deactivates it, so a later reply is dropped without
-cancelling work or changing settlement. `reply_to` is never stored and does not
-enter the intent key or a digest. With a plain `:dispatch`, nobody waits
+cancelling work or changing settlement. The owner does not store `reply_to`, and
+this Adapter returns no part of it in a result or failure, so it enters neither the
+intent key nor the stored evidence digest. With a plain `:dispatch`, nobody waits
 synchronously: the outcome goes to the recipient's pid under the intent key, also
 when it is late. A `call_tool/3` caller that is not the context's recipient does
 not get the outcome; the recipient does, and the call ends `{:unknown, :timeout}`.

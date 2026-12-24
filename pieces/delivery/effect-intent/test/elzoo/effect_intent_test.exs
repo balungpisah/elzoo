@@ -522,7 +522,8 @@ defmodule Elzoo.EffectIntentTest do
     # The next attempt has its own address, here none.
     assert {:ok, :Stop} = Intent.advance(pid, :rearm)
     assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
-    assert_receive {:physical_send, _, %{attempt: 2, reply_to: nil}}
+    assert_receive {:physical_send, _, %{attempt: 2} = next}
+    refute is_map_key(next, :reply_to)
 
     memory =
       start_supervised!({Memory, fold: Model.fold(c.binding), limits: Model.limits()}, id: :plain)
@@ -539,8 +540,60 @@ defmodule Elzoo.EffectIntentTest do
       )
 
     {_, plain, plain_durable} = run.(plain_opts, :dispatch)
-    assert plain == %{carried | reply_to: nil}
+    assert plain == Map.delete(carried, :reply_to)
     assert plain_durable == durable
+  end
+
+  test "an Adapter that requires the original request keys works for every command without reply_to",
+       c do
+    pid = strict_owner(c, %{})
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    eventually(fn -> Intent.status(pid).phase == {:Definite, :AdapterNoSend, 1} end)
+    assert {:ok, :Stop} = Intent.advance(pid, :rearm)
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    settle_strict(pid)
+  end
+
+  test "with reply_to only send_effect sees the new key; poll, authenticate and validate_result of the same attempt do not",
+       c do
+    pid = strict_owner(c, %{allow_reply: true})
+    assert {:ok, :dispatched} = Intent.advance(pid, {:dispatch, :first})
+    assert_receive {:physical_send, _, %{attempt: 1, reply_to: :first}}
+    eventually(fn -> Intent.status(pid).phase == {:Definite, :AdapterNoSend, 1} end)
+    assert {:ok, :Stop} = Intent.advance(pid, :rearm)
+    # The tuple form always sets the key, also for nil.
+    assert {:ok, :dispatched} = Intent.advance(pid, {:dispatch, nil})
+    assert_receive {:physical_send, _, %{attempt: 2, reply_to: nil}}
+    settle_strict(pid)
+  end
+
+  # Attempt 1 is an attested no-send; attempt 2 stays unknown until reconciled.
+  defp strict_owner(c, extra) do
+    send_fun = fn
+      %{attempt: 1} -> {:error, :no_send, "not sent"}
+      _ -> {:error, :timeout, "timeout"}
+    end
+
+    context = c.context |> Map.put(:send, send_fun) |> Map.merge(extra)
+
+    c.opts
+    |> Keyword.merge(binding: Elzoo.EffectIntent.TestStrictBinding, adapter_context: context)
+    |> owner()
+  end
+
+  defp settle_strict(pid) do
+    eventually(fn -> :sys.get_state(pid).tasks == %{} end)
+    assert {:Dispatched, _, 2} = Intent.status(pid).phase
+    assert_received {:strict, :send_effect}
+    assert {:ok, :polling} = Intent.advance(pid, :poll)
+    assert_receive {:physical_poll, _, polled}
+    eventually(fn -> :sys.get_state(pid).tasks == %{} end)
+    assert_received {:strict, :poll}
+    assert_received {:strict, :authenticate}
+    assert {:ok, :retained} = Intent.observe(pid, completed(polled))
+    assert_received {:strict, :validate_result}
+    assert_received {:strict, :authenticate}
+    assert {:Confirmed, 2} = Intent.status(pid).phase
   end
 
   test "transport hidden re-send negative control violates the physical-send count despite one reservation",

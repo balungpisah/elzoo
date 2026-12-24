@@ -2644,6 +2644,42 @@ defmodule Elzoo.McpClientTest do
     refute_received {:elzoo_mcp_result, _, _, _}
   end
 
+  test "T41 the Adapter returns nothing of the reply address: completions and failures equal those of a plain dispatch (Adapter)",
+       ctx do
+    s = session(ctx)
+    closed = session(ctx)
+    McpClient.close(closed)
+    echo = payload("echo", %{"x" => "e"})
+    call = fn s, arguments -> request(s, arguments) end
+
+    cases = [
+      {:pass, call.(s, echo), :completed},
+      {:pass, call.(s, payload("fail", %{})), :completed},
+      {:pass, call.(s, String.duplicate("x", 65_537)), :too_large},
+      {:pass, call.(closed, echo), :not_connected},
+      {:pass, %{call.(s, echo) | binding: "other"}, :adapter_error},
+      {:auth401, call.(s, echo), :authentication_failed},
+      {:s503, call.(s, echo), :server_error},
+      {:garbage, call.(s, echo), :malformed_response}
+    ]
+
+    for {mode, plain, expected} <- cases do
+      Server.mode(ctx.server, mode)
+      alias_ref = Process.alias()
+      returned = Adapter.send_effect(plain)
+
+      case expected do
+        :completed -> assert %{"outcome" => "completed"} = returned
+        tag -> assert {:error, ^tag, :mcp} = returned
+      end
+
+      assert Adapter.send_effect(Map.put(plain, :reply_to, {self(), alias_ref})) == returned
+      Process.unalias(alias_ref)
+    end
+
+    flush_results()
+  end
+
   defp suspended(s, ctx, recipient, ref \\ "call-1") do
     gate = start_supervised!({SuspendingSupervisor, ctx.intents}, id: make_ref())
 
