@@ -393,16 +393,29 @@ paused the Run, and a Resource with `pause_policy: :close` then closes. A host
 that must not deliver an old control does not send it again; it sends a new
 control under a new ID.
 
-A control is decided once. The lookup of the control ID in the journal answers
-whether the control is new or recorded. A new control is checked against the
-present state (a refused one replies `{:error, :invalid_control}`) and committed.
-A recorded control whose command and context equal the record is neither checked
-nor committed again: it replies `{:ok, :applied}` and goes on to the delivery
-above, whatever has changed since. So a continue that was accepted is still
-delivered when a Budget was used up after it, where a new continue would need a
-pause deadline; and a control whose ID the Unit no longer retains is not appended
-or stepped a second time. A recorded control with another command or context
-replies `{:error, :input_id_conflict}`.
+An accepted control is decided once. The lookup of the control ID in the journal
+answers whether the control is new or recorded, and the engine state lists the
+IDs of the lifecycle steps that its fold accepted. A recorded control whose
+command and context equal the record and whose ID is in that list is neither
+checked nor committed again: it replies `{:ok, :applied}` and goes on to the
+delivery above, whatever has changed since. So a continue that was accepted is
+still delivered when a Budget was used up after it, where a new continue would
+need a pause deadline; and such a control is not appended or stepped a second
+time when the Unit no longer retains its ID. A recorded control with another
+command or context replies `{:error, :input_id_conflict}`.
+
+Every other control is checked against the present state (a refused one replies
+`{:error, :invalid_control}`) and given to the Unit: a new one, and a recorded
+one whose ID the list does not hold. An input row alone is not an accepted step.
+A Unit started with `on_transition_failure: :quarantine` can hold a rejected
+one; sent again, it gets the Unit's own answer (`{:error,
+:durable_unit_transition_failed}` and that halt while the Unit retains the ID; a
+new step once it does not) and is never reported `:applied` without an accepted
+step. The list also lacks an ID that had no room in the bounded control state
+when its step was accepted, and the IDs that an engine before the list recorded:
+for these a control sent again behaves as it did before 2026-12-24 (it is
+checked again, and a Unit that no longer retains the ID appends and steps it
+again). The list is never pruned.
 
 Any reply of a Resource other than `{:ok, _}` ends the call with
 `{:error, :resource_control_unknown}`: the control's record stays committed, the
@@ -1860,10 +1873,12 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
     own kind, so a receipt written under that scheme for such a command still
     matches. A receipt of the scheme before it, and a receipt whose body was
     not the control's kind, match no command that the engine sends now.
-  - A recorded control sent again is no longer checked against the present
-    state, so it no longer replies `{:error, :invalid_control}` because the
-    Budget or the phase changed after its first call; and the engine no longer
-    appends it to the journal a second time when the Unit has dropped its ID.
+  - A recorded control that the engine state lists as an accepted lifecycle
+    step is no longer checked against the present state when it is sent again,
+    so it no longer replies `{:error, :invalid_control}` because the Budget or
+    the phase changed after its first call; and the engine no longer appends it
+    to the journal a second time when the Unit has dropped its ID. A recorded
+    control that the list does not hold is handled as before.
   - At the upgrade, look at a continue that is still outstanding (its call
     replied `{:error, :resource_control_unknown}`, or the engine stopped before
     the reply) and that left the Run paused under an exhausted Budget. Before,

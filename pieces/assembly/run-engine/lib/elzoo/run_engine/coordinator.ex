@@ -3703,7 +3703,8 @@ defmodule Elzoo.RunEngine.Coordinator do
   # replaced, gives it nothing.
   #
   # Whether the journal already holds the control is the lookup's own answer
-  # (lookup_record/4), and only a new one is decided and committed (record_control/5).
+  # (lookup_record/4); record_control/5 decides and commits every control but one that
+  # the fold lists as accepted.
   defp apply_control(s, id, %{kind: kind} = command, context, at)
        when kind in [:pause, :continue] and not is_struct(command) and is_map(context) and
               not is_struct(context) do
@@ -3782,20 +3783,29 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   defp apply_control(s, _, _, _, _), do: {:error, :invalid_control, s}
 
-  # A new control is decided on the present state and committed. A recorded one was decided
-  # and committed by its first call: it is neither decided again, on facts that have
-  # changed since (a Budget used up meanwhile would refuse an accepted continue), nor given
-  # to the Unit again, which would append and step it a second time once the Unit no longer
-  # retains its ID. It goes on to the delivery of its command.
-  defp record_control(s, _id, :recorded, _record, _state), do: {:ok, s}
+  # A control is decided and committed once. One that the journal holds and whose ID the
+  # fold lists as an accepted lifecycle step (`lifecycle_ids` of the state) was decided and
+  # stepped by its first call: it is neither decided again, on facts that have changed
+  # since (a Budget used up meanwhile would refuse an accepted continue), nor given to the
+  # Unit again, which would append and step it a second time once the Unit no longer
+  # retains its ID. It goes on to the delivery of its command, after the sweep of settled
+  # intents that a commit runs.
+  #
+  # An input row alone is not an accepted step: a Unit that quarantines can hold a rejected
+  # one, and the fold lists no ID that had no room or that an older engine recorded. Such a
+  # recorded control is decided and given to the Unit as a new one, so the Unit answers a
+  # retained rejection with its own error.
+  defp record_control(s, id, origin, record, state) do
+    if origin == :recorded and is_map_key(Map.get(state.control, :lifecycle_ids, %{}), id) do
+      {:ok, closed_work(s, %{}, id)}
+    else
+      context =
+        life_context(state, record.context, state.control.attempt_id, false, record.command.at_ms)
 
-  defp record_control(s, id, :new, record, state) do
-    context =
-      life_context(state, record.context, state.control.attempt_id, false, record.command.at_ms)
-
-    case lifecycle_decide(lifecycle(state, nil), record.command, context, state.version) do
-      {:ok, _, _} -> with({:ok, _, s} <- commit(s, id, record), do: {:ok, s})
-      _ -> {:error, :invalid_control, s}
+      case lifecycle_decide(lifecycle(state, nil), record.command, context, state.version) do
+        {:ok, _, _} -> with({:ok, _, s} <- commit(s, id, record), do: {:ok, s})
+        _ -> {:error, :invalid_control, s}
+      end
     end
   end
 

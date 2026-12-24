@@ -80,6 +80,14 @@ defmodule Elzoo.RunEngineControlRetryTest.Store do
   end
 end
 
+defmodule Elzoo.RunEngineControlRetryTest.Refusing do
+  @moduledoc false
+  # The engine's fold, except that the lifecycle record of the ID "rejected" raises, as a
+  # step whose state does not fit would. A Unit that quarantines then writes a rejection.
+  def step(_state, %{kind: :lifecycle, id: "rejected"}), do: raise("no room")
+  def step(state, record), do: Elzoo.RunEngine.step(state, record)
+end
+
 defmodule Elzoo.RunEngineControlRetryTest do
   # A pause or continue control gives each bound RunResource one command. These groups
   # count the records that the Resource wrote when the caller sends the same control
@@ -403,6 +411,67 @@ defmodule Elzoo.RunEngineControlRetryTest do
                  )
 
         assert read(second) == delivered
+      end
+    end
+
+    describe "a_rejected_control_is_not_an_accepted_one (protocol version #{version})" do
+      for {label, retention} <- [{"retained", 1_024}, {"dropped", 1}] do
+        test "a pause that the Unit quarantined, sent again after a restart with its ID #{label}" do
+          c = fixture(protocol_version: @version, retention_count: unquote(retention))
+          {_, _, initial} = c.unit_opts[:operator]
+
+          unit_opts =
+            Keyword.merge(c.unit_opts,
+              operator: {Elzoo.RunEngineControlRetryTest.Refusing, :step, initial},
+              on_transition_failure: :quarantine
+            )
+
+          supervisor =
+            start_supervised!(
+              {DynamicSupervisor, strategy: :one_for_one, max_children: 2},
+              id: make_ref()
+            )
+
+          directory =
+            start_supervised!(
+              {DynamicUnits,
+               registry: Elzoo.RunEngine.UnitRegistry,
+               supervisor: supervisor,
+               idle_ms: 60_000,
+               unit_options: fn _ -> unit_opts end},
+              id: make_ref()
+            )
+
+          {owner, bindings} = resource(c)
+          proxy = start_supervised!({Resource, owner}, id: make_ref())
+          opts = [directory: directory, bindings: bindings, resources: %{"document" => proxy}]
+          engine = start(c, opts)
+
+          # The Run is paused by an accepted pause, so a pause command would agree with it.
+          assert {:ok, :applied} = pause(engine, "pause")
+          assert %{state: %{paused: true}} = before = read(owner)
+          sent = Resource.controls(proxy)
+
+          at(c, 3_000)
+          assert {:error, :durable_unit_transition_failed} = pause(engine, "rejected")
+          assert Enum.count(rows(c), &(&1.kind == "rejected")) == 1
+          assert inputs(c, "rejected") == 1
+
+          GenServer.stop(engine)
+          stop_settled_unit!(directory, c.prefix)
+          Agent.update(c.host_mode, fn _ -> :recover end)
+          engine = start(c, opts)
+
+          # With retention 1 the wake's ID replaces the rejected one in the Unit.
+          at(c, 4_000)
+          assert {:ok, _} = RunEngine.input(engine, "wake", wake_of(@version), verified())
+
+          at(c, 5_000)
+          assert {:error, :durable_unit_transition_failed} = pause(engine, "rejected")
+          assert inputs(c, "rejected") == if(unquote(retention) == 1, do: 2, else: 1)
+          assert read(owner) == before
+          assert Resource.controls(proxy) == sent
+        end
       end
     end
 
