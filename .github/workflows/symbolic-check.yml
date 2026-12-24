@@ -193,6 +193,7 @@ jobs:
         with:
           elixir-version: '1.20.5'
           otp-version: '29.2'
+          version-type: strict
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -317,6 +318,7 @@ jobs:
         with:
           elixir-version: '1.20.5'
           otp-version: '29.2'
+          version-type: strict
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -438,6 +440,7 @@ jobs:
         with:
           elixir-version: '1.20.5'
           otp-version: '29.2'
+          version-type: strict
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -552,6 +555,7 @@ jobs:
         with:
           elixir-version: '1.20.5'
           otp-version: '29.2'
+          version-type: strict
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -663,6 +667,7 @@ jobs:
         with:
           elixir-version: '1.20.5'
           otp-version: '29.2'
+          version-type: strict
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -774,6 +779,7 @@ jobs:
         with:
           elixir-version: '1.20.5'
           otp-version: '29.2'
+          version-type: strict
       - name: Report BEAM capacity
         run: |
           erl -noshell -eval 'io:format("BEAM schedulers=~p online=~p dirty_cpu=~p dirty_io=~p~n", [erlang:system_info(schedulers), erlang:system_info(schedulers_online), erlang:system_info(dirty_cpu_schedulers_online), erlang:system_info(dirty_io_schedulers)]), halt().'
@@ -875,6 +881,7 @@ jobs:
         with:
           elixir-version: '1.20.5'
           otp-version: '29.2'
+          version-type: strict
       - name: Restore dependency cache
         id: deps-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
