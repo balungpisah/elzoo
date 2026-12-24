@@ -12,8 +12,8 @@ defmodule Elzoo.AsyncWork do
   @allowed_options [:owner, :task_supervisor, :max_concurrency, :name]
 
   def start_link(opts) do
-    with {:ok, validated} <- validate_options(opts) do
-      GenServer.start_link(__MODULE__, {:validated, validated}, Keyword.take(opts, [:name]))
+    with {:ok, _} <- validate_options(opts) do
+      GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
     end
   end
 
@@ -36,11 +36,6 @@ defmodule Elzoo.AsyncWork do
   def cancel(server, work_ref), do: GenServer.call(server, {:cancel, work_ref})
 
   @impl true
-  def init({:validated, validated}) do
-    Process.flag(:trap_exit, true)
-    {:ok, validated}
-  end
-
   def init(opts) do
     case validate_options(opts) do
       {:ok, validated} ->

@@ -114,6 +114,10 @@ Evidence describes this source and these scenarios; rerun/adapt after changes.
 
 ## Changes
 
+- **2026-12-24 (breaking):** The internal `{:validated, state}` tuple no longer bypasses option checks.
+  Direct `init/1` calls with invalid options return `{:stop, :invalid_options}`.
+  Use `start_link/1` with the documented keyword options.
+
 - **2026-12-15 (breaking):** `start_link/1` and `init/1` now reject duplicate or
   unknown keyword keys, boolean atoms (`true`, `false`) for `:name` and the
   `:owner` Registry name, and invalid `:task_supervisor` references with

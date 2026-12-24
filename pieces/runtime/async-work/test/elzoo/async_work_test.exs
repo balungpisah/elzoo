@@ -335,6 +335,7 @@ defmodule Elzoo.AsyncWorkTest do
     for bad <- [
           %{},
           :not_a_list,
+          {:validated, %{max: 0}},
           [:bad],
           [{:name, :ok_name} | :tail],
           [name: 123],
@@ -357,6 +358,7 @@ defmodule Elzoo.AsyncWorkTest do
           Keyword.put(c.opts, :task_supervisor, {:via, true, :sup})
         ] do
       assert {:error, :invalid_options} = AsyncWork.start_link(bad)
+      assert {:stop, :invalid_options} = AsyncWork.init(bad)
     end
 
     assert {:ok, pid} =

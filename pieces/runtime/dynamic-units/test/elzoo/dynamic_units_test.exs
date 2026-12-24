@@ -2978,6 +2978,7 @@ defmodule Elzoo.DynamicUnitsTest do
     ]
 
     for bad <- [
+          Keyword.put(base, :idle_ms, 4_294_967_296),
           base ++ [idle_ms: 1_000],
           base ++ [unknown_opt: true],
           base ++ [name: true],
@@ -2992,6 +2993,7 @@ defmodule Elzoo.DynamicUnitsTest do
           Keyword.put(base, :supervisor, false)
         ] do
       assert {:error, :invalid_options} = DynamicUnits.start_link(bad)
+      assert {:stop, :invalid_options} = DynamicUnits.init(bad)
     end
 
     assert {:ok, pid} = DynamicUnits.start_link(Keyword.put(base, :name, nil))
