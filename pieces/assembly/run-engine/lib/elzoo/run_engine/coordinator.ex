@@ -843,10 +843,10 @@ defmodule Elzoo.RunEngine.Coordinator do
       {:ok,
        %{kind: :protocol, input: input, correlation: correlation, context: original_context} =
            record, pairing} ->
-        if Map.delete(input, "at_ms") == neutral and record.run_id == context.run_id and
-             record.attempt_id == context.attempt_id and
-             correlation[:occurrence] == context[:occurrence] and
-             Map.take(original_context, [:pause_deadline]) == Map.take(context, [:pause_deadline]),
+        if Map.delete(input, "at_ms") === neutral and record.run_id === context.run_id and
+             record.attempt_id === context.attempt_id and
+             correlation[:occurrence] === context[:occurrence] and
+             Map.take(original_context, [:pause_deadline]) === Map.take(context, [:pause_deadline]),
            do: {:ok, record, pairing},
            else: {:error, :input_id_conflict}
 
@@ -1443,7 +1443,7 @@ defmodule Elzoo.RunEngine.Coordinator do
       %{kind: :protocol} = original when candidate.kind == :protocol ->
         comparable = fn r -> r |> put_in([:input, "at_ms"], 0) end
 
-        if comparable.(original) == comparable.(candidate) do
+        if comparable.(original) === comparable.(candidate) do
           {:ok, original}
         else
           case again.(original) do
@@ -1451,7 +1451,7 @@ defmodule Elzoo.RunEngine.Coordinator do
               error
 
             second ->
-              if second && comparable.(original) == comparable.(second),
+              if second && comparable.(original) === comparable.(second),
                 do: {:ok, original},
                 else: {:error, :input_id_conflict}
           end
@@ -1460,7 +1460,7 @@ defmodule Elzoo.RunEngine.Coordinator do
       %{kind: :lifecycle} = original when candidate.kind == :lifecycle ->
         comparable = fn r -> put_in(r.command.at_ms, 0) end
 
-        if comparable.(original) == comparable.(candidate),
+        if comparable.(original) === comparable.(candidate),
           do: {:ok, original},
           else: {:error, :input_id_conflict}
 

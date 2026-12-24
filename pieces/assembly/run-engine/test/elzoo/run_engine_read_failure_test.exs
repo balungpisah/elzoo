@@ -637,6 +637,9 @@ defmodule Elzoo.RunEngineReadFailureTest do
         assert view(engine).reconciliation == nil
       end
 
+      assert {:error, :input_id_conflict} =
+               RunEngine.input(engine, "outcome-b1", outcome, %{context | pause_deadline: 50_000.0})
+
       assert {:ok, :duplicate} = RunEngine.input(engine, "outcome-b1", outcome, context)
       assert rows(c) == before
       send(provider, {:result, %{}})

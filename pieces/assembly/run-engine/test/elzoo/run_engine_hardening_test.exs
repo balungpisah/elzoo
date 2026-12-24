@@ -260,6 +260,31 @@ defmodule Elzoo.RunEngineHardeningTest do
     end
   end
 
+  test "a start retry with a float in place of an integer conflicts without writing" do
+    c = fixture()
+    engine = start(c)
+    input = put_in(start_input()["payload"], %{"value" => 1})
+    assert {:ok, :applied} = RunEngine.input(engine, "start", input, verified())
+    before = rows(c)
+    changed = put_in(input["payload"]["value"], 1.0)
+    assert {:error, :input_id_conflict} = RunEngine.input(engine, "start", changed, verified())
+    assert {:ok, :duplicate} = RunEngine.input(engine, "start", input, verified())
+    assert rows(c) === before
+  end
+
+  test "a pause retry compares the stored context exactly" do
+    c = fixture()
+    engine = start(c)
+    pause = %{kind: :pause, pause_deadline: 50_000}
+    assert {:ok, :applied} = RunEngine.control(engine, "pause", pause, verified())
+    before = rows(c)
+
+    assert {:error, :input_id_conflict} =
+             RunEngine.control(engine, "pause", pause, verified(%{pause_deadline: 50_000.0}))
+
+    assert rows(c) === before
+  end
+
   test "distinct controls in one clock tick still reach the resource" do
     c = fixture()
     {owner, bindings} = resource(c)

@@ -1775,6 +1775,17 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
 
 ## Changes
 
+- **2026-12-24 (breaking)**. When a same-ID replay differs from the original
+  journal record only in numeric types, the engine refuses the replay without
+  appending that input. Inputs, including outside events, and pause or continue
+  controls return `{:error, :input_id_conflict}` at this check. A current-Attempt
+  cancel through `control/4` returns `{:error, :cancel_unknown}`. Previously such a
+  replay could appear to succeed under the original ID. Preserve numeric types in
+  the payload and recorded context when retrying, including for outside events. For
+  IDs recorded before the upgrade, match the numeric types of the first recorded
+  request, even if an earlier retry succeeded with different types. Existing
+  journal rows need no migration.
+
 - **2026-12-24 (breaking)**. The engine now includes the Run and caller control ID
   in each generated RunResource pause or continue command ID. Distinct controls
   at the same clock reading no longer share a receipt. Existing entries remain
