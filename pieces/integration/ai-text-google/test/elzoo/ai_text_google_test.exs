@@ -959,14 +959,24 @@ defmodule Elzoo.AiText.GoogleTest do
   end
 
   test "G6 ambient keys never used; a failing Need sends nothing (credential Need)", ctx do
+    os_env = for name <- ["GOOGLE_API_KEY", "GEMINI_API_KEY"], do: {name, System.get_env(name)}
+    app_env = for key <- [:google_api_key], do: {key, Application.fetch_env(:req_llm, key)}
+
     System.put_env("GOOGLE_API_KEY", "AIza-ambient-env")
     System.put_env("GEMINI_API_KEY", "AIza-ambient-env2")
     Application.put_env(:req_llm, :google_api_key, "AIza-ambient-app")
 
     on_exit(fn ->
-      System.delete_env("GOOGLE_API_KEY")
-      System.delete_env("GEMINI_API_KEY")
-      Application.delete_env(:req_llm, :google_api_key)
+      for {name, value} <- os_env do
+        if value, do: System.put_env(name, value), else: System.delete_env(name)
+      end
+
+      for {key, setting} <- app_env do
+        case setting do
+          {:ok, value} -> Application.put_env(:req_llm, key, value)
+          :error -> Application.delete_env(:req_llm, key)
+        end
+      end
     end)
 
     {delivery, requests, _, _} =

@@ -1141,20 +1141,31 @@ defmodule Elzoo.AiText.OpenAITest do
 
   test "O9 ambient keys never used, a failing Need sends nothing (credential Need)",
        ctx do
+    os_env = for name <- ["OPENAI_API_KEY"], do: {name, System.get_env(name)}
+
+    app_env =
+      for key <- [:openai_api_key, :load_dotenv], do: {key, Application.fetch_env(:req_llm, key)}
+
     System.put_env("OPENAI_API_KEY", "sk-ambient-env")
     Application.put_env(:req_llm, :openai_api_key, "sk-ambient-app")
 
     on_exit(fn ->
-      System.delete_env("OPENAI_API_KEY")
-      Application.delete_env(:req_llm, :openai_api_key)
+      for {name, value} <- os_env do
+        if value, do: System.put_env(name, value), else: System.delete_env(name)
+      end
+
+      for {key, setting} <- app_env do
+        case setting do
+          {:ok, value} -> Application.put_env(:req_llm, key, value)
+          :error -> Application.delete_env(:req_llm, key)
+        end
+      end
     end)
 
     # The repository configuration sets load_dotenv: false and the README requires
     # every consumer to set it; an exported consumer without that line gets it
     # here so the restart below exercises the setting itself.
-    dotenv_setting = Application.get_env(:req_llm, :load_dotenv)
     Application.put_env(:req_llm, :load_dotenv, false)
-    on_exit(fn -> Application.put_env(:req_llm, :load_dotenv, dotenv_setting) end)
     ok = OpenAIStub.ok(OpenAIStub.response([OpenAIStub.message([OpenAIStub.text("x")])]))
 
     {delivery, requests, _, _} =

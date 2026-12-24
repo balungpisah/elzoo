@@ -660,20 +660,31 @@ defmodule Elzoo.AiText.AnthropicTest do
 
   test "A8/A11 ambient keys never used: a failing Need makes no request even with env, app config and a .env file; a working Need wins over them (credential Need)",
        ctx do
+    os_env = for name <- ["ANTHROPIC_API_KEY"], do: {name, System.get_env(name)}
+
+    app_env =
+      for key <- [:anthropic_api_key, :load_dotenv], do: {key, Application.fetch_env(:req_llm, key)}
+
     System.put_env("ANTHROPIC_API_KEY", "sk-ambient-env")
     Application.put_env(:req_llm, :anthropic_api_key, "sk-ambient-app")
 
     on_exit(fn ->
-      System.delete_env("ANTHROPIC_API_KEY")
-      Application.delete_env(:req_llm, :anthropic_api_key)
+      for {name, value} <- os_env do
+        if value, do: System.put_env(name, value), else: System.delete_env(name)
+      end
+
+      for {key, setting} <- app_env do
+        case setting do
+          {:ok, value} -> Application.put_env(:req_llm, key, value)
+          :error -> Application.delete_env(:req_llm, key)
+        end
+      end
     end)
 
     # The repository configuration sets load_dotenv: false and the Piece documentation
     # requires every consumer to set it; an exported consumer without that line
     # gets it here so the restart below exercises the setting itself.
-    dotenv_setting = Application.get_env(:req_llm, :load_dotenv)
     Application.put_env(:req_llm, :load_dotenv, false)
-    on_exit(fn -> Application.put_env(:req_llm, :load_dotenv, dotenv_setting) end)
     ok = AnthropicStub.ok(AnthropicStub.message([AnthropicStub.text("x")], "end_turn"))
 
     {delivery, requests, _, _} =
