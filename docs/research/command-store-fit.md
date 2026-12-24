@@ -40,6 +40,8 @@ A serializes all command appends for a tenant through one stream and replays ret
 
 ## Commands and environment
 
+The spike source (`spikes/command-store-fit/`) is no longer in the tree: no check ran it after this report. The commands below record what ran then; the files are in Git history at `47aabad7929852d7abaee840215883d23adc6a81`.
+
 The repository's per-worktree service instructions are in `.agents/setup` and the Verify section of `docs/development/01-workflow.md`. For a new task worktree the documented setup is `python3 scripts/worker-services.py up`; the helper provisions a worktree-scoped PostgreSQL service and its usual MinIO service. In a Mix shell, load the ignored per-worktree environment without displaying it:
 
 ```sh

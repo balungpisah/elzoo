@@ -2,27 +2,27 @@
 
 ## Status and scope
 
-ELZ-245 is an executable fit spike with no Piece output; ELZ-246's delivery/debounce and ELZ-247's domain/trigger-binding Pieces are ready on main. Level 2 Pieces ELZ-249 (assembly/checked-command) and ELZ-250 (state/conversation), and ELZ-252's root consumer acceptance, are merged. The linked [ELZ-252 report](../research/wave4-command-conversation.md) records finite Memory/PostgreSQL composition and native RunEngine parity evidence. The first-party signed plain-text webhook remains the selected Level 3 source; ELZ-256/#585, ELZ-257/#586 and native acknowledgement repair ELZ-259/#591 are merged. [ELZ-258/#590](../../tasks/ELZ-258-signed-channel-acceptance.md) records the immediate v1 channel path. The v2 event-wait Contracts [ELZ-263](../../tasks/ELZ-263-pattern-step-v2.md), [ELZ-264](../../tasks/ELZ-264-bot-run-lifecycle-v2.md) and [ELZ-265](../../tasks/ELZ-265-run-engine-v2-event-waits.md) are merged. [ELZ-266](../../tasks/ELZ-266-fixed-two-source-root-channel.md) is merged on `main` (`PR #613`), adding finite fixed-two-source root composition evidence while preserving v1. This does not claim generic streaming, provider authentication, broker/subscriber guarantees or unexercised channel profiles; RC-06 identity-provider work remains deferred to Wave 5.
+ELZ-245 is an executable fit spike with no Piece output; ELZ-246's delivery/debounce and ELZ-247's domain/trigger-binding Pieces are ready on main. Level 2 Pieces ELZ-249 (assembly/checked-command) and ELZ-250 (state/conversation), and ELZ-252's root consumer acceptance, are merged. The linked [ELZ-252 report](../research/wave4-command-conversation.md) records finite Memory/PostgreSQL composition and native RunEngine parity evidence. The first-party signed plain-text webhook remains the selected Level 3 source; ELZ-256/#585, ELZ-257/#586 and native acknowledgement repair ELZ-259/#591 are merged. ELZ-258/#590 records the immediate v1 channel path. The v2 event-wait Contracts ELZ-263, ELZ-264 and ELZ-265 are merged. ELZ-266 is merged on `main` (`PR #613`), adding finite fixed-two-source root composition evidence while preserving v1. This does not claim generic streaming, provider authentication, broker/subscriber guarantees or unexercised channel profiles; RC-06 identity-provider work remains deferred to Wave 5.
 
 The first-level task Contracts and issues are:
 
-- [ELZ-245 task](../../tasks/ELZ-245-command-store-fit.md) · [issue #556](https://github.com/balungpisah/elzoo/issues/556)
-- [ELZ-246 task](../../tasks/ELZ-246-debounce.md) · [issue #557](https://github.com/balungpisah/elzoo/issues/557)
-- [ELZ-247 task](../../tasks/ELZ-247-trigger-binding.md) · [issue #558](https://github.com/balungpisah/elzoo/issues/558)
+- ELZ-245 task · [issue #556](https://github.com/balungpisah/elzoo/issues/556)
+- ELZ-246 task · [issue #557](https://github.com/balungpisah/elzoo/issues/557)
+- ELZ-247 task · [issue #558](https://github.com/balungpisah/elzoo/issues/558)
 
 The proposed Level 2 task Contracts are:
 
-- [ELZ-249 task](../../tasks/ELZ-249-checked-command.md) · [issue #565](https://github.com/balungpisah/elzoo/issues/565)
-- [ELZ-250 task](../../tasks/ELZ-250-conversation.md) · [issue #566](https://github.com/balungpisah/elzoo/issues/566)
+- ELZ-249 task · [issue #565](https://github.com/balungpisah/elzoo/issues/565)
+- ELZ-250 task · [issue #566](https://github.com/balungpisah/elzoo/issues/566)
 
 The mandatory later-level root consumer acceptance is:
 
-- [ELZ-252 task](../../tasks/ELZ-252-command-conversation-acceptance.md) · [issue #570](https://github.com/balungpisah/elzoo/issues/570)
+- ELZ-252 task · [issue #570](https://github.com/balungpisah/elzoo/issues/570)
 
 The selected Level 3 source prerequisite Contracts are:
 
-- [ELZ-256 task](../../tasks/ELZ-256-run-engine-result.md) · [issue #585](https://github.com/balungpisah/elzoo/issues/585) — in-place RunEngine result API, no output Piece
-- [ELZ-257 task](../../tasks/ELZ-257-webhook-in.md) · [issue #586](https://github.com/balungpisah/elzoo/issues/586) — new signed first-party webhook ingress Piece
+- ELZ-256 task · [issue #585](https://github.com/balungpisah/elzoo/issues/585) — in-place RunEngine result API, no output Piece
+- ELZ-257 task · [issue #586](https://github.com/balungpisah/elzoo/issues/586) — new signed first-party webhook ingress Piece
 
 The Level 1–4 task Contracts and root consumer acceptances (`ELZ-252`, `ELZ-258`, `ELZ-266`) are all merged on `main` with a green push run (`bc957f40`). Each report establishes only its finite tested composition; broader provider authentication, multi-tenant isolation and generic broker/subscriber policies are outside Wave 4 and hand off to [bot-platform-wave5.md](bot-platform-wave5.md).
 

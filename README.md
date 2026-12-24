@@ -75,9 +75,10 @@ requires `check-hosted` and `gleam-hosted` to pass, all
 review conversations resolved, and no force pushes. See [AGENTS.md](AGENTS.md)
 for build standards, evidence groundings, and independent review.
 
-The bootstrap's [GATES.md](GATES.md), [PLAN.md](PLAN.md), and `docs/plans/`
-records remain as historical context, not an ongoing process that every Piece
-must reproduce.
+The `docs/plans/` pages remain as historical context, not an ongoing process
+that every Piece must reproduce. Most of the bootstrap's task files and work
+records, and its gates and plan indexes, were removed from the tree;
+[AGENTS.md](AGENTS.md#1-read-first) says where Git history keeps them.
 
 ## Design and scope
 
@@ -90,7 +91,6 @@ must reproduce.
 - [Cure notes](docs/cure-notes.md): tested compiler behavior and authoring guidance.
 - [Decisions](docs/adr/): the few architectural choices worth preserving.
 - [Choices and limits](docs/choices.md): owner choices and deliberate limits, and how to change them.
-- [Bootstrap validation](docs/development/07-bootstrap-validation.md): actual checks and limits.
 
 The checked-in bootstrap demonstrates the development path. It does not claim
 that the planned catalogue, durable delivery, multi-host transport or arbitrary
