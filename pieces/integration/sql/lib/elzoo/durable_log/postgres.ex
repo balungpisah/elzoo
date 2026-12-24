@@ -2,7 +2,7 @@
 defmodule Elzoo.DurableLog.Postgres do
   @moduledoc """
   Atomic Store over a consumer-owned Ecto Repo. Options: `repo`, optional `prefix`
-  (default public), fixed `fold` and `limits`. No Repo or application is shipped.
+  (default public), optional `timeout` (5 s reads, 30 s writes), fixed `fold` and `limits`. No Repo or application is shipped.
   `test_dispatch` and `test_hook` are explicit test-only injection seams.
   Invalid record rows remain visible to replay as damaged input, never repaired;
   checkpoint decoding failures remain invalid snapshots for recovery fallback.
@@ -30,6 +30,14 @@ defmodule Elzoo.DurableLog.Postgres do
     opts = opts |> Map.new() |> Map.put(:repo, repo)
     if not Codec.fold_valid?(opts.fold), do: raise(ArgumentError, "invalid fold tables")
     identifier(Map.get(opts, :prefix, "public"))
+
+    case Map.fetch(opts, :timeout) do
+      :error -> :ok
+      {:ok, :infinity} -> :ok
+      {:ok, ms} when ms in 0..4_294_967_295 -> :ok
+      _ -> raise ArgumentError, "invalid store timeout"
+    end
+
     {__MODULE__, opts}
   end
 

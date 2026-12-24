@@ -63,6 +63,19 @@ defmodule Elzoo.DurableLog.PostgresTest do
     Map.put(c, :digest, Codec.hash(Codec.checkpoint_bytes(c)))
   end
 
+  test "store validates timeout before any operation" do
+    for timeout <- [0, 1, 4_294_967_295, :infinity] do
+      assert {Postgres, %{timeout: ^timeout}} =
+               Postgres.store(TestRepo, fold: fold(), limits: @limits, timeout: timeout)
+    end
+
+    for timeout <- [nil, -1, 0.5, "5000", 4_294_967_296] do
+      assert_raise ArgumentError, "invalid store timeout", fn ->
+        Postgres.store(TestRepo, fold: fold(), limits: @limits, timeout: timeout)
+      end
+    end
+  end
+
   defp read_store(prefix, hook) do
     Postgres.store(TestRepo,
       prefix: String.trim(prefix, "\""),
