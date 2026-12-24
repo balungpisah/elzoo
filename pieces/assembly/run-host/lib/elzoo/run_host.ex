@@ -103,6 +103,14 @@ defmodule Elzoo.RunHost do
     end
   end
 
+  @doc """
+  Whether the host holds a reservation for `run_ref`, and in which phase: `:none`,
+  `{:ok, :starting}` (reserved by `start_run/3` or `wake/2`, not live yet),
+  `{:ok, :live}` or `{:ok, :stopping}` (a teardown or a lease release is not finished).
+  Read-only and answered in one host turn; a snapshot, not a fence (README, Runs).
+  """
+  def reservation(host, run_ref), do: GenServer.call(host, {:reservation, run_ref})
+
   def deadlines(host, run_ref), do: read(host, run_ref, &RunEngine.deadlines/1)
 
   def result(host, run_ref, scope, limits),
@@ -452,6 +460,17 @@ defmodule Elzoo.RunHost do
       _ ->
         {:reply, {:error, :not_running}, s}
     end
+  end
+
+  def handle_call({:reservation, run_ref}, _, s) do
+    reply =
+      case s.runs[run_ref] do
+        nil -> :none
+        %{phase: phase} when phase in [:starting, :live] -> {:ok, phase}
+        %{phase: phase} when phase in [:tearing_down, :awaiting, :releasing] -> {:ok, :stopping}
+      end
+
+    {:reply, reply, s}
   end
 
   def handle_call(:cold_config, _, s) do
