@@ -2,7 +2,7 @@
 defmodule Elzoo.AiEmbedding.OpenAI do
   @moduledoc """
   The OpenAI embeddings provider of `integration/ai-embedding`, through
-  `req_llm` 1.31's documented provider-callback API
+  `req_llm`'s documented provider-callback API
   (`ReqLLM.Providers.OpenAI.prepare_request(:embedding, ...)` then
   `Req.request/1`), not the `ReqLLM.embed/3` facade (which hides the status, the
   request id and the raw usage, and returns a short list as success).
@@ -172,8 +172,16 @@ defmodule Elzoo.AiEmbedding.OpenAI do
 
   defp exchange({:ok, %Req.Response{} = r}) do
     case r.private[:elzoo_raw] do
-      %{} = raw -> {:ok, raw}
-      _ -> {:transport, :other}
+      %{oversize: false, status: status, body: body} = raw when status in 200..299 ->
+        # Parse in the bounded call process. Do not copy the wire body into
+        # the send task or defer JSON parsing until after the deadline.
+        {:ok, %{raw | body: parse_body(body)}}
+
+      %{} = raw ->
+        {:ok, raw}
+
+      _ ->
+        {:transport, :other}
     end
   end
 
@@ -181,14 +189,26 @@ defmodule Elzoo.AiEmbedding.OpenAI do
   defp exchange({:error, %Req.TransportError{reason: :closed}}), do: {:transport, :closed}
   defp exchange({:error, _}), do: {:transport, :other}
 
+  defp parse_body(body) when is_binary(body) and byte_size(body) <= @max_raw_bytes do
+    case Jason.decode(body) do
+      {:ok, %{} = object} -> object
+      _ -> nil
+    end
+  end
+
+  defp parse_body(_), do: nil
+
   ## decode: documented CreateEmbeddingResponse format
 
   @impl true
   def decode(%{oversize: true}, _request), do: {:failure, :malformed_response}
 
   def decode(%{status: status} = raw, _request) when status in 200..299 do
-    with body when is_binary(body) and byte_size(body) <= @max_raw_bytes <- raw.body,
-         {:ok, %{"object" => "list", "data" => data} = m} when is_list(data) <- Jason.decode(body),
+    # Direct callers may still supply a raw exchange.
+    body = Map.get(raw, :body)
+    parsed = if is_binary(body), do: parse_body(body), else: body
+
+    with %{"object" => "list", "data" => data} = m when is_list(data) <- parsed,
          {:ok, items} <- items(data) do
       {:ok,
        %{
@@ -196,7 +216,7 @@ defmodule Elzoo.AiEmbedding.OpenAI do
          provider_model: m["model"],
          usage: Elzoo.AiEmbedding.OpenAI.Usage.from_raw(Map.get(m, "usage")),
          response_id: :absent,
-         request_id: raw.request_id || :absent
+         request_id: Map.get(raw, :request_id) || :absent
        }}
     else
       _ -> {:failure, :malformed_response}
@@ -206,7 +226,7 @@ defmodule Elzoo.AiEmbedding.OpenAI do
   def decode(%{status: status} = raw, _request) when is_integer(status) do
     tag = classify_failure(raw)
 
-    case {tag, retry_after(raw.retry_after)} do
+    case {tag, retry_after(Map.get(raw, :retry_after))} do
       {t, n} when t in [:throttled, :overloaded] and is_integer(n) ->
         {:failure, t, %{retry_after: n}}
 
@@ -214,6 +234,8 @@ defmodule Elzoo.AiEmbedding.OpenAI do
         {:failure, tag}
     end
   end
+
+  def decode(_, _), do: {:failure, :malformed_response}
 
   # Items exactly as listed; the interface validates indices, lengths and values.
   defp items(data) do
