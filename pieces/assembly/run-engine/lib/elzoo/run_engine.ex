@@ -94,8 +94,8 @@ defmodule Elzoo.RunEngine do
 
   @doc false
   defdelegate event_digest(
-                source_id,
                 event_id,
+                source_id,
                 ticket,
                 sequence,
                 source_version,

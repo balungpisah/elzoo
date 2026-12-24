@@ -111,6 +111,11 @@
     },
     {
       "kind": "test",
+      "file": "test/elzoo/run_engine_frozen_rows_test.exs",
+      "claim": "Three captured PostgreSQL journals, each checked against a pinned SHA-256 before use, are loaded row by row into a fresh Store and recovered by the current engine in the same BEAM: completed default v1 with its first local-work result, paused explicit v1 with owner expiry reports, and open v2 with messages during an event wait. For each, a start with the recorded option added or removed is refused as incompatible_recovery, and the recovered status, scoped transcript and result equal the captured ones; the open v2 Run then accepts cancellation. Three finite scenarios on stored rows, not a proof of compatibility with every earlier journal."
+    },
+    {
+      "kind": "test",
       "file": "test/elzoo/run_engine_cold_recovery_test.exs",
       "claim": "A fresh BEAM safely decodes every Unit row and reopens the original PostgreSQL streams of three Runs: completed default v1 with a retained work payload, paused explicit v1 after an owner expiry, and open v2 after a message during an event wait. The recorded status, scoped transcript and result agree, changing the recorded option is incompatible, and the open Run accepts cancellation. Ordered engine record fields and payload bytes match the frozen scenarios before the extra input; the log Writer chooses its own append nonces. The completed Run's capture was taken again at ELZ-430: its recorded state with the completion pending carries the stop's mark (the control key stop_attempt with the value {attempt_id, stop}), and with that key removed its rows give the capture before."
     },
