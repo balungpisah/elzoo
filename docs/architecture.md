@@ -33,7 +33,7 @@ or a management endpoint merely by appearing in the catalogue.
 
 Ash is the preferred candidate for declared application actions, authorization
 and resource lifecycle; see [ADR-0005](adr/0005-ash-foundation-and-upstream-first.md).
-ELZ-015 is an isolated proof-of-fit, not production adoption. AshPostgres and
+ELZ-015 evaluated fit without adopting Ash. AshPostgres and
 AshOban must pass the selected durability/transaction tests before use. Pure
 Cure Pieces remain independently consumable. Ash Resources do not replace the
 Operator/Port contract, and no global Ash application is required by the

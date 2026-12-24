@@ -62,4 +62,4 @@ Keep the patch set small. Reconcile upstream fixes deliberately and re-run
 affected checks. Contributing a fix upstream is encouraged, but external
 messages or PRs still require session authorization. If upstream incorporates
 what we need, evaluate returning to a supported upstream release and retire
-the divergence. No fork is created by ELZ-015; its Ash packages are upstream.
+the divergence. ELZ-015 used upstream Ash packages without a fork.

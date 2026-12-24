@@ -2,7 +2,7 @@
 # Set up Mix for a hosted CI job. Hex and Rebar3 are installed from pinned
 # builds.hex.pm artifacts with SHA-512 verification (matching the pinned
 # Elixir 1.20.5 / OTP 29.2 toolchain). `mix deps.get --check-locked` refuses a
-# mix.lock that does not match its mix.exs (root project and the Ash spike)
+# mix.lock that does not match its mix.exs
 # before `mix setup` runs; the plain deps.get of the setup alias would rewrite
 # the lock on the runner and let a stale lockfile pass. `mix deps.clean --unused`
 # removes stale deps/ and _build/ entries from restore-keys cache fallbacks
@@ -16,11 +16,4 @@ mix archive.install "$HEX_URL" --sha512 "$HEX_SHA512" --force
 mix local.rebar rebar3 "$REBAR3_URL" --sha512 "$REBAR3_SHA512" --force
 mix deps.get --check-locked
 mix deps.clean --unused
-(
-  # The same environment that `mix elzoo.ash_spike --setup` gives the spike.
-  cd spikes/ash_foundation
-  unset MIX_BUILD_PATH MIX_DEPS_PATH
-  MIX_ENV=test mix deps.get --check-locked
-  MIX_ENV=test mix deps.clean --unused
-)
 mix setup

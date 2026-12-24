@@ -107,8 +107,8 @@ gate. `scripts/ci-change-class.py` routes each PR automatically:
 - **Piece only** (`pieces/<family>/<name>/**`, `registry/catalogue.json`,
   `LEDGER.md`, and docs): `check-piece` small gate on the PR; the full 5-part
   suite runs on `main` after merge.
-- **Spike only** (`spikes/ash_foundation/**` or `spikes/gleam_ui/**`):
-  `check-spike` (plus `gleam-hosted` for Gleam); full suite runs on `main`
+- **Gleam spike only** (`spikes/gleam_ui/**` plus optional docs): the plan
+  checks and `gleam-hosted` run on the PR. The full suite runs on `main`
   after merge.
 - **Everything else** (shared `lib/`, root `test/`, `scripts/`, `.github/`,
   `mix.exs`, `mix.lock`, `config/`, `docs/consuming.md`): full 5-part hosted

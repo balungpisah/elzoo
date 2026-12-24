@@ -23,11 +23,9 @@ fi
 """
 
 
-# A run line that fetches dependencies, or installs Hex or Rebar, outside the
-# shared script. `mix elzoo.ash_spike --setup` runs a plain deps.get in the spike;
-# `mix elzoo.ash_spike` without --setup only checks the spike and stays allowed.
+# A run line that fetches dependencies, or installs Hex or Rebar, outside the shared script.
 UNCHECKED_FETCH = re.compile(
-    r"\bmix (setup|deps\.get|local\.hex|local\.rebar|archive\.install|elzoo\.ash_spike\s+--setup)\b"
+    r"\bmix (setup|deps\.get|local\.hex|local\.rebar|archive\.install)\b"
 )
 
 
@@ -76,7 +74,6 @@ class WorkflowTest(unittest.TestCase):
             "mix deps.get",
             "mix local.hex --force",
             "mix archive.install hex --force",
-            "mix elzoo.ash_spike --setup",
         ):
             with self.subTest(replaced_by=command):
                 mutated = jobs(source.replace(step, f"      - run: {command}\n", 1))
@@ -87,17 +84,12 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual([], missing_setup(mutated))
                 self.assertEqual(1, len(unchecked_fetches(mutated)))
 
-    def test_allows_the_spike_check_without_setup(self):
-        self.assertEqual([], unchecked_fetches({"check-spike": "        run: mix elzoo.ash_spike\n"}))
-
 
 class ScriptTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = pathlib.Path(temp.name).resolve()
-        self.spike = self.root / "spikes" / "ash_foundation"
-        self.spike.mkdir(parents=True)
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         mix = bin_dir / "mix"
@@ -139,25 +131,20 @@ class ScriptTest(unittest.TestCase):
                 f"{self.root}|unset|{outside}|local.rebar rebar3 {rebar3_url} --sha512 {rebar3_sha512} --force",
                 f"{self.root}|unset|{outside}|deps.get --check-locked",
                 f"{self.root}|unset|{outside}|deps.clean --unused",
-                f"{self.spike}|test|unset|unset|deps.get --check-locked",
-                f"{self.spike}|test|unset|unset|deps.clean --unused",
                 f"{self.root}|unset|{outside}|setup",
             ],
             calls,
         )
 
     def test_a_stale_lock_stops_the_job_before_deps_clean_and_mix_setup(self):
-        for directory in (self.root, self.spike):
-            with self.subTest(directory=directory):
-                self.log.unlink(missing_ok=True)
-                result, calls = self.run_script(fail=f"{directory}|deps.get --check-locked")
-                self.assertNotEqual(0, result.returncode)
-                self.assertIn("out of date", result.stderr)
-                self.assertFalse(any(call.endswith("|setup") for call in calls), calls)
-                self.assertFalse(
-                    any(call.startswith(f"{directory}|") and call.endswith("|deps.clean --unused") for call in calls),
-                    calls,
-                )
+        result, calls = self.run_script(fail=f"{self.root}|deps.get --check-locked")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("out of date", result.stderr)
+        self.assertFalse(any(call.endswith("|setup") for call in calls), calls)
+        self.assertFalse(
+            any(call.startswith(f"{self.root}|") and call.endswith("|deps.clean --unused") for call in calls),
+            calls,
+        )
 
 
 if __name__ == "__main__":

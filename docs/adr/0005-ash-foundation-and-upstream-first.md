@@ -35,25 +35,30 @@ earns an Adapter when needed. Do not duplicate a resource's state-transition
 policy in Cure merely to attach a proof to a different implementation.
 
 Use upstream releases unless a concrete modification requires a maintained
-fork. Follow [the fork policy](../development/08-upstream-and-forks.md); no
-Ash fork is needed by this experiment. MIT source and notices stay MIT;
-Elzoo-owned source stays Apache-2.0.
+fork. The experiment used upstream Ash releases. Under the [fork policy](../development/08-upstream-and-forks.md),
+MIT source and notices stay MIT and Elzoo-owned source stays Apache-2.0.
 
 ## Evidence boundary
 
-`spikes/ash_foundation` is an isolated, locked Mix project. It evaluates
-tenant-scoped work intent, sequential state transitions, shared direct/tool
-actions, authorization and a volatile supervised-task invocation. The
-root `mix setup` fetches its dependencies and `mix check` executes its checks,
-while the root dependency graph and ready source bundles remain unchanged.
-Its exact observations are in [the spike README](../../spikes/ash_foundation/README.md).
+The retired ELZ-015 experiment exercised the same create, read and complete
+actions through direct calls and local AshAi tools. Selecting a tenant did
+not grant access. Policies checked the actor’s tenant and role supplied by
+the trusted host, including in a supervised task with explicit context.
+Members could create and read work in their tenant. Only workers could
+complete it. A second completion using a freshly read record failed.
 
-The spike's ETS storage is volatile and non-transactional. It does not establish
-safe concurrent transitions, crash recovery or production tenant isolation.
-Actor maps are trusted host context, not authenticated credentials. AshAi tool
-execution is exercised locally without an LLM or network MCP server. No new
-Cure proof or Cure-to-Ash bridge is claimed. Existing Cure checks continue to
-ground the existing pure pieces independently.
+These were sequential tests against volatile ETS. They did not establish
+safe concurrent transitions, authentication, crash recovery or production
+tenant isolation. AshAi brought AshJsonApi and Phoenix into the dependency
+graph even for local calls. No live model or MCP server was involved.
+
+The [admission example](../operational-contracts.md#concrete-experiment-and-limits)
+records the ELZ-016 control tests. [ELZ-009](../work/ELZ-009.md) records the
+AshPostgres comparison (K1–K5 and K8) and the loss of Reactor progress on
+restart. [ELZ-010](../work/ELZ-010.md) records AshOban triggers (A1–A4)
+and a completed Reactor step running again on job retry (O9). These historical
+comparisons no longer run in CI. The root Oban and Cure probes remain.
+The experiment and its lockfile are available in Git at `403fc776`.
 
 ## Admission before production use
 
@@ -73,11 +78,6 @@ and upstream contracts remain distinct from formal proofs.
 ## Consequences for the task sequence
 
 ELZ-002/003 still define typed pure composition and message contracts, but must
-not build a competing resource/action framework. ELZ-009/010 must evaluate
-AshPostgres/AshOban and Reactor at the selected durability boundary before
-owning equivalent infrastructure. Other extensions remain research candidates,
-not installed providers or promises that every catalogue capability is ready.
-
-The independent spike costs dependency download/build time in the development
-harness. It deliberately makes that cost measurable without imposing the
-same package graph on consumers of unrelated Pieces.
+not build a competing resource/action framework. ELZ-009 selected Ecto SQL
+with Postgrex and ELZ-010 selected direct Oban integration. Other extensions
+remain research candidates.

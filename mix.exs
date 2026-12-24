@@ -39,7 +39,6 @@ defmodule Elzoo.MixProject do
       preferred_envs: [
         setup: :test,
         check: :test,
-        "elzoo.ash_spike": :test,
         "elzoo.ledger": :test,
         "elzoo.take": :test
       ]
@@ -141,7 +140,7 @@ defmodule Elzoo.MixProject do
 
   defp aliases do
     [
-      setup: ["deps.get", "compile", "elzoo.ash_spike --setup"]
+      setup: ["deps.get", "compile"]
     ]
   end
 end
