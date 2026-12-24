@@ -138,13 +138,11 @@ defmodule Elzoo.PaymentLifecycle do
                    "SELECT amount, recipient, approval_ref FROM #{table(lc, :payments)} WHERE tenant = $1 AND payment_id = $2",
                    [tenant, r.payment_id]
                  ) do
-              [[a, rc, ref]] when rc == r.recipient and ref == r.approval_ref ->
-                if same_amount?(a, r.value_bytes),
-                  do: {:ok, :duplicate},
-                  else: {:error, :conflict}
-
-              [_] ->
-                {:error, :conflict}
+              [[a, rc, ref]] ->
+                if same_amount?(lc, a, r.value_bytes) and rc == r.recipient and
+                     ref == r.approval_ref,
+                   do: {:ok, :duplicate},
+                   else: {:error, :conflict}
 
               [] ->
                 {:error, :unavailable}
@@ -155,15 +153,8 @@ defmodule Elzoo.PaymentLifecycle do
     end
   end
 
-  defp same_amount?(stored_bytes, request_value_bytes) do
-    case Codec.decode(stored_bytes) do
-      {:ok, stored_amount} ->
-        Codec.value_bytes(stored_amount) == {:ok, request_value_bytes}
-
-      _ ->
-        false
-    end
-  end
+  defp same_amount?(lc, stored_bytes, request_value_bytes),
+    do: Codec.value_bytes(decode!(lc, stored_bytes)) == {:ok, request_value_bytes}
 
   defp create_shape(tenant, %{payment_id: id, approved: approved, approval_ref: ref} = r)
        when map_size(r) == 3 do
@@ -293,7 +284,7 @@ defmodule Elzoo.PaymentLifecycle do
                  [tenant, p.payment_id, r.refund_id]
                ) do
             [[requested, amount, deadline]] ->
-              if same_requested?(requested, r),
+              if same_requested?(lc, requested, r),
                 do: {:ok, admission(lc, tenant, :refund, ref, amount, p.recipient, deadline)},
                 else: {:error, :conflict}
 
@@ -347,13 +338,10 @@ defmodule Elzoo.PaymentLifecycle do
     end
   end
 
-  defp same_requested?("remaining", %{amount: :remaining}), do: true
+  defp same_requested?(_lc, "remaining", %{amount: amount}), do: amount == :remaining
 
-  defp same_requested?(stored, %{value_bytes: value_bytes})
-       when is_binary(stored) and is_binary(value_bytes),
-       do: same_amount?(stored, value_bytes)
-
-  defp same_requested?(_, _), do: false
+  defp same_requested?(lc, stored, %{value_bytes: value_bytes}),
+    do: same_amount?(lc, stored, value_bytes)
 
   # The refund's amount, fixed now: held is every refund that is not :failed.
   defp refund_amount(lc, tenant, p, requested) do
