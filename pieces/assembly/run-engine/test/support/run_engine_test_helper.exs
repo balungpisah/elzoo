@@ -1242,6 +1242,9 @@ defmodule Elzoo.RunEngine.TestHelper do
     }
 
   def resource(c, pause_policy \\ :stay, budget \\ nil, fields \\ %{}) do
+    # `:lease_key` names the Resource's own stream, so that one test can hold two Resources.
+    {lease_key, fields} = Map.pop(fields, :lease_key, "resource")
+
     fold = %{
       initial: nil,
       versions: [1],
@@ -1253,7 +1256,7 @@ defmodule Elzoo.RunEngine.TestHelper do
     limits = %{max_record_bytes: 1_048_576, max_batch_size: 4, max_checkpoint_bytes: 2_097_152}
     store = Postgres.store(c.repo, prefix: c.prefix, fold: fold, limits: limits)
     {:ok, lease} = Lease.new(store: store, clock: :store)
-    {:held, held} = Lease.claim(lease, "resource", "resource-owner", 3_600_000)
+    {:held, held} = Lease.claim(lease, lease_key, "resource-owner", 3_600_000)
     {:ok, binding} = Binding.load(TestBinding)
 
     cleanup = %{

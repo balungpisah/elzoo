@@ -364,6 +364,30 @@ refused or unchanged replies `{:error, {:run_control, _}}` and does not drain. A
 pause or continue control whose ID is the ID of a recorded input of another kind
 gives `{:error, :input_id_conflict}`, commits nothing, and the engine goes on.
 
+An applied pause or continue control gives each bound RunResource one command,
+and that command is a function of the control's own journal record. Its body is
+`pause` when the control's own step left the Run paused and `continue` when it
+did not (so a continue that an exhausted Budget leaves paused gives `pause`), its
+time is the recorded time of the control, and its ID is derived from the Run, the
+Resource's name, the control ID, that body and that time. The engine sends it
+only while that body is still the phase of the Run. The same control sent again
+therefore gives a Resource the command of the first delivery: a Resource that
+kept its receipt answers from it and writes nothing, and a Resource that never
+received it (the engine stopped after the commit, or the first call replied
+`{:error, :resource_control_unknown}`) applies it. Once a later record has changed
+the phase (another control, an internal pause or the end of the Run), the control
+sent again replies `{:ok, :applied}` and gives the Resources no command, so it
+neither pauses nor resumes a Resource against the present phase; the control that
+decides the phase delivers its own command when it is sent again. Any reply of a
+Resource other than `{:ok, _}` ends the call with
+`{:error, :resource_control_unknown}`: the control's record stays committed, the
+Resources that already took the command keep it, the engine does not halt, and
+the caller sends the same control again under the same ID. For a recorded ID the
+engine reads the state that the control's step left from the journal (the result
+row after the control's input row); when that read fails, the reply is
+`{:error, :unavailable}` and no command is sent. An internal pause gives the
+Resources no command.
+
 `input/4`, `control/4`, `status/1` and `deadlines/1` each wait for the engine
 process for at most 60,000 ms (one fixed limit; the functions take no limit
 operand or option). `status/1` and `deadlines/1` are calls to the same process, so
@@ -1790,6 +1814,20 @@ and a transcript field or status member for it stay addable in place. Listed
 scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
 
 ## Changes
+
+- **2026-12-24 (breaking for a host that sent a control again to move a
+  Resource)**. A pause or continue control sent again under its ID no longer
+  gives a RunResource a command built from the present phase. Before, a pause
+  sent again after a continue gave the Resource a third command (a continue,
+  under an ID that named the pause), and the Resource wrote another receipt; a
+  continue sent again after an internal pause paused the Resource. Now the
+  command of a control is fixed by its own journal record and is sent only while
+  its body is still the phase of the Run ("Input and controls"). The stored
+  format, the reply `{:ok, :applied}` and the command ID of a first delivery are
+  unchanged, so receipts already written still match. To pause or resume a
+  Resource to the present phase, send a new control under a new ID. A control
+  sent again can now reply `{:error, :unavailable}` when the journal row that
+  holds the state after its first step cannot be read; send it again.
 
 - **2026-12-24 (breaking)**. When a same-ID replay differs from the original
   journal record only in numeric types, the engine refuses the replay without

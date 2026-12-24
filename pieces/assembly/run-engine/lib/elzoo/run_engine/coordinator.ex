@@ -1431,8 +1431,12 @@ defmodule Elzoo.RunEngine.Coordinator do
   # The host retains full history; a changed same-ID retry is not a fresh call.
   # `again` may give a second candidate for a recorded protocol input that differs.
   # A failed journal read is {:error, :unavailable}: nothing is known about the ID.
-  defp original_record(s, id, candidate, again \\ fn _ -> nil end) do
-    case find_input(s.opts.store, s.opts.identity, id, 1) do
+  defp original_record(s, id, candidate, again),
+    do: same_record(find_input(s.opts.store, s.opts.identity, id, 1), candidate, again)
+
+  # `found` is the answer of find_input/4 for the candidate's ID.
+  defp same_record(found, candidate, again) do
+    case found do
       nil ->
         {:ok, candidate}
 
@@ -1504,7 +1508,14 @@ defmodule Elzoo.RunEngine.Coordinator do
   # Uses O(1) lookup_key indexing when the Store exports lookup/3 and the stream is keyed;
   # falls back to a complete scan for legacy unkeyed streams or custom wrappers without lookup/3.
   # A failed read or pruned history (low_water > 0) gives {:error, :unavailable}.
-  defp find_input(store, stream, id, 1) do
+  defp find_input(store, stream, id, from),
+    do: input_record(find_input_row(store, stream, id, from))
+
+  defp input_record({sequence, record}) when is_integer(sequence), do: record
+  defp input_record(other), do: other
+
+  # find_input/4 with the journal sequence of the input's row: {sequence, record}.
+  defp find_input_row(store, stream, id, 1) do
     if keeps_keys?(store) do
       case Elzoo.DurableLog.Store.read(store, :head, [stream]) do
         {:ok, %{low_water: 0, revision: 0}} ->
@@ -1515,9 +1526,9 @@ defmodule Elzoo.RunEngine.Coordinator do
                  stream,
                  DurableUnit.input_lookup_key(id)
                ]) do
-            {:ok, %{kind: "input", payload: payload}} ->
+            {:ok, %{kind: "input", payload: payload, sequence: sequence}} ->
               case decode_input_payload(payload) do
-                {:ok, ^id, record} -> record
+                {:ok, ^id, record} -> {sequence, record}
                 _ -> {:error, :unavailable}
               end
 
@@ -1543,7 +1554,7 @@ defmodule Elzoo.RunEngine.Coordinator do
     end
   end
 
-  defp find_input(store, stream, id, from), do: find_input_scan(store, stream, id, from)
+  defp find_input_row(store, stream, id, from), do: find_input_scan(store, stream, id, from)
 
   defp keyed_stream?(store, stream) do
     with {:ok, %{kind: "input", payload: payload}, _head} <-
@@ -1579,8 +1590,8 @@ defmodule Elzoo.RunEngine.Coordinator do
     case Elzoo.DurableLog.read(store, stream, from, 1_000) do
       {:ok, rows, %{low_water: 0}} ->
         case scan_input_rows(rows, id) do
-          {:ok, record} ->
-            record
+          {:ok, sequence, record} ->
+            {sequence, record}
 
           {:error, :unavailable} = error ->
             error
@@ -1608,7 +1619,7 @@ defmodule Elzoo.RunEngine.Coordinator do
     Enum.reduce_while(rows, :not_found, fn row, :not_found ->
       if row.kind == "input" do
         case decode_input_payload(row.payload) do
-          {:ok, ^id, record} -> {:halt, {:ok, record}}
+          {:ok, ^id, record} -> {:halt, {:ok, row.sequence, record}}
           {:ok, _, _} -> {:cont, :not_found}
           :error -> {:halt, {:error, :unavailable}}
         end
@@ -3684,6 +3695,14 @@ defmodule Elzoo.RunEngine.Coordinator do
 
   # A pause or a continue is recorded at `at`, the clock sample that control_time/3 took and
   # checked before current/1, as it checked the command's and the context's deadlines.
+  #
+  # Its command to each RunResource is a function of its own journal record alone: the body
+  # is the phase that its own step left (the state of its result row; for a new ID that is
+  # the state after the commit) and the time is the `at_ms` of its record, so the same
+  # control always names the same command ID. The command is sent only while that body is
+  # still the phase of the Run. So a control that comes again gives the Resource the command
+  # of its first delivery, which the Resource answers from its receipt or, when it never
+  # arrived, applies; and one whose phase a later record replaced gives it nothing.
   defp apply_control(s, id, %{kind: kind} = command, context, at)
        when kind in [:pause, :continue] and not is_struct(command) and is_map(context) and
               not is_struct(context) do
@@ -3697,14 +3716,20 @@ defmodule Elzoo.RunEngine.Coordinator do
 
       context = Map.take(context, [:verified_person, :pause_deadline])
 
+      found = find_input_row(s.opts.store, s.opts.identity, id, 1)
+
       with {:ok, record} <-
-             original_record(s, id, %{
-               version: protocol_version(s),
-               id: id,
-               kind: :lifecycle,
-               command: event,
-               context: context
-             }),
+             same_record(
+               input_record(found),
+               %{
+                 version: protocol_version(s),
+                 id: id,
+                 kind: :lifecycle,
+                 command: event,
+                 context: context
+               },
+               fn _ -> nil end
+             ),
            {:ok, _, _} <-
              lifecycle_decide(
                lifecycle(state, nil),
@@ -3720,12 +3745,12 @@ defmodule Elzoo.RunEngine.Coordinator do
              ),
            {:ok, _, s} <- commit(s, id, record),
            {:ok, state_after, s} <- read_state_or_halt(s),
+           present = control_body(state_after),
+           {:ok, body, s} <- recorded_body(s, id, found, present),
            {:ok, s} <-
-             resource_control(
-               s,
-               id,
-               if(state_after.control.lifecycle.phase == :paused, do: :pause, else: :continue),
-               record.command.at_ms
+             if(body == present,
+               do: resource_control(s, id, body, record.command.at_ms),
+               else: {:ok, s}
              ),
            {:ok, s} <- consume_resources(s) do
         drain(s)
@@ -3776,6 +3801,30 @@ defmodule Elzoo.RunEngine.Coordinator do
   end
 
   defp apply_control(s, _, _, _, _), do: {:error, :invalid_control, s}
+
+  defp control_body(state),
+    do: if(state.control.lifecycle.phase == :paused, do: :pause, else: :continue)
+
+  # The body of the command that the control `id` gave at its first delivery. `found` is
+  # what find_input_row/4 read before the commit: nil for a new ID, whose step the commit
+  # just ran, so the body is `present`. For a recorded ID the Unit wrote the state after
+  # its step in the row after its input (an ID that the Unit no longer retains, and so
+  # appends again, keeps its first row). A row that cannot be read is :unavailable: no
+  # command is sent.
+  defp recorded_body(s, _id, nil, present), do: {:ok, present, s}
+
+  defp recorded_body(s, id, {sequence, _record}, _present) do
+    with {:ok, [%{kind: "result", sequence: next, payload: payload}], _head}
+         when next == sequence + 1 <-
+           Elzoo.DurableLog.read(s.opts.store, s.opts.identity, sequence + 1, 1),
+         {1, {^id, state}} <- :erlang.binary_to_term(payload, [:safe]) do
+      {:ok, control_body(state), s}
+    else
+      _ -> {:error, :unavailable, s}
+    end
+  rescue
+    _ -> {:error, :unavailable, s}
+  end
 
   defp release_waiting(s, id, context, event_key \\ nil) do
     with {:ok, state, s} <- read_state_or_halt(s) do
