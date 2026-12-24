@@ -211,7 +211,9 @@ each scenario grounds.
 
 ## Changes
 
-- 2026-12-24 — An indeterminate Store write now returns
+### 2026-12-24 — unknown Store writes, the redefined count and queue text
+
+- An indeterminate Store write now returns
   `{:error, :store_indeterminate}` or sets `refused: :store_indeterminate`
   instead of reporting unavailability. Reconcile durable state before retrying.
   The best-effort redefinition tail still reports `audit_complete: false`.
@@ -219,6 +221,10 @@ each scenario grounds.
   and tick telemetry consumers. Read `superseded` from `put_schedule/2` instead.
   Supply UTF-8 queue names. Invalid bytes now return `:invalid_schedule`
   before registration instead of raising during JSON encoding.
+- The unused accessors `version/0`, `index_kinds/0`, `schedule_kinds/0`,
+  `slot_decisions/0`, `skip_reasons/0`, `dispatch_phases/0`,
+  `settlement_kinds/0` and `settlement_vias/0` of `Elzoo.Scheduler.Record`
+  are removed. Copy the lists from the module if you called them.
 
 ### 2026-12-14 — clock/now validation, lazy clock evaluation, and witness row hardening
 
