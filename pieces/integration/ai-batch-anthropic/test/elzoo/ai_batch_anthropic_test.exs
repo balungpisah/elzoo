@@ -682,6 +682,9 @@ defmodule Elzoo.AiBatch.AnthropicTest do
   test "B12 credential, prompt and output never in errors, deliveries, logs or inspect; only the injected key is sent (redaction)",
        ctx do
     secret_out = "OUTPUT-SECRET-q4"
+    os_env = for name <- ["ANTHROPIC_API_KEY"], do: {name, System.get_env(name)}
+    app_env = for key <- [:anthropic_api_key], do: {key, Application.fetch_env(:req_llm, key)}
+
     System.put_env("ANTHROPIC_API_KEY", "sk-ant-ENV-not-used")
     Application.put_env(:req_llm, :anthropic_api_key, "sk-ant-APP-not-used")
 
@@ -708,8 +711,16 @@ defmodule Elzoo.AiBatch.AnthropicTest do
       refute log =~ secret_out
       refute log =~ "not-used"
     after
-      System.delete_env("ANTHROPIC_API_KEY")
-      Application.delete_env(:req_llm, :anthropic_api_key)
+      for {name, value} <- os_env do
+        if value, do: System.put_env(name, value), else: System.delete_env(name)
+      end
+
+      for {key, setting} <- app_env do
+        case setting do
+          {:ok, value} -> Application.put_env(:req_llm, key, value)
+          :error -> Application.delete_env(:req_llm, key)
+        end
+      end
     end
   end
 
