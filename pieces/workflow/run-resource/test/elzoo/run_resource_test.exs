@@ -1654,6 +1654,30 @@ defmodule Elzoo.RunResourceTest do
     assert state_records(old_closed) == records
   end
 
+  test "unrelated messages leave the live owner and its timers unchanged" do
+    f = fixture() |> open()
+    before = :sys.get_state(f.owner)
+    send(f.owner, {:DOWN, make_ref(), :process, self(), :normal})
+    assert :sys.get_state(f.owner) == before
+    assert snapshot(f).state.phase == :open
+  end
+
+  test "an early timer message replaces only its own timer without leaving another chain" do
+    f = fixture()
+
+    for {message, timer, other} <- [
+          {:renew, :renew_timer, :deadline_timer},
+          {:deadline, :deadline_timer, :renew_timer}
+        ] do
+      before = :sys.get_state(f.owner)
+      send(f.owner, message)
+      state = :sys.get_state(f.owner)
+      assert Process.read_timer(before[timer]) == false
+      assert is_integer(Process.read_timer(state[timer]))
+      assert state[other] == before[other]
+    end
+  end
+
   test "idle_timer_keeps_records_bounded" do
     for setup <- [:closed, :open, :closing] do
       f = fixture()
