@@ -639,9 +639,9 @@ defmodule Elzoo.RecipeStoreTest do
     dual "a staging version left by a lost commit no longer stops the delete (#1120)",
          %{store: store, c: c, stream: stream} do
       {probe, hook} = mark_probe(store, stream)
-      # A short staging_ttl_ms: a never-committed version is unsettled until it has passed
-      # (always so once the staging record precedes the upload, ELZ-491).
-      %{rs: rs, art: art} = H.build(store, artifact_hook: hook, staging_ttl_ms: 200)
+      {:ok, clock} = Agent.start_link(fn -> 1_800_000_000_000 end)
+      now = fn -> Agent.get(clock, & &1) end
+      %{rs: rs, art: art} = H.build(store, artifact_hook: hook, clock: now, staging_ttl_ms: 200)
       pkg = H.package()
       id = pkg["identity"]
 
@@ -658,7 +658,7 @@ defmodule Elzoo.RecipeStoreTest do
       assert {:ok, ^id} = RecipeStore.put(rs, c, pkg)
       assert {:ok, [%{state: :staging}, %{state: :committed}]} = artifact_versions(art, c, id)
       {:ok, recs} = artifact_versions(art, c, id)
-      Process.sleep(250)
+      Agent.update(clock, &(&1 + 200))
 
       assert {:ok, :deleted} = RecipeStore.delete(rs, c, id)
       assert {:ok, [%{state: :deleted}, %{state: :deleted}]} = artifact_versions(art, c, id)

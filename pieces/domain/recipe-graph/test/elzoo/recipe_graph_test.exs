@@ -670,7 +670,7 @@ defmodule Elzoo.RecipeGraphTest do
       assert {:ok, _} = RecipeGraph.decode(recipe([graph(givers ++ takers, links)]))
       assert System.monotonic_time(:millisecond) - started < 5_000
 
-      # Huge list exceeds the 512 KiB compact JSON budget incrementally without encoding.
+      # Huge list exceeds the 1 MiB compact JSON budget incrementally without encoding.
       huge = List.duplicate(0, 1_000_000)
       started_huge = System.monotonic_time(:millisecond)
       assert {:error, :too_large} = RecipeGraph.decode(Map.put(recipe(), "rules", huge))
