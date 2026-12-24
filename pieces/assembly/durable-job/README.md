@@ -45,6 +45,9 @@ key appends nothing.
 
 ## Boundary and limits
 
+Registration and Submitter ignore unrelated messages. Registration still stops
+on an exit message, and Submitter clears its Writer when that Writer exits.
+
 - **Schema evolution is deferred.** Only `schema_version` 1 exists. Any other record version is refused as damaged (`{:cancel, :damaged}`, `status/2` → `{:error, :damaged}`) and any other job-args version is refused with `{:cancel, :unsupported_version}`; nothing is upcast. `state/schema-evolution` stays planned. The first format change must meet ELZ-010's R6/R9 requirements in full under a new task (golden corpora written by each version, pinned bytes, mix check failing on missing/changed/unpinned corpora, a frozen older reader, `unwritable_version`), and changed accepted inputs follow the Piece-ID evolution rule. Mixed-version rolling deploys are unsupported.
 - No exactly-once execution: a Lifeline rescue can run a live attempt concurrently; its results are fenced by the Store CAS and attempt identity, and the rescue consumes Run budget (a Run can reach `exhausted` without a failed attempt).
 - A stalled Run (non-terminal, provider job terminal or gone) is reported by `status/2` (`stalled: true`), never repaired; its deadline is not recorded. Deadlines use the worker node's clock and are evaluated only when a worker runs.
@@ -60,6 +63,9 @@ key appends nothing.
 ## Evidence and operations
 
 - `test/elzoo/durable_job_test.exs`: listed scenarios DJ1–DJ8, DJ10–DJ17, DJ19–DJ22 and DJ12b on Memory and a disposable PostgreSQL with Oban.
+  The same file checks that Registration and Submitter keep their state after
+  an unrelated message and that a direct Submitter start, submit and lookup
+  refuse a timeout above 4,294,967,295 ms before dispatch.
 - `test/elzoo/durable_job_restart_test.exs`: DJ9, SIGKILL of a separate OS process mid-attempt and Lifeline resume at attempt 2.
 - `test/elzoo/durable_job_lookup_test.exs`: ELZ-455 (#1125) listed scenarios: a Submitter start over a 20,000-key Memory queue reads the head, the last record and one lookup and no record page; the Submitter's Writer state has equal size at 100 and 20,000 keys and stays constant across submits, and the medians of 15 known?, duplicate and new submits at 20,000 keys stay within 4x (+2 ms) of those at 100 keys; two Submitters racing one key on Memory and PostgreSQL give one record and one duplicate; a record failing validation or naming another key is :damaged; on PostgreSQL, unkeyed pre-task records and a Store without LookupMigration are :unmigrated, a backfill over a stream holding one key twice fails whole, and after LookupBackfill old keys are duplicates or conflicts and new keys append.
 
