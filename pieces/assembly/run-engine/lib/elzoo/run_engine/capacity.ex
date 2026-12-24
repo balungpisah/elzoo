@@ -757,7 +757,7 @@ defmodule Elzoo.RunEngine.Capacity do
 
   def bytes(term), do: byte_size(binary(term))
   def plain?(x) when is_atom(x) or is_number(x) or is_binary(x), do: true
-  def plain?(x) when is_list(x), do: Enum.all?(x, &plain?/1)
+  def plain?(x) when is_list(x), do: not List.improper?(x) and Enum.all?(x, &plain?/1)
   def plain?(x) when is_tuple(x), do: x |> Tuple.to_list() |> Enum.all?(&plain?/1)
 
   def plain?(x) when is_map(x) and not is_struct(x),
