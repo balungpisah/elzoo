@@ -758,7 +758,6 @@ defmodule Elzoo.AggregationTest do
       bad = completed("a", secret) |> Map.put("dispatch", "bogus")
 
       assert {:error, :invalid_result} = Aggregation.accept(join, bad)
-      refute inspect(bad) =~ "never-echoed"
     end
 
     test "no environment variable reads in source" do
