@@ -23,10 +23,12 @@ defmodule Elzoo.ProviderStream do
   `{:refused, reason, %{status: status, error_type: error_type}}`, where
   `error_type` is `nil` or the `error.type` of the error body, kept only as 1
   to 64 bytes of `[a-z][a-z0-9_]*`. The message text of that body is never
-  returned.
+  returned. The optional setting `on_refusal` hands the status, headers and raw
+  body of such an answer once, as an `Elzoo.ProviderStream.Refusal`, to a
+  function that runs in a child of the scope; nothing it does changes the result.
   """
   alias Elzoo.DataStream.{Framer, Transport}
-  alias Elzoo.ProviderStream.{Frame, Protocol, Request}
+  alias Elzoo.ProviderStream.{Frame, Protocol, Refusal, Request}
 
   @keys [
     :credentials,
@@ -34,10 +36,24 @@ defmodule Elzoo.ProviderStream do
     :total_timeout_ms,
     :receive_timeout_ms,
     :ack_timeout_ms,
-    :max_result_bytes
+    :max_result_bytes,
+    :on_refusal,
+    :on_refusal_timeout_ms,
+    :max_error_body_bytes,
+    :attempt_id,
+    :reuse_connections
   ]
   @required [:credentials, :models, :max_result_bytes]
-  @defaults [total_timeout_ms: 60_000, receive_timeout_ms: 5_000, ack_timeout_ms: 1_000]
+  @max_error_body 16_384
+  @defaults [
+    total_timeout_ms: 60_000,
+    receive_timeout_ms: 5_000,
+    ack_timeout_ms: 1_000,
+    on_refusal: nil,
+    max_error_body_bytes: @max_error_body,
+    attempt_id: nil,
+    reuse_connections: true
+  ]
   @refused [
     :provider_invalid_request,
     :authentication_failed,
@@ -50,7 +66,6 @@ defmodule Elzoo.ProviderStream do
     :overloaded
   ]
   @max_received 4_194_304
-  @max_error_body 16_384
 
   def run(payload, sink, settings), do: run(payload, sink, settings, :production)
 
@@ -318,7 +333,13 @@ defmodule Elzoo.ProviderStream do
          true <- integer?(c.max_result_bytes, 1_048_576),
          true <- integer?(c.total_timeout_ms, 300_000),
          true <- integer?(c.receive_timeout_ms, min(30_000, c.total_timeout_ms)),
-         true <- integer?(c.ack_timeout_ms, min(10_000, c.total_timeout_ms)) do
+         true <- integer?(c.ack_timeout_ms, min(10_000, c.total_timeout_ms)),
+         true <- is_boolean(c.reuse_connections),
+         true <- is_nil(c.on_refusal) or is_function(c.on_refusal, 1),
+         true <- integer?(c.max_error_body_bytes, 65_536),
+         # The default follows a short total, so it never makes a call invalid.
+         c = Map.put_new(c, :on_refusal_timeout_ms, min(1_000, c.total_timeout_ms)),
+         true <- integer?(c.on_refusal_timeout_ms, min(10_000, c.total_timeout_ms)) do
       {:ok, c}
     else
       _ -> {:error, :configuration}
@@ -349,6 +370,8 @@ defmodule Elzoo.ProviderStream do
       callback_ref: make_ref(),
       seq: 0,
       ack_timeout_ms: c.ack_timeout_ms,
+      refusal:
+        Map.take(c, [:on_refusal, :on_refusal_timeout_ms, :max_error_body_bytes, :attempt_id]),
       deadline: deadline,
       model: model,
       request_id: :absent,
@@ -358,15 +381,15 @@ defmodule Elzoo.ProviderStream do
 
   defp loop(%{tag: tag, http: http, monitor: monitor} = s) do
     receive do
-      {^tag, ^http, {:headers, status, headers}} ->
+      {^tag, ^http, {:headers, status, headers, fields}} ->
         case Transport.headers(status, headers) do
           {:ok, request_id, _} ->
             reply(%{s | request_id: request_id}, :ok)
 
           {:error, reason, _} when reason in @refused ->
             if Map.get(headers, "content-encoding", []) in [[], ["identity"]],
-              do: refusal(s, reason, status),
-              else: close(s, refused(reason, status, nil))
+              do: refusal(s, reason, status, fields),
+              else: encoded_refusal(s, reason, status, fields)
 
           {:error, reason, _} ->
             close(s, {:incomplete, reason})
@@ -401,32 +424,129 @@ defmodule Elzoo.ProviderStream do
   end
 
   # A refusing status: nothing was streamed and nothing will be. The worker
-  # reads the error body, at most @max_error_body bytes, inside the call's
-  # deadline; only the error type of that body is kept, never its text. A
-  # body that is missing, slow, too large or not the expected JSON leaves
-  # `error_type: nil` and the refusal stands with its status.
-  defp refusal(%{tag: tag, http: http, monitor: monitor} = s, reason, status) do
-    send(http, {tag, :error_body})
+  # sends the error body in parts, inside the call's deadline. Only the error
+  # type of a whole body of at most @max_error_body bytes enters the result,
+  # never its text. A body that is missing, slow, too large or not the expected
+  # JSON leaves `error_type: nil` and the refusal stands with its status.
+  #
+  # `tell_at` is when on_refusal is called with what is there, so that a slow
+  # body leaves it time before the deadline; the reading goes on for the error
+  # type. It is nil when there is nothing (more) to call.
+  defp refusal(%{refusal: %{on_refusal: nil}} = s, reason, status, fields) do
+    send(s.http, {s.tag, {:error_body, @max_error_body}})
+    error_body(s, {reason, status, fields}, "", nil)
+  end
+
+  defp refusal(s, reason, status, fields) do
+    send(s.http, {s.tag, {:error_body, max(@max_error_body, s.refusal.max_error_body_bytes)}})
+    left = remaining(s)
+    tell_at = s.deadline - min(s.refusal.on_refusal_timeout_ms, div(left, 2))
+    error_body(s, {reason, status, fields}, "", tell_at)
+  end
+
+  defp error_body(%{tag: tag, http: http, monitor: monitor} = s, answer, body, tell_at) do
+    {reason, status, fields} = answer
 
     receive do
-      {^tag, ^http, {:done, {:error_body, body}}} ->
+      {^tag, ^http, {:error_part, part}} ->
+        error_body(s, answer, body <> part, tell_at)
+
+      {^tag, ^http, {:done, :error_body_end}} ->
+        state = if whole?(fields, body), do: :complete, else: :interrupted
+        tell(s, answer, body, state, tell_at)
         close(s, refused(reason, status, error_type(body)))
 
       {^tag, ^http, _} ->
+        tell(s, answer, body, :interrupted, tell_at)
         close(s, refused(reason, status, nil))
 
       {:DOWN, ^monitor, :process, _, _} ->
         flush(tag)
+        tell(s, answer, body, :interrupted, tell_at)
         refused(reason, status, nil)
     after
-      remaining(s) -> close(s, refused(reason, status, nil))
+      max((tell_at || s.deadline) - System.monotonic_time(:millisecond), 0) ->
+        if tell_at do
+          tell(s, answer, body, :interrupted, tell_at)
+          error_body(s, answer, body, nil)
+        else
+          close(s, refused(reason, status, nil))
+        end
     end
+  end
+
+  @doc false
+  # The client also reports a normal end when the peer just closes. The end of a
+  # response shows a whole body only under one plain framing: one
+  # content-length equal to the bytes received, or one `chunked` coding, whose
+  # last chunk the client has then seen. Each other form is not shown whole.
+  # Values are compared as bytes: only spaces and tabs around them are allowed,
+  # and only ASCII letters match in either case. Public only for tests.
+  def whole?(fields, body) do
+    case for {name, _} = field <- fields, name in ["content-length", "transfer-encoding"], do: field do
+      [{"content-length", value}] ->
+        case Regex.run(~r/\A[ \t]*([0-9]+)[ \t]*\z/, value) do
+          [_, length] -> String.to_integer(length) == byte_size(body)
+          nil -> false
+        end
+
+      [{"transfer-encoding", value}] ->
+        Regex.match?(~r/\A[ \t]*chunked[ \t]*\z/i, value)
+
+      _ ->
+        false
+    end
+  end
+
+  # A body with a content encoding is not read: the request closes at once.
+  defp encoded_refusal(s, reason, status, fields) do
+    result = close(s, refused(reason, status, nil))
+    if s.refusal.on_refusal, do: call_refusal(s, status, fields, "", :cut)
+    result
+  end
+
+  defp tell(_, _, _, _, nil), do: :ok
+
+  defp tell(s, {_, status, fields}, body, state, _) do
+    limit = s.refusal.max_error_body_bytes
+
+    if byte_size(body) > limit,
+      do: call_refusal(s, status, fields, binary_part(body, 0, limit), :cut),
+      else: call_refusal(s, status, fields, body, state)
+  end
+
+  # Runs like a sink call. Its return, failure or timeout is dropped: the
+  # provider's answer stands. A deadline already reached leaves it no time.
+  defp call_refusal(s, status, fields, body, state) do
+    fun = s.refusal.on_refusal
+
+    refusal = %Refusal{
+      attempt_id: s.refusal.attempt_id,
+      status: status,
+      headers: fields,
+      body: body,
+      body_state: state
+    }
+
+    run = fn ->
+      scoped_call(s.scope, fn ->
+        call(fun, refusal)
+        :ok
+      end)
+    end
+
+    case min(s.refusal.on_refusal_timeout_ms, remaining(s)) do
+      0 -> :ok
+      limit -> Elzoo.BoundedCall.run(run, limit)
+    end
+
+    :ok
   end
 
   defp refused(reason, status, error_type),
     do: {:refused, reason, %{status: status, error_type: error_type}}
 
-  defp error_type(body) when is_binary(body) do
+  defp error_type(body) when byte_size(body) <= @max_error_body do
     with {:ok, %{"error" => %{"type" => type}}} when is_binary(type) <- Jason.decode(body),
          true <- Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, type) do
       :binary.copy(type)
@@ -491,8 +611,8 @@ defmodule Elzoo.ProviderStream do
     end
   end
 
-  defp call(sink, frame) do
-    sink.(frame)
+  defp call(fun, argument) do
+    fun.(argument)
   rescue
     _ -> :sink_failed
   catch
@@ -570,15 +690,21 @@ defmodule Elzoo.ProviderStream do
       {:headers, fields}, {:status, status} ->
         headers = Req.Response.new(headers: fields).headers
 
-        case ask.({:headers, status, headers}) do
+        case ask.({:headers, status, headers, fields}) do
           :ok -> {:cont, {:stream, Framer.new(), 0}}
-          :error_body -> {:cont, {:error_body, ""}}
+          {:error_body, limit} -> {:cont, {:error_body, limit}}
         end
 
-      {:data, bytes}, {:error_body, acc} ->
-        if byte_size(acc) + byte_size(bytes) <= @max_error_body,
-          do: {:cont, {:error_body, acc <> bytes}},
-          else: {:halt, {:error_body, nil}}
+      # Finch reports the trailers of a body without data as headers.
+      {:headers, _}, {:error_body, _} = acc ->
+        {:cont, acc}
+
+      # `left` is what may still be read; the part that passes it is the last,
+      # and the body is then longer than each limit of the exchange.
+      {:data, bytes}, {:error_body, left} ->
+        send(parent, {tag, self(), {:error_part, bytes}})
+        left = left - byte_size(bytes)
+        {if(left < 0, do: :halt, else: :cont), {:error_body, left}}
 
       {:data, bytes}, {:stream, framer, received} ->
         received = received + byte_size(bytes)
@@ -596,7 +722,7 @@ defmodule Elzoo.ProviderStream do
 
     request = Transport.request(body, key, c, nil, seam)
 
-    case stream_http(request, receive_part) do
+    case stream_http(request, receive_part, c.reuse_connections) do
       {:ok, {:stream, framer, _}} ->
         case Framer.eof(framer, nil, block) do
           {:halt, _, _} -> :source_stop
@@ -607,8 +733,8 @@ defmodule Elzoo.ProviderStream do
       {:ok, :source_stop} ->
         :source_stop
 
-      {:ok, {:error_body, _} = result} ->
-        result
+      {:ok, {:error_body, _}} ->
+        :error_body_end
 
       {:error, %{reason: :timeout}, _} ->
         :timeout
@@ -618,8 +744,12 @@ defmodule Elzoo.ProviderStream do
     end
   end
 
-  defp stream_http(request, receive_part) do
+  defp stream_http(request, receive_part, reuse?) do
     {opts, pool} = Keyword.split(request.options.finch, [:pool_timeout])
+    # Finch checks a used connection's idle time at checkout and drops it when it
+    # is over this bound. The option is part of the pool's name, so these calls
+    # never share a pool with calls that reuse connections.
+    pool = if reuse?, do: pool, else: Keyword.put(pool, :conn_max_idle_time, 0)
     name = Req.Finch.pool_name(pool)
     child = {Finch, name: name, pools: %{default: pool}}
 
