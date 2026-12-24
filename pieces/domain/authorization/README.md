@@ -492,9 +492,15 @@ input, output or acceptance item.
   now fail closed with `{:invalid_input, {:bound_exceeded, :proposal_nodes |
   :proposal_bytes}}` or `{:unavailable_context, {:bound_exceeded,
   :authority_nodes | :authority_bytes}}` before Cure encoding. How to move:
-  keep combined proposal and authority payloads within the aggregate bounds and
-  settle/re-initialize any legacy Run streams with oversized approval bindings
-  prior to upgrade (fresh cutover per breaking proposal #1608).
+  keep combined proposal and authority payloads within the aggregate bounds.
+  Affected stored history: a `workflow/run`, `workflow/run-approval-release` or
+  `assembly/checked-command` stream that already holds an approval binding
+  above the caps. The upgraded fold fails on that event, so the stream no
+  longer replays, also after its work is settled, and nothing here finds
+  oversized bindings or moves a stream. A replacement stream forgets which
+  approval evidence was consumed or revoked; the rule for replacing one is in
+  the 2026-12-10 breaking entry of the Piece that owns the stream. If that
+  rule cannot be met, do not upgrade that deployment (breaking proposal #1608).
 - **2026-12-14 (breaking):** Single-pass bounded list checks now stop at the
   relevant cap before inspecting trailing elements (`{:list, _}`,
   `{:record, _}`, `writes`, `rules`, `effect_classes`, and authority write
