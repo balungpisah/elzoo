@@ -15,8 +15,9 @@ Cure is a build-time compiler; the compiled replay runs without Cure.Compiler.
 
 The Store passes `timeout` to write transactions (including batch acknowledgements),
 defaulting to 30 seconds. An explicit value overrides both read and write defaults.
-Use an integer from 0 to 4,294,967,295 milliseconds or `:infinity` to disable
-the Store timeout. Statements inside transactions retain the Repo timeout.
+Use an integer from 0 to 4,294,967,295 milliseconds. A value of `0` is an
+immediate deadline. Use `:infinity` for no Store timeout. Statements inside
+transactions retain the Repo timeout.
 
 Read path: `head`, `latest_checkpoint`, `read_checkpoint`, `pending`, `read_ack`, `read_maintenance` (`:retain`) and `lookup` send one statement, with no transaction, when the calling process holds no connection of the Repo; the store `timeout` (default 5 s) bounds that statement. `read`, `read_at` and every read on a held connection run in one repeatable-read, read-only Store transaction. The Store `timeout` (default 5 s) is passed to `Repo.transaction/2`; its SQL statements use the Repo timeout. For `read` and `read_at`, that transaction captures the head and raw rows; row mapping and digest validation happen after it returns, without another query. The Store transaction timeout does not bound later validation or the end-to-end read.
 
