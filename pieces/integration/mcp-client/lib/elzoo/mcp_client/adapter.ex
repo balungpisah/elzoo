@@ -30,6 +30,8 @@ defmodule Elzoo.McpClient.Adapter do
          true <- b.digest == req.binding and settings == c.settings,
          true <- bound?(ctx, c, key),
          true <- Wire.hex?(key) and is_binary(req.arguments) do
+      recipient = reply_address(ctx.recipient, key)
+
       # The credential as resolved before and after the call: a server that
       # echoes it never gets it into a delivered or digested result.
       secrets = Redact.secrets(c.credentials)
@@ -59,7 +61,7 @@ defmodule Elzoo.McpClient.Adapter do
             end
         end
 
-      deliver(ctx, key, attempt_id, tag, value)
+      deliver(recipient, key, attempt_id, tag, value)
       envelope(tag, value, c, key, attempt_id)
     else
       _ -> failure(:adapter_error)
@@ -77,18 +79,32 @@ defmodule Elzoo.McpClient.Adapter do
   defp bound?(%Context{key: bound}, _c, key) when is_binary(bound), do: bound == key
   defp bound?(_ctx, _c, _key), do: false
 
+  # Snapshot the address before even the first credential lookup can stall.
+  # Read only this entry. Direct dispatch has no waiting call_tool process.
+  defp reply_address(pid, key) when is_pid(pid) do
+    slot = {:dictionary, {Elzoo.McpClient, :reply, key}}
+
+    case :erlang.process_info(pid, slot) do
+      {^slot, ref} when is_reference(ref) -> ref
+      _ -> pid
+    end
+  end
+
+  defp reply_address(_, _), do: nil
+
   # Best-effort: a recipient that has exited loses the content; the settlement
   # recorded by the owner is unchanged. The message is sent before the owner
   # commits the settlement, so it is not a settlement: call_tool/3 returns a
   # completion only after the owner has confirmed it.
-  defp deliver(%Context{recipient: pid}, key, attempt_id, tag, value) when is_pid(pid) do
+  defp deliver(to, key, attempt_id, tag, value) when is_pid(to) or is_reference(to) do
     outcome =
       case tag do
         :completed -> {:completed, value}
         _ -> elem(Binding.outcome(tag), 1)
       end
 
-    if Process.alive?(pid), do: send(pid, {:elzoo_mcp_result, key, attempt_id, outcome})
+    route = if is_reference(to), do: to, else: key
+    send(to, {:elzoo_mcp_result, route, attempt_id, outcome})
     :ok
   end
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.McpClient do
   @moduledoc """
-  MCP client Adapter over Streamable HTTP (ex_mcp 1.8.1), bound to the ready
+  MCP client Adapter over Streamable HTTP (ex_mcp), bound to the ready
   `core/effect` declaration (admission) and `delivery/effect-intent` owner
   (dispatch, settlement, recovery). Discovery is inert data; one `tools/call`
   per dispatch identity. See the README for the Contract.
@@ -247,12 +247,34 @@ defmodule Elzoo.McpClient do
   owner's settlement stays authoritative.
   """
   def call_tool(%Session{config: c}, %{key: key}, owner) do
+    # The owner already holds a pid recipient. Publish a revocable address
+    # only for this dispatch, before the Adapter can start work.
+    slot = {__MODULE__, :reply, key}
+    ref = Process.alias()
+    Process.put(slot, ref)
+
+    try do
+      dispatch(c, key, owner, ref)
+    after
+      Process.delete(slot)
+      Process.unalias(ref)
+
+      # A send that raced deactivation may already be queued.
+      receive do
+        {:elzoo_mcp_result, ^ref, _, _} -> :ok
+      after
+        0 -> :ok
+      end
+    end
+  end
+
+  defp dispatch(c, key, owner, ref) do
     case Elzoo.EffectIntent.advance(owner, :dispatch) do
       {:ok, :dispatched} ->
         case current_attempt_id(owner, key) do
           {:ok, attempt_id} ->
             deadline_ms = System.monotonic_time(:millisecond) + c.call_timeout_ms + 5_000
-            await_result(owner, key, attempt_id, deadline_ms)
+            await_result(owner, key, attempt_id, deadline_ms, ref)
 
           :error ->
             {:unknown, :settlement_unconfirmed}
@@ -277,18 +299,20 @@ defmodule Elzoo.McpClient do
     :exit, _ -> :error
   end
 
-  defp await_result(owner, key, attempt_id, deadline_ms) do
+  defp await_result(owner, key, attempt_id, deadline_ms, ref) do
     remaining = max(deadline_ms - System.monotonic_time(:millisecond), 0)
 
     receive do
-      {:elzoo_mcp_result, ^key, ^attempt_id, {:completed, _} = outcome} ->
+      {:elzoo_mcp_result, route, ^attempt_id, {:completed, _} = outcome}
+      when route == ref or route == key ->
         if confirmed?(owner, 250), do: outcome, else: {:unknown, :settlement_unconfirmed}
 
-      {:elzoo_mcp_result, ^key, ^attempt_id, outcome} ->
+      {:elzoo_mcp_result, route, ^attempt_id, outcome} when route == ref or route == key ->
         outcome
 
-      {:elzoo_mcp_result, ^key, stale, _} when stale != attempt_id ->
-        await_result(owner, key, attempt_id, deadline_ms)
+      {:elzoo_mcp_result, route, stale, _}
+      when (route == ref or route == key) and stale != attempt_id ->
+        await_result(owner, key, attempt_id, deadline_ms, ref)
     after
       remaining -> {:unknown, :timeout}
     end

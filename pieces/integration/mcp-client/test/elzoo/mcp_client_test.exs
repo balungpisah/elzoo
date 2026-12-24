@@ -2340,7 +2340,7 @@ defmodule Elzoo.McpClientTest do
     assert requests() == []
   end
 
-  test "R5 drift: TargetPolicy.resolve/2 pins the smallest address, refuses a mixed answer, passes dns_timeout; a 302 is not followed (ex_mcp 1.8.1)",
+  test "R5 drift: TargetPolicy.resolve/2 pins the smallest address, refuses a mixed answer, passes dns_timeout; a 302 is not followed (ex_mcp)",
        ctx do
     alias ExMCP.Transport.HTTP.TargetPolicy
     answer = fn result -> [dns_resolver: fn _host, _timeout -> result end] end
@@ -2525,6 +2525,36 @@ defmodule Elzoo.McpClientTest do
     eventually(fn ->
       DynamicSupervisor.count_children(ctx.sup).active == 0
     end)
+  end
+
+  test "a result after call_tool times out does not stay in the caller mailbox", ctx do
+    s = session(ctx, call_timeout_ms: 1_000)
+
+    {:ok, a} =
+      McpClient.admission(s.config, declaration(payload("echo", %{"x" => "late"})), snapshot(s))
+
+    caller = self()
+
+    blocked = fn ->
+      send(caller, {:waiting, self()})
+
+      receive do
+        :resume -> {:ok, @token}
+      after
+        15_000 -> :error
+      end
+    end
+
+    pid = owner(%{s | config: %{s.config | credentials: blocked}}, a, ctx)
+    assert {:unknown, :timeout} = McpClient.call_tool(s, a, pid)
+    assert_received {:waiting, sender}
+    monitor = Process.monitor(sender)
+    send(sender, :resume)
+    assert_receive {:waiting, ^sender}, 5_000
+    send(sender, :resume)
+    assert_receive {:DOWN, ^monitor, :process, ^sender, _}, 5_000
+    assert {:Confirmed, 1} = settled(pid).phase
+    refute_received {:elzoo_mcp_result, _, _, _}
   end
 
   test "T35 call_tool/3 pins the current attempt_id and ignores stale mailbox results for the same intent key",
