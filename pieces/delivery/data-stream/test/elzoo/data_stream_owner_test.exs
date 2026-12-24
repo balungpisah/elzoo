@@ -361,6 +361,27 @@ defmodule Elzoo.DataStream.OwnerTest do
     GenServer.stop(owner)
   end
 
+  for ending <- [:stall, :close] do
+    @tag :header_only
+    test "429 and Retry-After survive a #{ending} before the first body byte" do
+      peer =
+        Peer.start(self(), fn mod, socket ->
+          Peer.response(mod, socket, "", 429, [{"retry-after", "12"}])
+          if unquote(ending) == :close, do: apply(mod, :close, [socket])
+        end)
+
+      settings = Fixture.settings(receive_timeout_ms: 500)
+      {:ok, owner} = Stream.__start_loopback__(settings, peer.origin)
+      {:ok, handle} = Stream.start(owner, Fixture.effect(), &Fixture.ack/1)
+      terminal = Fixture.terminal(handle)
+      assert terminal.reason == :throttled
+      assert terminal.retry_after == 12
+      assert terminal.received_body_bytes == 0
+      assert terminal.offered_frames == 0
+      GenServer.stop(owner)
+    end
+  end
+
   test "actual empty HTTP responses and status-only errors never call the sink" do
     for {status, expected} <- [
           {200, :missing_completion},
