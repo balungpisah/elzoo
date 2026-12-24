@@ -151,14 +151,17 @@ the refused form.
 
 `{:refused, reason, %{status: _, error_type: _}}` does not show the whole
 answer. A host that has to decide something from it, for example whether the
-refused call was free of charge, sets `on_refusal`:
+refused call was free of charge, sets `on_refusal`, and
+`reuse_connections: false` so that the answer is its own (see
+[Whose answer it is](#whose-answer-it-is)):
 
 ```elixir
 on_refusal: fn %Elzoo.ProviderStream.Refusal{} = refusal ->
   MyApp.record_refusal(refusal.attempt_id, refusal.status, refusal.headers,
     refusal.body, refusal.body_state)
 end,
-attempt_id: attempt_id
+attempt_id: attempt_id,
+reuse_connections: false
 ```
 
 **When.** At most once per call, and only for a final HTTP response with one
@@ -233,7 +236,9 @@ is over 0 clock units (nanoseconds on common systems): a reuse stays possible
 only if the clock reads the same value when the connection is given back and
 when it is taken again. (A `connection: close` request header would not close
 that gap: the HTTP client closes only on the peer's own `connection: close`, so
-none is sent.)
+none is sent.) A proxy between this client and the provider can still reuse its
+own connections; that it pairs answers and requests correctly stays an
+assumption.
 
 ### Secrets
 

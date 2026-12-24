@@ -91,7 +91,7 @@
     },
     {
       "kind": "assumption",
-      "claim": "With reuse_connections true, the default, the provider and anything between send exactly one final answer per request on a pooled HTTP/1.1 connection. Finch and Mint cannot tell an extra answer from the answer to the request that has just taken the connection."
+      "claim": "With reuse_connections true, the default, the provider and anything between send exactly one final answer per request on a pooled HTTP/1.1 connection. Finch and Mint cannot tell an extra answer from the answer to the request that has just taken the connection. With either value, a proxy between this client and the provider pairs answers and requests correctly on its own connections."
     },
     {
       "kind": "assumption",
