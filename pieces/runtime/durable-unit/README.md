@@ -68,7 +68,7 @@ A retained input that was quarantined (see below) answers
 The caller owns resubmission after uncertainty. Unrelated messages are ignored.
 
 `step(server, input_id, input, timeout)` and `snapshot(server, timeout)` (ELZ-501)
-take an optional call limit: `timeout` is a non-negative integer of
+take an optional call limit: `timeout` is an integer in `0..4_294_967_295`
 milliseconds or `:infinity` (anything else raises `FunctionClauseError` in the
 caller, before a message is sent), passed to `GenServer.call/3` unchanged. A
 step called with a limit also waits for each of its own Writer calls (every
@@ -76,10 +76,6 @@ append and every model read) with that same limit; `step/3`, `snapshot/1` and
 the info form keep GenServer's 5,000 ms default for every call. Only the bound
 moves: an exit of a Writer call is still `{:indeterminate, :storage_unknown}`
 with the same stop, and an exit of the caller's call is still uncertain.
-The guard admits any non-negative integer, but the pinned OTP refuses a call
-limit above 4,294,967,295 ms at run time, after the request has been sent:
-the call then raises `ErlangError` with `:timeout_value` (a `step/4` so
-refused may still be applied, so treat it as uncertain).
 
 Validation errors are `:invalid_input`, `:input_too_large` and
 `:input_id_conflict`, with no append/transition for refused admission. Retained
@@ -201,6 +197,11 @@ the ready Store CAS, Writer, Checkpoint and Outbox contracts; none is proved by
 these tests. Copied source is Apache-2.0; rerun/adapt evidence after edits.
 
 ## Changes
+
+- **2026-12-24 (breaking)** `step/4` and `snapshot/2` now raise
+  `FunctionClauseError` before sending a request above the OTP timer limit.
+  Use `0..4_294_967_295` ms or `:infinity`. Earlier oversized calls could
+  raise `:timeout_value` after dispatch. Reconcile such steps by input ID.
 
 - **2026-12-15** (breaking option hardening; synchronous Writer stop):
   - `start_link/1` and `init/1` now reject duplicate or unknown keyword keys and
