@@ -37,6 +37,7 @@ defmodule Elzoo.DurableJob.Registration do
 
   @impl true
   def handle_info({:EXIT, _, reason}, config), do: {:stop, reason, config}
+  def handle_info(_message, config), do: {:noreply, config}
 
   @impl true
   def terminate(_reason, config) do

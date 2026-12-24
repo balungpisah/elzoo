@@ -18,15 +18,22 @@ defmodule Elzoo.DurableJob.Submitter do
   # A key looked up only to learn whether the Store has lookup keys.
   @probe "elzoo-durable-job-migration-probe"
 
-  def start_link(opts),
-    do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+  defguardp call_timeout(timeout) when timeout == :infinity or timeout in 0..4_294_967_295
+
+  def start_link(opts) do
+    timeout = Keyword.get(opts, :writer_timeout_ms, Elzoo.DurableJob.writer_timeout_ms())
+    unless call_timeout(timeout), do: raise(ArgumentError, "invalid writer_timeout_ms")
+    GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+  end
 
   @doc "Default call timeouts derive from `Elzoo.DurableJob.writer_timeout_ms/0`."
-  def submit(server, request, timeout \\ 3 * Elzoo.DurableJob.writer_timeout_ms() + 5_000),
-    do: GenServer.call(server, {:submit, request}, timeout)
+  def submit(server, request, timeout \\ 3 * Elzoo.DurableJob.writer_timeout_ms() + 5_000)
+      when call_timeout(timeout),
+      do: GenServer.call(server, {:submit, request}, timeout)
 
-  def known?(server, job_key, timeout \\ Elzoo.DurableJob.writer_timeout_ms() + 5_000),
-    do: GenServer.call(server, {:known, job_key}, timeout)
+  def known?(server, job_key, timeout \\ Elzoo.DurableJob.writer_timeout_ms() + 5_000)
+      when call_timeout(timeout),
+      do: GenServer.call(server, {:known, job_key}, timeout)
 
   @impl true
   def init(opts) do
@@ -62,7 +69,7 @@ defmodule Elzoo.DurableJob.Submitter do
 
   @impl true
   def handle_info({:EXIT, pid, _}, %{writer: pid} = state), do: {:noreply, %{state | writer: nil}}
-  def handle_info({:EXIT, _, _}, state), do: {:noreply, state}
+  def handle_info(_message, state), do: {:noreply, state}
 
   defp submit_loop(state, _request, 0), do: {{:error, :contended}, state}
 

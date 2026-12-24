@@ -1100,6 +1100,32 @@ defmodule Elzoo.DurableJobTest do
     f
   end
 
+  test "Registration and Submitter ignore unrelated messages", %{prefix: prefix} do
+    f = flow(prefix, :memory)
+    owner = :persistent_term.get({DurableJob, f.queue}).owner
+    submitter = DurableJob.process(f.queue, :submitter)
+
+    for pid <- [owner, submitter] do
+      before = :sys.get_state(pid)
+      send(pid, {:unexpected, make_ref()})
+      assert :sys.get_state(pid) == before
+    end
+
+    assert {:ok, %{phase: :submitted}} = submit(f, "after-noise")
+  end
+
+  test "direct Submitter calls refuse oversized timeouts before dispatch" do
+    limit = 4_294_967_296
+
+    assert_raise ArgumentError, fn ->
+      Submitter.start_link(queue: "q", store: {Memory, %{}}, writer_timeout_ms: limit)
+    end
+
+    target = start_supervised!({Agent, fn -> nil end})
+    assert_raise FunctionClauseError, fn -> Submitter.submit(target, %{}, limit) end
+    assert_raise FunctionClauseError, fn -> Submitter.known?(target, "k", limit) end
+  end
+
   test "DJ22 a normally stopped Assembly leaves no live registration", %{prefix: prefix} do
     f = lifecycle_flow(prefix, "l1")
     stop_supervised!({DurableJob, f.queue})
