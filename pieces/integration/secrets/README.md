@@ -120,5 +120,5 @@ the catalogue's consuming guide. Copying evidence does not certify edits.
 
 ## Changes
 
-- ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
+- ELZ-416 (2026-11-26): the tested platform moved to Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.

@@ -370,9 +370,7 @@ proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads a
   has ended the POST is still the result.
 - ELZ-416 (2026-11-26): the server this Piece states and is tested on moves from
   PostgreSQL 16 to PostgreSQL 19. A host on an older server upgrades to
-  PostgreSQL 19 before taking this revision. No code or API change: only the
-  module documentation names the new server and the README names the current
-  provider pins.
+  PostgreSQL 19 before taking this revision. No code or API change.
 - **2026-12-10:** The POST transport's `into:` collector now returns `{:halt, acc}` on the first
   response body chunk instead of draining the full body, bounding receiver-body work after HTTP
   status headers arrive.

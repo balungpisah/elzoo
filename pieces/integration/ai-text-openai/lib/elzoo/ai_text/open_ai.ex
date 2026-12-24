@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 defmodule Elzoo.AiText.OpenAI do
   @moduledoc """
-  The OpenAI Responses API provider of `integration/ai-text`, through `req_llm`
-  1.31's documented provider-callback API
+  The OpenAI Responses API provider of `integration/ai-text`, through `req_llm`'s
+  documented provider-callback API
   (`ReqLLM.Providers.OpenAI.prepare_request/4` then `Req.request/1`).
 
   Evidenced models: `gpt-6.1-terra` only, on the Responses surface
