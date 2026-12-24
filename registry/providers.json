@@ -53,7 +53,7 @@
     "postgrex": {
       "source": "hex",
       "package": "postgrex",
-      "version": "0.23.0",
+      "version": "0.23.1",
       "license": "Apache-2.0"
     },
     "oban": {
@@ -215,7 +215,7 @@
     "plug": {
       "source": "hex",
       "package": "plug",
-      "version": "1.20.5",
+      "version": "1.21.0",
       "license": "Apache-2.0"
     },
     "plug_crypto": {
