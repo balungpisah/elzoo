@@ -472,19 +472,23 @@ defmodule Elzoo.ProviderStream do
     end
   end
 
+  @doc false
   # The client also reports a normal end when the peer just closes. The end of a
   # response shows a whole body only under one plain framing: one
   # content-length equal to the bytes received, or one `chunked` coding, whose
   # last chunk the client has then seen. Each other form is not shown whole.
-  defp whole?(fields, body) do
-    case for {name, value} <- fields,
-             name in ["content-length", "transfer-encoding"],
-             do: {name, String.downcase(String.trim(value))} do
-      [{"content-length", length}] ->
-        length =~ ~r/\A[0-9]+\z/ and String.to_integer(length) == byte_size(body)
+  # Values are compared as bytes: only spaces and tabs around them are allowed,
+  # and only ASCII letters match in either case. Public only for tests.
+  def whole?(fields, body) do
+    case for {name, _} = field <- fields, name in ["content-length", "transfer-encoding"], do: field do
+      [{"content-length", value}] ->
+        case Regex.run(~r/\A[ \t]*([0-9]+)[ \t]*\z/, value) do
+          [_, length] -> String.to_integer(length) == byte_size(body)
+          nil -> false
+        end
 
-      [{"transfer-encoding", "chunked"}] ->
-        true
+      [{"transfer-encoding", value}] ->
+        Regex.match?(~r/\A[ \t]*chunked[ \t]*\z/i, value)
 
       _ ->
         false

@@ -884,6 +884,42 @@ defmodule Elzoo.ProviderStreamTest do
       end
     end
 
+    # The client refuses most of these before the headers are handed over, so
+    # the rule is tested on its own (whole?/2 is public only for this test).
+    test "one plain framing is compared by bytes" do
+      whole? = &Elzoo.ProviderStream.whole?/2
+      length = &[{"x-a", "1"}, {"content-length", &1}]
+      coding = &[{"transfer-encoding", &1}, {"x-a", "1"}]
+
+      for value <- ["2", " 2\t", "002"], do: assert(whole?.(length.(value), "{}"))
+      for value <- ["chunked", "Chunked", "\tCHUNKED "], do: assert(whole?.(coding.(value), "{}"))
+
+      for value <- [
+            "1",
+            "3",
+            "",
+            "+2",
+            "-2",
+            "2.0",
+            "0x2",
+            "2, 2",
+            "2\n",
+            "2\v",
+            "2\u00A0",
+            "\u0662"
+          ],
+          do: refute(whole?.(length.(value), "{}"), inspect(value))
+
+      for value <-
+            ["", "gzip", "chunked, chunked", "chunked,", "chunked;q=1", "chun\u212Aed"] ++
+              ["chunked\u00A0", "chunked\v", "chunked\n", "\u2003chunked"],
+          do: refute(whole?.(coding.(value), "{}"), inspect(value))
+
+      refute whole?.([], "{}")
+      refute whole?.(length.("2") ++ length.("2"), "{}")
+      refute whole?.(length.("2") ++ coding.("chunked"), "{}")
+    end
+
     test "trailers after the last chunk change neither the state nor the headers" do
       headers = ["transfer-encoding: Chunked"]
       trailers = "0\r\nx-t: 1\r\ncontent-length: 9\r\ncontent-encoding: gzip\r\n\r\n"
@@ -1129,7 +1165,8 @@ defmodule Elzoo.ProviderStreamTest do
             [max_error_body_bytes: 0],
             [max_error_body_bytes: 65_537],
             [on_refusal_timeout_ms: 0],
-            [on_refusal_timeout_ms: 5_001]
+            [on_refusal_timeout_ms: 5_001],
+            [total_timeout_ms: 60_000, on_refusal_timeout_ms: 10_001]
           ] do
         assert run.(extra) == {:error, :configuration}, inspect(extra)
       end
@@ -1139,6 +1176,7 @@ defmodule Elzoo.ProviderStreamTest do
             [max_error_body_bytes: 1],
             [max_error_body_bytes: 65_536],
             [on_refusal_timeout_ms: 5_000],
+            [total_timeout_ms: 60_000, on_refusal_timeout_ms: 10_000],
             # The default callback limit never makes a short call invalid.
             [total_timeout_ms: 1, receive_timeout_ms: 1, ack_timeout_ms: 1]
           ] do
