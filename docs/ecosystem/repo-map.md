@@ -133,7 +133,32 @@ directly.
 ## Ranked gaps
 
 Order is by impact and likelihood together. "Run" means reproduced in isolation; "read"
-means traced in source. No open issue or pull request was found for any of these.
+means traced in source. No open issue or pull request was found for any of these when the
+map was written.
+
+**Status on 2026-12-23, `main` at `2cfe2010`.** Pull requests #1807 to #1815 were merged
+after the map. The text of each gap below is kept as mapped; this table says what changed.
+"Closed" means the merged change addresses the gap as described; it was read from the merged
+diff and its pull request, not re-run for this update.
+
+| Gap | Status | Change |
+| --- | --- | --- |
+| 1 | Closed for the mapped case | #1807 (breaking, dated entry): a late effect of a dead holder is found by a confirming read and compensated. Two narrower windows remain and are stated in the README limits and `piece.json`: a stale call that commits after the confirming check, and a compensation pass paused between its lease check and its Piece call |
+| 2 | Closed | #1809 (breaking for some HTML): a parse-work bound and a corrected time section. The README now says that no time limit exists and recommends a deadline |
+| 3 | Closed | #1808: the outcome is kept and looked up again |
+| 4 | Closed | #1811: the entry says what is unsafe and names the host preconditions. No migration order is offered, because none has been run |
+| 5 | Closed | #1811: a warning in [choices](../choices.md) and in the `state/retention-erasure` limits |
+| 6 | Closed in text | #1811: the README says that a hostname option alone does not pin. The Piece's own test still does not cover a pinned transport |
+| 7 | Closed | #1808: the read takes the model out of the version tag |
+| 8 | Open | Not touched. Owner question 8 |
+| 9 | Partly closed | #1811 added the two missed entries. There is still no guard |
+| 10, AI embedding and audio | Closed | #1813 |
+| 10, result reader | Open | Not touched |
+| 10, conversation timeout | Closed | #1814 |
+| 10, `run-host` retained results | Closed | #1815 |
+| 10, SQL migration and jobs function | Closed | #1811: upgrade notes with the statements to run |
+| 10, stale text | Closed | #1812 |
+| 10, older plan pages | Closed | #1812: a dated correction note on each page |
 
 ### 1. Checkout can finish as compensated while the wallet keeps the credit
 
@@ -268,5 +293,9 @@ siblings. The webhook and AI text fixes both left a sibling behind.
 - Real PostgreSQL races, the Lua C host and third-party library internals.
 - Every claim against its test. The most consequential Pieces were traced; the rest were
   counted and sampled.
-- The two spikes, which the hosted `Check` run skipped by routing.
+- The two spikes. Correction (2026-12-23): only the `check-spike` job is skipped on a push to
+  `main`. The Ash experiment's formatter and tests run there as the `ash_spike` stage of
+  `check-root (1/4)` (seen in run
+  [51285266086](https://github.com/balungpisah/elzoo/actions/runs/51285266086)), and the
+  Gleam experiment in the Gleam run. Their source was not read for the map.
 - Consumers other than the sibling repositories.
