@@ -507,7 +507,7 @@ defmodule Elzoo.LedgerCheckoutTest.Harness do
     [[n]] =
       q!(
         OwnerRepo,
-        "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND a.application_name = $1",
+        "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND a.datname = current_database() AND a.application_name = $1",
         [@app_name]
       )
 

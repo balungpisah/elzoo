@@ -126,7 +126,8 @@ Connect as a non-owner, non-`BYPASSRLS` role at READ COMMITTED.
   `checkout_id`; `more` says whether one more follows.
 
 Errors are fixed atoms that never echo an ID or amount: `:invalid`, `:in_transaction`,
-`:isolation`, `:unknown_checkout`, `:unavailable`, `:conflict`, and from `resume/3` also
+`:isolation`, `:unknown_checkout`, `:unavailable`, `:conflict`, `:unreadable` (from `get/3` and
+`resume/3`), and from `resume/3` also
 `:registry` (see "A late effect whose holder is gone"). Every call checks its shape,
 then `repo.in_transaction?()`, before any query; each own transaction runs through
 `Elzoo.TenantIsolation.transact/3`, checks READ COMMITTED and passes `log: false`. A database
@@ -173,7 +174,11 @@ post's `"elzoo.ledger-checkout wallet"`, and every journal reversal's
   than `:ok` or `{:error, :refused}` (a raise, throw or exit included), waits `:retry` at that
   step with nothing recorded. `{:error, :in_transaction}` and `{:error, :isolation}` of a Piece
   record nothing and are returned as `resume/3`'s own error: the Pieces check them before their
-  idempotency check, so they can follow an `:unavailable` that did commit. The journal's
+  idempotency check, so they can follow an `:unavailable` that did commit.
+  An unreadable checkout declaration, compensation frame, invoice or payment can return
+  `{:error, :unreadable}`. The affected step keeps its state. A payment creation conflict
+  requires a readable payment before it counts as a definite failure, since an unknown
+  registry version can also cause that conflict. The journal's
   `{:error, :invalid}` while the binding's journal value no longer passes
   `Elzoo.Journal.valid?/1` (a code upgrade of `Elzoo.Money.Registry` during the call) is the
   same: the binding is stale, not the posting refused, so the step stays `started` (or
@@ -282,7 +287,7 @@ is checked in the transaction of the effect. The checkout therefore does not bec
     and `:needs_operator` (a spent wallet's `:insufficient_funds`), or a `:retry` wait.
   - Every other answer is inconclusive: nothing is written, and the checkout stays
     `:compensating` and listed. `:unavailable` returns `wait: %{step, for: :retry, admission:
-    nil}`. The Piece's `:invalid`, `:in_transaction` and the journal's `:registry` are
+    nil}`. The Piece's `:invalid`, `:in_transaction`, `:unreadable` and the journal's `:registry` are
     `resume/3`'s own error; `{:error, :registry}` says that the registry of the binding's
     journal value does not hold the currency stored with the operation, so the host builds
     the binding with a registry that does and resumes again. An answer that the Piece does
@@ -494,3 +499,11 @@ own; the host owns the intents, the Needs and when to resume.
   `TenantIsolation.transact/3` instead of raising Ecto's lookup `RuntimeError`.
   Non-Repo modules and unrelated exceptions still raise. How to move: handle
   `{:error, :unavailable}` instead of rescuing Ecto's Repo lookup error.
+
+- **2026-12-24 (breaking)**. `get/3` and `resume/3` can now return
+  `{:error, :unreadable}` for undecodable checkout data. `resume/3` also propagates
+  unreadable invoice and payment results. Previously these reads could raise or the
+  checkout could record a failure and begin compensation or stop at `:needs_operator`.
+  Handle the new error by restoring the required registry snapshot or repairing the
+  stored data, then resume the same checkout. Reconcile any earlier failures against
+  the owning Piece before acting. The stored format is unchanged.

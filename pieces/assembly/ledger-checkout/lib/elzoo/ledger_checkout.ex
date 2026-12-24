@@ -33,7 +33,15 @@ defmodule Elzoo.LedgerCheckout do
   @default_lease_ms 30_000
   @min_lease_ms 100
   @max_lease_ms 600_000
-  @refusals [:invalid, :in_transaction, :isolation, :unknown_checkout, :unavailable, :conflict]
+  @refusals [
+    :invalid,
+    :unreadable,
+    :in_transaction,
+    :isolation,
+    :unknown_checkout,
+    :unavailable,
+    :conflict
+  ]
   @states ~w(running compensating completed compensated needs_operator)a
   @step_states ~w(started succeeded failed compensated compensation_failed)a
   @steps ~w(charge invoice settle wallet allowance)a
@@ -460,7 +468,7 @@ defmodule Elzoo.LedgerCheckout do
   defp first(_acc, wait), do: wait
 
   # A Piece's :unavailable and a Need's other answer wait :retry with nothing recorded; a
-  # Piece's :in_transaction and :isolation, and the :invalid of a stale journal value
+  # Piece's :in_transaction, :isolation and :unreadable, and the :invalid of a stale journal value
   # (journal_piece/2), are resume/3's own error.
   defp outcome(name, :retry),
     do: {:wait, %{step: name, for: :retry, admission: nil}}
@@ -547,8 +555,19 @@ defmodule Elzoo.LedgerCheckout do
            approved: %{amount: d.approved_amount, recipient: d.approved_recipient},
            approval_ref: d.approval_ref
          }) do
-      {:ok, created} when created in [:applied, :duplicate] -> by_state(b, tenant, d, payment_id, 2)
-      other -> piece(other)
+      {:ok, created} when created in [:applied, :duplicate] ->
+        by_state(b, tenant, d, payment_id, 2)
+
+      # create/3 can also return :conflict when it cannot decode the stored amount.
+      # Only record a definite conflict after the existing payment can be read.
+      {:error, :conflict} ->
+        case PaymentLifecycle.get(b.payments, tenant, %{payment_id: payment_id}) do
+          {:ok, _} -> {:fail, :conflict}
+          other -> piece(other)
+        end
+
+      other ->
+        piece(other)
     end
   end
 
@@ -600,7 +619,7 @@ defmodule Elzoo.LedgerCheckout do
   defp journal_piece(_b, other), do: piece(other)
 
   defp piece({:error, :unavailable}), do: :retry
-  defp piece({:error, e}) when e in [:in_transaction, :isolation], do: {:error, e}
+  defp piece({:error, e}) when e in [:in_transaction, :isolation, :unreadable], do: {:error, e}
   defp piece({:error, reason}), do: {:fail, reason}
 
   # A Need's :ok or {:error, :refused}; any other answer, raise, throw or exit is :retry.
@@ -742,7 +761,7 @@ defmodule Elzoo.LedgerCheckout do
       {:error, :unknown_invoice} -> :none
       {:error, :unknown_payment} -> :none
       {:error, :unavailable} -> :retry
-      {:error, e} when e in [:invalid, :in_transaction] -> {:error, e}
+      {:error, e} when e in [:invalid, :in_transaction, :unreadable] -> {:error, e}
       _ -> {:error, :unavailable}
     end
   end
@@ -1277,11 +1296,11 @@ defmodule Elzoo.LedgerCheckout do
           [[bytes, state, failure, revision | _] | _] = all ->
             {:ok,
              %{
-               declaration: decode(bytes),
+               declaration: decode(b, id, bytes),
                state: @text[state],
                failure: reason(failure),
                revision: revision,
-               steps: for([_, _, _, _ | step] <- all, hd(step) != nil, do: step_row(step))
+               steps: for([_, _, _, _ | step] <- all, hd(step) != nil, do: step_row(b, step))
              }}
 
           [] ->
@@ -1297,10 +1316,10 @@ defmodule Elzoo.LedgerCheckout do
       "SELECT step, position, grp, state, result, compensation, failure, revision FROM #{table(b, :steps)} WHERE tenant = $1 AND checkout_id = $2 ORDER BY position",
       [tenant, id]
     )
-    |> Enum.map(&step_row/1)
+    |> Enum.map(&step_row(b, &1))
   end
 
-  defp step_row([step, position, group, state, result, compensation, failure, revision]) do
+  defp step_row(b, [step, position, group, state, result, compensation, failure, revision]) do
     %{
       revision: revision,
       step: @text[step],
@@ -1309,7 +1328,7 @@ defmodule Elzoo.LedgerCheckout do
       state: @text[state],
       result: result && @text[result],
       compensation_bytes: compensation,
-      compensation: compensation && decode_compensation(compensation),
+      compensation: compensation && decode_compensation(b, step, compensation),
       failure: failure
     }
   end
@@ -1396,39 +1415,47 @@ defmodule Elzoo.LedgerCheckout do
       d.actor_ref
     ]
 
-  # Stored bytes were written by encode/1 from a checked declaration.
-  defp decode(bytes) do
-    {:ok, [@tag, kind, id, amount, recipient, approved, approved_recipient, ref, actor | rest]} =
-      unframe(bytes)
+  # Both amounts need their registry snapshot. Refuse the whole read before any step
+  # can run, including when a stored frame no longer matches the checkout key.
+  defp decode(b, id, bytes) do
+    with {:ok,
+          [@tag, kind, ^id, amount, recipient, approved, approved_recipient, ref, actor | rest]} <-
+           unframe(bytes),
+         {:ok, amount} <- Codec.decode(amount),
+         {:ok, approved} <- Codec.decode(approved) do
+      d = %{
+        checkout_id: id,
+        amount: amount,
+        recipient: recipient,
+        approved_amount: approved,
+        approved_recipient: approved_recipient,
+        approval_ref: ref,
+        actor_ref: actor
+      }
 
-    d = %{
-      checkout_id: id,
-      amount: amount!(amount),
-      recipient: recipient,
-      approved_amount: amount!(approved),
-      approved_recipient: approved_recipient,
-      approval_ref: ref,
-      actor_ref: actor
-    }
+      case {kind, rest} do
+        {"invoice_payment", [invoice_id, to, from]} ->
+          Map.merge(d, %{kind: :invoice_payment, invoice_id: invoice_id, to: to, from: from})
 
-    case {kind, rest} do
-      {"invoice_payment", [invoice_id, to, from]} ->
-        Map.merge(d, %{kind: :invoice_payment, invoice_id: invoice_id, to: to, from: from})
+        {"top_up", [to, from, "none", "", "false"]} ->
+          Map.merge(d, %{kind: :top_up, to: to, from: from, grant_id: nil, parallel: false})
 
-      {"top_up", [to, from, allowance, grant_id, parallel]} ->
-        Map.merge(d, %{
-          kind: :top_up,
-          to: to,
-          from: from,
-          grant_id: if(allowance == "grant", do: grant_id),
-          parallel: parallel == "true"
-        })
+        {"top_up", [to, from, "grant", grant_id, parallel]}
+        when grant_id != "" and parallel in ["true", "false"] ->
+          Map.merge(d, %{
+            kind: :top_up,
+            to: to,
+            from: from,
+            grant_id: grant_id,
+            parallel: parallel == "true"
+          })
+
+        _ ->
+          b.repo.rollback(:unreadable)
+      end
+    else
+      _ -> b.repo.rollback(:unreadable)
     end
-  end
-
-  defp amount!(bytes) do
-    {:ok, amount} = Codec.decode(bytes)
-    amount
   end
 
   defp encode_compensation(%{kind: :refund, payment_id: p, refund_id: r, amount: :remaining}),
@@ -1447,19 +1474,22 @@ defmodule Elzoo.LedgerCheckout do
 
   defp encode_compensation(%{kind: :revoke, grant_id: g}), do: frame(["revoke", g])
 
-  defp decode_compensation(bytes) do
-    case unframe(bytes) do
-      {:ok, ["refund", p, r]} ->
+  defp decode_compensation(b, step, bytes) do
+    case {step, unframe(bytes)} do
+      {"charge", {:ok, ["refund", p, r]}} ->
         %{kind: :refund, payment_id: p, refund_id: r, amount: :remaining}
 
-      {:ok, ["reverse_payment", r, p]} ->
+      {"invoice", {:ok, ["reverse_payment", r, p]}} ->
         %{kind: :reverse_payment, reversal_id: r, payment_ref: p, amount: :remaining}
 
-      {:ok, ["reverse", o, r]} ->
+      {name, {:ok, ["reverse", o, r]}} when name in ["wallet", "settle"] ->
         %{kind: :reverse, operation_id: o, reverses: r}
 
-      {:ok, ["revoke", g]} ->
+      {"allowance", {:ok, ["revoke", g]}} ->
         %{kind: :revoke, grant_id: g}
+
+      _ ->
+        b.repo.rollback(:unreadable)
     end
   end
 
