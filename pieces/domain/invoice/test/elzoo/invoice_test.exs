@@ -1123,7 +1123,7 @@ defmodule Elzoo.InvoiceTest do
     assert create(inv2, "inv-v1", alpha: "USD") == {:error, :conflict}
     assert create(inv2, "inv-v1", account: "acct-2") == {:error, :conflict}
 
-    # Malformed non-date version token in legacy create row is rejected as :conflict.
+    # Malformed non-date version token in legacy create row is unreadable.
     bad_zero = String.replace(old_zero_eur_bytes, " #{old} ", " 2026-6-1 ")
     bad_v1_digest = digest(["elzoo-invoice/create/1", "inv-v1", "acct-1", bad_zero, "S"])
 
@@ -1137,7 +1137,7 @@ defmodule Elzoo.InvoiceTest do
          )}
       end)
 
-    assert create(inv2, "inv-v1") == {:error, :conflict}
+    assert create(inv2, "inv-v1") == {:error, :unreadable}
 
     # 3. add_line/3 deduplicates against earlier-snapshot stored line amount.
     {_old_100, old_100_bytes} = old_encode.(100, "EUR")
@@ -1168,7 +1168,7 @@ defmodule Elzoo.InvoiceTest do
          )}
       end)
 
-    assert add(inv2, "inv-line", adj("l1", 100)) == {:error, :conflict}
+    assert add(inv2, "inv-line", adj("l1", 100)) == {:error, :unreadable}
 
     # 4. apply_payment/3 and reverse_payment/3 deduplicate against earlier-snapshot rows.
     {_old_60, old_60_bytes} = old_encode.(60, "EUR")
@@ -1240,8 +1240,8 @@ defmodule Elzoo.InvoiceTest do
         {:ok, :updated}
       end)
 
-    assert pay(inv2, "inv-pay", "p1", 60) == {:error, :conflict}
-    assert reverse(inv2, "inv-pay", "r1", "p1", 30) == {:error, :conflict}
+    assert pay(inv2, "inv-pay", "p1", 60) == {:error, :unreadable}
+    assert reverse(inv2, "inv-pay", "r1", "p1", 30) == {:error, :unreadable}
 
     # 5. credit_note/3 stores a version-free v2 digest and still matches legacy v1 rows.
     {old_neg25, old_neg25_bytes} = old_encode.(-25, "EUR")
@@ -1323,5 +1323,17 @@ defmodule Elzoo.InvoiceTest do
     assert credit(inv2, "cn-v2", "inv-pay", Enum.reverse(cn_lines)) == {:error, :conflict}
     assert credit(inv2, "cn-v2", "inv-pay", [adj("c1", -25)]) == {:error, :conflict}
     assert credit(inv2, "cn-v2", "inv-pay", [adj("c1", -26), adj("c2", -15)]) == {:error, :conflict}
+
+    {:ok, _} =
+      TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+        {:ok,
+         Harness.q!(
+           OwnerRepo,
+           "UPDATE #{Harness.table(p2, "elzoo_invoice_lines")} SET amount = $1 WHERE tenant = 'T1' AND invoice_id = 'cn-v2' AND line_id = 'c1'",
+           [bad_zero]
+         )}
+      end)
+
+    assert credit(inv2, "cn-v2", "inv-pay", cn_lines) == {:error, :unreadable}
   end
 end

@@ -244,7 +244,10 @@ PostgreSQL, not proofs. The full list is in [piece.json](piece.json).
 
 - 2026-12-24 — If a stored amount needed for arithmetic or display cannot be decoded,
   the transaction now rolls back with `{:error, :unreadable}` instead of raising
-  `MatchError`. Handle the refusal explicitly. Restore the referenced Money registry snapshot or migrate the amount using its original snapshot before retrying.
+  `MatchError`. Duplicate comparisons now return the same refusal for malformed stored amounts
+  instead of `:conflict`. Valid older snapshots still compare by version-free value.
+  Handle the refusal explicitly. Repair malformed values or restore the original
+  Money snapshot and migrate the amount before retrying.
 
 - **2026-12-23:** adds `application/3`, a read of one payment application by
   `(invoice_id, payment_ref)` with its amount. Read-only, at most one row by primary key,

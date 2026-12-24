@@ -290,7 +290,10 @@ none of its own; the host owns the intent owners and their commands.
 
 - 2026-12-24 — If a stored amount needed for arithmetic or display cannot be decoded,
   the transaction now rolls back with `{:error, :unreadable}` instead of raising
-  `MatchError`. Handle the refusal explicitly. Restore the referenced Money registry snapshot or migrate the amount using its original snapshot before retrying.
+  `MatchError`. A create or refund retry that cannot decode the stored request amount now returns
+  the same refusal instead of `:conflict`.
+  Handle the refusal explicitly. Repair malformed values or restore the original
+  Money snapshot and migrate the amount before retrying.
 
 - **2026-12-13 (breaking):** `apply_event/3` stores a verified event as
   `elzoo-payment-event/2`, whose amount field is the version-free
