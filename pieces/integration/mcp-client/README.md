@@ -177,15 +177,16 @@ phase; otherwise (within a bounded wait) `{:unknown, :settlement_unconfirmed}`. 
 recipient has exited, the content is lost and the settlement is unchanged; a consumer
 that needs durable content retains it after receipt.
 
-For a synchronous call, the Adapter looks up a temporary process alias in the
-recipient's process dictionary at the start of the attempt. This lookup
-needs an OTP release whose `process_info/2` accepts `{:dictionary, key}`. The
-recipient must be on the Adapter's node.
-Returning from `call_tool/3` deactivates the alias, dropping a later reply
-without cancelling work or changing settlement. An Adapter starting outside
-the wait uses ordinary pid delivery, as does a recipient hiding its dictionary
-with the OTP sensitive flag. In both cases the recipient must handle late
-messages itself.
+`call_tool/3` dispatches with `Elzoo.EffectIntent.advance(owner, {:dispatch,
+reply_to})`, where `reply_to` is the calling process and a process alias made for
+this one attempt. The attempt carries the address, however late it starts. When
+the caller is the context's recipient, the Adapter sends only to the alias.
+Returning from `call_tool/3` deactivates it, so a later reply is dropped without
+cancelling work or changing settlement. `reply_to` is never stored and does not
+enter the intent key or a digest. With a plain `:dispatch`, nobody waits
+synchronously: the outcome goes to the recipient's pid under the intent key, also
+when it is late. A `call_tool/3` caller that is not the context's recipient does
+not get the outcome; the recipient does, and the call ends `{:unknown, :timeout}`.
 
 **Credential rule and redaction.** The credential never appears in a result, error,
 inspect value, Adapter log or event. The injected credential is accepted only if it is
@@ -304,6 +305,16 @@ redirect on the `BoundedClient` path) are pinned observations of `@moduledoc fal
 code at the `ex_mcp` pin, held by drift tests.
 
 ## Changes
+
+- **2026-12-24 (breaking):** An attempt that first ran after `call_tool/3` had
+  returned `{:unknown, :timeout}`, or whose caller had set the OTP sensitive flag,
+  still left its result in the caller's mailbox, because the Adapter looked for
+  the alias in the caller's process dictionary. The dispatch now carries the
+  alias, so these results are dropped too, and the lookup is gone. Direct
+  dispatch, the intent key and stored data are unchanged. **To move:** take
+  `delivery/effect-intent` at this revision together with this Piece; an older
+  owner refuses the dispatch (`{:error, {:intent, :refused}}`, nothing sent). For
+  late content, dispatch directly as the entry below describes.
 
 - **2026-12-24 (breaking):** A result sent to the temporary alias after
   `call_tool/3` returns (for example after `{:unknown, :timeout}`) is no

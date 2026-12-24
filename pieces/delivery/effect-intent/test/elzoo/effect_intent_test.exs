@@ -497,6 +497,52 @@ defmodule Elzoo.EffectIntentTest do
     assert {:ok, :retained} = Intent.observe(newer, completed(old_req))
   end
 
+  test "reply_to reaches only its own send request; key, arguments digest, records and checkpoint equal a plain dispatch",
+       c do
+    context = %{c.context | send: fn _ -> {:error, :no_send, "not sent"} end}
+    opts = Keyword.put(c.opts, :adapter_context, context)
+    reply_to = {self(), make_ref()}
+
+    run = fn opts, command ->
+      pid = owner(opts)
+      assert {:ok, :dispatched} = Intent.advance(pid, command)
+      assert_receive {:physical_send, _, req}
+      eventually(fn -> :sys.get_state(pid).tasks == %{} end)
+      stream = Model.stream(req.key)
+      {:ok, rows, _} = Store.read(opts[:store], :read, [stream, 1, 10])
+      {:ok, checkpoint} = Store.read(opts[:store], :latest_checkpoint, [stream, 1])
+      {pid, req, {Enum.map(rows, &{&1.sequence, &1.kind, &1.payload}), checkpoint.model}}
+    end
+
+    {pid, carried, durable} = run.(opts, {:dispatch, reply_to})
+    assert carried.reply_to == reply_to
+    refute inspect(Intent.status(pid)) =~ inspect(elem(reply_to, 1))
+    refute inspect(:sys.get_state(pid), limit: :infinity) =~ inspect(elem(reply_to, 1))
+
+    # The next attempt has its own address, here none.
+    assert {:ok, :Stop} = Intent.advance(pid, :rearm)
+    assert {:ok, :dispatched} = Intent.advance(pid, :dispatch)
+    assert_receive {:physical_send, _, %{attempt: 2, reply_to: nil}}
+
+    memory =
+      start_supervised!({Memory, fold: Model.fold(c.binding), limits: Model.limits()}, id: :plain)
+
+    host =
+      start_supervised!({Memory, fold: StoreHost.fold(), limits: StoreHost.limits()},
+        id: :plain_host
+      )
+
+    plain_opts =
+      Keyword.merge(opts,
+        store: Memory.store(memory),
+        host: {StoreHost, %{c.host | store: Memory.store(host)}}
+      )
+
+    {_, plain, plain_durable} = run.(plain_opts, :dispatch)
+    assert plain == %{carried | reply_to: nil}
+    assert plain_durable == durable
+  end
+
   test "transport hidden re-send negative control violates the physical-send count despite one reservation",
        c do
     context = %{

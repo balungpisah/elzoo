@@ -451,3 +451,30 @@ defmodule Elzoo.McpClientTest.RefusingHandler do
   def handle_server_request(_method, _params, state),
     do: {:error, %{code: -32601, message: "refused"}, state}
 end
+
+defmodule Elzoo.McpClientTest.SuspendingSupervisor do
+  @moduledoc """
+  Stands before a `Task.Supervisor` and suspends each task it starts. The task
+  still waits for its function when the start call returns, so the Adapter runs
+  no instruction before `resume/1`.
+  """
+  use GenServer
+
+  def start_link(target), do: GenServer.start_link(__MODULE__, target)
+  def resume(pid), do: GenServer.call(pid, :resume)
+
+  @impl true
+  def init(target), do: {:ok, {target, []}}
+
+  @impl true
+  def handle_call(:resume, _from, {target, tasks}) do
+    Enum.each(tasks, &:erlang.resume_process/1)
+    {:reply, tasks, {target, []}}
+  end
+
+  def handle_call(request, _from, {target, tasks}) do
+    {:ok, task} = reply = GenServer.call(target, request)
+    true = :erlang.suspend_process(task)
+    {:reply, reply, {target, [task | tasks]}}
+  end
+end

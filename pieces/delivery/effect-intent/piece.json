@@ -119,7 +119,7 @@
     {
       "kind": "test",
       "file": "test/elzoo/effect_intent_test.exs",
-      "claim": "Owner Memory scenarios: intended/dispatched barriers, unknown timeout/task death, recovery activation, grant binding, replay horizon laundering, schema/revision, eight result pairs, completion races, delayed old send, physical resend negative and refused send-sourced poll evidence."
+      "claim": "Owner Memory scenarios: intended/dispatched barriers, unknown timeout/task death, recovery activation, grant binding, replay horizon laundering, schema/revision, eight result pairs, completion races, delayed old send, physical resend negative, refused send-sourced poll evidence, and a reply_to that reaches only its own send request while records, checkpoint model, key and arguments digest equal a plain dispatch."
     },
     {
       "kind": "test",
@@ -179,7 +179,7 @@
     },
     "control": {
       "status": "supported",
-      "contract": "Trusted-host activated synchronous dispatch/rearm/poll/expire/observe/revise; read-only recovery, explicit unknown writes, no drain or physical-send cancellation.",
+      "contract": "Trusted-host activated synchronous dispatch (optionally with a volatile per-attempt reply_to for the Adapter)/rearm/poll/expire/observe/revise; read-only recovery, explicit unknown writes, no drain or physical-send cancellation.",
       "evidence": [
         "test/elzoo/effect_intent_test.exs",
         "test/elzoo/effect_intent_postgres_test.exs"
