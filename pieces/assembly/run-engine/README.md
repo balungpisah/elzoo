@@ -642,7 +642,8 @@ selected completion source may be a directly completed `wait_event` or later
 `local_work` after an outside event. In either case, the reader cross-checks the
 activation record and accepted event receipt against the paired input/result
 history and completion evidence. The ordinary reader scans committed Unit rows from
-sequence 1 one row per Store page, folds
+sequence 1 in Store pages of up to 64 rows (fewer when the record budget has less
+room left), folds
 recorded input/result pairs with
 `DurableUnit.fold/1`, and cross-checks the first accepted settlement of the
 exact completion source occurrence, Run, Attempt, operation, action, slot and
@@ -651,7 +652,9 @@ canonical completion-evidence row referenced by the Run owner. It returns
 schema_version, payload, evidence_ref}}` with the original outcome payload and
 schema identity. The evidence row and every Unit row share the same record and canonical-byte
 budgets, including rows already verified; the 16,777,216-byte per-record limit still
-applies.
+applies. A row is charged after its page is read: a read that ends in `:read_limit` on
+the byte budget may first have loaded one whole page, up to 64 rows of at most
+16,777,216 bytes each, so `max_bytes` bounds what a read accepts, not what it holds.
 
 For live `result/3` and `transcript/3`, an optional Store prefix identity
 allows the engine to retain a verified fold, its provenance candidates,
@@ -1188,7 +1191,11 @@ Reports replay: the hold is part of the fold of the expiring input and the give 
 engine dies after the expiring input committed and before its reports were given,
 the startup drain gives them before any new input, in the same order, under the same
 IDs and with the same pattern inputs. A record that another owner writes at startup
-(a local-work loss, a Resource cursor, an intent change) comes first. After the
+(a Resource cursor, an intent change) comes first. Recovery keeps a loss
+(`local_restart` or `lost_outcome`) for the drain if it can already give a held
+report or retained input first. Otherwise recovery tries to record the loss
+immediately. If there is no room, the drain retries it after eligible reports
+and retained inputs, unless the slot has already settled. After the
 reports are given, a host input with a report ID is `{:error, :input_id_conflict}`;
 a host input with the ID `"expire:" <> occurrence` is ordinary. The readers that
 rerun pure engine code, `transcript/3` and `event_waits/3`, project a `:resume_input`
@@ -1370,7 +1377,12 @@ than sending the same ID again, no bound on how long the engine then continues,
 and no time guarantee: the measured 4.2 to 5.0 s of an input at the bounds is one
 observation on one shared worker host, not a bound.
 
-A journal lookup scans the engine's own stream from its first record: the
+A journal lookup reads the engine's own stream: through the Store's lookup key
+index, without a scan, when the Store has `lookup/3` and the stream's records
+carry keys (the head and the ID's key; for an ID the index does not hold, also the
+first record and its key, which show that the stream is keyed), and otherwise a
+scan from the first record (a stream written before the keys, or a Store without
+the index). The lookups are the
 lookup of the ID of an input or control before it is committed, the lookup of
 the admission of a settled occurrence when an outcome recorded for it is sent
 again, and the read of the winner when the Unit's completed-ID check refuses an
@@ -1425,8 +1437,8 @@ or whose lookup cannot read the journal, gets that error instead). Neither clear
 the halt: `status/1` shows it as `reconciliation` until an explicit host restart
 reopens the engine, so a caller reads `reconciliation`, not a replay reply, to
 learn whether intake has reopened. An unpaired replay (the input recorded, its
-result not) fences instead: once the stops of the Unit and AsyncWork are
-confirmed, the engine replies with its halt and then stops, so no `status/1`
+result not) fences instead: once the stops of the Unit, AsyncWork and the live
+`EffectIntent` owners are confirmed, the engine replies with its halt and then stops, so no `status/1`
 call follows; when a stop cannot be confirmed, it replies
 `{:error, :stop_unknown}`, which becomes its halt.
 
@@ -1476,315 +1488,42 @@ dropped) leaves its slot `:running` until the slot's deadline, at a replacement 
 without one: the engine still holds that task, so no `local_restart` loss is recorded
 for it.
 
-The PostgreSQL-backed `native outbox acknowledgement reconciliation` tests exercise
-a real acknowledgement before its reply is hidden, confirmation with the original
-key and nonce, a rolled-back acknowledgement, an unavailable confirmation read,
-a different winning nonce, malformed confirmation evidence after a committed ack,
-and repeated offers while halted. Their completed-cut
-restart stops the engine, Unit and Run owner after confirming no task is active,
-reopens database connections, then compares Run, Attempt, Unit, result, work, Budget
-and outbox state.
-This finite fixture does not establish universal process/network cancellation or
-volatile-work recovery; local work keeps the `local_restart` semantics for a task that
-the engine does not hold (a start), and the held-work rule at a replacement Unit.
+Evidence. `piece.json` `grounding` lists, per test file under `test/elzoo/`, the
+named groups, what each observed and the temporary negative controls; this README
+does not repeat them. They are listed finite scenarios on disposable PostgreSQL and
+the in-memory Store: not a universal proof, a production monitor, a physical
+no-send guarantee or a proof of arbitrary callbacks or providers. Reused Cure laws
+retain their dependency-local scope; no new Cure proof is claimed.
 
-`mix test pieces/assembly/run-engine/test` exercises the published 13 named
-groups and the eight nested-result groups `nested_result_reaches_parent`,
-`nested_result_wrong_schema`, `nested_without_finish`, `nested_result_bounds`,
-`nested_result_survives_restart`, `first_finish_only`, `two_levels` and
-`payload_not_exposed`, and the group `call_waits_past_the_default` (its test
-`every_call_waits`: an input that sleeps 5,500 ms once in the gate returns
-`{:ok, :applied}`, and `status/1` and `control/4` sent during it each reply after
-it, more than 5,000 ms after they were sent), and the ten nested-cost groups
-`nested_lost_effect_reaches_parent` (a lost Effect in a child: the parent gets
-the finish with no actual and the root finishes), `unknown_is_not_zero` (both
-Budgets keep their entries, committed amounts do not move, a parent with no room
-refuses the next action), `known_costs_are_exact` (journal rows with no loss and
-with a refused parent equal rows recorded on the unrepaired engine),
-`no_second_outcome` (more inputs and a second restart write no second outcome),
-`loss_two_levels_down` (a lost cost two levels down reaches both parents),
-`still_waits_for_a_cost_that_can_come` (a Resource action or an open child slot
-holds the parent), `local_work_closed_without_a_budget_step` (a closed running
-local work is final unknown, and a late or expired parent gets no record and
-`drain` goes on), `finish_rules_hold` (`nested_result_invalid` and
-`nested_completed` with no actual), `expired_reservation_is_still_unknown` (an
-entry swept to expired still counts as unknown at two clock values) and
-`no_loop_for_a_parent_that_cannot_settle` (a parent of a terminal Run is not
-handed an outcome and the call returns; the end of the Run closes it `unknown` with
-actual 0 for a child of known cost 0; a parent of an older Attempt is settled at the
-change), the five groups of the close of a child callable when its nested parent
-settles: `expired_parent_closes_its_child` (a parent past its deadline settles
-`expired` and its child callable and every callable below it close in the same
-step; the child's open slot stays open and its pattern gets no more inputs),
-`child_cost_still_reaches_the_parent` (the child's open slot then settles by its
-own outcome and the parent gets its actual once as `nested_actual`, or none when a
-cost is final unknown), `two_levels_close` (a grandchild callable closes with its
-parent and the top parent in the same step, deepest first),
-`over_cap_parent_closes_its_child` (a running parent refused `out_of_budget` while
-its child is open closes the child callable with it) and `room_comes_back` (the
-state bounds of the closed callables leave control, so a later nested start that
-needed the room is admitted and a restart replays an equal state), the five groups
-of the retained parent past its deadline in a Run
-that the request-cap stop made terminal,
-`start_returns_with_an_expired_retained_parent` (a restart after the deadline
-returns inside a bounded wait; the parent is closed `unknown` with no actual and the
-lost tool call is `unknown` with no actual),
-`input_returns_with_an_expired_retained_parent` (the real result of the child tool
-call after the deadline returns `{:ok, :applied}` inside a bounded wait; the parent is
-closed `unknown` with the child amount 5 as its actual, in the same step), `nothing_more_is_written`
-(after each of those two states one more input and one more restart leave the journal
-records of the parent as they were, and the view equal apart from `classification`,
-which names the last input; the parent stays `unknown`), `retained_parent_before_its_deadline_settles` (the same Run with the
-clock before the deadline: the parent settles `completed` with the committed child
-amount) and `other_work_goes_on` (two parents in one request, the first past its
-deadline: the second settles `completed` with its actual and the first is closed
-`unknown` with its actual 3), and the eight change-of-Attempt groups
-`sent_slot_becomes_unknown` (a dispatched tool call, a slot in reconcile, a
-waiting person ask and an approved slot with a request key become `unknown` with
-no actual, the Budget keeps its reservation and the committed amount does not
-move, no second dispatch follows after a restart, and a late result with an
-actual changes nothing), `unsent_slot_is_released` (each phase in which nothing
-was sent is `refused` with actual 0 and a released reservation, with no dispatch
-after the change or a restart), `nested_parent_and_child_close` (every slot of
-the child and the parent settle, a kept finish is given to no pattern and leaves
-the control state, the parent actual is exact when every child cost is known and
-absent when one is not), `new_attempt_works` (a wake of the new Attempt gets a new
-request that runs to its outcome, the 64 places are free, and a second change
-leaves the earlier settlements as they were), `run_ends_and_unit_configures` (the
-Run ends and a new Run with another run id configures on the same unit),
-`resource_cost_still_arrives` (a Resource cursor after the change settles the
-Budget of its action, also inside a nested child, and the parent actual follows),
-`replay_is_equal` (a restart after the change gives an equal view, equal Budgets
-and an equal count of journal records, and writes nothing more) and
-`first_settlement_wins` (an outcome with the old Attempt, one with the new
-Attempt and an expiry leave a closed slot as settled), the six groups of a settled
-parent whose child asks over the request cap: `settled_parent_stays_settled` (the
-parent settled `expired` stays equal term for term, no outcome record is written
-for it, the Budgets do not move and the Run stops), `unit_configures_after_the_stop`
-(the stop ends the Run with no open slot, and a new Run with another run id
-configures on the same unit and runs one action), `running_parent_is_still_refused`
-(the two existing tests `charge-stopped child propagates later actual without
-changing its settled parent outcome` and `nested denial chain uses shared charge and
-settles its previously admitted parent` pass unchanged: a running parent is refused
-`out_of_budget`), `later_actual_reaches_the_settled_parent` (a child cost that is
-still open at the stop reaches the parent once as `nested_actual`, its outcome
-`expired` is kept and the root Budget commits the amount),
-`replay_is_equal (settled parent over the cap)` (two restarts after the stop give an
-equal view, equal slots, equal Budgets and an equal count of journal records, and
-start no Effect) and `recorded_defect_is_closed_at_a_change` (a state that already
-holds a refusing parent, as the unrepaired engine recorded it, is settled again by
-`step/2` at a change of Attempt with its first outcome, actual and reservation, and
-the Budgets stay equal), the ten groups of the end of the Run:
-`waiting_parent_closes_with_the_run` (a root finish while a nested parent runs: the
-parent and every slot of its child are settled, the parent has the exact child amount
-when every child cost is known and no actual with its share held when one is not, the
-child callable and the join are closed, and no outcome record is written for the parent
-or the unknown child), `sent_slot_becomes_unknown_at_the_end` (a dispatched tool call, a
-slot in reconcile and a waiting person ask become `unknown` with no actual and the
-reservation held, no outcome record is written, no Effect starts after a restart, and a
-late result or answer changes nothing), `unsent_slot_is_released_at_the_end` (a slot in
-checking, allowed, authorizing, refusing, approval with no request key, and a ready tool
-or model slot is `refused` with actual 0 and its reservation released, no outcome record
-is written, the gate of the new engine is not asked for the slot in checking, and nothing
-changes after a restart), `retained_slot_stays_until_its_deadline` (in a request-cap stop
-a local action and a nested parent with its tool call stay `running` at a wake before
-their deadlines, and their results settle them `completed`),
-`retained_slot_closes_after_its_deadline` (the first input at or after the deadline closes
-a running local action `failed`, a dispatched tool call `unknown` with no actual and its
-reservation held, and a retained parent with its tool call `unknown`, with no outcome
-record, and a late result changes nothing), `retained_slot_closes_after_its_deadline (one
-step)` (the result of a retained child after the deadline of its parent gives the parent
-the exact amount in the same step, with no `nested_actual` record),
-`child_keeps_its_own_deadline` (a parent past its deadline closes alone, the child result
-later gives it its actual once, and after one more wake and one restart the journal holds
-one `nested_actual` record for it), `unit_configures_after_the_end` (after a root finish
-with a running parent, and after a request-cap stop whose retained slots closed at their
-deadlines, a new Run with another run id configures on the unit and runs one action),
-`resource_cost_arrives_after_run_close` (a root Resource action that is open at the end
-becomes `unknown`; the cursor settles its Budget and its actual, also after a restart) and
-`replay_is_equal (run close)` (for a root finish with a running parent, a sent tool action
-and a request-cap stop closed at its deadlines, two restarts give an equal view apart from
-`classification`, equal slots, equal Budgets and an equal count of journal records, and
-start no Effect), and the four groups of the
-room of a child finish: `finish_without_room_is_refused` (28 parents are open
-together, each with a child that holds an open tool cost and finishes with a payload of
-65,536 JSON bytes: 25 of the finishes are kept and the other 3 are refused with
-`record_size`, each child gets the refusal, its parent stays open and its callable
-stays open, the engine answers the next input, the bound is recomputed from the unit
-state and holds after each input, and an input at the deadline of the parents settles
-each open parent as `expired`), `room_comes_back` (after one parent settles, a finish
-of the size that was refused is admitted and kept whole), `smaller_finish_fits`
-(after the refusal a small finish of the same child is admitted and reaches the parent
-once the child cost is known) and `replay_is_equal (finish without room)` (a restart
-gives an equal view and an equal count of journal records, and the refused finish is
-not asked again), the nine groups of the state bound:
-`nested_start_without_room_is_refused` (32 nested starts of the default bound in one
-request of the root, children that wait, request cap 100: 27 are kept with their exact
-state and the bound 65,536, the 5 after them are refused `record_size` with actual 0
-and `not_dispatched`, the root gets each refusal, no callable or Budget exists for
-them, the root Budget holds 10 for each kept parent and commits nothing, and the bound
-holds before and after the next input), `declared_bound_decides` (with no `state_bytes`
-and with 65,536 declared the same 27 starts are kept and the first refusal is at the
-same place; with 1,024 declared all 32 are kept; beside refused children of 65,536 a
-child with 1,024 is kept and runs its action), `root_state_can_grow` (with less than
-131,072 bytes of room the root stores a state of exactly 65,536 bytes and the step
-passes), `state_over_its_bound_is_not_stored` (a child with `state_bytes` 1,024 that
-returns 1,025 bytes keeps its old state and the step is classified
-`invalid_pattern_state`; a state of exactly 1,024 bytes is stored), `bound_is_validated`
-(`state_bytes` 0, 65,537, a string, and an initial state one byte over its bound are
-each refused `nested_input` with no child, no Budget and no `:nested` record; an
-initial state of exactly the bound is kept), `refusal_leaves_no_trace_of_the_child`
-(the states just before and just after the `:nested` record of a refused start have
-equal counts, receipts, invocations, callables, requests and other slots, the parent
-Budget changes only by the release of its 10, and no later input reaches the dropped
-child), `state_grows_after_start` (31 children of the default bound that each ask a
-tool call: 26 are kept, 24 hold their call and grow to exactly 65,536 bytes on its
-outcome, in ascending and in descending order, and one, whose call's admission has no
-room for the call's Budget reservation and the wait that it lists (ELZ-430), grows on
-its refusal; the bound holds after every input, no step fails and the unit answers the
-next input), `room_comes_back_at_close` (a child
-that grew to its bound finishes: its node is closed with no state, its room comes
-back, and a nested start of the bound that was refused, asked by another open child,
-is kept; after a change of Attempt and after the end of the Run no node but the root
-holds a state) and `replay_is_equal (state bound)` (after the refusals a change of
-Attempt and two restarts give an equal view, slots, Budgets and count of journal
-records; after the growth the unit started alone on its journal gives an equal state
-and record count; after the room came back a second restart changes nothing; the
-refused starts are not asked again), and the four groups of the control path:
-`approved_root_finish_ends_the_run` (an approved root `finish` with a completed source:
-the consent control replies `{:ok, :applied}`, and with no further input the view is
-`:terminal` with outcome `:completed` and no pending stop, and the Run has the outcome
-`completed`), `approved_child_finish_reaches_its_parent` (an approved `finish` of a
-nested child: after the reply the parent slot is settled `completed` with the payload
-of the finish and its actual), `begin_attempt_leaves_nothing_to_drain` (the three
-tests of `replay_is_equal` pass unchanged with the drain in place: a restart after the
-change of Attempt gives an equal view, slots, Budgets and count of journal records) and
-`control_id_of_a_protocol_input_is_a_conflict` (a pause and then a continue control
-with the ID of an applied input each give `{:error, :input_id_conflict}`; the engine
-is the same process, the count of journal records and the phase do not move and the
-next input is applied; a pause control sent twice with equal bytes gives
-`{:ok, :applied}` twice), and the five groups of the replies to an approval request:
-`request_survives_a_death` (the engine dies after the Run wrote the request and before
-its continuation: after the restart the slot is in approval with the key that the Run
-lists, no outcome record exists, the Run holds one request, and consent dispatches the
-action once and its result settles it `completed`), `lost_reply_is_recovered` (the Run
-wrote the request and the reply was replaced by `{:error, :unavailable}`: the slot
-holds the key in the same input), `uncertain_reply_is_no_refusal` (a reply
-`{:refused, :conflict}` or `{:error, :unavailable}` that the Run never received: the
-input is applied, the slot is in approval with no key, no outcome record exists and
-the reservation is held; the next input asks again and the slot holds the key),
-`definite_refusal_still_refuses` (a reply `{:refused, :intent_mismatch}` settles the
-slot `refused` with reason `approval_refused`, actual 0, and releases its reservation)
-and `replay_is_equal (approval request)` (after a death the first restart adds only
-the Run view record and the result row that a restart of an uninterrupted Run adds,
-with an equal view, and the next restart adds nothing; a restart after the second ask
-gives an equal view and an equal count of journal records; the Run still holds one
-request), and the eight groups of the room for invocation entries:
-`wake_without_room_is_not_given` (a `wake` with a 160-byte ID at 64 bytes of
-headroom, less than its 202-byte entry: `step/2` returns `:none` with classification
-`record_size`, keeps `control.invocations`, callables, request count, receipts,
-trackers, slots and requests equal, and the bound holds), `the_switch_is_one_place`
-(sweeping headroom from 64 to 266 bytes one byte at a time: below S = 207 every step
-is refused as above, from S on the pattern is called, the entry is added, and the
-bound holds), `each_kind_without_a_slot` (the same refusal at 64 bytes and single
-switch S for a granted `resource_event` from a Run that opened a Resource, S = 201,
-and for `start` and `message`, S = 207), `settling_input_is_given_as_today` (an
-active slot at 64 bytes of headroom takes its `action_outcome`, settles, calls the
-pattern, keeps the entry, and the 4,096-byte slot reserve covers it),
-`request_after_the_check` (at S a `wake` whose pattern answers with a request
-classifies `record_size` in `admit_request/5`, and with room admits it, with the
-bound holding in both), `engine_goes_on` (after a refusal, a second `wake` refuses
-identically in the fields that group 1 lists, a `cancel` updates the lifecycle, and
-the first `wake` with padding removed reaches the pattern rather than classifying
-`duplicate`), `decision_is_pure` (for groups 1, 2 and 4 two calls of `step/2` on
-equal state and record return equal results) and `unit_stays_alive` (a durable unit
-started on its journal at 64 bytes of headroom applies a 160-byte `wake` with
-`{:ok, :applied}`, classification `record_size`, no pattern call, stays alive and
-restarts with an equal state); every earlier test of the Piece passes unchanged, except the tests whose
-assertion that a parent of a terminal Run stays `running` is now that it is closed `unknown`
-(`no_loop_for_a_parent_that_cannot_settle`, one test; `start_returns_with_an_expired_retained_parent`;
-`input_returns_with_an_expired_retained_parent`; `nothing_more_is_written`, both tests; and
-`other_work_goes_on`), the test helper `resource_cursor`, which takes the Attempt as an
-optional argument, the six tests of the room of a child finish, whose children declare
-`state_bytes` 1,024 in the binding override of their Run (one line; every assertion
-unchanged), and the test helper `control_headroom/1`, which counts the new reserve. The tests run
-with disposable PostgreSQL, existing ready owners,
-ordinary OTP barriers and counting fake providers. Actual temporary engine
-mutations bypassing the committed gate boundary and first settlement, giving a
-finished child the old `nested_completed` outcome and skipping the result
-schema comparison are negative controls, never shipped; so are the old
-selector that skips a closed child with a lost cost (`nested_lost_effect_reaches_parent`
-fails by the stall), an unknown cost handed to the parent as actual 0
-(`unknown_is_not_zero` fails), a count of open entries only
-(`expired_reservation_is_still_unknown` fails) and the selector without the
-Attempt and terminal condition (`no_loop_for_a_parent_that_cannot_settle`
-fails: the call does not return); so are the drain without the unchanged-state
-end and the selector without the deadline term, both reverted
-(`start_returns_with_an_expired_retained_parent` and
-`input_returns_with_an_expired_retained_parent` fail: the start and the call do not
-return in their bounded wait), and the drain with the unchanged-state end but the
-selector without the deadline term (`other_work_goes_on` fails: the second parent
-is not settled); so is the default
-5,000 ms limit of the three calls (`call_waits_past_the_default` ends with the
-time-out exit). For the change of Attempt, the release of the reservation of a
-sent slot as zero (`sent_slot_becomes_unknown` fails) and the old
-`close_local` alone (`run_ends_and_unit_configures` fails: the start of the new
-Run is refused as `:incompatible_recovery`) are negative controls; so are a
-refused slot that keeps its reservation (`unsent_slot_is_released` fails),
-callables closed shallowest first (`nested_parent_and_child_close` fails: the
-parent has no actual) and a hard match in the fallback of the closer
-(`recorded_defect_is_closed_at_a_change` fails in `step/2`). For the over-cap request
-of a child, the deny with no look at the phase of the parent is a negative control
-(`settled_parent_stays_settled` fails: the slot is refusing;
-`unit_configures_after_the_stop` fails: the slot of the stopped Run stays refusing and
-the start of a new Run is refused as `:incompatible_recovery`;
-`later_actual_reaches_the_settled_parent` and `recorded_defect_is_closed_at_a_change`
-fail on the same slot). For the end of the Run, `close_run` that returns the state unchanged is a negative
-control (`unit_configures_after_the_end` fails: the start of the new Run is refused as
-`:incompatible_recovery` in the first test and the slots are not settled in the second;
-each of the six tests of `unsent_slot_is_released_at_the_end` fails because the drain
-writes an outcome record for the slot, with the reason `run_terminal`, `run_or_authority`
-or `restricted`); so are the release as zero of a sent slot when the reason is
-`run_closed` (`sent_slot_becomes_unknown_at_the_end` fails in its three tests: the actual
-is 0 and not absent), a close that also takes the slot that the request-cap stop retains
-before its deadline (`retained_slot_stays_until_its_deadline` fails in both tests: the
-slot is already settled), a selector that never closes a retained slot
-(`retained_slot_closes_after_its_deadline` and `child_keeps_its_own_deadline` fail: the
-slot is still `running`) and the close before the effect of the input instead of after
-it (`retained_slot_closes_after_its_deadline (one step)` fails: a `nested_actual` record
-is written; no other group notices the order). For the room of a
-child finish, the admission without the room check (`finish_without_room_is_refused`
-fails: the step of the kept finish raises, the durable unit stops, and the wait for the
-28 finishes ends in the test time-out) and the reserve without the bytes of the
-pending finishes (`finish_without_room_is_refused` fails in the same way) are negative controls.
-For the state bound, the reserve without its term for open callables
-(`state_grows_after_start` fails: the bound recomputed from the unit state is broken
-after the first growth; with that check only printed, the step of a later growth fails,
-the unit stops with `durable_unit_transition_failed` and a new start of the unit
-fails), the `:nested` fold without its check (`nested_start_without_room_is_refused`
-fails: the reply is `{:error, :durable_unit_transition_failed}` and a new start of the
-unit fails), the close that keeps the state (`room_comes_back_at_close` fails: the
-closed node holds its state, and the later start is refused) and the checks of
-`invoke/3` at 65,536 in place of the bound (`state_over_its_bound_is_not_stored` fails:
-no step is classified `invalid_pattern_state`) are negative controls. For the control path, the control without the drain after the
-release is a negative control (`approved_root_finish_ends_the_run` fails: the view has
-no outcome after the reply; `approved_child_finish_reaches_its_parent` fails: the parent
-slot is still running; the three tests of `replay_is_equal` pass), and so is the
-protocol clause of the original-record match without the guard on the kind of the
-candidate (`control_id_of_a_protocol_input_is_a_conflict` fails: the control call ends
-with an exit and the engine process is gone). For the replies to an approval request,
-the old clause that refuses every reply other than `ok` is a negative control
-(`request_survives_a_death`, `lost_reply_is_recovered` and
-`uncertain_reply_is_no_refusal` fail: the slot is settled where it should wait;
-`definite_refusal_still_refuses` passes). For the room of invocation entries, the
-fold without the check (`wake_without_room_is_not_given` fails at `step/2`'s size
-assertion) and the check on the state without the entry placed
-(`wake_without_room_is_not_given` and `the_switch_is_one_place` fail at the same
-assertion) are negative controls; making the check on `action_outcome` still passes
-`settling_input_is_given_as_today` because settling the active slot frees its
-4,096-byte reserve before the check, so that point is covered by reading. These finite scenarios are not a universal proof, production monitor,
-physical no-send guarantee or proof of arbitrary callbacks/providers. Reused
-Cure laws retain their dependency-local scope; no new Cure proof is claimed.
+Statements that the sections above do not make:
+
+- A pause control sent twice with equal bytes gives `{:ok, :applied}` twice.
+- `input/4` refuses an encoded record above 262,144 bytes with
+  `{:error, :input_too_large}`, before the room check. A fresh outside event of
+  that size is `{:error, :invalid_payload}` ("Input and controls").
+- A wake at the pause deadline of a paused Run, with the Run deadline ahead, ends
+  the Run `:out_of_time`.
+- The owner's reason of a stop: `:out_of_time` and a monetary `:out_of_budget`
+  carry `"engine"`, a request-cap `:out_of_budget` carries `"request_cap"`; a
+  completion delivered while a request-cap stop was charged also carries
+  `"request_cap"`.
+- `result/3` of a failed Run, by cause: a referenced evidence row with another
+  Run, Attempt, operation or action ID, or a fifth key, and an owner reference to
+  an equal row in another stream, to another action's row, or no reference, are
+  `{:error, :completion_mismatch}`. A damaged digest, the row moved to another
+  stream with its digest made valid, a damaged row, a raised low-water and an
+  unpaired tail are `{:error, :history}`.
+- The pause deadline of a local-work outcome is the `context` callback's value
+  when the delivery is handled, not when the work finished; the two differ by the
+  time the delivery waits in the engine's mailbox. A second delivery of an outcome
+  already committed has no test (only a crafted message reaches it): v1 resolves it
+  as `:unchanged` and v2 ignores it. A Unit history that already holds a
+  local-work outcome with a passed dispatch-time deadline folds as before (Elzoo
+  is not released).
+- A Run recorded before the repair of the resumed retained input (#843) can fold
+  to another phase (Elzoo is not released).
+- The check on `action_outcome` at the 4,096-byte reserve is covered by reading,
+  not by a test: settling the active slot frees its reserve before the check.
 
 The later checked-command composition may reuse the documented schema/identity/
 gate/authority/approval order and existing pure APIs, not this Run-bound engine
@@ -1992,94 +1731,6 @@ exercised for the stops of a completion, a failure, a cancel, an older pause
 deadline, the Run deadline, the monetary Budget and the request cap (Elzoo is not
 released).
 
-The groups `resumed_input_reopens_the_root` and
-`resumed_input_with_open_work_stays_waiting` of `test/elzoo/run_engine_test.exs`, and
-the test `native_v2_resumed_input` of `test/elzoo/run_engine_v2_test.exs`, exercise
-the resumed retained input without `expiry_reports` (#843): after `continue` a root
-whose retained answer opens nothing is `:active`, stays so across a restart that
-recovers the unit from its history, and is given the next `wake`, whose request is
-admitted; with running local work or a second waiting ask the Run stays `:waiting`
-and the `wake` is not given to the root; under protocol v2 `event_waits/3` and
-`transcript/3` read the Run and the next `wake` reaches the root. Three temporary
-negative controls each made a named test fail and were reverted: the switch kept
-for `expiry_reports: :owner` only (the first group and the v2 test), no
-`active_count/1` condition (the local-work test) and the event-wait projection kept
-for the option only (the v2 test: `event_waits/3` returns `{:error, :history}`). A
-Run recorded before this repair can fold to another phase (Elzoo is not released).
-
-The group `local_outcome_pause_deadline` of `test/elzoo/run_engine_test.exs` and the
-tests `native_v2_local_outcome_pause_deadline` and
-`outcome_waiting_in_the_mailbox_takes_the_later_deadline (v2)` of
-`test/elzoo/run_engine_v2_test.exs` exercise the pause deadline of a local-work
-outcome under `budget_rule: :pause` without `expiry_reports` (#854): local work is
-dispatched while the `context` callback gives 30,000, and its outcome comes at 35,000
-while the callback gives 50,000. The committed outcome carries 50,000; a first excess
-of the request cap on the outcome (`local_outcome_pauses_on_the_current_deadline`,
-also across a restart) and a Budget exhaustion by its actual
-(`local_outcome_exhaustion_pauses_on_the_current_deadline`: the Run pauses before
-the root is given the outcome) pause the Run on 50,000, and the next input applies;
-under protocol v2 `event_waits/3` and `transcript/3` read the paused Run. In
-`outcome_waiting_in_the_mailbox_takes_the_later_deadline`, once in v1 and once in
-v2, the engine is suspended with `:sys.suspend/1`, the work completes while the
-callback still gives 30,000, and the callback gives 50,000 and the clock 36,000 before
-the engine resumes: the outcome carries 50,000 and keeps the time when the work
-finished (35,000). Six temporary negative controls each made a named test
-fail and were reverted: the dispatch-time sample in both paths (the next input
-returns `{:error, :durable_unit_transition_failed}`, and
-`report_uses_the_current_deadline` holds no report), the sample in the v1 handler
-only (the v2 test), the sample in the AsyncWork wrap when the work finishes (the
-mailbox test in v1 and v2), that wrap sample kept in the v2 path only (the mailbox
-test in v2), the outcome's `at_ms` taken from the clock when it is handled (the
-mailbox test in v1 and v2) and the guard of `expire_and_report/3` removed (the
-existing `:pause` test of `bound_edges` whose outcome carries a passed deadline). The deadline is the
-callback's value when the delivery is handled, not when the work finished; the two
-differ by the time the delivery waits in the engine's mailbox. A second delivery of
-an outcome already committed has no case (only a crafted message reaches it): v1
-resolves it as `:unchanged` and v2 ignores it. A Unit history that already holds a
-local-work outcome with a passed dispatch-time deadline folds as before (Elzoo is
-not released).
-
-`test/elzoo/run_engine_expiry_report_test.exs` exercises `expiry_reports: :owner`
-on disposable PostgreSQL with one pinned engine identity:
-`default_off_is_unchanged` (a recorded scenario without the option, with a child's
-three tool slots expiring while paused, a root ask, `continue`, the parent's later
-expiry, one restart and the end of the Run, has the SHA-256 and byte length of its
-trace, recorded on the base commit before the change; the configure control differs
-only by the option key and the fingerprint; a restart with the option added or
-removed is `:incompatible_recovery`; `:nested`, `true`, `nil` and a second key are
-refused with no Unit started), `nested_turn_reads_its_expiries` (a child is given its
-three expiries in order and finishes, charged one count; the parent completes with no
-actual; the tool entries stay held; the root is not given them; three report records;
-the transcript keeps the settlements in the wake's record), `several_expiries_in_one_wake`
-(reports of the root, C and D in occurrence order, a request of C's first report
-progressing after the last; a root whose only open slot expires gets its report and
-not the wake, then the next wake), `closed_owner_gets_nothing` (a child and its parent
-expiring together; reports held while paused dropped by the parent's expiry; a change
-of Attempt), `ending_drops_reports` (a cancel's own step; reports held while paused
-dropped by the Run deadline; an input at the Run deadline holds none), `bound_edges`
-(a report's first excess under `:finish` and under `:pause`, which pauses with the
-expiring input's deadline and gives no later report after `continue`; under `:pause`
-a lost local work whose outcome carries a passed deadline holds no report, and the
-next `wake` pauses with its own deadline; `report_uses_the_current_deadline`: a local
-work dispatched while the callback gives 30,000 and lost at 35,000, after its own
-deadline, while it gives 50,000 holds its report and gives it to the root; a `wake` at the cap; a give at 64 bytes of control headroom through `step/2`; a crafted slot map
-within one report of its bound), `paused_reports_wait`, `replay_is_equal (expiry
-reports)`, `recovery_gives_the_same_reports` (a death after a directly committed
-expiring wake gives the same reports, records and Unit state as an engine that did not
-die, with the clock moved 1,000 ms), `report_id_is_the_resume_id` and
-`native_v2_wait_report` (also a wait held while paused and given after `continue`,
-read by `event_waits/3` and `transcript/3`). Thirteen temporary negative controls each made a named test
-fail and were reverted: the default flipped on, delivery to the root, descending
-order, no open-owner condition, giving after generation closed (the `:pause` item; the
-`:finish` item drops the report by the pending stop and the parent's deny), a held
-report not counted as active, a hold with no `fits?/1` check (`step/2` raises), the
-time read from the clock at the give, no lifecycle switch at `:resume_input`, the ID
-`"expire:" <> occurrence` (the later host input halts the engine) and a report with an
-empty context (the expiring `wake` returns `{:error, :durable_unit_transition_failed}`)
-the event-wait reader without its projection of `:resume_input` (`event_waits/3`
-returns `{:error, :history}`) and a hold under `:pause` whatever its deadline (the
-root is given the report of the lost local work).
-
 Limits of expiry reports. Reports come only from the expiry pass, and the engine has
 no timer, so an expiry and its report need an input of the current Attempt at or after
 the deadline; an input at or after the Run deadline holds none, because the lifecycle
@@ -2093,7 +1744,9 @@ hold is shown on a crafted state through `step/2`, not on a reachable Run; the s
 of its own. A slot past its deadline counts as active until its report is given. A Run
 with the option keeps up to 113 control bytes more per reported slot, so a later
 admission can be refused `record_size` where the same Run without it fits. After a
-restart, a record that another owner writes at startup comes before the held reports.
+restart, a record that another owner writes at startup comes before the held reports;
+a loss that recovery finds comes before or after them by the rule under "Reports
+replay" above.
 The 60,000 ms call limit covers the extra drain work (at most one pattern call and its
 admission per expired slot); no time bound is claimed. The report ID is in the
 engine's stable-ID space: a host that uses such an ID for an unrelated input before the
@@ -2101,48 +1754,6 @@ report is given is outside its Need. Per-callable choice, the expiring input giv
 the root as well, reports of other closers, a report for a closed owner given to an
 ancestor, more facts in the report, an engine timer, and a transcript entry or status
 key for reports stay addable in place. Finite listed scenarios, not a proof.
-
-`test/elzoo/run_engine_messages_test.exs` exercises `messages: :while_active` on
-disposable PostgreSQL and through pure `step/2`: `default_off_is_unchanged` (without the option a `message`
-while a tool slot runs is applied, has its `:input` entry and is not given, and the
-root's inputs are its `start`, then the tool outcome; the configure control differs
-only by the option key and the fingerprint, which is the wrap of the fingerprint
-without it, also over `expiry_reports`; a restart with the option added or removed
-is `:incompatible_recovery`; `:idle`, `true`, `nil` and a second key start no Unit;
-valid with `protocol_version` 1 and 2; a new Run on the Unit takes the option of its
-own start), `message_reaches_root_while_active` (the root is given the message
-exactly as committed while a tool slot runs, and slots, count, receipts, Budgets,
-trackers and lifecycle waits stay, the Run stays `:waiting`, the message's record
-has only its `:input` entry and the tool settlement is in the outcome's record; with
-only a running nested parent whose child opened nothing, `:permit_new_work`, the
-child is not given it; with running local work; a duplicate and a conflict; a v2
-message while a `wait_event` waits, and a v2 message whose root request is the first
-excess, after which `event_waits/3` and `transcript/3` return `{:ok, _}`),
-`message_opens_work` (a `local_work` request charged with the message's receipt and
-admitted beside the open tool slot; at `request_cap` 1 the first excess, `over_cap`,
-generation closed, `:out_of_budget`, the tool slot retained `:running`),
-`root_only_message_only` (a nested child with an open tool call is not given it; a
-`wake`, a later `start` and a granted `resource_event` while a slot is active are not
-given, and `step/2` with the option removed from control gives the same state; a
-message while paused is not given, after `continue` the same ID is a duplicate and a
-new ID is given; through `step/2`, each case that stays refused, from the Run
-deadline to a closed root, gives the same state as the step without the option and no
-invocation entry), `ordering_with_reports` (with `expiry_reports: :owner` a message at
-an ask's deadline is given before the ask's report, both before `input/4` replies,
-and its record holds the ask's settlement `by: :protocol`, `reason: nil`; its
-request as the first excess drops the held report, no `:resume_input` record; with
-`expiry_reports` alone the root is given only the report) and `room_and_replay` (a
-message without room for its invocation entry is `record_size` through `step/2`, a
-sweep from 64 to 266 bytes switches at one headroom; two restarts after a message
-and an outcome, and after a message and its report, give equal state, record count
-and transcripts, with no pattern call and no Effect). Nine temporary negative
-controls each made a named test fail and were reverted: the option ignored, the
-default flipped on, the rule applied to `wake`, `start` and `resource_event`, the
-accept rule in `transition/2` instead of `protocol/2` (`event_waits/3` returns
-`{:error, :history}`), the message given to the owner of the newest active slot, no
-room check for the message, the option left out of the fingerprint, the message
-refused while a slot holds a pending input and the message accepted at every
-lifecycle decision (the refused-cases case fails).
 
 Limits of `messages: :while_active`. Root only: a bot that runs as a nested callable
 is given no message while slots are active. A message while paused is not given and
@@ -2161,763 +1772,6 @@ and the Wave 9 acceptance harness does not turn the option on. A member for `wak
 `start` or `resource_event`, a named nested callable, a message kept while paused,
 and a transcript field or status member for it stay addable in place. Listed
 scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
-
-`test/elzoo/run_engine_transcript_test.exs` exercises the read-only Run transcript
-on disposable PostgreSQL (the bounds group on the in-memory Store): `nested_tree`
-(a completed Run whose root `nested_callable` child starts its own: each action's
-`path`, the nested starts and kept finishes, each settlement with its `by`, the
-child cost 7 reaching both parents, the root finish with actual 0 and the terminal
-entry, in commit order with the test clock's times), `ask_paused` (the `:ask`
-authorization with its policy identity and no settlement), `unknown_and_attempt_closed`
-(an Effect made unknown by a restart settles `unknown` with actual `:unknown`; a
-change of Attempt closes a sent tool call and a waiting person ask with
-`by: :run_view` and `reason: nil`), `outside_event_wait` (a native v2 wait: its
-action, the outside-event input and its settlement), `gate_denial` (a denied
-action has the deny verdict and its refusal reason and no action entry; an engine
-refusal committed after another slot's deadline settles both in one record, and
-only the refused slot has a reason), `earlier_run` (a Unit holding an earlier Run,
-with a late input of that Run committed after the new configure, gives only the
-new Run's entries), `scope_limits_reader` (wrong tenant, principal or Run, malformed
-limits and no reader fail with no Run-owner status call and no Store read),
-`later_actual` (a nested parent settled `expired` with no actual gets an `:actual`
-entry from the later `:nested_actual` record when its child's tool cost arrives),
-`expired_before_its_own_outcome` (local work whose timeout outcome is committed
-after its deadline settles `expired` by that record with no reason, not the
-late outcome's `local_lost`),
-`read_bounds` (exact limits succeed, one record or one byte less is `read_limit`,
-an unavailable Store is `unavailable`, pruned history is `history`) and `read_only`
-(Unit, Run-owner and evidence heads and every gate, clock, binding and pattern
-counter are unchanged across two reads, and the reads are equal). Temporary edits
-are negative controls: a `path` without the link to the enclosing parent
-(`nested_tree` fails), entries from sequence 1 regardless of the configured Run
-(`earlier_run` fails), the configure check kept but a protocol record of another
-Run not filtered (`earlier_run` fails), no `:actual` entry (`later_actual`
-fails) and the reason taken without the own-effect check
-(`expired_before_its_own_outcome` fails). Listed finite scenarios, not a proof.
-
-`test/elzoo/run_engine_failed_finish_test.exs` exercises a root finish that names
-no action on disposable PostgreSQL (the damage cases on the in-memory Store):
-`null_source_fails_the_run` (`"action_id": null` beside a completed action, no
-`action_id` key, and a text payload, each under a finish schema that admits it,
-end the Run `failed`: `status/1` is terminal `failed`; the owner holds reason
-`"pattern"` and a reference to an evidence row of exactly the four keys naming
-the finish; `result/3` gives `{:failed, record}` with the finish's schema and
-payload, twice, calling no gate, clock, pattern or schema check and changing no
-row; the journal holds one `:finish` record with no source and no
-`completion_evidence` refusal; the transcript settles the finish `completed` by
-`:finish` at that record's time with actual 0, before the terminal entry; the root
-Budget keeps only the other actions' actuals; the text-payload Run reads the same
-after a restart; a nested finish with a text payload still completes its parent
-and fails no Run), `named_source_is_unchanged` (after gate allow, admission and
-authorization, a root finish naming a missing action, a gate-denied action or a
-waiting ask is refused `completion_evidence` with actual 0, no evidence row,
-`{:pending, :not_completed}`, and the Run stays open after a later input),
-`failed_run_owner_commands` (a different `:complete` of the failed Run is
-`terminal_conflict`, the exact one `{:unchanged, :duplicate, revision}`),
-`plain_owner_failure` (an owner failure with reason `"pattern"` and a valid
-evidence row but no root failure in the history is `{:terminal, :failed}`, also
-after the engine takes the terminal view; one in an Attempt that the host began on
-the owner alone is `{:error, :history}` until the engine takes it),
-`failed_result_fails_closed` (a referenced row with another Run, Attempt,
-operation or action ID, or a fifth key, is `completion_mismatch`; a damaged digest
-is `history`, and so is the row moved to another stream with its digest made
-valid; an owner reference to an equal row in another stream, to another action's
-row, or no reference is `completion_mismatch`; for a plain and a journaled
-failure, exact limits read, one record or byte less is `read_limit`, a damaged row,
-a raised low-water or an unpaired tail is `history` and an unavailable Store is
-`unavailable`; the failure record changed to name the completed action, its digest
-made valid, is `history` in v1 and v2; a request frame whose finish payload `1`
-became `1.0` before the failure record, its digest made valid, is `history`; after
-a new Attempt begun on the owner while the engine was down and a later plain
-failure of it (`{:terminal, :failed}`), the Run view that dropped the older failure
-changed to name the older Attempt, its digest made valid and its recorded state
-left, is `history` in v1 and v2),
-`crash_before_the_owner_command` (the engine killed at its owner command after the
-failure and its evidence row: the restart appends an equal row, the owner stream
-holds one terminal record naming it, the journal one failure record, and
-`result/3` reads the named row: an altered unreferenced row changes nothing, an
-altered named row is `completion_mismatch`; the restarts change no record. A new
-Attempt begun on the owner before the restart, and one begun between the evidence
-row and the owner command, which the owner answers `stale`, leave the Run open in
-the new Attempt with no failure pending, no terminal owner record and no other
-evidence row, its wake reaches the root and the next request completes; a later
-plain failure of the new Attempt is `{:terminal, :failed}`. A restart past the Run
-deadline while local work runs, whose recorded loss makes the lifecycle ask for
-`out_of_time`, still completes the owner `:failed` with reason `"pattern"`, naming
-the retried row, and reads `{:failed, record}`, in v1 and v2; from the crashed
-state, the fold of a later wake past the deadline, a cancel and a wake at the
-request cap each keep the failure pending) and
-`native_v2_failed_finish` (a v2 Run failed this way reads through the v2 replay
-validation, `event_waits/3` and `transcript/3`, also after a restart, with no new
-record). Temporary edits are negative controls: the old dispatch rule (every
-failure test fails), a failed Run for every root finish without a completed source
-(the `named_source_is_unchanged` tests fail), `{:terminal, :failed}` with no
-history read, a reader error taken as a plain failure, the evidence row not read,
-the owner's reason trusted (`plain_owner_failure` fails), the first evidence row
-read instead of the named one (`crash_before_the_owner_command` fails), reason
-`"engine"`, no evidence row for `:failed`, the replayed fold skipping the failure
-record (the reads give `history`, v1 and v2), the history read without its check
-against the owner's Run, operation and Attempt (the test of the Attempt begun on
-the owner alone gets `{:terminal, :failed}`), the old payload read that raises
-(the text-payload test fails: the engine process exits), the Run view that keeps
-a pending failure at a change of Attempt (both new-Attempt tests fail), the owner
-command that takes the owner's current Attempt (the engine halts with
-`terminal_commit_pending`), the reader that also takes an older Attempt's failure
-(`completion_mismatch`), no check of the steps into a pending failure (v1 gives
-`{:terminal, :failed}`), no replay of the steps out of one (v1 gives
-`{:terminal, :failed}` for the changed Run view; v2 alone still gives `history`
-from its own replay), a lifecycle stop that replaces a pending failure (the
-restart past the deadline ends the Run `:out_of_time`; the fold keeps
-`out_of_time`), loose equality of the admitted and the request-frame action
-(`{:failed, record}` with payload `1.0`) and the evidence row read without its
-stream check (the moved row gives `{:failed, record}`). Listed finite scenarios,
-not a proof.
-
-`test/elzoo/run_engine_stop_attempt_test.exs` exercises the binding of a pending stop
-to its Attempt (ELZ-430) on disposable PostgreSQL (history changes on the in-memory
-Store), for seven sources of a stop: a root finish naming a completed action
-(`:completed`), a root finish naming no action (`:failed`), a cancel while local work
-runs (`:cancelled`), a wake past the Run deadline and a wake at the pause deadline of a
-paused Run with the Run deadline ahead (`:out_of_time`), and a local-work outcome that
-spends a monetary Budget of 1 and a wake at request cap 1 (`:out_of_budget`,
-`budget_rule: :finish`). Each source has three cuts behind an owner seam:
-`crash_before_the_owner_command` (the engine killed at its `complete` command after
-the stop and, for a completion or failure, its evidence row; the host begins Attempt
-`second` on the owner; the restart), `stale_answer_then_crash` (the host begins
-`second` at the engine's revision read for the command, the real owner answers the
-command, which names the stop's Attempt, `{:unchanged, :stale, revision}` at its
-current revision, and the engine is killed at the status read that follows, before it
-journals the new Run view, and restarts) and `stale_answer_syncs` (the same answer
-with no kill: the engine takes the new Run view itself). In each, the Run is open in
-`second` with no stop, completion or cancel record of the older Attempt pending, the
-owner holds no terminal record, the evidence rows are the one row of a completion or
-failure (naming Attempt `attempt`) or none, `result/3` is `{:pending,
-:not_completed}`, and a wake of `second` reaches the root (completion, failure,
-cancel, older pause deadline) or asks for the stop again under the unchanged limit,
-which the owner records for `second` (`:out_of_time` and `:out_of_budget` with reason
-`"engine"`, `:out_of_budget` with reason `"request_cap"`), with no other evidence row.
-
-`earlier_fold_stop` builds journals as the fold before ELZ-430 recorded them from
-the step that set the stop on (each result row from that step on is that fold's
-projection of its input, so no stop holds a mark), in v1 and v2: a completion, a
-cancel, a Run-deadline stop, and a cancel in whose place a wake past the Run deadline
-set `out_of_time`; in v1 also a Budget, pause-deadline and request-cap stop. With one
-Attempt on the owner each is delivered as committed (the owner records it with
-reason `"engine"`; `transcript/3` and `result/3` read). With Attempt `second` begun
-on the owner and that fold's Run view of `second` journaled keeping the stop, each
-makes `start_link/1` give `{:error, :stop_origin_unknown}` with no new row, no
-evidence row and no owner command, also after a lease renewal alone, and after
-another Run's create, a lease renewal and a child attached to this Run. After the
-host cancels the Run on the owner, the next start takes the terminal view
-(`:cancelled`, the owner's own record; `result/3` and `transcript/3` read); after it
-begins `third`, the next start is open in `third`, whose wake reaches the root, with
-no evidence row.
-
-`start_decision`: a stop that this fold set for `second` after the engine took its
-Run view (a wake past the Run deadline; the engine killed at its owner command; the
-mark `{second, :out_of_time}`) is delivered as committed with the clock set back
-before the deadline (`:out_of_time` for `second`). A completion that this fold set
-and the earlier fold kept through a timely `:pause` wake at request cap 2 that
-stopped the charge is delivered as committed (`:completed`, reason
-`"request_cap"`), with the v2 transcript, `event_waits/3` and `result/3` read. A
-committed but unpaired wake after an earlier-fold stop in a two-Attempt Run is
-finished by the Unit at the start (one result row; the stop still unmarked), and the
-start is refused with no other row, evidence or owner command. A completion whose
-completion slot was removed from the recorded state gives
-`{:error, :integrity_failure}` with no write.
-
-`replacement_unit`: the engine runs in `second` (it took that Run view while an ask
-waited), its Unit stops, and the journal gains a wake of `second` past the Run
-deadline as the earlier fold recorded it (no mark). An input, and an outbox offer
-that comes before any call, each run the Unit check, and the replacement recovery
-halts the engine `:stop_origin_unknown` with no row, evidence or owner command. With
-local work running in `attempt`, the Unit stopped and `second` begun on the owner,
-the next input's replacement recovery takes the Run view of `second` before the loss
-of local work: the change of Attempt closes the work, and no `local_restart` loss is
-recorded.
-
-`pending_stop_replay`: with `second` open after a completion or a cancel, the Run
-view of `second` changed to name `attempt` is `history` for `transcript/3` in v1 and
-v2, and its recorded state changed to keep the older stop (exactly the earlier
-fold's step, and not this fold's) reads in v1 and v2; after a completed and a failed
-Run, the state recorded after the terminal Run view changed to keep the stop pending
-is `history` for `transcript/3`, `event_waits/3` and `result/3` in v1 and v2, and
-so is that state with only its lifecycle outcome changed to `:cancelled` (v1) or
-only its Run revision changed to an equal float (v2). A cancellation whose terminal
-view is projected by hand with the close before ELZ-215 (the running local work
-closed, a waiting ask left open, which each fold that the reader knows closes) is
-`history` for `transcript/3` and `event_waits/3`, in v1 and in v2, both when a cancel
-input set the stop before the view (its step as the earlier fold recorded it, no mark)
-and when the engine's start took the view from the host's own cancel on the owner, with
-no stop pending. The state after a completed Run's restart past the
-Run deadline with local work running, changed to hold `out_of_time` in place of the
-pending completion as the earlier fold recorded it, reads in v1 and v2, `result/3`
-included.
-
-`stop_mark`: rollback, then this revision again. This revision sets a completion in
-Attempt B (the mark `{B, :completed}`) while local work runs and dies at its owner
-command; the earlier fold's step of the local loss at a restart past the Run deadline
-replaces the completion with `out_of_time` and keeps the mark. With one Attempt on
-the owner the next start delivers `out_of_time` (`result/3` gives
-`{:terminal, :out_of_time}`); with two (B the second) the start is refused with no
-engine write. In v1 and v2, a protocol cancel whose recorded mark alone is changed to
-name another Attempt (row digest recomputed) is `history` for `transcript/3` and
-`event_waits/3`, after the end of the Run and while the stop stays pending (an owner
-that refuses the engine's command); so is a pending cancel whose recorded stop and mark
-are both changed to `out_of_time`, a mark that agrees with the changed stop but that
-neither fold gives that cancel.
-
-`room_for_a_stop`: a Run padded to the admission limit in a 1-byte Attempt, from the
-shortest classification, refuses the smallest pattern input for room; by the fold
-alone, the Run view of a 200-byte Attempt with the largest Run revision and then a
-cancel mark the stop and keep the bound; through the engine, the host begins a 200-byte
-Attempt, whose Run view the start takes past the admission limit, and a wake past the
-Run deadline and, separately, a cancel then each commit with the stop marked and the
-bound kept, and the reopened Unit delivers the stop. In the 200-byte Attempt, the
-largest state that an earlier revision recorded without the room from which the
-unmarked wake past the Run deadline still fits (34 bytes of the bound left, which the
-wake takes whole) takes it with the stop unmarked; the Unit reopens, and the start
-refuses the stop of this two-Attempt Run with no write. One byte past that state, the
-wake fails after its input commits (the journal ends with its unpaired input), and two
-starts each fail with the journal unchanged. A fresh configuration whose Budget ID (over
-65,535 characters) leaves one byte less than the room fails the start with
-`{:error, :record_size}` and no row; one that leaves exactly the room is configured,
-and a wake past the Run deadline and, separately, a cancel in a 200-byte Attempt that
-the host began then each commit marked, and the reopened Unit delivers the stop. A
-rollover configuration (after a cancelled Run, a Run `period-two`) with a Budget ID that
-leaves one byte less fails with no row, and one at the limit is taken. With 200-byte
-action and Attempt IDs, the admission of an ask whose admitted state (its Budget
-reservation and the 457-byte wait that its continuation lists) leaves exactly the room
-is taken, and one byte under it is refused `record_size` with the Budget step dropped;
-through the engine the ask is admitted at that limit and waits, a cancel with the ask
-still waiting commits marked, and the reopened Unit delivers `cancelled`. With a wait
-of a 1-byte Attempt ID listed under the ask's action ID (a state built for the check:
-no engine path lists one before the action's admission, since a Run takes each action
-ID once and a change of Attempt empties the waits), the admission counts the 199 bytes
-that the ask's wait adds in its place: one byte under that limit is refused
-`record_size`, and at the limit the state keeps the room once the ask's wait is listed.
-With the Run
-view of a 200-byte Attempt at revision 2^63 - 1 (an owner seam that shows that revision
-and maps the engine's command back) taken past the admission limit and the Run paused
-with a pause deadline of 2^63 - 1, under `budget_rule: :finish` with a Run deadline of
-2^63 - 1 a wake at it, under `:pause` with a Run deadline of 2^63 - 2 a wake at it, and
-in each a cancel and a cancel at the Run deadline (`out_of_time`, with the cancel's
-record of its Attempt), each commit marked with the largest revision and deadlines
-recorded, and the reopened Unit delivers the stop. By the fold alone, from `:late` in a
-200-byte Attempt, a cancel at the Run deadline takes 468 bytes of the bound with its
-mark and one before it 462; with exactly 468 bytes left the cancel at the deadline
-commits marked with none left, and with 467 it commits unmarked with 233 left. At
-request cap 1, a nested start whose child's first request passes the cap (stopping the
-charge and asking for `out_of_budget`) is admitted at the least headroom that admission
-takes (found by search) with the stop marked and, after the mark, at least what of the
-227 bytes the state can still take, and one byte under it is refused `record_size` with no child, no stop and no
-mark. An ask's verified answer with an actual of about 32 KiB, at the admission limit,
-fails the bound by the fold alone and is not admitted by `actual_admits?/2`; through the
-engine it gives `{:error, :record_size}` with no row and the ask still waiting, and with
-room the same answer settles the ask at that actual and its step marks the
-`out_of_budget` that it asks for. The test helper `control_headroom/1` counts the room
-of 695 bytes while no stop is pending, with the wait that each admitted model call, tool
-call or ask has not listed yet placed in control (in place of a shorter wait listed
-under its action ID), and not the charges of nested children (the test that needs
-them measures them); the tests that use it pass unchanged. The 32 KiB answer, refused
-at the limit, is refused again after the owner moved, appending only the Run view that
-the call journaled; the Unit reopens with the ask waiting after the refusal and, after
-the accepted settlement, delivers the marked stop. Padded states in these tests are
-synthetic boundary-sized predecessors: `pad_invocations/2` adds invocation entries whose
-keys are IDs (full chunks of 8,000 bytes and a final one of up to 8,099 bytes; a public
-input ID is at most 160 bytes) and whose
-values are the SHA-256 of that ID (the fold's own entries are keyed by the input ID with
-the digest of its input and correlation as value), and its target is the free bytes left
-after the padding, not the bytes added; `journal_state/3` installs such a
-state with a `:pad` record; they stand for a state that an earlier revision recorded near
-the bound or that admission left at its limit, not for a history that an engine recorded,
-and the engine calls that follow them are real. An answer whose actual spends the
-Budget and whose step grows control by 100 to 200 bytes past what its settlement frees
-is admitted, on a state without the room for a step that sets a stop and within the
-bound (none left, found by bisection), at the padding where its unmarked step fits with
-none of the bound left, and is taken unmarked there; one byte less it is refused and its
-step fails the bound; with the mark's bytes more (as a control map entry) it is admitted
-and marks the stop with none left. On a state with that room it is refused at the
-admission limit and admitted from the least padding at which the state, once a Run view
-of a 200-byte Attempt drops its stop, keeps the room: there a cancel at the Run deadline
-marks its stop. The same holds through the engine with an actual of 2,400 bytes: at
-that least padding the answer commits its stop marked, the engine is killed at its
-owner command, the host begins a 200-byte Attempt, the restart drops the stop, and a
-cancel at the Run deadline commits marked and is delivered (no input comes while that
-stop is pending). With an ask admitted at the
-limit and an owner update in the same Attempt that takes the Run revision from 255 to
-256 (3 bytes of the room, with no check), an answer whose step marks its stop is
-admitted, and the smallest actual whose step the fold leaves unmarked (its mark does not
-fit) is refused. With an ask admitted at the limit in a 1-byte Attempt, the Run revision
-and a Run deadline of 250 below 256 and no pause deadline (4 of the 227 bytes spare),
-a timely wake that calls no pattern takes the classification to `:remain_waiting`, and
-the smallest actual whose step the fold leaves unmarked is refused (on the engine of
-commit 9147a57c, which measured the room with the classification as it stood, it was
-admitted unmarked). Through public calls, a Resource open's outcome that the call's
-own reconciliation takes makes the root ask past request cap 1 and sets the request-cap
-stop; an ask's verified answer of actual 3 in that call is then applied while the stop is
-pending and the stop is delivered (`out_of_budget`, reason `"request_cap"`); in the same
-setup an answer that public ingress refuses before its room check (an encoded record
-above 262,144 bytes: `{:error, :input_too_large}`; the ID of the start input:
-`{:error, :input_id_conflict}`) gets that refusal as its reply, writes no answer record,
-and the stop is delivered in that call; with an owner that refuses the completion, the
-reply to an answer under the start input's ID is still `{:error, :input_id_conflict}`,
-`status/1` shows the drain's halt `:terminal_commit_pending`, the stop stays committed
-and marked, and a restart with the owner answering delivers it. In v2, when the drain of
-an injected mailbox record (as below) that is refused exits in its owner call after the owner took the completion, the
-engine halts `:delivery_unknown` with no cached state (not the state from before
-`current/1`), answers a later input with that halt, and a restart takes the owner's
-terminal view. When the evidence Writer of a completion stop that such a drain sets
-answers without a commit (the test's Store commits the row and answers unavailable, so
-the Writer gives `{:indeterminate, info}`), the reply to an answer under the start
-input's ID is still `{:error, :input_id_conflict}`, the engine halts
-`:delivery_unknown` with no cached state, and no `:complete` command reaches the owner
-(counted at a recording seam in front of the owner) while the halted engine appends no
-second row and answers a later input with that halt; a restart with a new Writer
-appends a fresh row and sends exactly one `:complete` command, which names that second
-row, not the uncertain first one; with the Writer committing, one command names the
-first row and the stop is delivered in that call, in v1 and v2. The same indeterminate append in the
-drain of a refused injected mailbox record halts the engine the same way in v1 and v2,
-with no `:complete` command before the restart and one naming the second row after it
-(before, v1 died on a match error and v2 kept the state from before `current/1`).
-Separately, a record injected into the engine's
-mailbox in the form of a local outcome (the test constructs it: the running task did not
-produce it, and the real producer uses the work's estimate, its sampled time and a derived
-stable ID), whose actual the slot bound cannot hold, is refused in v1 and v2 with no
-record of it, and the stop that the reconciliation of that delivery set is delivered, the
-local work still running. With the engine killed at its owner command after such a
-request-cap stop (the stop pending and marked, an ask waiting), a Budget-spending answer
-is admitted with fewer free bytes, by the mark's bytes, than on the same state with the
-mark removed (a constructed state of an earlier revision; removing the mark frees the
-same bytes, so both admit the same largest added padding), and refused with one free
-byte fewer: the mark of a pending stop is not counted once the stop is dropped. Approved
-local work (a real Approval, release and dispatch) running beside an ask whose expiry
-report is held while paused, at the cut after a continue's lifecycle row (built by the
-fold): the restart dispatches no second task for it (after the synchronous start the
-engine's work map has no entry for the slot; its loss, kept behind the report, owns
-the slot, so the start's release of approved work does not dispatch it again) and gives
-the report, then the loss, in v1 and v2; before, the release dispatched it again. Beside a nested child open at zero cost, a state without the room takes
-a Budget-spending answer unmarked at exact fit: no charge of the child is counted against
-that step. An answer of another Run that names the open ask's Attempt, action and
-occurrence is, by the fold and its size check, late: it is admitted, its step changes
-no slot or Budget, and `own_settlement?/3` is false for it (through `input/4` the
-public validation of its time, ID, schema and correlation comes first). A paused v2
-answer is refused with no row and the
-ask waiting at a padding where the fold would settle it and drop its pending input
-(`record_size`); with room it is applied, kept as the slot's pending input with its wait
-removed, and continue gives it to the pattern once. Under `budget_rule: :pause`, a v2
-answer with no actual whose own step pauses the Run on a Budget that an earlier Budget
-step exhausted is refused the same way, and kept with room. In a paused v2 Run, a
-Resource entry whose completed open the fold would settle without keeping it writes no
-row and leaves the slot open and the cursor unmoved at a call while paused (its
-`current/1` reads the entry and refuses it); on the same engine the continue
-control itself (its lifecycle row, then its own pass over the Resource, before it
-replies) commits the entry's input and cursor record, settles the slot without retaining
-it and gives its outcome to the pattern once; with room a call while paused consumes the
-entry and keeps the outcome as the slot's pending input, and the
-continue gives it once. A running local work lost at a restart writes no
-`local_restart` loss where its step could not keep it and stays running; the Unit is
-then replaced in the same Attempt, whose recovery refuses the loss again, and the
-continue that resumes the Run records the loss and gives it to the pattern once. A
-dispatched tool call lost at a restart writes no `lost_outcome` where its step could
-not keep it; the continue records it and gives it once, with no second dispatch. With
-`expiry_reports: :owner`, an ask's expiry report held while paused and a running local
-work whose loss could not be kept are given after continue in that order: the report,
-then the loss; the same order holds at the cut after a continue's lifecycle row and
-before its drain (that state built by the fold and installed as the recorded state),
-where the restart's recovery finds the loss and keeps it behind the report. Two running
-local works whose losses were both refused while paused, resumed by a continue at their
-deadline: the first loss record's expiry pass settles both slots, and no loss record is
-written for the second. A
-nested start with an estimate of 4 KiB, a 60,000-byte child Budget ID and an empty child
-script is stepped at the least admitted padding and the 64 above it: each admitted step
-keeps the bound, and so does the Run view of a new Attempt after it, which closes the
-open child (its cost known, zero) and settles the parent `unknown` at actual 0 in its
-own step. A child's Resource cursor is stepped the same way, and so is one whose
-parent's charge lands in a root Budget to which the test adds 60 one-credit entries
-that expire at 100 (a constructed Budget state: entries put in by the Budget's own
-reserve step, with no engine slot), whose sweep grows them 60 bytes: after each
-admitted cursor, the charge keeps the bound and leaves the room for a stop free (on the
-engine of commit 8323c705, whose bound left the sweep out, the same charge left the
-room 29 bytes short). On a state that keeps the room, a
-Budget-spending answer whose step and mark take part of the room (the smallest actual,
-by its bytes, that does) is admitted and marks its stop; and a nested start at request
-cap 1 with a fixed 300-byte child Budget ID, stepped at every padding from 64 bytes
-under its least admitted padding to 64 above (that least padding measured 65,345 bytes
-of headroom on the engines of commit 9147a57c and of this revision, 64,946 on that of
-8323c705: a value of that fixture, not a policy), is refused at each
-of the 64 paddings under it and admitted with its stop marked at it and each of the 64
-above, and no padding admits it with its stop unmarked.
-
-`bounded_times`: a `run_deadline` start option of 2^63 fails the start with no row; on
-a running engine, a pause control with that `pause_deadline` and a continue control
-with that `run_deadline` give `{:error, :invalid_control}`, an input whose context holds
-that `pause_deadline` gives `{:error, :pause_deadline_required}` and an input with the
-clock at 2^63 gives `{:error, :invalid_input}`, each with no row; a Run owner whose view
-gives revision 2^63 fails the start with no row, and on a running engine the next input
-halts it `:integrity_failure` with no row. With the owner's revision moved by another
-Run's create and not yet taken, each of those controls and inputs, a cancel control
-whose context holds that `pause_deadline` and a pause control with the clock at 2^63
-write nothing, and the next input with bounded times takes the owner's Run view. A
-fresh v2 outside event with the clock at 2^63 gives `{:error, :invalid_input}` and one
-whose context holds that `pause_deadline` `{:error, :pause_deadline_required}`, with
-the owner's revision moved and no row; delivered, its paired retry with the clock at
-2^63 gives `{:ok, :unchanged}`. With the owner's revision moved and a clock that gives
-a time, then the next, then 2^63, a fresh v2 outside event is applied: the Run view
-records the second time and the event the first, and the third is never read. A cancel
-control whose clock sample is `nil` gives `{:error, :invalid_control}` with no row and
-the local work's task alive; sent again with a time, it settles that work and its task
-is cancelled. A fresh v2 outside event whose sample is `nil` or 0 gives
-`{:error, :invalid_input}` with no row. An `ask_person` binding whose facts give a
-`deadline_ms` of 2^63 halts the engine `:integrity_failure` with no admission record
-and the slot left `:allowed`; a pause control then, with a `pause_deadline` of 2^63 or a
-bounded one, gives that halt with no row, and a restart fails the same way with no row. A journal
-holding a configuration as the earlier revision recorded it with a `run_deadline` of
-2^63 (its fingerprint computed from the start options, checked against one that the
-engine recorded) fails its restart with the same options with no write. With a clock
-that gives a later time at each read, an input, a pause and a continue each read it
-once, for their own record, also with the owner's revision moved by another Run's create
-(then the sample comes first, and the Run view that the engine journals takes the next
-one); a begin-Attempt reads it only for the Run view of the new Attempt, an Approval
-evidence that the owner refuses reads it not at all, and a cancel reads it once for its
-input, each later read being the time of a Run view journaled as the Run ends.
-`room_for_a_stop` also shows that at the admission limit a cursor record that adds the
-Resource's key or lengthens its sequence's encoding (255 to 256) is not admitted and
-one that grows nothing always is, and, for an opened Resource `document` whose key the
-recorded state at the admission limit lacks, that its next entry writes no row (no
-input and no cursor record of it) and leaves the cursor unchanged, at the start and at
-the following input, and that a cancel then commits with its stop marked.
-
-`cursor_transition`: a Resource `document` at a rate whose actual for one minute's use
-encodes in 400 bytes, closed on a pause: at the admission limit, its next entry, which
-gives the root the closed event and settles the open's held Budget with that actual in a
-same-width cursor advance, writes no row and leaves the cursor and the Budget unchanged.
-A cursor record whose projected step fails (its Budget command names a holder with no
-Budget) is not admitted, also with room.
-With room for that cursor transition alone, the check before its first commit passes,
-the closed event commits (the root's invocation entry takes room), and the check before
-its cursor record refuses it: its input and result stay, and the cursor and the Budget
-are unchanged; with the padding then taken out of the recorded state, the next start
-reads the entry again from the same cursor, commits no input of it again, and commits its
-cursor record and the Budget settlement. A slot that waits on a blocked Resource (the
-open's) stays open after a wake at its own deadline (40,000, before the Run deadline of
-60,000), and the Run's stop (a cancel) settles it `unknown` with no actual; at request
-cap 1 a wake at the cap ends the Run `out_of_budget` (reason `"request_cap"`) and the
-stop retains that slot, still running after the Run ends with the entry unconsumed. With
-that entry blocked, the host begins Attempt `second`: in the state that the start
-records with its Run view, before any later cursor, the open's slot is settled
-`unknown` with no actual, its Budget entry is still held and the Resource's cursor has
-not moved. A
-child of a nested action opens a Resource `document` with its own Budget and closes it
-on a pause; the host begins Attempt `second`, whose Run view settles the parent with no
-actual: the Resource's next entry settles the child's held Budget at the 400-byte
-actual, after which the engine charges the parent that amount (`:nested_actual`). With
-room for that cursor transition alone (the size that the check before this revision
-took) the transition is not admitted, and by the fold alone the charge after it fails
-the bound; with room for the transition and the charge's counted bound (twice the
-amount's bytes and 32) it is admitted, one byte less it is refused, and the charge
-keeps the bound; through the engine, with room for the cursor transition alone, the
-entry writes no row, no charge is written, and the Unit reopens with the cursor
-unchanged. The reported case: a child's Resource reservation of 2^40 settled at actual
-1 in a same-width advance whose step grows neither control nor the slots (the premise,
-checked) is refused at the admission limit, where a cursor-only advance with no Budget
-command is still admitted, and each admitted padding keeps the bound with the parent's
-charge after it. That charge's measured growth in this case is zero, within its counted
-bound: the test shows the refusal of a cursor with a Budget command that grows neither
-map and the cursor-only exemption, not a positive growth of that charge. The reported
-paused parent: in a v1 Run under
-`budget_rule: :pause`, a nested child that finished with a tool call still running,
-paused, gets the tool's result with a 70 KiB actual: `{:error, :record_size}` with no
-row and the tool slot open (the parent's outcome would keep the actual twice in its
-slot); an actual of 7 is applied and the parent keeps its outcome as its pending input.
-A nested child asks in one request for a tool call (dispatched with no Approval) and a
-finish of 60,000 bytes that waits for Approval, under `budget_rule: :pause` with a root
-Budget of 5; in each order (the tool's result before the Approval, and the Approval
-before the result) a result with a 40,000-byte actual gives `{:error, :record_size}`,
-appends no record of the result (the call adds only a Run view and its result row,
-journaled before its check) and leaves the tool slot open; a result with
-actual 7 is applied, and once the finish is kept the parent's outcome, which spends the
-root Budget, pauses the Run and keeps that outcome as the parent's pending input with
-actual 7 and the finish payload.
-
-`completion_by_its_finish_record`: a root finish held for Approval, settled by its
-correlated outcome and named as the source of another root finish, completes the
-Run: the owner records `:completed` (reason `"engine"`) and `result/3` gives the
-held finish's action. `losing_cancel_keeps_the_work`, through the public
-`control/4`: the outcome of a Resource open, which the control's `current/1` reads
-first, makes the root ask over request cap 1; the request-cap stop wins
-(`out_of_budget`, reason `"request_cap"`), the cancel records no cancel, and the
-retained local work `slow` keeps running, its task alive, and settles `completed`.
-An input that settles a running local work in its expiry pass cancels its task, with
-or without `cancel_work: true` in its context (ELZ-496, `expiry_cancels`), and one that
-holds `cancel_work: true` and settles nothing leaves the task running
-(`context_never_cancels`).
-
-`first_stop_wins`, in v1 and v2: a completion pending after a crash at the owner
-command while local work runs is recorded by the owner (`:completed`, naming the
-retried row; `result/3` gives the completion) after a restart past the Run deadline
-whose recorded loss makes the lifecycle ask for `out_of_time`, and from the crashed
-state the fold of a wake past the deadline, a cancel and a wake at the request cap each
-keeps it with no charge stop or cancel record (the local work still runs after the
-cancel and the wake at the cap); a cancel that settled running local work in its own
-step stays pending through the fold of a wake past the deadline and a wake at the
-request cap with no charge stop, and the restart past the deadline records
-`:cancelled`. `losing_request_leaves_no_trace`: with `:completed`, `:cancelled` and
-`:failed` pending after a crash at the owner command (local work `slow` running, closed
-by a pending cancel; asks `ask` and `pay` waiting), each of a wake past the Run
-deadline, a cancel, an answer of `pay` whose actual 5 spends the Budget of 5 and a wake
-at the request cap is journaled as the engine journals an input. The restart completes
-the owner with the pending stop and its own reason (`"engine"`, `"pattern"` for a
-failure), the end of the Run settles `slow`, `ask` and `pay` with no charge stop, and
-the step kept the stop, its completion and its cancel record and closed no local work.
-
-On the revision at commit 735214f8 (the round before the bounded charges), temporary
-edits were negative controls, all 45 run in one batch against this file and
-`test/elzoo/run_engine_read_failure_test.exs` (100 tests), the engine restored byte for
-byte after each (checked with `cmp`); each made the named tests fail (that batch's
-results, not evidence for this revision):
-admission with no room for the mark (11: the wake and the cancel after the Run view of a
-200-byte Attempt, the cursor decision, the opened Resource's entry, both configuration
-tests, both ask tests, the nested start at request cap 1 and three `cursor_transition`
-tests; the groups `wake_without_room_is_not_given`, `the_switch_is_one_place` and
-`each_kind_without_a_slot` of `test/elzoo/run_engine_test.exs` fail too); a mark
-added whether or not the state passes the bound (2: the step at the bound raises after
-its input, and by the fold alone the cancel at the Run deadline with one byte less than
-its 468 fails the bound); a mark of another Attempt or another stop counted as a mark
-(1: the rollback-then-retake stop is delivered with two Attempts); a history read that
-checks only the mark's presence (1: the changed mark reads); the close before ELZ-215
-taken by the earlier fold (3: v1 and v2, and the host's own cancel); a terminal Run view
-replayed only while a stop is pending (1: the host's own cancel); a stop without a
-matching mark delivered in a Run with two Attempts (8: every two-Attempt refusal); an
-outbox offer that drains without the Unit check (1: the engine halts
-`:delivery_unknown`, not `:stop_origin_unknown`); a replacement Unit that records the
-loss of local work before it takes the owner's Run view (1); the cancel intent read
-from a caller's context (1); the drop of only a pending failure at a change of Attempt
-(24); the owner command at the owner's current Attempt (14: every stale-answer test);
-`install_lifecycle/3` replacing a pending stop other than a failure (14); a losing wake
-at the request cap that stops the charge (6); the owner's `:completed` taken from the
-source slot's kind (1); a cancel control that cancels the task of every running local
-work (1); a replay under the current fold only (4) and a v2 validation under the
-current fold only (4); the stop facts compared, with `==` in v2, in place of the whole
-state with `===` (4); a Resource cursor record committed with no check (6: the opened
-Resource's entry and five `cursor_transition` tests); each time bound removed, at an
-input's context deadline, the clock at an input and a control's times (2 each: the
-`bounded_times` refusal test and the test with the owner's revision not taken), the
-`run_deadline` start option (2: the refusal test and the restart of a journal started
-with 2^63), and at a later Run view and the Run view at the start (1 each); a
-configuration admitted without the room (2: the fresh and the rollover configuration);
-an action's admission that checks the room only for a child's first finish (2: both
-ask tests); the times checked after `current/1` (2: the test with the owner's revision
-not taken and the clock test); an outside event's clock above 2^63 - 1 taken as
-`:source_unavailable` (1); a binding deadline above 2^63 - 1 admitted (1); the cursor
-check sizing the cursor map alone (4: four `cursor_transition` tests); the v1 check of
-a new mark skipped (1: the cancel changed to `out_of_time`); a Run view at the largest
-revision refused at the start (1: the wake and the cancel at the largest revision and
-deadlines); the cursor record committed with no second check (1: the entry refused
-before its cursor record); an input that reads the clock again for its record (1: the
-clock test); a cursor check that admits a transition whose projection fails (1); a
-wait listed under the action ID taken to leave nothing to count (1: the ask with a
-shorter wait listed); a room of 693 bytes (4: both configuration tests and both ask
-tests); a nested start admitted by the state after its step alone (1: the nested start
-at request cap 1); admission that leaves out the charges that nested parents take
-after their children (1: the child's last Resource charge after a change of Attempt);
-a verified answer's actual admitted with no check (1: the answer of about 32 KiB); a
-fresh v2 outside event that reads the clock again when it is delivered (1: the
-one-sample test); a control that does not give a stored halt first (1: the binding
-deadline of 2^63); and a control's clock sample `nil` taken as a time (1: the cancel
-whose sample is `nil`). Listed finite scenarios, not a proof.
-
-On the revision before the bound counted a child's finish that waits for Approval
-(commit 7aea5934), 52 temporary edits (the 45 above, ported to its engine by applying
-their diffs, three of them rebuilt by hand where the code moved, and seven more: the
-retained parent record not counted, the no-growth exemption for a cursor with a Budget
-command, the room demanded in full of a step that sets a stop, no unmarked stop on a
-state recorded without the room, the dropped-pending-input check removed, no check of
-an answer while paused, and no per-slot bound on the deferred charges) were run in one
-batch against the same two files (107 tests), each copied over the engine and the
-engine restored and checked with `cmp` after each. 48 made named tests fail. Two (the
-retained parent record not counted, and the answer's check always passing) failed to
-compile in that batch, which shows nothing; corrected so they compile, in a second run
-(109 tests) they made named tests fail (the paused v1 parent; four answer tests). One
-(the room demanded in full of a step that sets a stop) failed no test in the batch; the
-test of a Budget-spending answer whose step and mark take part of the room was added and
-it fails in the second run. One (a nested start admitted by the state after its step
-alone) failed no test in any run: with it the byte-by-byte nested start test also
-passes, because that test finds its own least admitted padding (measured 68,772 bytes
-with the edit and 68,815 on that revision, 43 bytes apart, values of that fixture, not
-a policy) and at every padding it admits the stop is marked. The outcome differs: at a
-fixed padding in that band the edit admits the nested start and marks its stop where
-that revision refuses it `record_size`. No test asserts the outcome at a fixed padding
-there, so the tests do not detect that edit (a limit of these tests). So 51 of the 52
-edits made named tests fail across the two runs, not in one run. That inventory was not
-run on a later revision as such. At commit 815d4362 one temporary edit, the bound counting only the
-finish that a child keeps (not one that waits for Approval), was made in place and made
-the test of the 60,000-byte finish fail (its 40,000-byte actual applied, before the
-Approval); the engine was restored byte for byte and the test passed again. On the engine
-of commit 350340f7 (the engine of 8323c705) three temporary edits, each made in place and
-the engine restored byte for byte after it, made named tests fail: the retained parent
-record counted for every open parent, also one whose child has no finish (two of the
-four admission tests of `test/elzoo/run_engine_test.exs` run with it: the nested starts
-refused out of order and the root's state that can grow, a refused later start
-admitted), the retained record never counted (the paused v1 parent with a 70 KiB actual
-and the 60,000-byte finish waiting for Approval), and a stop-setting step that keeps none
-of the room after its mark (the nested start at request cap 1: 38 bytes left after the
-mark, not 227). Those are results of the revisions named, not of this one. Listed finite
-scenarios, not a proof.
-
-`test/elzoo/run_engine_deadlines_test.exs` exercises `deadlines/1` in four groups
-on disposable PostgreSQL, each read checked against the `phase` of `status/1`.
-`deadlines_follow_the_lifecycle`: a new Run reads the start option and no pause
-deadline; a `pause` control gives its `pause_deadline`, a second `pause` keeps
-it, and a later `continue` gives its new Run deadline and no pause deadline; an
-internal pause under `budget_rule: :pause` (the first excess at request cap 1, in
-the step of a local-work outcome) gives the `pause_deadline` that the context
-callback gave for that outcome record, not the start input's; a `continue` with
-another Run deadline that is applied while an exhausted monetary Budget keeps the
-Run paused leaves the read at the old Run deadline and the pause deadline.
-`deadlines_after_restart`: after a `continue`, and separately after an internal
-pause, a restart of the engine and its Unit on the same journal with the original
-start options reads the committed values, also with the context callback since
-changed. `deadlines_at_the_end`: a wake at the Run deadline that a `continue` set
-(not the start option), and a wake at the pause deadline of a paused Run, end the
-Run `:out_of_time`; the read keeps the Run deadline and gives no pause deadline.
-`deadlines_wait_for_the_engine`: a read queued while the gate of an input blocks
-has no reply 5,500 ms after it is queued and then gives the `:waiting` phase of
-the committed input, equal to `status/1`. Four temporary negative controls each
-made named tests fail and were reverted: the start option read instead of the
-committed Run deadline, the pause deadline read in every phase, the pause deadline
-read from a new context sample, and the 5,000 ms default call limit. Listed
-finite scenarios, not a proof.
-
-`test/elzoo/run_engine_read_failure_test.exs` exercises journal lookups that
-cannot read the whole history on disposable PostgreSQL, through a Store that
-only the engine reads through and that replaces one scan read on request (the
-Unit writes through the plain Store): `read_fault_store` (each fault gives, for
-one read, `{:error, :unavailable}`, `{:error, :malformed}` from a gap reply,
-`{:error, {:pruned, 1}}` or a page whose head has low-water 1),
-`input_lookup_fails` (for each fault `input/4` returns `{:error, :unavailable}`,
-the journal gains only the Run view that `current/1` committed before the
-lookup, the engine runs with `reconciliation: nil`, and the same input then
-applies), `control_lookup_fails` (for each fault pause, continue and cancel each
-return `{:error, :unavailable}` with the journal unchanged, and each applies when
-sent again), `cancel_halts_after_commit` (for each fault the cancel commits,
-the read of the winner of the next Run view in its drain fails, the control
-returns `{:error, :cancel_unknown}`, the cancel record stays and the engine is
-halted `:unavailable`), `local_work_delivery_halts` (for each fault a v2
-local-work outcome whose fenced lookup reads and whose Run-view winner read in
-`current/1` fails leaves the engine halted `:unavailable` with the outcome not
-committed), `local_work_delivery_without_halt` (a v2 local-work outcome
-delivered after the Unit was stopped: its `current/1` recovers a replacement
-Unit, keeps the running local work that the engine holds (no `local_restart`) and
-ends at a `wait_event` whose source head fails, with no halt; the outcome is kept,
-not committed, and the next input resumes that recovery first and is not
-committed), `fresh_event_lookup_fails`
-(the v2 source read arms the fault, so it meets the lookup after the read: for
-each fault the outside event returns
-`{:error, :unavailable}`, the journal gains only the Run view that `current/1`
-committed after the read and there is no halt; then the event commits, the
-winner read in its drain fails, and the same reply comes with the halt
-`:unavailable`, after which a paired replay is `{:ok, :unchanged}`, a changed
-one `{:error, :input_id_conflict}`, the halt stays and the source is not read
-again), `settled_retry_lookup_fails` (a refused outcome sent again after
-its slot settled and its request left the state: the lookup of its ID reads, the
-lookup of its admission fails, and the retry returns `{:error, :unavailable}`
-for each fault with the journal unchanged; then the same retry on the same
-engine is `{:ok, :duplicate}`), `winner_read_fails` (the ID of the engine's next
-Run view already holds another Run view: a failed read of the winner halts with
-`:unavailable` for each fault, also at the next call, and writes nothing; read,
-the winner is taken and the input applies) and `winner_contradicts` (the whole
-page and head that the Store gave just before the winner was committed, a
-protocol input under the Run view's ID, a gate record naming another request
-and an admission naming another occurrence each halt with `:integrity_failure`),
-and `unfinished_replacement_recovery` (ELZ-434: for both the v2 ready
-`wait_event` source-head fault across `input/4`, `control/4`, the v2
-outside-event path with `ReadFaultStore` exposing `:fold`, and
-`accept_local_work_input/3`, and the v1 pending resource `pause_deadline` fault
-across `input/4`, `control/4`, and v1 `:durable_unit_input` delivery, a
-non-halting replacement recovery failure commits no record for the failed call's
-own ID and records the unfinished recovery stage, and clearing the fault and
-sending the next call resumes and finishes recovery before committing the next
-call's input without repeating recovery records; a pending `%Outbox.Item{}`
-delivered between the failed recovery and the next call or hitting a replacement
-recovery failure resumes recovery first without halting `:delivery_unknown` and
-keeps the live replacement PID; a `local_work` task started by the replacement
-Unit settles by its actual outcome both when completing after recovery and when
-arriving while the fault persists; a same-Unit non-halting failure after a
-committed Run view keeps `status/1` showing the committed view, and a halt in
-the same position shows the halt).
-Temporary edits are negative controls: the bare match restored (seven tests
-fail: the engine process exits, or the local-work delivery leaves no halt), the
-control error left to the existing else clause (`{:error, :invalid_control}`),
-the cancel error left to `:cancel_unknown` (`control_lookup_fails` fails), the
-cancel's `halted: nil` guard removed (`cancel_halts_after_commit` gets
-`{:error, :unavailable}`), the halted state of a local-work delivery dropped
-(`local_work_delivery_halts` sees no halt), the unfinished-recovery marker
-dropped (seven tests fail, ELZ-482: `local_work_delivery_without_halt` sees the
-held work settled, four `unfinished_replacement_recovery` tests commit the call's
-own input before the recovery (the four-caller, outbox-between, outbox-item and
-replacement-started tests), and the two kept-outcome tests find no kept outcome), `recover_local/1` run again on the live replacement with
-the held-work guard of ELZ-482 removed (seven tests fail: the held local work is
-settled `local_restart`; with the guard kept, running `recover_local/1` again no
-longer fails any test, since the engine holds the replacement-started task), the
-pre-call state restored on a replacement failure in `with_current_unit/2` (three
-tests fail: the outbox-item case observes the restored stopped PID, and in the
-replacement-started `local_work` test and the buffered-result test the task,
-whose ref the restored state does not hold, is settled `local_restart`), the pre-call
-state restored on a same-Unit failure (the same-Unit test fails: `status/1`
-shows the previous view), the failed admission read taken as
-no admission, in its lookup or in the recheck (`{:error, :input_id_conflict}`),
-a failed winner read taken as `:integrity_failure`, and a page whose head has
-low-water above zero taken as whole (seven tests fail: the `:low_water` case
-applies, is a duplicate, or leaves no halt). Listed finite scenarios, not a proof.
-
-`test/elzoo/run_engine_test.exs` exercises renewals of the Run owner (ELZ-429) on
-disposable PostgreSQL. A second test of
-`retained_slot_closes_after_its_deadline (one step)` renews the owner through
-`RunApprovalRelease.renew/2` before the child's result at 15,000 ms: the parent
-gets the child amount 5 in the same step, the child Budget commits 5, no
-`:nested_actual` and no outcome record is written, and the result's own record is
-the one record that the input adds. The group `renewal_is_not_a_transition` has seven
-tests. `several renewals between the commands of a live Run`: an ASK tool call and a
-finish that names it, with two renewals after the start, the request, the consent
-and the result, give the journal (record kinds, occurrences, actuals, times and
-phases) of the same Run without renewals and the same kinds of owner Run records in
-the same order (not equal records: the terminal record holds its completion
-revision, which the renewals move); every `:run_view` follows an owner record that
-is not a renewal, and the Run is completed.
-`an Approval request and its evidence among renewals`: the request, with the intent
-that the dispatch path binds, gets one `:run_view` at the engine's next read after
-the renewals, the evidence one at its own revision right after the command, a wake
-after renewals alone none, and the journal and views equal those without renewals
-but for the revision read. `a release and a re-claim`: after renewals, a released
-and re-claimed lease and a new owner, the reopened engine journals one `:run_view`
-at the claim revision with unchanged facts, and a later wake none.
-`a replacement owner after renewals`: the replacement on the renewed token reports
-the revision of the last Run record before the renewals as `renewed_since`, the
-reopened engine adds no row, the replacement refuses `conflict` to commands that
-name the revision before the renewals or between them, and the engine's consent
-applies on a freshly read revision with its `:run_view` at the evidence revision.
-`a new Attempt after renewals` and `an outcome after renewals`: a `begin_attempt` or
-a completion on the owner between renewals is journaled at the next wake, with the
-slots, Budgets and journal of the same change without renewals (the dispatched tool
-call `unknown`, no actual, its reservation held). `an owner view without
-renewed_since`: through a test owner whose `status/2` replies lack the field, a
-renewal before the child's result of the one-step case gives, as before ELZ-429, a
-`:run_view` at the renewed revision that closes the parent, then the result's record
-and a `:nested_actual` record (parent actual 5); after one more renewal a restart of
-the engine against the owner itself replays that journal to an equal state with no
-new row, and a wake then adds only its own record. Four temporary negative controls
-each made named tests fail and were reverted: a `:run_view` committed for a
-renewal-only change (the one-step test with a renewal fails: a `nested_actual`
-record is written; so do the group's tests of several renewals, of the Approval
-request and evidence, of the replacement owner and of the owner view without
-`renewed_since`, at its restart), the owner's `renewed_since` set from its startup
-floor (the replacement test fails: the reopened engine commits a record, before its
-owner-status check), `renewed_since` counted from Run records only (the release test
-fails: no `:run_view` after recovery, before its owner-status check) and the
-suppression without its boundary check (the document publication test, both
-one-step tests and every test of the group but the one without `renewed_since`
-fail). Listed finite scenarios, not a proof.
 
 ## Changes
 
@@ -3380,3 +2234,27 @@ fail). Listed finite scenarios, not a proof.
   affected; a stream without a checkpoint was not. **To move:** copy the
   updated source; `{:error, :unavailable}` remains the answer when the recovery
   read itself fails.
+- **2026-12-24:** breaking. `start_link/1` refuses options without
+  `evidence: %{writer: writer, stream: stream}` (or with `evidence: nil`) with
+  `{:error, :invalid_options_or_recovery}`, before it starts a Unit. Host
+  construction always listed `evidence` as a required fact, but the option check
+  accepted its absence: such an engine ran until its first `:completed` or
+  `:failed` stop and then stopped with a `KeyError` while it built the completion
+  evidence row, at every restart again, and the Run owner never recorded the
+  outcome. **What breaks:** a start without `evidence` is refused where it was
+  accepted. **To move:** pass the evidence Writer and stream, as Host construction
+  states; a host that already does sees no change. The cold readers
+  (`read_result/3`, `read_transcript/3`) keep their optional `:evidence`.
+- **2026-12-24:** the README states the reader's page size as it is since
+  2026-12-10 (up to 64 rows per Store page, each row charged after its page is
+  read); it still said one row per page. No code or API change.
+- **2026-12-24:** the README no longer narrates the tests group by group under
+  "Grounding and limits" (about 1,150 lines): `piece.json` `grounding` holds
+  that narration, per test file, and was the more complete copy. Statements of
+  behaviour that only the narration made are kept as a list at the head of that
+  section; the "Limits of ..." paragraphs are kept, one of them corrected. Three
+  statements are corrected to the code: a journal lookup uses the Store's key
+  index where there is one (since 2026-12-10), recovery defers a loss when a held
+  report or retained input can already be given or the loss does not fit,
+  and an unpaired replay also stops the live
+  `EffectIntent` owners before it replies. No code or API change.

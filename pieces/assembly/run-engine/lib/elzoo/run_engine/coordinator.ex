@@ -4647,11 +4647,10 @@ defmodule Elzoo.RunEngine.Coordinator do
     end
   end
 
+  # Required: a completion stop appends its evidence row through this Writer and stream
+  # (completion_evidence/4), so an engine without them could not deliver one.
   defp valid_evidence_map?(opts_map) do
     case Map.fetch(opts_map, :evidence) do
-      :error ->
-        true
-
       {:ok, %{writer: _, stream: stream} = ev} when is_map(ev) and not is_struct(ev) ->
         map_size(ev) == 2 and is_binary(stream)
 
