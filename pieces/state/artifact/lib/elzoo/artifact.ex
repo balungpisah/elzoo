@@ -554,8 +554,8 @@ defmodule Elzoo.Artifact do
   append through any path: `commit` re-checks the gate before every
   `staging → committed` transition (covering manual `stage`+`commit` and
   `put`), so the early check here only fails faster. With no committed
-  head there is no access face yet and appends follow the base mutation
-  rule (tenant equality) — the first commit establishes the face. The new
+  head there is no additional head gate. Direct commit still enforces the
+  staged access terms. The first commit establishes the face. The new
   version's declared `access` is the caller's own declaration: a caller
   who passed the head's terms may narrow or widen them (widening policy
   beyond the recorded terms is consumer-owned; the presented identity is

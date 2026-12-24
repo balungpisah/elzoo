@@ -608,7 +608,8 @@ Timestamps use nonnegative signed-bigint Unix milliseconds.
 ## Changes
 
 - 2026-12-24 — Direct `commit` and `abort` now require the target version's
-  access terms and expiry. These operations, `get` and `delete` may return
+  access terms and expiry, including the first direct commit. This supersedes
+  the earlier first-commit guidance below. These operations, `get` and `delete` may return
   `:access_denied` or `:expired` before a state error such as `:deleted`.
   Use an admitted principal for a separate commit or abort. For a write
   granting access only to someone else, use `put` or `new_version`.
