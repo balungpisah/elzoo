@@ -315,11 +315,6 @@ mod Elzoo.Authorization
 
   @total true
   @reducible
-  fn rule_applies(r: AuthRule, a: AuthAction, w: AuthWrite) -> Bool =
-    both(action_matches(r, a), write_matches(r, w))
-
-  @total true
-  @reducible
   fn rev_rules(xs: List(AuthRule), acc: List(AuthRule)) -> List(AuthRule) =
     match xs
       [] -> acc

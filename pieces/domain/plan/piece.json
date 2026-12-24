@@ -25,7 +25,7 @@
     "Only a replacement's first grant is checked: a host starting it before an old grant must not renew into that grant. The 70-byte grant IDs assume SHA-256 collision resistance. Migrate old grants, revocation references and IDs in stored cancel results together or stay on the old copy; no dual-ID mode.",
     "The trusted time, the storage of the returned grants and fee lines, the application of revocations and withdrawn fee lines, and the past-due reading are the host's; the Piece has no timer and with renew_ahead_ms 0 the time between end_ms and the host's renewal is a gap in the tenant's entitlement.",
     "UTC only, monthly and yearly intervals only; a period boundary keeps the anchor's UTC time of day. One open subscription per tenant. No proration, refund, tax, dunning or invoice.",
-    "The selected Cure laws are equalities over literal dates; the rule over every anchor day and month is test evidence (an exhaustive test against an independent oracle), not a proof. The :calendar conversion, the renewal and cancel decisions and every SQL step are test-grounded.",
+    "The selected Cure checks are equalities over literal dates; the rule over every anchor day and month is test evidence (an exhaustive test against an independent oracle), not a proof. The :calendar conversion, the renewal and cancel decisions and every SQL step are test-grounded.",
     "The state/tenant-isolation limits apply: the table owner can turn forcing off or drop the policies, and a superuser or BYPASSRLS role ignores them, so production connects as a non-owner, non-bypass application role with the README grants. The consumer Repo's query telemetry still receives the scope parameters (the tenant).",
     "READ COMMITTED is a consumer Need that the Piece checks (current_setting('transaction_isolation') before any table query of a write) but cannot set.",
     "domain/entitlement is a dependency for its grant shape and the tests' resolve/3 calls; the library code does not call it.",
@@ -41,61 +41,61 @@
   ],
   "grounding": [
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "february_2024_has_29_days",
       "claim": "days_in_month(2024, 2) == 29 reduces to True() (a year divisible by 4 and not by 100)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "february_2100_has_28_days",
       "claim": "days_in_month(2100, 2) == 28 reduces to True() (divisible by 100, not by 400)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "february_2000_has_29_days",
       "claim": "days_in_month(2000, 2) == 29 reduces to True() (divisible by 400)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "february_2027_has_28_days",
       "claim": "days_in_month(2027, 2) == 28 reduces to True() (not divisible by 4)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "january_31_month_1_is_february_28",
       "claim": "The monthly boundary 1 of a 31 January 2027 anchor is 28 February 2027 (clamped)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "january_31_month_2_is_march_31",
       "claim": "The monthly boundary 2 of a 31 January 2027 anchor is 31 March 2027 (from the anchor, not from 28 February)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "january_31_month_13_is_february_29",
       "claim": "The monthly boundary 13 of a 31 January 2027 anchor is 29 February 2028 (clamped in a leap year)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "february_29_year_1_is_february_28",
       "claim": "The yearly boundary 1 of a 29 February 2024 anchor is 28 February 2025."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "february_29_year_4_is_february_29",
       "claim": "The yearly boundary 4 of a 29 February 2024 anchor is 29 February 2028."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/plan_period.cure",
       "symbol": "march_15_k_0_is_the_anchor",
       "claim": "Boundary 0 of a 15 March 2026 anchor is the anchor's date."
@@ -130,7 +130,7 @@
     {
       "kind": "upstream",
       "provider": "cure",
-      "claim": "Relies on the pinned Cure compiler, kernel and audit for the selected laws and the compiled period rule, including Int division that truncates toward zero (floor division for the non-negative month indexes the boundary admits)."
+      "claim": "Relies on the pinned Cure compiler, kernel and audit for the selected equalities and the compiled period rule, including Int division that truncates toward zero (floor division for the non-negative month indexes the boundary admits)."
     },
     {
       "kind": "upstream",

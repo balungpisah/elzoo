@@ -260,7 +260,7 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
 - Only the **first** grant of a replacement is checked against canceled subscriptions. It may
   end exactly where an older grant starts. The host must not renew it into the older grant.
 - No proration, refund, tax, dunning, timer or invoice.
-- The rule over every day is test evidence, not a proof: the selected Cure laws are equalities
+- The rule over every day is test evidence, not a proof: the selected Cure checks are equalities
   over literal dates.
 - The `state/tenant-isolation` limits apply: the table owner can turn forcing off or drop the
   policies, and a superuser or `BYPASSRLS` role ignores them. The consumer Repo's query
@@ -272,7 +272,7 @@ with the old revision is `:stale_revision`, after which `get/3` shows the commit
 
 ## Grounding
 
-- Proof: the selected Cure laws of `cure/elzoo/plan_period.cure`, each checked by the pinned
+- Type check: the selected equalities of `cure/elzoo/plan_period.cure`, each checked by the pinned
   Cure by reduction over literals: `days_in_month` of February 2024, 2100, 2000 and 2027 is 29,
   28, 29 and 28; the boundary of a 31 January 2027 anchor with `k` 1, 2 and 13 is 28 February
   2027, 31 March 2027 and 29 February 2028; of a 29 February 2024 yearly anchor with `k` 1 and 4,

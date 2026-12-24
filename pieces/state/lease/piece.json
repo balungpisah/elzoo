@@ -221,22 +221,22 @@
       "claim": "D6: free_refuses_renew, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "active_other_refuses_claim",
-      "claim": "D7: active_other_refuses_claim, ground admission decision law; checked by the pinned Cure, no shell or provider proof."
+      "claim": "D7: active_other_refuses_claim, fixed admission decision case; checked by the pinned Cure, no shell or provider proof."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "active_other_refuses_renew",
-      "claim": "D8: active_other_refuses_renew, ground admission decision law; checked by the pinned Cure, no shell or provider proof."
+      "claim": "D8: active_other_refuses_renew, fixed admission decision case; checked by the pinned Cure, no shell or provider proof."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "active_other_refuses_release",
-      "claim": "D9: active_other_refuses_release, ground admission decision law; checked by the pinned Cure, no shell or provider proof."
+      "claim": "D9: active_other_refuses_release, fixed admission decision case; checked by the pinned Cure, no shell or provider proof."
     },
     {
       "kind": "proof",
@@ -251,10 +251,10 @@
       "claim": "D11: free_permits_claim, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "active_holder_permits_renew",
-      "claim": "D12: active_holder_permits_renew, ground admission decision law; checked by the pinned Cure, no shell or provider proof."
+      "claim": "D12: active_holder_permits_renew, fixed admission decision case; checked by the pinned Cure, no shell or provider proof."
     },
     {
       "kind": "proof",
@@ -287,10 +287,10 @@
       "claim": "D17: release_free_is_idempotent, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "stale_other_refuses_release",
-      "claim": "D18: stale_other_refuses_release, ground admission decision law; checked by the pinned Cure, no shell or provider proof."
+      "claim": "D18: stale_other_refuses_release, fixed admission decision case; checked by the pinned Cure, no shell or provider proof."
     },
     {
       "kind": "proof",
@@ -317,40 +317,40 @@
       "claim": "D19d: stale_permits_complete, quantified admission decision law; checked by the pinned Cure, no shell or provider proof."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "compare_nat_before",
-      "claim": "S1: compare_nat_before, quantified comparison specification law over the structural mirror compare_struct (inductive Int, both constructors); the production compare/2 is finite-test-grounded against it, not proved; checked by the pinned Cure, no shell or provider proof."
+      "claim": "S1: compare_nat_before is a quantified equality for the structural comparison model. Tests compare it with production compare/2."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "compare_nat_after",
-      "claim": "S2: compare_nat_after, quantified comparison specification law over the structural mirror compare_struct (inductive Int, both constructors); the production compare/2 is finite-test-grounded against it, not proved; checked by the pinned Cure, no shell or provider proof."
+      "claim": "S2: compare_nat_after is a quantified equality for the structural comparison model. Tests compare it with production compare/2."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "compare_nat_same",
-      "claim": "S3: compare_nat_same, quantified comparison specification law over the structural mirror compare_struct (inductive Int, both constructors); the production compare/2 is finite-test-grounded against it, not proved; checked by the pinned Cure, no shell or provider proof."
+      "claim": "S3: compare_nat_same is a quantified equality for the structural comparison model. Tests compare it with production compare/2."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "compare_struct_before",
-      "claim": "S4: compare_struct_before, quantified comparison specification law over the structural mirror compare_struct (inductive Int, both constructors); the production compare/2 is finite-test-grounded against it, not proved; checked by the pinned Cure, no shell or provider proof."
+      "claim": "S4: compare_struct_before is a quantified equality for the structural comparison model. Tests compare it with production compare/2."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "compare_struct_after",
-      "claim": "S5: compare_struct_after, quantified comparison specification law over the structural mirror compare_struct (inductive Int, both constructors); the production compare/2 is finite-test-grounded against it, not proved; checked by the pinned Cure, no shell or provider proof."
+      "claim": "S5: compare_struct_after is a quantified equality for the structural comparison model. Tests compare it with production compare/2."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/lease.cure",
       "symbol": "compare_struct_same",
-      "claim": "S6: compare_struct_same, quantified comparison specification law over the structural mirror compare_struct (inductive Int, both constructors); the production compare/2 is finite-test-grounded against it, not proved; checked by the pinned Cure, no shell or provider proof."
+      "claim": "S6: compare_struct_same is a quantified equality for the structural comparison model. Tests compare it with production compare/2."
     },
     {
       "kind": "type",

@@ -324,7 +324,7 @@ AmbiguousRequirement(list))` and, defensively, `MissingRequirement` (an ASK
 rule without a requirement; Elixir validation rejects such a policy first).
 Elixir maps `DecideFailed` to `{:error, {class, reason}}`.
 
-## Selected laws (Cure-checked)
+## Selected laws and fixed cases (Cure-checked)
 
 Checked on the production Cure functions by pinned Cure, with negative
 controls (a mutated production source must be rejected) and a clean
@@ -340,7 +340,10 @@ pinned kernel does not reduce. If a listed law cannot be checked in its
 stated form during implementation, work stops and the exact Cure error is
 reported; the law is not weakened.
 
-| Law | Cure function | Statement |
+The two `ask_over_allow` equalities and `exceeded_writes_nothing` are
+type checks of fixed cases. The other rows give quantified or exhaustive laws.
+
+| Equality | Cure function | Statement |
 | --- | --- | --- |
 | `deny_absorbs_left`, `deny_absorbs_right` | `join` | `join(AuthDeny, v) = AuthDeny`, `join(v, AuthDeny) = AuthDeny` for all `v` |
 | `ask_over_allow_left`, `ask_over_allow_right` | `join` | `join(AuthAsk, AuthAllow) = AuthAsk = join(AuthAllow, AuthAsk)` |

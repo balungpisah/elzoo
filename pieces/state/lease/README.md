@@ -180,8 +180,11 @@ stamp (clock regression) refuses every operation except `seize`.
 
 ## Evidence and operations
 
-- `cure/elzoo/lease.cure`: 51 laws (C1–C9, R1–R5, G1–G9, D1–D19, S1–S6),
-  audit clean, negative controls rejected in the named law.
+- `cure/elzoo/lease.cure`: 51 checked equalities. C1–C9, R1–R5
+  and G1–G9 cover the classification, reading and clock tables. D1–D19
+  mix quantified decisions with five fixed cases (D7–D9, D12 and D18).
+  S1–S6 check the structural comparison model. The audit is clean and
+  the negative controls fail at the named equality.
 - `test/elzoo/lease_test.exs`: Memory scenarios LS1–LS21, LS25, LS27, the
   adapter-routed `confirm/2` owner seam, the law test and the OD-1a comparison
   over synthetic older and current PostgreSQL pg_constraint catalog rows (ELZ-416);
