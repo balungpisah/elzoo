@@ -70,6 +70,7 @@ are harmless for items that do not use the feature is an unverified assumption.
   Transport timeout `timeout`, other transport failures `transport`.
   Even when the HTTP status is known, an interrupted error body counts as
   `transport` and a timeout while reading it counts as `timeout`.
+  In either case the adapter drops the status, `retry_after` and the request ID.
 - `orphans` is always `[]` (creation is a single request).
 - The create body is prepared once at admission (`prepare/2` returns the exact
   body and `meta`, the outer beta value); `submit/2` sends the staged body
