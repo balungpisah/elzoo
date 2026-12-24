@@ -58,8 +58,10 @@ sends nothing:
 | `on_refusal_timeout_ms` | 1..min(10,000, total), default min(1,000, total): one `on_refusal` call |
 | `max_error_body_bytes` | 1..65,536, default 16,384: the raw body bytes handed to `on_refusal` |
 | `attempt_id` | optional, any term, default `nil`: handed back unchanged to `on_refusal` and used for nothing else |
+| `reuse_connections` | boolean, default `true`; `false` gives the call a connection of its own, see [Whose answer it is](#whose-answer-it-is) |
 
-Without `on_refusal` the last three are checked and have no effect.
+Without `on_refusal`, `on_refusal_timeout_ms`, `max_error_body_bytes` and
+`attempt_id` are checked and have no effect.
 
 These are construction settings of one call; there is no hot update. The
 endpoint is fixed (`https://api.anthropic.com/v1/messages`, HTTP/1, no retry,
@@ -184,7 +186,12 @@ coding (`gzip, chunked`) or a repeated `chunked`. The HTTP client refuses a
 response with more than one `content-length`, or with a length and a
 `transfer-encoding`: that call is `{:incomplete, :transport}` and the callback is
 not called. Trailers change neither the state nor `headers`. This Piece uses
-HTTP/1 only, so there is no HTTP/2 end of stream.
+HTTP/1 only, so there is no HTTP/2 end of stream. The HTTP client does not hand
+over the HTTP version, so an HTTP/1.0 response with `chunked`, a framing that
+RFC 9112 calls faulty, is `:complete` once its last chunk arrived.
+
+`:complete` says that the body is whole, not that the answer belongs to this
+call: read [Whose answer it is](#whose-answer-it-is) before you use it as proof.
 
 **Where.** The callback runs **in another process**, a child of the call's
 scope like a sink: `self()` is not the caller and the caller's process
@@ -207,7 +214,30 @@ came, remains before the deadline. The reading goes on for `error_type` until
 the deadline, so a result can carry an `error_type` from a body whose end the
 callback did not see.
 
-**Secrets.** Headers and body may hold account data. This Piece hands them to
+### Whose answer it is
+
+HTTP/1.1 has no request number in an answer: a client takes the next answer on
+the connection as the answer to its request. By default this Piece reuses
+connections, as HTTP clients with a pool do, and so **assumes** that the peer,
+and anything between, sends exactly one final answer per request. If a peer
+sends one more on a connection that the next call has already taken, that call
+gets it, and each later call on that connection can get the answer to an
+earlier request. This holds for every result, a `200` stream included, and a
+refusal is still handed over as `:complete`.
+
+A host that uses `:complete` as proof, for example that a call was free of
+charge, **sets `reuse_connections: false`**. Such a call opens a connection of
+its own. The cost is one connect and one TLS handshake per
+call. The rest rests on Finch, which drops a used connection when its idle time
+is over 0 clock units (nanoseconds on common systems): a reuse stays possible
+only if the clock reads the same value when the connection is given back and
+when it is taken again. (A `connection: close` request header would not close
+that gap: the HTTP client closes only on the peer's own `connection: close`, so
+none is sent.)
+
+### Secrets
+
+Headers and body may hold account data. This Piece hands them to
 the callback only: they are in no result, log or exception text of its own, and
 `inspect/1` of a `Refusal` shows only `status` and `body_state`. What the
 callback does with them is the host's responsibility. Finch's own telemetry
@@ -261,7 +291,8 @@ providers: Req, Finch, Jason, server_sent_events, Elixir, OTP.
   body, and the bodies that give `error_type: nil`) and the group
   `refusal_evidence` (what `on_refusal` is handed for each of the nine statuses,
   at and over the limit, for interrupted, stalled and encoded bodies, when it is
-  not called, and a failing or hanging callback), plus
+  not called, a failing or hanging callback, and an extra answer on a connection
+  with and without `reuse_connections`), plus
   a table of protocol order and type rules. Finite loopback scenarios over real
   HTTP/1.1 on the recorded files and on bytes the test cuts or adds. The
   `error` event is hand-built in the documented format and labelled so.
@@ -287,7 +318,8 @@ providers: Req, Finch, Jason, server_sent_events, Elixir, OTP.
   did not build the recorded request body.
 - Upstream: Req builds the request through the reused `Transport`. Finch
   runs `stream_while/5` synchronously, reporting status and headers
-  before data. This assumes the pinned Req pool naming and supervisor internals.
+  before data, and closes a used HTTP/1 connection at checkout when its idle
+  time is over `conn_max_idle_time`. This assumes the pinned Req pool naming and supervisor internals.
   Recheck these and the Finch callback contract when updating dependencies.
   The request skips Req's request steps, so Mint supplies the default user
   agent and the loopback seam does not auto-select IPv6 for literal addresses.
@@ -345,7 +377,8 @@ so they do not change a `:complete` result.
   change.
 
 - **2026-12-24 (additive):** new optional settings `on_refusal`,
-  `on_refusal_timeout_ms`, `max_error_body_bytes` and `attempt_id`, and the
+  `on_refusal_timeout_ms`, `max_error_body_bytes`, `attempt_id` and
+  `reuse_connections` (default `true`, the behaviour until now), and the
   struct `Elzoo.ProviderStream.Refusal`: a host can receive the status, all
   headers and the raw body of a provider refusal once, in a callback. Results,
   reasons and defaults are unchanged, and a call without `on_refusal` behaves

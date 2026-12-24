@@ -920,6 +920,52 @@ defmodule Elzoo.ProviderStreamTest do
       refute whole?.(length.("2") ++ coding.("chunked"), "{}")
     end
 
+    # The answer to the first request of connection n carries the id n. A second
+    # request on the same connection is met by one more answer first, as from a
+    # peer that sent an answer nobody asked for.
+    defp extra_answer_peer do
+      connections = :counters.new(1, [])
+      answer = fn id -> raw(402, ["x-id: #{id}", "content-length: 2"], "{}") end
+
+      Peer.start(fn s ->
+        :counters.add(connections, 1, 1)
+        :gen_tcp.send(s, answer.(:counters.get(connections, 1)))
+        with {:ok, _request} <- :gen_tcp.recv(s, 0, 10_000), do: :gen_tcp.send(s, answer.("extra"))
+      end)
+    end
+
+    defp ids(calls, settings) do
+      test = self()
+      origin = extra_answer_peer()
+      settings = Fixture.settings([on_refusal: &send(test, {:refusal, &1, self()})] ++ settings)
+
+      for _ <- 1..calls do
+        task =
+          Fixture.run(Fixture.read("text.ai-text.json"), Fixture.acking_sink(), settings, origin)
+
+        assert {:refused, :billing_error, _} = Task.await(task)
+        assert %{body_state: :complete, headers: [{"x-id", id} | _]} = handed()
+        id
+      end
+    end
+
+    test "reuse_connections: false gives each call the answer of its own connection" do
+      assert ids(4, reuse_connections: false) == ["1", "2", "3", "4"]
+    end
+
+    test "the declared limit: on a reused connection an extra answer is taken as the next call's" do
+      assert ids(2, []) == ["1", "extra"]
+    end
+
+    test "reuse_connections: false leaves a stream as it is" do
+      origin = Peer.start(Fixture.whole(Fixture.read("text.sse")))
+      payload = Fixture.read("text.ai-text.json")
+      settings = Fixture.settings(reuse_connections: false)
+
+      assert {:complete, _} =
+               Task.await(Fixture.run(payload, Fixture.acking_sink(), settings, origin))
+    end
+
     test "trailers after the last chunk change neither the state nor the headers" do
       headers = ["transfer-encoding: Chunked"]
       trailers = "0\r\nx-t: 1\r\ncontent-length: 9\r\ncontent-encoding: gzip\r\n\r\n"
@@ -1165,6 +1211,7 @@ defmodule Elzoo.ProviderStreamTest do
             [max_error_body_bytes: 0],
             [max_error_body_bytes: 65_537],
             [on_refusal_timeout_ms: 0],
+            [reuse_connections: nil],
             [on_refusal_timeout_ms: 5_001],
             [total_timeout_ms: 60_000, on_refusal_timeout_ms: 10_001]
           ] do

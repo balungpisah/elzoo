@@ -40,7 +40,8 @@ defmodule Elzoo.ProviderStream do
     :on_refusal,
     :on_refusal_timeout_ms,
     :max_error_body_bytes,
-    :attempt_id
+    :attempt_id,
+    :reuse_connections
   ]
   @required [:credentials, :models, :max_result_bytes]
   @max_error_body 16_384
@@ -50,7 +51,8 @@ defmodule Elzoo.ProviderStream do
     ack_timeout_ms: 1_000,
     on_refusal: nil,
     max_error_body_bytes: @max_error_body,
-    attempt_id: nil
+    attempt_id: nil,
+    reuse_connections: true
   ]
   @refused [
     :provider_invalid_request,
@@ -332,6 +334,7 @@ defmodule Elzoo.ProviderStream do
          true <- integer?(c.total_timeout_ms, 300_000),
          true <- integer?(c.receive_timeout_ms, min(30_000, c.total_timeout_ms)),
          true <- integer?(c.ack_timeout_ms, min(10_000, c.total_timeout_ms)),
+         true <- is_boolean(c.reuse_connections),
          true <- is_nil(c.on_refusal) or is_function(c.on_refusal, 1),
          true <- integer?(c.max_error_body_bytes, 65_536),
          # The default follows a short total, so it never makes a call invalid.
@@ -719,7 +722,7 @@ defmodule Elzoo.ProviderStream do
 
     request = Transport.request(body, key, c, nil, seam)
 
-    case stream_http(request, receive_part) do
+    case stream_http(request, receive_part, c.reuse_connections) do
       {:ok, {:stream, framer, _}} ->
         case Framer.eof(framer, nil, block) do
           {:halt, _, _} -> :source_stop
@@ -741,8 +744,12 @@ defmodule Elzoo.ProviderStream do
     end
   end
 
-  defp stream_http(request, receive_part) do
+  defp stream_http(request, receive_part, reuse?) do
     {opts, pool} = Keyword.split(request.options.finch, [:pool_timeout])
+    # Finch checks a used connection's idle time at checkout and drops it when it
+    # is over this bound. The option is part of the pool's name, so these calls
+    # never share a pool with calls that reuse connections.
+    pool = if reuse?, do: pool, else: Keyword.put(pool, :conn_max_idle_time, 0)
     name = Req.Finch.pool_name(pool)
     child = {Finch, name: name, pools: %{default: pool}}
 
