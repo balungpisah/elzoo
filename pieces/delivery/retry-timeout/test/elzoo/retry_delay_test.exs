@@ -366,6 +366,12 @@ defmodule Elzoo.RetryDelayTest do
     end
 
     :ok = :sys.install(pid, {hook, nil})
+
+    :sys.replace_state(pid, fn state ->
+      :rand.seed(:exsss, {357, 357, 357})
+      state
+    end)
+
     t0 = System.monotonic_time(:millisecond)
     {:ok, _ref} = Runner.submit(pid, request("j"))
     assert_receive {:first_retry, target}, 2000
@@ -418,8 +424,12 @@ defmodule Elzoo.RetryDelayTest do
 
     assert t0 + b <= target and target <= t1 + b
 
-    # A not-dispatched retry waits j in 0..b. This fails by chance only when the drawn
-    # j lies within t1 - t0 of b, probability about (t1 - t0 + 1) / 3_600_001.
+    # Full jitter includes b. Reproduce the runner's first draw and check
+    # its actual delay, using a seed whose draw distinguishes it from b.
+    {draw, _} = :rand.uniform_s(@two32, :rand.seed_s(:exsss, {357, 357, 357}))
+    j = spread(draw - 1, b)
+    assert j < b
+
     {t0, target, t1} =
       retry_window("rejected", "not_dispatched",
         jitter: :full,
@@ -428,6 +438,7 @@ defmodule Elzoo.RetryDelayTest do
       )
 
     assert t0 <= target and target <= t1 + b
+    assert t0 + j <= target and target <= t1 + j
     assert target < t0 + b
   end
 

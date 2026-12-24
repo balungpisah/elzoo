@@ -145,7 +145,7 @@
     },
     "config": {
       "status": "supported",
-      "contract": "Construction-time capacity, validated policy, positive attempt timeout, callbacks and caller-supervised Task.Supervisor; no hot updates.",
+      "contract": "Construction-time capacity, validated policy, positive attempt timeout, callbacks and caller-supervised Task.Supervisor. Deadline admission requires an integer Unix-millisecond now_ms sample. A raise, throw, exit or non-integer sample refuses that request with invalid_clock. No hot updates.",
       "evidence": [
         "test/elzoo/retry_policy_test.exs",
         "test/elzoo/retry_runner_test.exs"

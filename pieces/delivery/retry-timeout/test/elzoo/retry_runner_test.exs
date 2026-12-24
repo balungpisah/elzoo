@@ -258,6 +258,48 @@ defmodule Elzoo.RetryRunnerTest do
     end
   end
 
+  for failure <- [:raise, :exit, :throw, :float, :invalid] do
+    test "clock #{failure} refuses only the new deadline request" do
+      parent = self()
+
+      clock = fn ->
+        case unquote(failure) do
+          :raise -> raise "clock failed"
+          :exit -> exit(:offline)
+          :throw -> throw(:offline)
+          :float -> 0.5
+          :invalid -> nil
+        end
+      end
+
+      pid =
+        runner(
+          fn req ->
+            send(parent, {:attempt, req["message_id"], self()})
+
+            receive do
+              :finish -> result(req)
+            end
+          end,
+          capacity: 2,
+          now_ms: clock,
+          attempt_timeout_ms: 10_000
+        )
+
+      assert {:ok, ref} = Runner.submit(pid, request("held"))
+      assert_receive {:attempt, "held", task}, 1_000
+
+      assert {:error, :invalid_clock} =
+               Runner.submit(pid, request("new", %{"deadline_unix_ms" => 2000}))
+
+      bounds(pid, 1)
+      send(task, :finish)
+      assert {:completed, _} = settlement(ref)
+      assert bounds(pid).settled == 1
+      refute_received {:attempt, "new", _}
+    end
+  end
+
   test "admission expiry, long chunked timer and deadline during backoff" do
     parent = self()
     pid = runner(fn _ -> send(parent, :should_not_dispatch) end)
@@ -634,6 +676,7 @@ defmodule Elzoo.RetryRunnerTest do
     ]
 
     for bad <- [
+          {:validated, %{}},
           base ++ [capacity: 2],
           base ++ [unknown_opt: true],
           Keyword.put(base, :task_supervisor, true),
@@ -642,6 +685,7 @@ defmodule Elzoo.RetryRunnerTest do
           Keyword.put(base, :task_supervisor, {:via, true, :sup})
         ] do
       assert {:error, :invalid_options} = Runner.start_link(bad)
+      assert {:stop, :invalid_options} = Runner.init(bad)
     end
   end
 

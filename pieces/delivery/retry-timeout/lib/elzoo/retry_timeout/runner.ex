@@ -27,7 +27,7 @@ defmodule Elzoo.RetryTimeout.Runner do
 
   def start_link(opts) do
     case validate_options(opts) do
-      {:ok, validated} -> GenServer.start_link(__MODULE__, {:validated, validated})
+      {:ok, _} -> GenServer.start_link(__MODULE__, opts)
       {:error, :invalid_options} -> {:error, :invalid_options}
     end
   end
@@ -36,11 +36,6 @@ defmodule Elzoo.RetryTimeout.Runner do
   def snapshot(runner), do: GenServer.call(runner, :snapshot)
 
   @impl true
-  def init({:validated, validated}) do
-    Process.flag(:trap_exit, true)
-    {:ok, validated}
-  end
-
   def init(opts) do
     case validate_options(opts) do
       {:ok, validated} ->
@@ -120,12 +115,8 @@ defmodule Elzoo.RetryTimeout.Runner do
   defp admission(state, request) do
     with {:ok, _} <- phase(Envelope.decode(request)),
          false <- Map.has_key?(request, "attempt_id"),
-         false <- Enum.any?(state.ops, fn {_, op} -> op.identity == identity(request) end) do
-      remaining =
-        if Map.has_key?(request, "deadline_unix_ms"),
-          do: request["deadline_unix_ms"] - state.now.(),
-          else: nil
-
+         false <- Enum.any?(state.ops, fn {_, op} -> op.identity == identity(request) end),
+         {:ok, remaining} <- remaining(request, state.now) do
       cond do
         not is_nil(remaining) and remaining <= 0 ->
           {:error, {:expired, result(request, "timed_out", "not_dispatched", "permanent")}}
@@ -151,6 +142,17 @@ defmodule Elzoo.RetryTimeout.Runner do
          )}
     end
   end
+
+  defp remaining(%{"deadline_unix_ms" => deadline}, clock) do
+    case clock.() do
+      now when is_integer(now) -> {:ok, deadline - now}
+      _ -> {:error, :invalid_clock}
+    end
+  catch
+    _, _ -> {:error, :invalid_clock}
+  end
+
+  defp remaining(_, _), do: {:ok, nil}
 
   @impl true
   def handle_info({task_ref, response}, state) when is_reference(task_ref) do

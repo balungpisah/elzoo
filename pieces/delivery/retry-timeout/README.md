@@ -78,7 +78,11 @@ required; invalid start options return :invalid_options.
 submit/2 returns {:ok, ref}, {:error, {:saturated, result}} (rejected/
 not_dispatched/unavailable), {:error, {:expired, result}} (timed_out/
 not_dispatched/permanent), or fixed validation errors (:attempt_id_present,
-:operation_in_flight, {:envelope, reason}). Admission never dead-letters.
+:operation_in_flight, :invalid_clock, {:envelope, reason}). A request with a
+deadline needs an integer Unix-millisecond sample. A raise, throw, exit or
+non-integer result from now_ms gives {:error, :invalid_clock} before admission
+and leaves existing operations running. The clock runs synchronously and
+must return promptly. Requests without deadlines skip it. Admission never dead-letters.
 Capacity is admitted in-flight operations **including backoff**, queue length
 zero; no shedding. The OTP mailbox is unbounded. GenServer.call default
 5000 ms caller timeout means **unknown admission**, not rejection; a settlement
@@ -182,6 +186,13 @@ a retryable result without a failure delay. The jittered range bounds are
 finite test evidence, not laws.
 
 ## Changes
+
+- **2026-12-24 (breaking):** a bad clock sample or callback failure now
+  refuses a deadline request with `{:error, :invalid_clock}` instead of
+  risking a runner crash or accepting a fractional sample. `init/1` also
+  rejects the internal `{:validated, state}` shortcut. Use `start_link/1`
+  with keyword options, return integer milliseconds from `now_ms` and handle
+  `:invalid_clock` as a refusal before dispatch.
 
 - **2026-12-15 (breaking):** `Runner.init/1` now rejects duplicate or unknown
   keyword keys and invalid `:task_supervisor` references (including booleans)
