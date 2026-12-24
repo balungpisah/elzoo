@@ -255,7 +255,7 @@ is Apache-2.0; rerun/adapt evidence after customization.
 
 ## Changes
 
-- **2026-12-24 (startup validation):** Invalid options now stop initialization before any infrastructure lookup.
+- **2026-12-24 (breaking):** Invalid options now stop initialization before any infrastructure lookup.
   Direct `init/1` calls with invalid options return `{:stop, :invalid_options}`.
   Use `start_link/1` with the documented keyword options.
 

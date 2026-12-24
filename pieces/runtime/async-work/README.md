@@ -114,7 +114,7 @@ Evidence describes this source and these scenarios; rerun/adapt after changes.
 
 ## Changes
 
-- **2026-12-24 (startup validation):** The internal `{:validated, state}` tuple no longer bypasses option checks.
+- **2026-12-24 (breaking):** The internal `{:validated, state}` tuple no longer bypasses option checks.
   Direct `init/1` calls with invalid options return `{:stop, :invalid_options}`.
   Use `start_link/1` with the documented keyword options.
 
