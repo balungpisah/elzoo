@@ -427,13 +427,13 @@ defmodule Elzoo.DurableUnitTest do
 
   test "ELZ-501 invalid_timeout", ctx do
     unit = start(ctx.opts)
-    assert {:ok, :applied} = DurableUnit.step(unit, "I", {3, 5, false}, 1_000)
-    before = DurableUnit.snapshot(unit, 1_000)
+    assert {:ok, :applied} = DurableUnit.step(unit, "I", {3, 5, false}, 4_294_967_295)
+    before = DurableUnit.snapshot(unit, 4_294_967_295)
     rows_before = rows(ctx.store)
 
     # The refusal is this module's guard, not OTP's: the error names
     # DurableUnit.step/4 and DurableUnit.snapshot/2.
-    for limit <- [-1, 1.5, :forever, nil, "100"] do
+    for limit <- [-1, 1.5, :forever, nil, "100", 4_294_967_296] do
       e =
         assert_raise FunctionClauseError, fn ->
           DurableUnit.step(unit, "J", {3, 5, false}, limit)

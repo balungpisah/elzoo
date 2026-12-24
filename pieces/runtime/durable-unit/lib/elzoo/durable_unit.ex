@@ -41,20 +41,20 @@ defmodule Elzoo.DurableUnit do
   def step(server, input_id, input), do: GenServer.call(server, {:step, input_id, input})
 
   @doc """
-  Like `step/3`, with a call limit: `timeout` (milliseconds or `:infinity`)
+  Like `step/3`, with a call limit: `timeout` (`0..4_294_967_295` ms or `:infinity`)
   bounds this call and also each of the Unit's own Writer calls for this
   step. Only the bound moves: an exit of a Writer call is still
   `{:indeterminate, :storage_unknown}`, and an exit of this call is uncertain.
   """
   def step(server, input_id, input, timeout)
-      when timeout == :infinity or (is_integer(timeout) and timeout >= 0),
+      when timeout == :infinity or timeout in 0..4_294_967_295,
       do: GenServer.call(server, {:step, input_id, input, timeout}, timeout)
 
   def snapshot(server), do: GenServer.call(server, :snapshot)
 
-  @doc "Like `snapshot/1`, with a call limit (milliseconds or `:infinity`)."
+  @doc "Like `snapshot/1`, with a call limit (`0..4_294_967_295` ms or `:infinity`)."
   def snapshot(server, timeout)
-      when timeout == :infinity or (is_integer(timeout) and timeout >= 0),
+      when timeout == :infinity or timeout in 0..4_294_967_295,
       do: GenServer.call(server, :snapshot, timeout)
 
   def checkpoint(server), do: GenServer.call(server, :checkpoint)
