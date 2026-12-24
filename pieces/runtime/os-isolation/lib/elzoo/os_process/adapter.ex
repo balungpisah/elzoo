@@ -4,9 +4,10 @@ defmodule Elzoo.OsProcess.Adapter do
   Admission, bounded FIFO queue and dispatch. Slots are counted by `Elzoo.Backpressure`;
   the queue and its timers are Adapter-owned policy. Each dispatched run gets its own
   `Elzoo.OsProcess.Owner`, which replies to the submitter itself; the Adapter only learns
-  completion from the owner's exit. Runs and pending requests are recorded in supervisor-owned
-  ETS tables (`tid` and `queue_tid`) so Adapter and `OwnersSup` restarts recover live owners,
-  report dead ones, settle in-flight dispatches via atomic CAS and preserve FIFO pending work.
+  completion from the owner's exit. Runs are recorded in the supervisor-owned public ETS table
+  (`tid`) and pending requests in a private one (`queue_tid`) that `QueueHeir` holds across an
+  Adapter restart, so Adapter and `OwnersSup` restarts recover live owners, report dead ones,
+  settle in-flight dispatches via atomic CAS and preserve FIFO pending work.
   """
   use GenServer
   alias Elzoo.Backpressure
@@ -623,7 +624,7 @@ defmodule Elzoo.OsProcess.Adapter do
 
   # Adapter / OwnersSup restart: recover live owners, observe dead owners, settle in-flight
   # :starting handoffs via atomic CAS, and restore FIFO pending work from queue_tid. Ignores
-  # non-reference keys (such as :__owners_sup__) and malformed foreign rows in the public tables.
+  # non-reference keys and malformed foreign rows in the public runs table.
   defp recover(state) do
     queued_refs =
       state.queue_tid
