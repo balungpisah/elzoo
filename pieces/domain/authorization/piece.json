@@ -41,13 +41,13 @@
       "claim": "join(v, Deny) = Deny for every verdict v (exhaustive)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/authorization.cure",
       "symbol": "ask_over_allow_left",
       "claim": "join(Ask, Allow) = Ask."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/authorization.cure",
       "symbol": "ask_over_allow_right",
       "claim": "join(Allow, Ask) = Ask."
@@ -113,7 +113,7 @@
       "claim": "finish(Allow, ...) escrows no writes."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/authorization.cure",
       "symbol": "exceeded_writes_nothing",
       "claim": "The authority-exceeded decision escrows no writes."

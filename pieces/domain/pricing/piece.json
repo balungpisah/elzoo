@@ -67,7 +67,7 @@
       "claim": "For all earlier and later line flags, one line whose unknown count is not zero (flag False) makes all_known False, so the charge is incomplete (induction on the earlier lines)."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/pricing.cure",
       "symbol": "complete_without_lines",
       "claim": "A charge with no line is complete."

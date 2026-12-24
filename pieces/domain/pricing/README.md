@@ -233,8 +233,8 @@ takes the difference the host would post.
   pinned Cure `Int` comparison and the production-decision tests, not a law;
   `no_minimum_keeps`, `no_row_absent`, `incomplete_when_unknown` (for all
   earlier and later lines, one line whose unknown count is not zero makes the
-  charge incomplete; induction on the earlier lines) and
-  `complete_without_lines`.
+  charge incomplete; induction on the earlier lines).
+  Cure also type-checks the fixed empty-list case `complete_without_lines`.
 - Type: pinned Cure checks types and totality; the audit reports no axiom,
   hole, unresolved, unaudited, opaque or unproved-total definition.
 - Test: `mix test pieces/domain/pricing/test` runs the acceptance scenarios

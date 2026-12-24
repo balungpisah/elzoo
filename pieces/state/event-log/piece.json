@@ -50,40 +50,40 @@
       "claim": "ELZ-568 exercises legacy read compatibility, unsupported dispatch, identity and decorated-head validation, and normalized read failures."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/replay.cure",
       "symbol": "duplicate_keeps_total",
-      "claim": "L1a: duplicate_keeps_total, quantified supplied-decision count_step law only; no classify, shell or provider proof."
+      "claim": "L1a: duplicate_keeps_total, Cure checks the supplied-decision count_step model. Production calls track and admits separately."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/replay.cure",
       "symbol": "duplicate_keeps_cursor",
-      "claim": "L1b: duplicate_keeps_cursor, quantified supplied-decision count_step law only; no classify, shell or provider proof."
+      "claim": "L1b: duplicate_keeps_cursor, Cure checks the supplied-decision count_step model. Production calls track and admits separately."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/replay.cure",
       "symbol": "out_of_order_keeps_total",
-      "claim": "L2: out_of_order_keeps_total, quantified supplied-decision count_step law only; no classify, shell or provider proof."
+      "claim": "L2: out_of_order_keeps_total, Cure checks the supplied-decision count_step model. Production calls track and admits separately."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/replay.cure",
       "symbol": "out_of_order_keeps_applied",
-      "claim": "L3: out_of_order_keeps_applied, quantified supplied-decision count_step law only; no classify, shell or provider proof."
+      "claim": "L3: out_of_order_keeps_applied, Cure checks the supplied-decision count_step model. Production calls track and admits separately."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/replay.cure",
       "symbol": "gap_marks_damaged",
-      "claim": "L4: gap_marks_damaged, quantified supplied-decision count_step law only; no classify, shell or provider proof."
+      "claim": "L4: gap_marks_damaged, Cure checks the supplied-decision count_step model. Production calls track and admits separately."
     },
     {
-      "kind": "proof",
+      "kind": "type",
       "file": "cure/elzoo/replay.cure",
       "symbol": "non_state_bearing_keeps_total",
-      "claim": "L5: non_state_bearing_keeps_total, quantified supplied-decision count_step law only; no classify, shell or provider proof."
+      "claim": "L5: non_state_bearing_keeps_total, Cure checks the supplied-decision count_step model. Production calls track and admits separately."
     },
     {
       "kind": "type",

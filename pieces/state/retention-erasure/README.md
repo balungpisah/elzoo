@@ -10,7 +10,7 @@ backup) has no key in the vault.
 One Adapter over a consumer-owned Ecto Repo, in plain Elixir: no Ash, no Oban job and no
 process. The Piece never reads, deletes or rewrites a row of `elzoo_log_records`, so
 `assembly/checked-command` recovery and `state/audit-log` history stay intact; the root
-acceptance (ELZ-286) proves that composition, and this Piece's tests do not use the Store.
+acceptance test (ELZ-286) exercises that composition, and this Piece's tests do not use the Store.
 
 ## Copy and providers
 

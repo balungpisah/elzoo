@@ -1,6 +1,8 @@
 # state/event-log
 
-Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. Selected supplied-decision count_step laws only; no storage engine or delivery guarantee.
+Validated canonical append/replay (work linear in the rows) and conservative Store confirmation boundary, owning Writer shell with a model query, an explicit checkpoint hook with a documented Writer.checkpoint/4 call and an optional head start, optional record lookup keys with a Store lookup, and volatile Memory test double. The Cure compiler checks equalities for a counting model with supplied decisions.
+Production replay calls `track` and `admits` separately and applies the supplied
+reducer. It never calls `count_step`. The model establishes no storage or delivery guarantee.
 
 ## Copy and providers
 
