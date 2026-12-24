@@ -78,10 +78,15 @@ and the postures in
 
 - **Chosen.** Statutory erasure uses a PII vault with per-subject (or
   per-tenant) keys and crypto-shredding. Command, event and audit logs carry
-  opaque IDs and are never deleted or rewritten.
-- **Why.** `assembly/checked-command` recovers only from contiguous history
-  (`low_water == 0`) and has no deletion or compaction API, and Carbonite
-  `state/audit-log` captures mutations immutably (posture 3).
+  opaque IDs, and no row is rewritten or deleted to erase a subject.
+- **Why.** No log has an API that removes one subject's rows. The only
+  deletion in `assembly/checked-command` is retention, and only when the host
+  asks for it: `maintain/3` (a tenant stream) or `maintain/4` (a resource
+  stream) may delete a prefix of the stream, up to the confirmed checkpoint
+  and never past the row before the first pending outbox item. A call can
+  therefore succeed and delete nothing; a host that never calls it keeps
+  every row. That is not erasure of a subject. Carbonite `state/audit-log`
+  captures mutations immutably (posture 3).
 - **For you.** Keep personal data in `state/retention-erasure`, with only refs
   in logs (`integration/pii-redaction` puts them in place of the data). Erasing a subject destroys
   its key and its entries in one transaction. Dead tuples, WAL and backups keep
@@ -106,8 +111,10 @@ and the postures in
   before erasing. Keep the key if immutable references still require the
   original data. Recheck globally before destruction and account for
   required restores.
-- **To change.** There is no API that deletes or rewrites log rows. Another
-  vault shape goes in your copy, or in an Elzoo task under the ID rule.
+- **To change.** There is no API that rewrites log rows or deletes them by
+  subject (the retention of `assembly/checked-command` above deletes an
+  eligible prefix, not a subject's rows). Another vault shape goes in your copy, or in
+  an Elzoo task under the ID rule.
 
 ### Only an agent's permissions are capped by its allowed scopes and spaces
 
@@ -410,7 +417,8 @@ and the questions in
 
 - **Chosen.** Pay-as-you-go, quota-capped and prepaid are built from blocks
   (see "Composing plan types"); no Piece or Assembly knows a plan type.
-  Subscriptions wait for Wave 9 (`domain/plan`, `domain/invoice`).
+  Subscriptions were left to Wave 9; `domain/plan` and `domain/invoice` are
+  ready (subset) since then, and the Wave 6 acceptance does not use them.
 - **Why.** A consumer can mix the blocks into the plan it sells.
 - **For you.** Choose and compose the blocks; the guide below names them.
 - **To change.** A plan-type Assembly would be its own task.
@@ -481,11 +489,13 @@ the ID rule.
 
 - **Chosen.** Charges post to `domain/journal`; there is no invoice, payment
   or settlement.
-- **Why.** Wave 6 counts and prices. The Wave 9 baseline plans
-  `domain/payment-lifecycle` and `integration/payments`; `domain/invoice`
-  stays deferred there.
+- **Why.** Wave 6 counts and prices. This is a limit of the Wave 6
+  acceptance, not of the catalogue today: `domain/payment-lifecycle` and
+  `domain/invoice` are ready (subset) since Wave 9; `integration/payments`
+  stays deferred.
 - **For you.** A balanced journal does not prove external settlement.
-- **To change.** A later payment or invoice task; none is admitted.
+- **To change.** Compose `domain/invoice` and `domain/payment-lifecycle` in
+  your host. A payment provider Adapter is its own task; none is admitted.
 
 ### RunEngine Store tables without row security
 
@@ -653,7 +663,8 @@ acceptance has one named group for each
 - **Pay-as-you-go.** Record each Run's usage with `domain/metering`
   (unknown kept apart), price the period's totals with a `domain/pricing` card,
   and post each charge with `domain/journal` from a receivable account to
-  revenue. A correction posts a linked difference. Invoicing waits for Wave 9.
+  revenue. A correction posts a linked difference. Invoicing is `domain/invoice`
+  (ready since Wave 9), outside the Wave 6 blocks.
 - **Quota-capped.** Resolve the tenant's plan with `domain/entitlement`, reserve
   before each Run with `domain/quota` by `run_id` and give the Run's Budget the
   reserved share, settle with the Run's actual, and record usage with
@@ -661,7 +672,9 @@ acceptance has one named group for each
 - **Prepaid.** Open a wallet account in `domain/journal` with
   `allow_negative: false`, post top-ups to it, and post each charge (priced as
   for pay-as-you-go) from it; an overdraw is refused `insufficient_funds`.
-  A top-up may also grant allowance through `domain/quota`.
+  `domain/quota` has no grant operation: its allowance is the
+  `domain/entitlement` resolution, so a top-up that should also raise the
+  allowance adds a grant to the facts that your host resolves.
 
 You can combine them, for example a quota-capped plan whose overage is billed
 pay-as-you-go.
@@ -680,9 +693,9 @@ publication, and each task lists the options it keeps open.
 ### Plain text, Markdown and HTML, with `floki` for HTML (Q1 A)
 
 - **Chosen.** `integration/document-parse` takes `text/plain`, `text/markdown`
-  and `text/html`; HTML is parsed with `floki 0.38.5`, to be adopted as a
-  direct dependency by its own provider task (ELZ-330, in publication) before
-  the parser task.
+  and `text/html`; HTML is parsed with `floki 0.38.5`, a direct dependency
+  pinned in `mix.exs` (adopted by its own provider task, ELZ-330, before the
+  parser task).
 - **Why.** It covers web pages and exported help articles with a maintained
   library that is already locked; PDF parsers have a long history of
   memory-safety faults, and `runtime/os-isolation` is not a sandbox.
@@ -801,7 +814,8 @@ publication, and each task lists the options it keeps open.
 ## Limits of the Wave 7 acceptance (ELZ-338)
 
 [ELZ-338](../tasks/ELZ-338-wave7-remember-and-know-acceptance.md) runs the
-Wave 7 Pieces together on PostgreSQL 16 with pgvector and the disposable S3
+Wave 7 Pieces together on PostgreSQL with pgvector (16 when the task ran;
+hosted CI now runs the pinned PostgreSQL 19 image) and the disposable S3
 test server, with every Piece call and every RunEngine Store on the
 `elzoo_app` role. It shows only its finite tested composition; its
 [report's Limits](research/wave7-remember-and-know.md#limits) and its task's
@@ -1010,9 +1024,10 @@ applies; each Wave 8 task lists the options it keeps open.
 ### Four turn rules through one plug (Q2 A, expanded)
 
 - **Chosen.** `workflow/turn-policy`
-  ([ELZ-345](../tasks/ELZ-345-turn-policy.md)) has `:addressed` (presets lead
-  bot and mention-only, with an optional host-vouched `reply_to_member`),
-  `:round_robin`, a bounded `:everyone` and `:decided` (one decision action
+  ([ELZ-345](../tasks/ELZ-345-turn-policy.md)) has the rules `"addressed"`
+  (presets lead bot and mention-only, with an optional host-vouched
+  `reply_to_member`), `"round_robin"`, a bounded `"everyone"` and `"decided"`
+  (strings in the policy's `"rule"` key, not atoms; one decision action
   whose pick is untrusted and falls back to the default member), and a pure
   host-rule behaviour. Every rule keeps every guard: one open turn, members
   only, the bot-turn bound, escalation, handoff, the window, the carry and
@@ -1097,7 +1112,8 @@ applies; each Wave 8 task lists the options it keeps open.
 ## Limits of the Wave 8 acceptance (ELZ-349)
 
 [ELZ-349](../tasks/ELZ-349-wave8-bots-talk-acceptance.md) runs the Wave 8
-Pieces together on PostgreSQL 16 and the disposable S3 test server, with
+Pieces together on PostgreSQL (16 when the task ran; hosted CI now runs the
+pinned PostgreSQL 19 image) and the disposable S3 test server, with
 every Piece call and every RunEngine and recipe-store Store on the
 `elzoo_app` role. It shows only its finite tested composition; its
 [report's Limits](research/wave8-bots-talk.md#limits) and its task's
@@ -1135,7 +1151,12 @@ no Piece ID; only a change of a Piece follows the ID rule.
   open; the unknown-outcome rules of `delivery/effect-intent` apply.
 - **For you.** Choose `:cancel` for a child that must stop at once, and
   reconcile its sent Effects.
-- **To change.** A control that reaches a busy child stays an open option.
+- **To change.** The engine option `messages: :while_active` gives a
+  `message` to the root pattern also while slots are active, never to a
+  nested callable; the ready agent loop as root then lets the text wait and
+  makes no request
+  ([run-engine README](../pieces/assembly/run-engine/README.md)). A control
+  that stops a busy agent-loop child stays an open option.
 
 ### An expired tool slot is not reported to its callable
 
@@ -1143,8 +1164,8 @@ no Piece ID; only a change of a Piece follows the ID rule.
   callable that asked it, so a bot's turn whose tool calls expire waits
   until its own deadline. ELZ-349 does not turn on the option below.
 - **Why.** An input that settles no slot is given to the root pattern only
-  ([run-engine README](../pieces/assembly/run-engine/README.md), lines
-  521–533).
+  ([run-engine README](../pieces/assembly/run-engine/README.md), the
+  paragraph that begins "An input that settles no slot").
 - **For you.** Give each turn a deadline that you can wait for.
 - **To change.** Start the engine with the option `expiry_reports: :owner`
   ([ELZ-351](../tasks/ELZ-351-run-engine-expiry-reports.md)), which gives
@@ -1171,12 +1192,22 @@ no Piece ID; only a change of a Piece follows the ID rule.
 
 ### A tenant's pinned Runs are bounded
 
-- **Chosen.** One tenant's recipe-store stream holds 10,000 records, and
-  each Run of a pinned version appends a pin and an unpin, so the rooms and
-  children of one tenant run out of Runs at about 5,000.
-- **Why.** `state/recipe-store` has no compaction (issue #821).
-- **For you.** Count your tenant's rollovers and child Runs.
-- **To change.** Compaction of settled pin pairs is its own task (#821).
+- **Chosen.** One generation of a tenant's recipe-store stream holds 10,000
+  records, and each Run of a pinned version appends a pin and an unpin. A
+  full generation is followed by the next one, which begins with a carry of
+  the live state; a settled pin and unpin pair is not carried. The bound is
+  therefore the carry, not the number of Runs over time: a carry above 5,000
+  records is `{:error, :stream_full}`. Every version ever stored stays in the
+  carry with its marks, a deleted one too, so the bound on versions is over
+  the tenant's life; a pin counts only while it is live.
+- **Why.** The ELZ-349 acceptance ran before `state/recipe-store` had
+  generations; issue #821 (no compaction, Runs run out at about 5,000) is
+  closed by them.
+- **For you.** Bound the versions a tenant stores over its life (deleting a
+  version does not free its records) and the Runs that hold a pin at one
+  time, not the rollovers and child Runs of a tenant's life.
+- **To change.** A larger carry is a change of `state/recipe-store`, under
+  the ID rule.
 
 ### Tables outside the floor; no erasure of mail
 
@@ -1335,15 +1366,18 @@ of `bot-platform.md`, unless an entry names another.
   time. A server that a tenant adds goes through one-server runtime Pieces
   under `integration/egress-policy`, with a bearer token first
   ([ELZ-282](../tasks/ELZ-282-mcp-client-runtime-endpoint.md),
-  [ELZ-283](../tasks/ELZ-283-mcp-runtime.md)). OAuth with
-  `integration/oauth-client` waits for Wave 9.
+  [ELZ-283](../tasks/ELZ-283-mcp-runtime.md)). OAuth was left to Wave 9 and
+  is there now: `integration/mcp-runtime` also takes the credential form
+  `%{oauth: connection_id}` and asks the host's OAuth Need, which wraps
+  `integration/oauth-client`, for the token.
 - **Why.** Tool lists belong to a server and a credential; the MCP tools
   specification says lists may vary by authorization.
 - **For you.** One tenant credential per server, with lists keyed by tenant
-  and server; per-person credentials would need separate lists. No OAuth and
-  no stdio.
-- **To change.** OAuth comes with Wave 9; per-person credentials need a new
-  Contract, under the ID rule.
+  and server; per-person credentials would need separate lists. A bearer
+  token from `integration/secrets` or a tenant OAuth connection through your
+  OAuth Need; no OAuth flow inside the Piece and no stdio.
+- **To change.** Per-person credentials need a new Contract, under the ID
+  rule.
 
 The same record holds the 2026-11-12 decisions on time limits and pause
 (RC-48), run resources (RC-49), the source set of a Run (RC-65 and RC-56) and

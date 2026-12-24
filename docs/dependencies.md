@@ -327,8 +327,10 @@ installing every plausible library.
 
 ## Ash foundation evaluation
 
-[ELZ-015](../spikes/ash_foundation/README.md) pins Ash 3.37.3, AshAi 1.5.0,
-AshStateMachine 0.3.0 and SimpleSat 0.1.4 in its own Mix project/lockfile.
+[ELZ-015](../spikes/ash_foundation/README.md) pins Ash 3.40.1, AshAi 1.5.6,
+AshStateMachine 0.3.1 and SimpleSat 0.1.4 in its own Mix project/lockfile
+(with AshPostgres 2.16.0, AshOban 0.10.3, Oban 2.24.2 and `:telemetry` 1.4.3
+for the later comparisons).
 Their exact versions and transitive checksums are in
 `spikes/ash_foundation/mix.lock`, not the root provider registry: these are
 experiment dependencies, not ready catalogue providers. The experiment tests
