@@ -175,7 +175,7 @@ Direct Pieces: `delivery/data-stream` (its private `Framer` and
 `Transport.request/5`, `headers/2`, `endpoint/1`, unchanged),
 `integration/ai-text` (`Request.decode/1`), `integration/ai-model`,
 `runtime/bounded-call` (`run/2`). Direct
-providers: Req, Jason, server_sent_events, Elixir, OTP.
+providers: Req, Finch, Jason, server_sent_events, Elixir, OTP.
 
 ## Evidence
 
@@ -207,10 +207,12 @@ providers: Req, Jason, server_sent_events, Elixir, OTP.
   model on one day, not a proof and not the provider's Contract.
   `PROVENANCE.md` there lists the request, the members and the form. The Piece
   did not build the recorded request body.
-- Upstream: Req builds the request through the reused `Transport`. Its Finch
-  dependency runs `stream_while/5` synchronously, reporting status and headers
+- Upstream: Req builds the request through the reused `Transport`. Finch
+  runs `stream_while/5` synchronously, reporting status and headers
   before data. This assumes the pinned Req pool naming and supervisor internals.
   Recheck these and the Finch callback contract when updating dependencies.
+  The request skips Req's request steps, so Mint supplies the default user
+  agent and the loopback seam does not auto-select IPv6 for literal addresses.
   The Piece uses server_sent_events
   on each raw block; Anthropic's
   [Streaming messages](https://platform.claude.com/docs/en/build-with-claude/streaming),

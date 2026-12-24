@@ -7,6 +7,7 @@
   "kind": "adapter",
   "providers": [
     "req",
+    "finch",
     "jason",
     "server_sent_events",
     "elixir",
@@ -71,7 +72,17 @@
       "kind": "upstream",
       "provider": "req",
       "page": "Req.html",
-      "claim": "Req request construction through the unchanged Transport of delivery/data-stream (HTTP/1, retry and redirect off). Assumes Req pool naming and supervisor internals and its Finch dependency’s synchronous stream_while callback for headers before body data."
+      "claim": "Req constructs the request and translates HTTP/1 pool options."
+    },
+    {
+      "kind": "upstream",
+      "provider": "finch",
+      "page": "Finch.html#stream_while/5",
+      "claim": "Finch.stream_while/5 reports status and headers before body data and waits for each callback to continue or halt."
+    },
+    {
+      "kind": "assumption",
+      "claim": "The pinned Req implementation retains its internal Req.Finch.pool_name/1 and Req.FinchSupervisor pool ownership conventions."
     },
     {
       "kind": "upstream",
