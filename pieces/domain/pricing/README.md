@@ -222,8 +222,8 @@ takes the difference the host would post.
 
 ## Grounding
 
-- Proof: Cure owns the minimum and completeness decisions over integer minor
-  units and counts. Selected laws, in decision-split form (pinned Cure keeps
+- Proof: Cure checks the minimum decision over minor units given a comparison
+  result and the completeness decision over Boolean flags. Selected laws, in decision-split form (pinned Cure keeps
   native `Int` comparison neutral on symbolic values, so a law takes the
   decision `rounded < minimum` as an argument): `minimum_floor` (a line with a
   row and a minimum whose rounded charge is below it is charged the minimum),
@@ -231,10 +231,12 @@ takes the difference the host would post.
   unchanged), so a charged line with a minimum is at least the minimum given
   that Cure's `is_below` decision is `rounded < minimum`, which rests on the
   pinned Cure `Int` comparison and the production-decision tests, not a law;
-  `no_minimum_keeps`, `no_row_absent`, `incomplete_when_unknown` (for all
-  earlier and later lines, one line whose unknown count is not zero makes the
-  charge incomplete; induction on the earlier lines).
-  Cure also type-checks the fixed empty-list case `complete_without_lines`.
+  `no_minimum_keeps`, `no_row_absent`, and `incomplete_when_unknown`.
+  For any earlier and later Boolean flags, a single False flag makes all_known
+  return False. Tests cover the conversion from unknown counts to flags and
+  the resulting charge.
+- Type (`complete_without_lines`). Cure checks that all_known returns True on
+  the empty flag list.
 - Type: pinned Cure checks types and totality; the audit reports no axiom,
   hole, unresolved, unaudited, opaque or unproved-total definition.
 - Test: `mix test pieces/domain/pricing/test` runs the acceptance scenarios
