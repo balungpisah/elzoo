@@ -30,6 +30,9 @@ upgrade an existing result.
 
 ## Proof selection
 
+Record a Cure equality with no quantified variable as a type check unless
+it belongs to a set of checked cases covering the entire production domain.
+
 Task bodies name the laws that matter to the boundary: composition identity,
 window behavior, replay, deterministic selection or an error invariant. The
 runtime harness checks those selected proofs. Proof is optional when a claim
