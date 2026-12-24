@@ -172,7 +172,8 @@ defmodule Elzoo.WorkItemTest do
         """
         SELECT count(*) FROM pg_locks w
         WHERE NOT w.granted AND (
-          (w.locktype = 'tuple' AND w.relation = $1::text::regclass)
+          (w.locktype = 'tuple' AND w.relation = $1::text::regclass
+           AND w.database = (SELECT oid FROM pg_database WHERE datname = current_database()))
           OR (w.locktype = 'transactionid' AND w.transactionid IN (
             SELECT h.transactionid FROM pg_locks h
             WHERE h.pid = $2 AND h.locktype = 'transactionid' AND h.granted)))
