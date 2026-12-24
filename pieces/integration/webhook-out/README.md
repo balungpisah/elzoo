@@ -359,6 +359,9 @@ proofs. Row security, `SKIP LOCKED`, `ON CONFLICT` and read-committed re-reads a
   status table instead of treating these as unknown outcomes. In particular,
   do not schedule another try after a 2xx. Custom Req adapters that call an
   `into` function must handle `into: :self` or return a final response.
+  A final status outside 200..599 is now an unknown transport outcome instead
+  of a permanent failure. A receive timeout after a 1xx while waiting for the
+  final status is now `unknown / transport` instead of `unknown / timed_out`.
 
 - **2026-12-13 (breaking):** every call checks the binding's repo and prefix again, as
   `domain/metering` and `domain/quota` do, because the prefix is interpolated into SQL. A
