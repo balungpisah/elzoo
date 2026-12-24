@@ -10,7 +10,7 @@ defmodule Elzoo.ProviderStreamTest do
   # against that peer.
   use ExUnit.Case, async: true
   alias Elzoo.AiModel.{StreamChunk, Usage}
-  alias Elzoo.ProviderStream.{Chunk, Fixture, Peer, Protocol}
+  alias Elzoo.ProviderStream.{Chunk, Fixture, Peer, Protocol, Refusal}
 
   # Hand-built, not recorded: an `error` event in the format of Anthropic's
   # "Streaming messages" page (Error events). No such event was recorded.
@@ -659,6 +659,389 @@ defmodule Elzoo.ProviderStreamTest do
 
     test "a status outside the nine stays incomplete without detail" do
       assert refuse(500, whole_body(error_json("api_error"))) == {:incomplete, :provider_error}
+    end
+  end
+
+  describe "refusal_evidence" do
+    # Each writer sends one raw response; `evidence/3` runs the call in a caller
+    # of its own and returns {result, elapsed, messages}, then what the callback
+    # was handed.
+    defp evidence(writer, settings \\ [], callback \\ nil) do
+      test = self()
+      origin = Peer.start(writer)
+
+      callback =
+        callback ||
+          fn refusal ->
+            send(test, {:refusal, refusal, self()})
+            :ignored
+          end
+
+      settings = Fixture.settings([on_refusal: callback] ++ settings)
+      await_caller(in_caller(Fixture.acking_sink(), settings, origin, true))
+    end
+
+    defp raw(status, headers, body),
+      do:
+        "HTTP/1.1 #{status} Refused\r\n" <>
+          Enum.map_join(headers, &(&1 <> "\r\n")) <> "\r\n" <> body
+
+    defp sized(status, body, headers \\ []) do
+      bytes = raw(status, headers ++ ["content-length: #{byte_size(body)}"], body)
+      fn s -> :gen_tcp.send(s, bytes) end
+    end
+
+    defp typed(size) do
+      head = ~s({"error":{"type":"billing_error"},"pad":")
+      head <> String.duplicate("p", size - byte_size(head) - 2) <> ~s("})
+    end
+
+    # The one refusal handed over; a second one fails the test.
+    defp handed do
+      assert_received {:refusal, %Refusal{} = refusal, pid}
+      refute_received {:refusal, _, _}
+      refute Process.alive?(pid)
+      refusal
+    end
+
+    for {status, reason} <- [
+          {400, :provider_invalid_request},
+          {401, :authentication_failed},
+          {402, :billing_error},
+          {403, :permission_denied},
+          {404, :not_found},
+          {409, :conflict},
+          {413, :provider_too_large},
+          {429, :throttled},
+          {529, :overloaded}
+        ] do
+      test "status #{status}: the callback gets the whole answer once, the result is unchanged" do
+        {status, reason} = {unquote(status), unquote(reason)}
+        body = error_json("some_error")
+        id = {:opaque, make_ref()}
+
+        assert {result, _, []} = evidence(sized(status, body), attempt_id: id)
+        assert result == {:refused, reason, %{status: status, error_type: "some_error"}}
+
+        assert handed() == %Refusal{
+                 attempt_id: id,
+                 status: status,
+                 headers: [{"content-length", "#{byte_size(body)}"}],
+                 body: body,
+                 body_state: :complete
+               }
+      end
+    end
+
+    test "headers keep their order and duplicates, with lowercase names" do
+      headers = ["X-B: 2", "X-A: 1", "x-b: 1", "Retry-After: 7", "X-B: 2"]
+      assert {{:refused, :throttled, _}, _, []} = evidence(sized(429, "{}", headers))
+      refusal = handed()
+      assert refusal.attempt_id == nil
+
+      assert refusal.headers == [
+               {"x-b", "2"},
+               {"x-a", "1"},
+               {"x-b", "1"},
+               {"retry-after", "7"},
+               {"x-b", "2"},
+               {"content-length", "2"}
+             ]
+    end
+
+    # The limit counts for the callback only: error_type is read from a body of
+    # at most 16,384 bytes whatever the setting is.
+    for {limit, size, state, type} <- [
+          {16_384, 16_384, :complete, "billing_error"},
+          {16_384, 16_385, :cut, nil},
+          {65_536, 65_536, :complete, nil},
+          {65_536, 65_537, :cut, nil},
+          {100, 100, :complete, "billing_error"},
+          {100, 101, :cut, "billing_error"},
+          {100, 16_385, :cut, nil}
+        ] do
+      test "limit #{limit}, body of #{size} bytes: #{state}, error_type #{inspect(type)}" do
+        {limit, size} = {unquote(limit), unquote(size)}
+        body = typed(size)
+
+        assert {{:refused, :billing_error, %{status: 402, error_type: unquote(type)}}, _, []} =
+                 evidence(sized(402, body), max_error_body_bytes: limit)
+
+        refusal = handed()
+        assert refusal.body_state == unquote(state)
+        assert refusal.body == binary_part(body, 0, min(size, limit))
+      end
+    end
+
+    test "the default limit is 16,384 bytes" do
+      evidence(sized(402, typed(16_385)))
+      assert %{body_state: :cut, body: body} = handed()
+      assert byte_size(body) == 16_384
+    end
+
+    test "an empty body, a chunked body and chunked trailers end complete" do
+      chunked = ["transfer-encoding: chunked"]
+
+      for {bytes, body} <- [
+            {raw(429, ["content-length: 0"], ""), ""},
+            {raw(429, chunked, "3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), "abcde"},
+            {raw(429, chunked, "3\r\nabc\r\n0\r\nx-t: 1\r\n\r\n"), "abc"},
+            {raw(429, chunked, "0\r\nx-t: 1\r\n\r\n"), ""}
+          ] do
+        assert {{:refused, :throttled, %{error_type: nil}}, _, []} =
+                 evidence(fn s -> :gen_tcp.send(s, bytes) end)
+
+        assert %{body: ^body, body_state: :complete, headers: [_]} = handed()
+      end
+    end
+
+    test "a body without framing ends complete at the close" do
+      writer = fn s ->
+        :gen_tcp.send(s, raw(402, [], "{\"err"))
+        :gen_tcp.shutdown(s, :write)
+      end
+
+      assert {{:refused, :billing_error, %{error_type: nil}}, _, []} = evidence(writer)
+      assert %{body: "{\"err", body_state: :complete, headers: []} = handed()
+    end
+
+    for framing <- ["content-length: 60", "transfer-encoding: chunked"],
+        ending <- [:stall, :close] do
+      test "#{framing} and a #{ending} inside the body is interrupted with the received bytes" do
+        part = if unquote(framing) =~ "chunked", do: "3c\r\n{\"err", else: "{\"err"
+
+        writer = fn s ->
+          :gen_tcp.send(s, raw(401, [unquote(framing)], part))
+          if unquote(ending) == :close, do: :gen_tcp.shutdown(s, :write)
+        end
+
+        assert {{:refused, :authentication_failed, %{status: 401, error_type: nil}}, _, []} =
+                 evidence(writer, receive_timeout_ms: 300)
+
+        assert %{body: "{\"err", body_state: :interrupted} = handed()
+      end
+    end
+
+    test "a stall to the deadline still leaves the callback its time" do
+      writer = fn s -> :gen_tcp.send(s, raw(401, ["content-length: 60"], "{\"err")) end
+      settings = [total_timeout_ms: 1_000, receive_timeout_ms: 1_000, ack_timeout_ms: 300]
+
+      assert {{:refused, :authentication_failed, %{error_type: nil}}, elapsed, []} =
+               evidence(writer, settings)
+
+      assert elapsed in 900..2_500
+      assert %{body: "{\"err", body_state: :interrupted} = handed()
+    end
+
+    test "a body that ends after the callback was called still gives error_type" do
+      body = error_json("billing_error")
+      {a, b} = String.split_at(body, 5)
+
+      # The callback is called 1,000 ms before the 2,000 ms deadline.
+      writer = fn s ->
+        :gen_tcp.send(s, raw(402, ["content-length: #{byte_size(body)}"], a))
+        Process.sleep(1_400)
+        :gen_tcp.send(s, b)
+      end
+
+      assert {{:refused, :billing_error, %{status: 402, error_type: "billing_error"}}, _, []} =
+               evidence(writer, total_timeout_ms: 2_000, receive_timeout_ms: 2_000)
+
+      assert %{body: ^a, body_state: :interrupted} = handed()
+    end
+
+    test "a content encoding gives status and headers with an empty cut body" do
+      for encoding <- ["gzip", "identity, gzip"] do
+        body = :zlib.gzip(error_json("authentication_error"))
+        writer = sized(401, body, ["Content-Encoding: #{encoding}"])
+
+        assert {{:refused, :authentication_failed, %{status: 401, error_type: nil}}, _, []} =
+                 evidence(writer)
+
+        assert %{status: 401, body: "", body_state: :cut, headers: headers} = handed()
+        assert {"content-encoding", encoding} in headers
+      end
+
+      body = error_json("authentication_error")
+
+      assert {{:refused, _, %{error_type: "authentication_error"}}, _, []} =
+               evidence(sized(401, body, ["content-encoding: identity"]))
+
+      assert %{body: ^body, body_state: :complete} = handed()
+    end
+
+    test "a 1xx before the final status is not handed over" do
+      writer = fn s ->
+        :gen_tcp.send(s, "HTTP/1.1 103 Early Hints\r\nx-early: 1\r\n\r\n")
+        :gen_tcp.send(s, raw(529, ["content-length: 2"], "{}"))
+      end
+
+      assert {{:refused, :overloaded, _}, _, []} = evidence(writer)
+      assert %{status: 529, headers: [{"content-length", "2"}], body: "{}"} = handed()
+    end
+
+    test "no other ending calls the callback" do
+      error_first = fn s ->
+        Peer.head(s)
+        Peer.chunk(s, @hand_built_error)
+        Peer.finish(s)
+      end
+
+      for {writer, settings, result} <- [
+            {error_first, [], {:incomplete, :stream_error}},
+            {sized(500, "{}"), [], {:incomplete, :provider_error}},
+            {sized(504, "{}"), [], {:incomplete, :provider_timeout}},
+            {&:gen_tcp.shutdown(&1, :write), [], {:incomplete, :transport}},
+            {sized(401, "{}"), [credentials: fn -> :error end],
+             {:refused, :credentials_unavailable}},
+            {sized(401, "{}"), [models: ["other"]], {:refused, :invalid_request}}
+          ] do
+        assert {^result, _, []} = evidence(writer, settings)
+        refute_received {:refusal, _, _}
+      end
+
+      assert {{:complete, _}, _, []} = evidence(Fixture.whole(Fixture.read("text.sse")))
+      refute_received {:refusal, _, _}
+    end
+
+    test "a callback that raises, throws, exits or is killed changes nothing and logs nothing" do
+      secret = "secret-in-the-body"
+      body = ~s({"error":{"type":"billing_error","message":"#{secret}"}})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          for callback <- [
+                fn refusal -> raise refusal.body end,
+                fn %{status: 0} -> :ok end,
+                fn refusal -> throw(refusal) end,
+                fn refusal -> exit(refusal) end,
+                fn _ -> Process.exit(self(), :kill) end
+              ] do
+            assert {{:refused, :billing_error, %{status: 402, error_type: "billing_error"}},
+                    elapsed, []} =
+                     evidence(sized(402, body, ["x-secret: #{secret}"]), [], callback)
+
+            assert elapsed < 1_000
+          end
+        end)
+
+      refute log =~ secret
+      refute log =~ "ProviderStream"
+    end
+
+    for trap <- [false, true] do
+      test "a hanging callback (trap_exit #{trap}) is dead at return, with nothing left behind" do
+        test = self()
+
+        hang = fn _ ->
+          Process.flag(:trap_exit, unquote(trap))
+          send(test, {:hanging, self()})
+          Process.sleep(:infinity)
+        end
+
+        assert {{:refused, :billing_error, %{status: 402, error_type: "billing_error"}}, elapsed,
+                []} =
+                 evidence(
+                   sized(402, error_json("billing_error")),
+                   [on_refusal_timeout_ms: 300],
+                   hang
+                 )
+
+        assert elapsed in 300..2_000
+        assert_received {:hanging, pid}
+        refute Process.alive?(pid)
+      end
+    end
+
+    test "the deadline ends a callback whose own limit is longer" do
+      hang = fn _ -> Process.sleep(:infinity) end
+
+      settings = [
+        total_timeout_ms: 600,
+        receive_timeout_ms: 600,
+        ack_timeout_ms: 300,
+        on_refusal_timeout_ms: 600
+      ]
+
+      writer = fn s ->
+        Process.sleep(300)
+        sized(402, error_json("billing_error")).(s)
+      end
+
+      assert {{:refused, :billing_error, %{error_type: "billing_error"}}, elapsed, []} =
+               evidence(writer, settings, hang)
+
+      assert elapsed in 550..850
+    end
+
+    test "the callback runs in a process of its own and dies with the caller" do
+      test = self()
+
+      hang = fn _ ->
+        send(test, {:hanging, self()})
+        Process.sleep(:infinity)
+      end
+
+      origin = Peer.start(sized(402, "{}"))
+
+      settings =
+        Fixture.settings(
+          total_timeout_ms: 60_000,
+          on_refusal: hang,
+          on_refusal_timeout_ms: 10_000
+        )
+
+      {caller, _} = in_caller(Fixture.acking_sink(), settings, origin, false)
+      assert_receive {:hanging, pid}, 5_000
+      assert pid != caller
+      ref = Process.monitor(pid)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+    end
+
+    test "inspecting a refusal shows no header, body or attempt value" do
+      refusal = %Refusal{
+        attempt_id: "hidden",
+        status: 401,
+        headers: [{"x", "hidden"}],
+        body: "hidden",
+        body_state: :complete
+      }
+
+      refute inspect(refusal) =~ "hidden"
+      assert inspect(refusal) =~ "401"
+    end
+
+    test "a bad refusal setting is a configuration error; the bounds are accepted" do
+      payload = Fixture.read("text.ai-text.json")
+
+      run = fn extra ->
+        settings = Fixture.settings([credentials: fn -> :error end] ++ extra)
+        Elzoo.ProviderStream.run(payload, Fixture.acking_sink(), settings)
+      end
+
+      for extra <- [
+            [on_refusal: fn -> :ok end],
+            [on_refusal: :no],
+            [max_error_body_bytes: 0],
+            [max_error_body_bytes: 65_537],
+            [on_refusal_timeout_ms: 0],
+            [on_refusal_timeout_ms: 5_001]
+          ] do
+        assert run.(extra) == {:error, :configuration}, inspect(extra)
+      end
+
+      for extra <- [
+            [on_refusal: nil, attempt_id: nil],
+            [max_error_body_bytes: 1],
+            [max_error_body_bytes: 65_536],
+            [on_refusal_timeout_ms: 5_000],
+            # The default callback limit never makes a short call invalid.
+            [total_timeout_ms: 1, receive_timeout_ms: 1, ack_timeout_ms: 1]
+          ] do
+        assert run.(extra) in [{:refused, :credentials_unavailable}, {:incomplete, :timeout}],
+               inspect(extra)
+      end
     end
   end
 
