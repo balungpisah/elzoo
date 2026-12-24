@@ -320,8 +320,9 @@ in [piece.json](piece.json).
    with `Equivalent(Bool, from == i, True())` and
    `Equivalent(Bool, target_satisfied(to, …), False())`. Then `item_ready`
    is false. Its scope is over the Bool result of builtin equality. A deferred,
-   non-open, or flagged duplicate or unplaceable item is never ready
-   (reduction).
+   completed, or flagged duplicate or unplaceable item is never ready
+   (reduction). A cancelled, closed or external item is not ready by the same
+   function; no named law states it.
    Negative controls: an informational edge that blocks
    (`informational_never_blocks`), a blocking edge treated as satisfied
    (`pick_head`), and deferral ignored (`open_blocked`).

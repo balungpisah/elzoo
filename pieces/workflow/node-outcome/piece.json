@@ -35,13 +35,13 @@
       "kind": "proof",
       "file": "cure/elzoo/node_outcome.cure",
       "symbol": "uncompleted_without_route_fails",
-      "claim": "The production decision returns fail when the class is not completed and no route exists."
+      "claim": "The production decision returns fail when the class is not completed and no route exists. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "proof",
       "file": "cure/elzoo/node_outcome.cure",
       "symbol": "completed_without_route_proceeds",
-      "claim": "The production decision returns proceed when the class is completed and no route exists."
+      "claim": "The production decision returns proceed when the class is completed and no route exists. Fixed case, not a quantified law: every operand of the Cure decide/2 is a constant here, so Cure checks one fixed row by reduction."
     },
     {
       "kind": "type",

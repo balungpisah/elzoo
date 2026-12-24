@@ -119,7 +119,9 @@ text holds no value of the proposal, of the recipe or of the context.
 - No Cure module. No meaningful new law is selected: the decision is finite
   comparisons around the reused check, and a Cure law over supplied Booleans would
   only restate them.
-- No logging, telemetry, process, clock or storage. Every refusal and error holds
+- No logging, telemetry, clock or storage, and no process of its own: the schemas of a
+  proposal are built in the short-lived bounded workers of
+  `Elzoo.PayloadSchema.Untrusted`, which have a wall-clock backstop. Every refusal and error holds
   only fixed atoms, fixed key strings and integers.
 
 ## Bounds and errors

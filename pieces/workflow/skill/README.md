@@ -13,7 +13,12 @@ value or body.
 `Elzoo.Skill.read(name, version, tools, files)` reads a skill folder that the
 caller gives as data. `files` maps a relative path to the bytes of that file.
 It gives `{:ok, %{entry: entry, files: rest}}` or `{:error, reason}`. It reads no
-file system, starts no process and stores nothing.
+file system, stores nothing and keeps no process. `read/4` starts two
+processes for the YAML reader: a worker with a heap cap, and a guard that
+kills the worker after 5,000 ms. `read/4` waits for the guard to end. The
+guard waits for the worker after a result; on its time limit it sends the kill
+and ends without waiting, so `read/4` can return before that worker is gone
+(see Changes, 2026-12-10).
 
     entry = %{"name" => name, "version" => version, "tools" => tools,
               "frontmatter" => map, "body" => body}
@@ -116,7 +121,8 @@ begins with `*` or with `? `, a `*` after `: ` in a trailing comment, `<<` in
 quoted text or in a comment of a flow collection, a double-quoted scalar with an
 escape that decodes to `<`). `&` and `*` in quoted text
 of a flow collection are literal and are accepted. It does not refuse a
-duplicate key below the top level, one in a flow-style top level, or two
+duplicate key below the top level, one in a flow-style top level, one in a
+top level whose keys are indented by one or more spaces, or two
 double-quoted keys equal only after their escapes: the reader keeps the first
 value. A skill frontmatter needs no complex key, so `?` as an explicit key is
 refused; text that is not an alias or a key, such as `Use for *.xlsx files`,

@@ -74,11 +74,13 @@ After a finish the state is closed. `at_ms` and the `start` payload are not read
 ## Grounding, Needs and Limits
 
 Tests only: `mix test pieces/workflow/typed-decision/test` runs the groups
-`outside_the_set`, `valid_after_one_repair`, `invalid_at_bound`,
+`outside_the_set`, `valid_after_one_repair`, `decided_schema_answer`, `invalid_at_bound`,
 `refusal_or_empty`, `finish_length`, `validators_disagree`,
 `repair_calls_visible`, `single_member_set_refused`, `deterministic_replay` and
 `laws_and_example` (the checked example `examples/typed_decision.exs`: a set
-decision with one repair). The Cure laws are those of `workflow/output-repair`.
+decision with one repair), plus one case that refuses an improper list in the
+answer set or in the request messages as `:invalid_spec`. The Cure laws are
+those of `workflow/output-repair`.
 Finite scenarios, not a universal proof.
 
 Assumption: the value that ai-text reports as valid is the decoding of

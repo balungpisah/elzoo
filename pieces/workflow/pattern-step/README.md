@@ -130,7 +130,9 @@ every v1 kind and fixed fixture, v2 selector/version and kind coverage, exact
 wait/event schemas and bounds, IDs and schema checks, mixed-version refusal,
 independent/duplicate/late settlement, outcome compatibility, opaque payloads
 without callbacks, redacted malformed shapes, the selected law/audit, and the
-checked two-action example. The v2 first-settlement assertion also has a
+checked two-action example. `test/elzoo/pattern_step_fixture_test.exs` checks
+that the frozen maps of `test/fixtures/pattern-step/v1.json` and `v2.json` keep
+their recorded SHA-256 and round-trip unchanged. The v2 first-settlement assertion also has a
 separate temporary second-settlement negative control. These are tests, not a
 universal durability proof. There is no monitored runtime claim.
 
