@@ -16,7 +16,7 @@
   "contract": "Job-Run lifecycle decision Elzoo.JobRun: total step/4 over phase, attempt-identity input (current/stale result, start/duplicate/stale start, cancel), supplied expiry and the unchanged ELZ-006 RetryDecision; Cure identity classification start_input/4 and result_input/3; validating Elixir projection. No statecharts, gen_statem framework, saga or compensation.",
   "limits": [
     "Subset only: one job-Run lifecycle; not a general state-machine, statechart, process-manager or saga facility.",
-    "Selected laws L1–L29 are table-level facts about step/4 checked by reduction over supplied inputs, two of them (exhausted_never_begins, permanent_not_retried) fixed rows recorded as type checks; identity classification, deadline/budget comparisons, folds, CAS and providers are test-grounded or upstream.",
+    "Cure checks 27 quantified laws and two fixed phase results (`exhausted_never_begins` and `permanent_not_retried`, both type checks) for `step/4`. Identity classification, deadline and budget comparisons, folds, CAS and providers rely on tests or upstream contracts.",
     "Expiry and the retry decision are supplied by the caller (node clock and ELZ-006 policy); no clock or store is consulted here."
   ],
   "files": [

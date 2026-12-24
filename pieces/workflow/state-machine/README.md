@@ -26,7 +26,7 @@ compiled decision runs without Cure.Compiler.
 
 ## Boundary and limits
 
-- Selected laws L1–L29 are table-level facts about `step/4`, proved by reduction over supplied inputs: terminal phases absorb every input; stale results and stale or duplicate starts never change the phase or begin; cancel wins from every non-terminal phase; an expired start never begins; exhausted never begins; a late success expires; a permanent failure is not retried.
+- Of the 29 Cure checks for `step/4`, 27 are quantified laws over supplied inputs and two check the resulting phase for a single fixed input each.
 - `exhausted_never_begins` and `permanent_not_retried` each fix every operand: one row checked by reduction, not a quantified law; the manifest records them as type checks, not proofs.
 - Identity classification uses integer comparisons and is test-grounded; deadline, budget, folds, CAS and providers are outside the laws.
 - Six negative controls (a false law and five production mutations) must fail compilation.

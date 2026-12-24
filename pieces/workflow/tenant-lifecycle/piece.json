@@ -28,7 +28,7 @@
     "Single use rests on removal plus CheckedCommand revision fencing: two accepts at one revision commit at most once and the other is retained as stale. A gate denial is retained under its operation ID, so a command refused while a switch was engaged needs a new operation_id after the release.",
     "While any tenant switch is engaged (the lifecycle one included, so in provisioned, suspended and closing), the gate refuses invite, accept and revoke; close still removes every pending invitation. activate releases only the lifecycle switch, never an operator's switch of another reason.",
     "A lifecycle command that would engage the lifecycle switch on a list of 64 other switches is refused too_many. The tenant, resource, actor, IDs, spaces, roles and invitees follow the domain/principal text rule, stricter than CheckedCommand identity: a nonconforming value is refused invalid_request, failing closed.",
-    "One quantified Cure law (erased_is_terminal) and seven fixed rows recorded as type checks cover the transition table over the state and command Elixir decodes; shape validation, the facts checks, the invitation refusals, the switch writes and the gate are Elixir-side and test-grounded only."
+    "Cure checks the erased state for every command and seven fixed moves as type checks. Tests cover the remaining rows, shape validation, facts checks, invitation refusals, switch writes and gate."
   ],
   "files": [
     "cure/elzoo/tenant_lifecycle.cure",
