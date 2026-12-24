@@ -87,7 +87,10 @@ Config (construction, no hot update): `max_concurrent`, `queue_limit`,
 default 2), `observe_timeout_ms` (default 3000), `max_output_bytes` (default
 1 MiB), `pgrep_path`, `now_unix_ms`, `name`. Per call: `deadline_unix_ms`
 and/or `max_run_ms` (at least one; the earlier wins), `cwd`, `env`, `request`
-(`message_id`, `correlation_id`, `attempt_id` echoed into the delivery result).
+(a map with any subset, also none, of the string keys `message_id`,
+`correlation_id`, `attempt_id`, each with a non-empty binary value; it is
+checked and nothing else reads it: the delivery result echoes the `request`
+passed to `to_delivery_result/2`).
 
 ## Deadline
 
@@ -153,17 +156,20 @@ Adapter result is the paired sidecar carrying stage and members.
 
 ## Processes
 
-One `:rest_for_one` supervisor per instance owns two ETS tables — a public runs
-registry (`ref → owner, submitter, os_pid, status`, plus the current owners
-supervisor pid under a non-reference metadata key and transient `:starting`
-handoff rows) and a separate pending-queue table (not returned by `:tid` or
-`info/2`) — a thin `DynamicSupervisor` of owners (`Elzoo.OsProcess.OwnersSup`),
-and the Adapter GenServer. The Adapter admits (slots by `Elzoo.Backpressure`,
+One `:rest_for_one` supervisor per instance owns a public ETS runs registry
+(`ref → owner, submitter, os_pid, status`, plus transient `:starting` handoff
+rows) and has three children: `Elzoo.OsProcess.QueueHeir`, a thin
+`DynamicSupervisor` of owners (`Elzoo.OsProcess.OwnersSup`) and the Adapter
+GenServer. The pending-queue table is a separate `:private` table (not returned
+by `:tid` or `info/2`) that `QueueHeir` creates and gives to the Adapter, with
+itself as heir, so the table outlives an Adapter restart. The Adapter finds
+`QueueHeir` and `OwnersSup` once at each of its starts, with
+`Supervisor.which_children/1`. The Adapter admits (slots by `Elzoo.Backpressure`,
 zero-queue counter; the FIFO is Adapter policy), stages every admitted request
 in the pending-queue table before returning its internal `{:ok, ref, bounds}`
 reply (`submit/3` still returns `{:ok, ref}`) and draining in
-`{:continue, :drain}`, and dispatches to the live `OwnersSup` without calling
-`Supervisor.which_children/1`. Handoff inserts `{ref, :starting, submitter}`
+`{:continue, :drain}`, and dispatches to the `OwnersSup` it found at its start,
+without another `Supervisor.which_children/1` call. Handoff inserts `{ref, :starting, submitter}`
 into the runs table before deleting `ref` from the pending-queue table;
 `Owner.init/1` atomically claims `{ref, :starting, submitter}` via
 `:ets.select_replace/2` before trapping exits or spawning, and recovery or a
@@ -192,8 +198,8 @@ requests from the pending-queue table in strict FIFO order (respecting
 the bounded in-memory history of recently cancelled queued refs (last 1024)
 resets on Adapter restart, so a repeated `cancel/2` of a pre-restart cancelled
 queued ref answers `{:error, :unknown_run}`.
-If `OwnersSup` dies, `:rest_for_one` restarts `OwnersSup` (which publishes its
-new pid) and then restarts the Adapter: running owners die and are observed as
+If `OwnersSup` dies, `:rest_for_one` restarts `OwnersSup` and then the Adapter
+(which finds the new `OwnersSup` at its start): running owners die and are observed as
 `unknown{owner_exit}`, while requests still waiting in the pending-queue table
 survive and run in FIFO order once slots free up. A recovered `:staged` request
 that finds all slots temporarily occupied after a restart is armed with a queue
@@ -255,6 +261,14 @@ semantics. No Cure proof is claimed. Observations are finite and taken on
 macOS and Ubuntu; no cross-platform or universal-cleanup claim.
 
 ## Changes
+
+- **2026-12-24:** the README and the Adapter module documentation describe the
+  process structure as it is since 2026-12-15 (the pending-queue table is
+  private, created by `QueueHeir` and given to the Adapter; `OwnersSup` publishes
+  nothing, the Adapter finds its siblings at its start) and say that the per-call
+  `request` option is checked and not echoed. Removed the unused internal
+  `Owner.caller_down/1` and its cast; a submitter's death reaches the owner
+  through its monitor, as before. No public call, result or option changes.
 
 - **2026-12-15 (breaking; proposal #1737, issue #1763):** Hardened `OsProcess` config/request validation, clock handling, root detection, host env inheritance, and ETS isolation:
   - `Config.validate/1` now rejects unknown or duplicate option keys (`{:error, {:invalid_config, :options}}`), boolean `:name` values (`true`/`false`), non-UTF-8 or NUL-containing `provider_user`, and non-UTF-8, NUL-containing, or non-executable `pgrep_path`.

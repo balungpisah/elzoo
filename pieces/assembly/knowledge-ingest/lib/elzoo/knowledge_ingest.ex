@@ -10,7 +10,8 @@ defmodule Elzoo.KnowledgeIngest do
   `Elzoo.Jobs.register/2`, `verify/1` checks the floor of each table, and `submit/3`,
   `status/3`, `attempts/3`, `cancel/3` and `resubmit/3` act on one ingest
   `(tenant, source_ref, version)`. No public function raises for any term in any argument,
-  except `Elzoo.KnowledgeIngest.Migration.install/1`. Errors are fixed atoms that never echo a
+  except `Elzoo.KnowledgeIngest.Migration.install/1` and, in the five calls on an ingest, an
+  exception of the configured Repo's `in_transaction?/0` that is not a stopped Repo. Errors are fixed atoms that never echo a
   source reference, content or vector. The Contract is in the Piece README.
   """
   alias Ecto.Adapters.SQL
