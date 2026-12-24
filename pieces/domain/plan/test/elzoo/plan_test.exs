@@ -1049,6 +1049,25 @@ defmodule Elzoo.PlanTest do
     |> String.replace("# current_published\t#{held}", "# current_published\t#{version}")
   end
 
+  test "a fee from an unavailable snapshot refuses reads and mutations", %{p: p, b: b} do
+    create!(b, "old")
+
+    assert {:ok, _} =
+             TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+               {:ok,
+                Harness.q!(
+                  OwnerRepo,
+                  "UPDATE #{Harness.table(p)} SET fee = $1 WHERE tenant = 'T1'",
+                  ["elzoo-money/1 2000-01-01 USD 840 2 1000"]
+                )}
+             end)
+
+    before = Harness.truth(p)
+    assert {:error, :unreadable} = Plan.get(b, "T1", %{subscription_id: "old"})
+    assert {:error, :unreadable} = change(b, "old", 1, @team, usd(2_500))
+    assert Harness.truth(p) == before
+  end
+
   test "create/3 idempotency matches identical fees across an ISO 4217 registry version bump",
        %{p: p, b: b} do
     held = Registry.latest(Registry.default())

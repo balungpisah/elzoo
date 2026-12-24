@@ -29,6 +29,7 @@ defmodule Elzoo.Quota do
   # Each entitlement period_kind maps to one window tag.
   @kinds %{utc_month: :period}
   @refusals [
+    :unreadable,
     :invalid,
     :resolution,
     :isolation,
@@ -443,7 +444,7 @@ defmodule Elzoo.Quota do
             [tenant, Atom.to_string(tag), wid]
           )
           |> Map.new(fn [unit, c, h, r] ->
-            {unit!(unit), {String.to_integer(c), String.to_integer(h), String.to_integer(r)}}
+            {unit!(q, unit), {String.to_integer(c), String.to_integer(h), String.to_integer(r)}}
           end)
 
         units = Enum.sort(Enum.uniq(Map.keys(allowances) ++ Map.keys(counters)))
@@ -573,7 +574,7 @@ defmodule Elzoo.Quota do
     )
     |> Enum.map(fn [unit, estimate, unknown, actual] ->
       %{
-        unit: unit!(unit),
+        unit: unit!(q, unit),
         estimate: String.to_integer(estimate),
         settled_unknown: unknown,
         actual: actual && String.to_integer(actual)
@@ -660,9 +661,11 @@ defmodule Elzoo.Quota do
   defp unit?(unit), do: Map.has_key?(unit_texts(), unit)
   defp unit_text(unit), do: Map.fetch!(unit_texts(), unit)
 
-  defp unit!(text) do
-    {unit, ^text} = Enum.find(unit_texts(), &(elem(&1, 1) == text))
-    unit
+  defp unit!(q, text) do
+    case Enum.find(unit_texts(), &(elem(&1, 1) == text)) do
+      {unit, ^text} -> unit
+      nil -> q.repo.rollback(:unreadable)
+    end
   end
 
   # Strictly after the previous unit in Erlang term order.

@@ -34,6 +34,19 @@ defmodule Elzoo.QuotaTest do
     {:ok, p: p, q: Quota.new(repo: AppRepo, prefix: p)}
   end
 
+  test "an unknown stored counter unit refuses the whole status", %{p: p, q: q} do
+    assert {:ok, _} =
+             TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+               {:ok,
+                Harness.q!(
+                  OwnerRepo,
+                  "INSERT INTO #{Harness.table(p, :counters)} VALUES ('T1', 'period', '2026-11', 'future', 0, 0, 0)"
+                )}
+             end)
+
+    assert {:error, :unreadable} = Quota.status(q, "T1", %{window: @nov, resolution: nil})
+  end
+
   # ------------------------------------------------------------ fixtures
 
   defp all_units, do: Enum.sort(Usage.units() ++ Enum.map(Usage.ttls(), &{:cache_write_tokens, &1}))

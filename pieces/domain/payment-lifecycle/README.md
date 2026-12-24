@@ -126,7 +126,7 @@ recipients, refs, codes and event IDs 1..256 bytes of valid UTF-8 without a cont
 Errors are fixed atoms that never echo an ID, a recipient, a provider code or a body:
 `:invalid`, `:in_transaction`, `:isolation`, `:conflict`, `:unknown_payment`,
 `:approval_mismatch`, `{:state, state}`, `:currency`, `:over_refund`, `:nothing_to_refund`,
-`:verification_failed`, `:unavailable`. Every write checks shape and bounds, then
+`:verification_failed`, `:unreadable`, `:unavailable`. Every write checks shape and bounds, then
 `repo.in_transaction?()` before any query, then runs in `Elzoo.TenantIsolation.transact/3`
 after checking READ COMMITTED; every statement passes `log: false`; a database failure is
 `:unavailable` and says nothing about whether the write committed.
@@ -287,6 +287,10 @@ Telemetry: none (`log: false`). Config: the value from `new/1` and the Bindings,
 none of its own; the host owns the intent owners and their commands.
 
 ## Changes
+
+- 2026-12-24 — If a stored amount needed for arithmetic or display cannot be decoded,
+  the transaction now rolls back with `{:error, :unreadable}` instead of raising
+  `MatchError`. Handle the refusal explicitly. Restore the referenced Money registry snapshot or migrate the amount using its original snapshot before retrying.
 
 - **2026-12-13 (breaking):** `apply_event/3` stores a verified event as
   `elzoo-payment-event/2`, whose amount field is the version-free

@@ -1194,6 +1194,7 @@ defmodule Elzoo.InvoiceTest do
         {:ok, :updated}
       end)
 
+    assert application(inv2, "inv-pay", "p1") == {:error, :unreadable}
     assert pay(inv2, "inv-pay", "p1", 60) == {:ok, :duplicate}
     assert pay(inv2, "inv-pay", "p1", 61) == {:error, :conflict}
     assert pay(inv2, "inv-pay", "p1", 60, "USD") == {:error, :conflict}

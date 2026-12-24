@@ -244,6 +244,28 @@ defmodule Elzoo.PaymentLifecycleTest do
 
   # ------------------------------------------------------------ 1
 
+  test "an unavailable payment snapshot refuses reads and refunds", %{p: p, lc: lc} do
+    paid!(lc, "old")
+
+    assert {:ok, _} =
+             TI.transact(OwnerRepo, %{tenant: "T1"}, fn ->
+               {:ok,
+                Harness.q!(
+                  OwnerRepo,
+                  "UPDATE #{Harness.table(p, :payments)} SET amount = $1 WHERE tenant = 'T1'",
+                  ["elzoo-money/1 2000-01-01 EUR 978 2 100"]
+                )}
+             end)
+
+    before = Harness.truth(p)
+    assert {:error, :unreadable} = PL.get(lc, "T1", %{payment_id: "old"})
+
+    assert {:error, :unreadable} =
+             PL.refund(lc, "T1", %{payment_id: "old", refund_id: "r", amount: :remaining})
+
+    assert Harness.truth(p) == before
+  end
+
   describe "1 RC-24 unknown outcomes reconciled" do
     test "a charge that times out is :unknown, a poll succeeded makes it :succeeded with the compensation",
          ctx do

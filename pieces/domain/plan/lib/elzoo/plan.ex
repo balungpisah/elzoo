@@ -42,6 +42,7 @@ defmodule Elzoo.Plan do
   @epoch_days :calendar.date_to_gregorian_days(1970, 1, 1)
   @open [:trialing, :active, :past_due]
   @refusals [
+    :unreadable,
     :invalid,
     :isolation,
     :conflict,
@@ -602,7 +603,7 @@ defmodule Elzoo.Plan do
            [tenant, id]
          ) do
       [] -> nil
-      [values] -> row(Map.new(Enum.zip(@columns, values)))
+      [values] -> row(p, Map.new(Enum.zip(@columns, values)))
     end
   end
 
@@ -627,11 +628,11 @@ defmodule Elzoo.Plan do
     end
   end
 
-  defp row(c) do
+  defp row(p, c) do
     s = %{
       subscription_id: c["subscription_id"],
       plan: %{plan_id: c["plan_id"], version: c["version"]},
-      fee: amount!(c["fee"]),
+      fee: amount!(p, c["fee"]),
       interval: String.to_existing_atom(c["interval"]),
       anchor_ms: c["anchor_ms"],
       state: String.to_existing_atom(c["state"]),
@@ -647,7 +648,7 @@ defmodule Elzoo.Plan do
         c["pending_plan_id"] &&
           %{
             plan: %{plan_id: c["pending_plan_id"], version: c["pending_version"]},
-            fee: amount!(c["pending_fee"])
+            fee: amount!(p, c["pending_fee"])
           },
       revision: c["revision"]
     }
@@ -745,9 +746,11 @@ defmodule Elzoo.Plan do
     bytes
   end
 
-  defp amount!(bytes) do
-    {:ok, amount} = Codec.decode(bytes)
-    amount
+  defp amount!(p, bytes) do
+    case Codec.decode(bytes) do
+      {:ok, amount} -> amount
+      {:error, _} -> p.repo.rollback(:unreadable)
+    end
   end
 
   defp matching_fee(stored_bytes, request_fee, request_value_bytes) do
