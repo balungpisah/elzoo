@@ -175,7 +175,7 @@ framing; `attempt_id`; and `body_state`:
 | --- | --- |
 | `:complete` | the HTTP client reported the normal end of the response and `body` is all of it |
 | `:cut` | the body is longer than `max_error_body_bytes`, and `body` is its first `max_error_body_bytes` bytes; or the response has a `content-encoding` other than one `identity`, and `body` is `""` because this Piece does not read or decompress it |
-| `:interrupted` | a timeout, a close or another transport failure came before the end; `body` is what had arrived |
+| `:interrupted` | a timeout, a close or another transport failure came before the end; `body` is what the HTTP client had delivered |
 
 A response with neither a length nor chunked framing ends when the peer closes,
 so there `:complete` cannot tell a whole body from one the peer cut short; the

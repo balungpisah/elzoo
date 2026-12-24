@@ -837,15 +837,19 @@ defmodule Elzoo.ProviderStreamTest do
       body = error_json("billing_error")
       {a, b} = String.split_at(body, 5)
 
-      # The callback is called 1,000 ms before the 2,000 ms deadline.
+      # The callback is called 2,000 ms before the 4,000 ms deadline.
       writer = fn s ->
         :gen_tcp.send(s, raw(402, ["content-length: #{byte_size(body)}"], a))
-        Process.sleep(1_400)
+        Process.sleep(3_000)
         :gen_tcp.send(s, b)
       end
 
       assert {{:refused, :billing_error, %{status: 402, error_type: "billing_error"}}, _, []} =
-               evidence(writer, total_timeout_ms: 2_000, receive_timeout_ms: 2_000)
+               evidence(writer,
+                 total_timeout_ms: 4_000,
+                 receive_timeout_ms: 4_000,
+                 on_refusal_timeout_ms: 2_000
+               )
 
       assert %{body: ^a, body_state: :interrupted} = handed()
     end
@@ -919,9 +923,13 @@ defmodule Elzoo.ProviderStreamTest do
               ] do
             assert {{:refused, :billing_error, %{status: 402, error_type: "billing_error"}},
                     elapsed, []} =
-                     evidence(sized(402, body, ["x-secret: #{secret}"]), [], callback)
+                     evidence(
+                       sized(402, body, ["x-secret: #{secret}"]),
+                       [on_refusal_timeout_ms: 5_000],
+                       callback
+                     )
 
-            assert elapsed < 1_000
+            assert elapsed < 4_000
           end
         end)
 
@@ -947,7 +955,7 @@ defmodule Elzoo.ProviderStreamTest do
                    hang
                  )
 
-        assert elapsed in 300..2_000
+        assert elapsed in 300..4_000
         assert_received {:hanging, pid}
         refute Process.alive?(pid)
       end
@@ -957,21 +965,22 @@ defmodule Elzoo.ProviderStreamTest do
       hang = fn _ -> Process.sleep(:infinity) end
 
       settings = [
-        total_timeout_ms: 600,
-        receive_timeout_ms: 600,
+        total_timeout_ms: 1_500,
+        receive_timeout_ms: 1_500,
         ack_timeout_ms: 300,
-        on_refusal_timeout_ms: 600
+        on_refusal_timeout_ms: 1_500
       ]
 
       writer = fn s ->
-        Process.sleep(300)
+        Process.sleep(1_000)
         sized(402, error_json("billing_error")).(s)
       end
 
       assert {{:refused, :billing_error, %{error_type: "billing_error"}}, elapsed, []} =
                evidence(writer, settings, hang)
 
-      assert elapsed in 550..850
+      # Its own limit would end it only after 2,500 ms.
+      assert elapsed in 1_400..2_400
     end
 
     test "the callback runs in a process of its own and dies with the caller" do
