@@ -22,7 +22,8 @@ the losing call changes nothing it had not already committed).
   and refuses non-UTC at definition). No global timezone state, no env reads.
 - `overlap_policy` is `:skip | :replace | {:queue, n}` exactly as
   `delivery/trigger` declares (n ≤ `max_unsettled_per_schedule`).
-- `dispatch` is `{queue, max_attempts, backoff_map}`; the occurrence id
+- `dispatch` is `{queue, max_attempts, backoff_map}`. The queue is a nonempty
+  UTF-8 string of at most 128 bytes. The occurrence id
   (`generation:instant:schedule_id`, encoded by trigger) is the `job_key`,
   so a re-enqueue after a crash resolves to the existing job. The backoff
   map is overlaid onto worker args, so the reserved keys `v`, `queue` and
@@ -216,6 +217,8 @@ each scenario grounds.
   The best-effort redefinition tail still reports `audit_complete: false`.
   Drop the always-zero `redefined` key from tick and reap decision matches
   and tick telemetry consumers. Read `superseded` from `put_schedule/2` instead.
+  Supply UTF-8 queue names. Invalid bytes now return `:invalid_schedule`
+  before registration instead of raising during JSON encoding.
 
 ### 2026-12-14 — clock/now validation, lazy clock evaluation, and witness row hardening
 

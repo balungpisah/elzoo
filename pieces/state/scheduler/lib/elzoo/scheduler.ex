@@ -1824,7 +1824,7 @@ defmodule Elzoo.Scheduler do
           is_binary(queue) and queue == "" ->
             {:error, :invalid_spec}
 
-          not is_binary(queue) or byte_size(queue) > @max_queue_len ->
+          not is_binary(queue) or byte_size(queue) > @max_queue_len or not String.valid?(queue) ->
             {:error, :invalid_schedule}
 
           not (is_integer(max_attempts) and max_attempts in 1..@max_attempts) ->

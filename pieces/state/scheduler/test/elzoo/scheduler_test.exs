@@ -1543,6 +1543,12 @@ defmodule Elzoo.SchedulerTest do
 
     assert {:ok, %{state: :paused, unsettled: 0}} = Scheduler.status(env.scheduler, "multi-end")
   end
+
+  test "an invalid UTF-8 queue is refused before index registration", ctx do
+    schedule = TestHelper.schedule("bad-queue", dispatch: {<<255>>, 3, %{}})
+    assert {:error, :invalid_schedule} = Scheduler.put_schedule(ctx.scheduler, schedule)
+    assert {:ok, %{revision: 0}} = Store.read(ctx.store, :head, ["scheduler"])
+  end
 end
 
 defmodule FaultyAppendStore do
