@@ -664,7 +664,26 @@ defmodule Elzoo.SqlSearchPathCompletenessTest do
           "    #{query}H.clause(), [])\n  end\nend\n"
       ]
 
-      for caller <- callers do
+      local_imports =
+        for directives <- [
+              "alias Fix.H\nimport H, only: [clause: 0]",
+              "alias Fix.H, as: X\nimport X",
+              "alias Fix.{H, J}\nimport H",
+              "alias Fix, as: X\nimport X.H",
+              "alias Fix.H\nimport H\nalias Other.H",
+              "alias Fix.H\nif true do\n  alias Other.H\nend\nimport H"
+            ] do
+          """
+          defmodule Fix.A do
+            def run(repo) do
+              #{directives}
+              #{query}clause(), [])
+            end
+          end
+          """
+        end
+
+      for caller <- callers ++ local_imports do
         assert [%{line: 2, rule: :unqualified_hijackable_function}] =
                  SqlSearchPathGuard.scan_source(helper <> caller, "fix.ex"),
                caller

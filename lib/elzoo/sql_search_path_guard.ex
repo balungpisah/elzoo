@@ -371,7 +371,7 @@ defmodule Elzoo.SqlSearchPathGuard do
     unit =
       full_mod
       |> build_unit(file, merged_aliases, Enum.reverse(own_exprs), exempt)
-      |> Map.put(:imports, collect_imports(own_body, full_mod, merged_aliases))
+      |> Map.put(:imports, collect_imports(own_body, full_mod, Map.merge(nested_aliases, outer)))
 
     {nested_units ++ [unit | units], top_acc}
   end
@@ -390,20 +390,38 @@ defmodule Elzoo.SqlSearchPathGuard do
     Enum.reverse(found)
   end
 
-  # Modules named by `import` anywhere in the module's own code (`only:`/`except:` are not
-  # applied: an edge to a helper that is not imported finds no node and adds nothing).
+  # Keep the conservative module-wide set of imports, resolving each target with
+  # the aliases visible at that point. A nested block inherits aliases but cannot
+  # change how a later import in the enclosing block resolves.
   defp collect_imports(exprs, mod, aliases) do
-    {_, found} =
-      Macro.prewalk(exprs, [], fn
-        {:import, _, [target | _]} = node, acc ->
-          case resolve_target_mod(target, mod, aliases) do
-            parts when is_list(parts) -> {node, [parts | acc]}
-            _ -> {node, acc}
-          end
+    {_, {_, found}} =
+      Macro.traverse(
+        exprs,
+        {[aliases], []},
+        fn
+          {kind, _, _} = node, {[current | _] = stack, acc}
+          when kind not in [:alias, :import] ->
+            {node, {[current | stack], acc}}
 
-        other, acc ->
-          {other, acc}
-      end)
+          {:alias, _, _} = node, {[current | rest], acc} ->
+            {node, {[collect_aliases([node], current, mod) | rest], acc}}
+
+          {:import, _, [target | _]} = node, {[current | _] = stack, acc} ->
+            case resolve_target_mod(target, mod, current) do
+              parts when is_list(parts) -> {node, {stack, [parts | acc]}}
+              _ -> {node, {stack, acc}}
+            end
+
+          other, state ->
+            {other, state}
+        end,
+        fn
+          {kind, _, _} = node, {[_ | rest], acc} when kind not in [:alias, :import] ->
+            {node, {rest, acc}}
+
+          other, state -> {other, state}
+        end
+      )
 
     Enum.uniq(found)
   end
