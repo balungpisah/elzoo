@@ -25,6 +25,11 @@ defmodule Elzoo.SchedulerTest do
 
   # ── construction ─────────────────────────────────────────────────
 
+  test "tick reports slot decisions only, redefinition belongs to put_schedule", ctx do
+    TestHelper.create!(ctx.scheduler, "keys")
+    refute Map.has_key?(Scheduler.tick(ctx.scheduler, now: minute(1))["keys"], :redefined)
+  end
+
   test "S0: new validates the Store binding, bounds and clock" do
     assert {:error, {:invalid, :store}} = Scheduler.new(clock: :system, oban: :x)
 
@@ -582,7 +587,7 @@ defmodule Elzoo.SchedulerTest do
 
     # pause the next :append inside reap's fenced effect append
     assert :ok = Memory.fault(ctx.store, :append, {:pause, :fence_race})
-    assert %{"fence" => %{refused: :store_unavailable}} = Scheduler.reap(s, now: minute(2))
+    assert %{"fence" => %{refused: :store_indeterminate}} = Scheduler.reap(s, now: minute(2))
 
     # a competing settlement commits while the effect append is held
     inject!(ctx.store, stream, [
@@ -771,7 +776,7 @@ defmodule Elzoo.SchedulerTest do
       end
     end)
 
-    assert {:error, :store_unavailable} = Scheduler.delete(s, "retire-race")
+    assert {:error, :store_indeterminate} = Scheduler.delete(s, "retire-race")
     assert {:ok, %{state: :deleted}} = Scheduler.status(s, "retire-race")
     assert {:ok, %{control: :deleted}} = Scheduler.delete(s, "retire-race")
     assert {:ok, []} = Scheduler.list(s)
@@ -1213,11 +1218,11 @@ defmodule Elzoo.SchedulerTest do
 
     TestHelper.create!(s, "s35")
 
-    # 1. append/5 raising or returning a malformed revision is caught by Store.write/4 -> :store_unavailable.
+    # 1. append/5 raising or returning a malformed revision is caught by Store.write/4 -> :store_indeterminate.
     for mode <- [:raise, :wrong_revision] do
       Agent.update(agent, fn _ -> %{append: mode} end)
-      assert {:error, :store_unavailable} = Scheduler.pause(s, "s35")
-      assert %{"s35" => %{refused: :store_unavailable}} = Scheduler.tick(s, now: minute(1))
+      assert {:error, :store_indeterminate} = Scheduler.pause(s, "s35")
+      assert %{"s35" => %{refused: :store_indeterminate}} = Scheduler.tick(s, now: minute(1))
     end
 
     # 2. {:rejected, :caller_transaction} on append propagates cleanly across write operations.
@@ -1537,6 +1542,12 @@ defmodule Elzoo.SchedulerTest do
              Scheduler.reap(small_s, now: minute(10))
 
     assert {:ok, %{state: :paused, unsettled: 0}} = Scheduler.status(env.scheduler, "multi-end")
+  end
+
+  test "an invalid UTF-8 queue is refused before index registration", ctx do
+    schedule = TestHelper.schedule("bad-queue", dispatch: {<<255>>, 3, %{}})
+    assert {:error, :invalid_schedule} = Scheduler.put_schedule(ctx.scheduler, schedule)
+    assert {:ok, %{revision: 0}} = Store.read(ctx.store, :head, ["scheduler"])
   end
 end
 

@@ -22,7 +22,8 @@ the losing call changes nothing it had not already committed).
   and refuses non-UTC at definition). No global timezone state, no env reads.
 - `overlap_policy` is `:skip | :replace | {:queue, n}` exactly as
   `delivery/trigger` declares (n ≤ `max_unsettled_per_schedule`).
-- `dispatch` is `{queue, max_attempts, backoff_map}`; the occurrence id
+- `dispatch` is `{queue, max_attempts, backoff_map}`. The queue is a nonempty
+  UTF-8 string of at most 128 bytes. The occurrence id
   (`generation:instant:schedule_id`, encoded by trigger) is the `job_key`,
   so a re-enqueue after a crash resolves to the existing job. The backoff
   map is overlaid onto worker args, so the reserved keys `v`, `queue` and
@@ -47,8 +48,8 @@ contract. `tz` (Apache-2.0) is the pinned
 `tick/2` evaluates each active indexed schedule: first it reconciles
 settlement of already-dispatched occurrences from Oban job state
 (`:completed → acknowledged`, `:discarded`/`:cancelled → released`,
-in-flight stays unsettled, unreadable is `:settlement_unknown`, never
-guessed) through fenced chunked appends, reloads, then restores trigger
+in-flight stays unsettled, unreadable or absent without durable completion
+evidence increments `settlement_unknown` and leaves the occurrence unsettled) through fenced chunked appends, reloads, then restores trigger
 from the durable `last_recorded_unix_ms` watermark + post-settlement
 unsettled ids, boundary = the persisted last evaluated watermark
 (`last_boundary`, or `last_tick_ok_at` for records predating it) when
@@ -68,7 +69,10 @@ terminal transition won, and expires overdue pending work before enqueue.
 Every fenced effect
 append re-validates the occurrence under CAS — terminal states
 (`settled`, `expired`, `replaced`, `redefined`) are sticky, so a stale
-dispatch or slot record can never resurrect an occurrence.
+dispatch or slot record can never resurrect an occurrence. Replacement and
+redefinition stop future dispatch attempts for superseded occurrences.
+Neither cancels previously dispatched jobs. Workers that must suppress
+obsolete work need their own fence before applying effects.
 
 `reap/2` runs the same settlement reconcile for every unsettled occurrence
 before the TTL split — a terminal Oban state wins over expiry, so a job
@@ -177,12 +181,15 @@ nonnegative integer Unix ms timestamp), `:invalid_opts` (from `tick/2` and
 and `{:invalid, :fold}` for invalid option/store shapes), `:generation_conflict`,
 `:contended`, `:watermark_invalid`, `:invalid_slots` (trigger refused the
 evaluated batch), `:paused` and `:retired` (per-schedule tick/reap refusals),
-`:store_unavailable`, `:settlement_unknown`, `:dispatch_error`,
-`:jobs_unavailable` (via `settlement_unknown`/`dispatch_error` decisions),
+`:store_unavailable` (read failure), `:store_indeterminate` (write outcome unknown),
 `:exception` (a per-schedule tick/reap refusal for an exception, exit or
 throw in that schedule's evaluation), `{:invalid, reason}` from `compact/2`
 and `compact_index/1` (a Store refusal such as `:checkpoint_too_large`),
 `:caller_transaction` (passed through the Store).
+
+`settlement_unknown` and `dispatch_errors` are decision counts. The
+corresponding events are `:settlement_unknown` and `:dispatch_error`.
+Oban unavailability contributes to those counts.
 
 ## Limits
 
@@ -203,6 +210,21 @@ disposable PostgreSQL schema + real Oban) — see `piece.json` for the claims
 each scenario grounds.
 
 ## Changes
+
+### 2026-12-24 — unknown Store writes, the redefined count and queue text
+
+- An indeterminate Store write now returns
+  `{:error, :store_indeterminate}` or sets `refused: :store_indeterminate`
+  instead of reporting unavailability. Reconcile durable state before retrying.
+  The best-effort redefinition tail still reports `audit_complete: false`.
+  Drop the always-zero `redefined` key from tick and reap decision matches
+  and tick telemetry consumers. Read `superseded` from `put_schedule/2` instead.
+  Supply UTF-8 queue names. Invalid bytes now return `:invalid_schedule`
+  before registration instead of raising during JSON encoding.
+- The unused accessors `version/0`, `index_kinds/0`, `schedule_kinds/0`,
+  `slot_decisions/0`, `skip_reasons/0`, `dispatch_phases/0`,
+  `settlement_kinds/0` and `settlement_vias/0` of `Elzoo.Scheduler.Record`
+  are removed. Copy the lists from the module if you called them.
 
 ### 2026-12-14 — clock/now validation, lazy clock evaluation, and witness row hardening
 

@@ -27,16 +27,8 @@ defmodule Elzoo.Scheduler.Record do
   @settlement_kinds ~w(acknowledged released)
   @settlement_vias ~w(completed discarded cancelled deleted)
 
-  def version, do: @version
-  def index_kinds, do: @index_kinds
-  def schedule_kinds, do: @schedule_kinds
   def kinds, do: Map.new(@index_kinds ++ @schedule_kinds, &{&1, :non_state_bearing})
   def kind_names, do: @index_kinds ++ @schedule_kinds
-  def slot_decisions, do: @slot_decisions
-  def skip_reasons, do: @skip_reasons
-  def dispatch_phases, do: @dispatch_phases
-  def settlement_kinds, do: @settlement_kinds
-  def settlement_vias, do: @settlement_vias
 
   # ── payload builders (each returns a JSON binary) ─────────────────
 

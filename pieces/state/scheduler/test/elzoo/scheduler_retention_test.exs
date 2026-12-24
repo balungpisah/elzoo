@@ -402,7 +402,7 @@ defmodule Elzoo.SchedulerRetentionTest do
       result =
         if target == stream, do: Scheduler.compact(s, "resume"), else: Scheduler.compact_index(s)
 
-      assert {:error, :store_unavailable} = result
+      assert {:error, :store_indeterminate} = result
       assert %{low_water: 0} = head!(ctx.store, target)
     end
 

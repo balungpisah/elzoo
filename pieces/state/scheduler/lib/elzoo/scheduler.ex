@@ -41,7 +41,6 @@ defmodule Elzoo.Scheduler do
     :admitted,
     :skipped,
     :replaced,
-    :redefined,
     :expired,
     :dispatched,
     :dispatch_pending,
@@ -873,8 +872,8 @@ defmodule Elzoo.Scheduler do
             {:rejected, reason} ->
               decision(refused: reason)
 
-            other ->
-              decision(refused: store_reason(other))
+            {:indeterminate, _} ->
+              decision(refused: :store_indeterminate)
           end
         else
           {:error, :watermark_invalid} -> decision(refused: :watermark_invalid)
@@ -1173,7 +1172,14 @@ defmodule Elzoo.Scheduler do
   # Provider errors may contain args or classified content. Persist only this
   # finite reason vocabulary, never inspect arbitrary changesets/exceptions.
   defp dispatch_detail(reason)
-       when reason in [:exit, :unavailable, :timeout, :contended, :store_unavailable],
+       when reason in [
+              :exit,
+              :unavailable,
+              :timeout,
+              :contended,
+              :store_unavailable,
+              :store_indeterminate
+            ],
        do: Atom.to_string(reason)
 
   defp dispatch_detail({:exception, _}), do: "exception"
@@ -1201,7 +1207,7 @@ defmodule Elzoo.Scheduler do
                 {:committed, revision} -> append_fenced(scheduler, stream, entries, revision)
                 {:conflict, _} -> {:error, :contended}
                 {:rejected, reason} -> {:error, reason}
-                other -> {:error, store_reason(other)}
+                {:indeterminate, _} -> {:error, :store_indeterminate}
               end
           end
         end
@@ -1351,7 +1357,7 @@ defmodule Elzoo.Scheduler do
 
   `{:ok, %{stream, retained_through, revision}}`; `{:error, :not_found}` (also
   for a deleted schedule, whose repeatable delete needs every occurrence),
-  `:watermark_invalid`, `:contended`, `:store_unavailable` or
+  `:watermark_invalid`, `:contended`, `:store_unavailable`, `:store_indeterminate` or
   `{:invalid, reason}` (for example `:checkpoint_too_large`).
   """
   def compact(scheduler, schedule_id) do
@@ -1644,12 +1650,10 @@ defmodule Elzoo.Scheduler do
     end
   end
 
-  defp store_error({:indeterminate, _}), do: {:error, :store_unavailable}
+  defp store_error({:indeterminate, _}), do: {:error, :store_indeterminate}
   defp store_error({:error, :unavailable}), do: {:error, :store_unavailable}
   defp store_error({:error, :caller_transaction}), do: {:error, :caller_transaction}
   defp store_error(other), do: {:error, {:store, other}}
-
-  defp store_reason(_), do: :store_unavailable
 
   defp not_found, do: {:error, :not_found}
 
@@ -1704,7 +1708,6 @@ defmodule Elzoo.Scheduler do
         admitted: 0,
         skipped: 0,
         replaced: 0,
-        redefined: 0,
         expired: 0,
         dispatched: 0,
         dispatch_pending: 0,
@@ -1821,7 +1824,7 @@ defmodule Elzoo.Scheduler do
           is_binary(queue) and queue == "" ->
             {:error, :invalid_spec}
 
-          not is_binary(queue) or byte_size(queue) > @max_queue_len ->
+          not is_binary(queue) or byte_size(queue) > @max_queue_len or not String.valid?(queue) ->
             {:error, :invalid_schedule}
 
           not (is_integer(max_attempts) and max_attempts in 1..@max_attempts) ->
