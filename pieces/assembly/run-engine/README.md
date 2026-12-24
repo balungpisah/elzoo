@@ -1775,6 +1775,13 @@ scenarios on disposable PostgreSQL and pure `step/2` calls, not a proof.
 
 ## Changes
 
+- **2026-12-24 (breaking)**. The engine now includes the Run and caller control ID
+  in each generated RunResource pause or continue command ID. Distinct controls
+  at the same clock reading no longer share a receipt. Existing entries remain
+  readable. Finish or reconcile outstanding controls with the previous engine
+  before upgrading. Retrying an old control across revisions can create another
+  receipt. Keep the caller control ID for retries and treat generated IDs as opaque.
+
 - ELZ-416 (2026-11-26): the README names the current platform pins, Elixir
   1.20.5 and OTP 29.1.3 (before 1.20.4 and 29.1.2). No code or API change.
 - ELZ-420 (2026-11-26): breaking. A root `finish` whose payload names no action
