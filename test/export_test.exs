@@ -88,21 +88,21 @@ defmodule Elzoo.ExportTest do
 
   # Path text does not decide containment: a symlink in the destination path, a symlinked root, or
   # another spelling on a case-insensitive file system must not let a directory inside the checkout
-  # pass. spikes/ash_foundation is a real directory with mix.exs inside the checkout.
+  # pass.
   test "a destination inside the checkout is refused when a symlink or spelling hides it", ctx do
     root = ctx.registry.root
-    spike = Path.join(root, "spikes/ash_foundation")
-    assert File.regular?(Path.join(spike, "mix.exs"))
+    nested = Path.join(root, "test/examples/elz099_provider_consumer")
+    assert File.regular?(Path.join(nested, "mix.exs"))
     link = Path.join(ctx.destination, "checkout")
     File.ln_s!(root, link)
     on_exit(fn -> File.rm(link) end)
     linked = %{ctx.registry | root: link}
-    through_link = Path.join(link, "spikes/ash_foundation")
-    upcased = String.upcase(spike)
+    through_link = Path.join(link, "test/examples/elz099_provider_consumer")
+    upcased = String.upcase(nested)
 
     cases =
-      [{ctx.registry, through_link}, {linked, spike}, {linked, through_link}] ++
-        if upcased != spike and File.dir?(upcased), do: [{ctx.registry, upcased}], else: []
+      [{ctx.registry, through_link}, {linked, nested}, {linked, through_link}] ++
+        if upcased != nested and File.dir?(upcased), do: [{ctx.registry, upcased}], else: []
 
     for {registry, destination} <- cases do
       assert_raise ArgumentError, ~r/destination must be outside the Elzoo checkout/, fn ->
@@ -1269,7 +1269,6 @@ defmodule Elzoo.ExportTest do
       for {dirs, index} <- Enum.with_index(root_shards, 1) do
         {:ok, selection} = Elzoo.CheckSelection.root_a_part("#{index}/#{root_count}")
         assert selection.dirs == dirs
-        assert Elzoo.CheckSelection.ash_spike?(selection) == (index == 1)
 
         args = Elzoo.CheckSelection.test_args(selection)
 

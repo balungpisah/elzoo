@@ -121,11 +121,11 @@ be reduced to optional telemetry samples.
 
 ## Concrete experiment and limits
 
-ELZ-016 extends `spikes/ash_foundation` with an admission experiment. A pure
-Elixir policy returns next state/results; a GenServer serializes it and emits
-redacted `:telemetry` summaries; Ash generic actions authorize direct/tool
-calls. This policy is experimental and test-grounded, not a ready Piece or a
-Cure proof. It models permits and does not execute jobs.
+The retired ELZ-016 admission experiment modeled permits without executing
+jobs. A GenServer serialized a pure Elixir policy and emitted redacted
+`:telemetry` summaries. Tests exercised revision conflicts, tenant routing
+and authorization on both direct and cached AshAi tool calls. The following
+limits describe that historical example. It was never a ready Piece.
 
 - Limit is 1..64. Lowering it preserves existing admissions and prevents new
   admissions until active count is below the effective limit. Desired and
@@ -133,7 +133,7 @@ Cure proof. It models permits and does not execute jobs.
 - Config and explicit lifecycle writes check the expected policy revision.
   Automatic completion of a drain also advances it; ordinary admit/finish
   count changes do not. The revision is not a version of every observation.
-- Work IDs are nonempty strings of at most 64 bytes, unique only while active.
+- Work IDs are nonempty UTF-8 strings of at most 64 bytes, unique only while active.
   Duplicate active admission and unknown/double finish fail. This is not a
   durable deduplication history or exactly-once external execution.
 - Drain reaches paused when active work reaches zero; pause/resume cannot

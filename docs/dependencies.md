@@ -14,8 +14,8 @@ time; they are observations, not lockfile choices.
 
 1. `mix.lock` is the source of truth for Hex dependencies. `mix setup` must
    resolve from a clean checkout without a local Zoo or Cure checkout. Hosted CI
-   runs `mix deps.get --check-locked` for the root project and the Ash spike
-   before `mix setup` and fails when a lock does not match its `mix.exs`.
+   runs `mix deps.get --check-locked` for the root project
+   before `mix setup` and fails when the lock does not match `mix.exs`.
 2. Cure is pinned by commit, not a moving branch or an ambiguous tag (upstream
    has previously carried both a branch and a tag with the same version name,
    such as `v0.35.0`); pinning the exact `v0.40.0` SHA avoids selecting the
@@ -325,29 +325,13 @@ replacement for mix.lock or registry/providers.json. Adoption still requires
 one concrete boundary and its failure checks; reuse-first does not mean
 installing every plausible library.
 
-## Ash foundation evaluation
+## Application dependencies
 
-[ELZ-015](../spikes/ash_foundation/README.md) pins Ash 3.40.1, AshAi 1.5.6,
-AshStateMachine 0.3.1 and SimpleSat 0.1.4 in its own Mix project/lockfile
-(with AshPostgres 2.16.0, AshOban 0.10.3, Oban 2.24.2 and `:telemetry` 1.4.3
-for the later comparisons).
-Their exact versions and transitive checksums are in
-`spikes/ash_foundation/mix.lock`, not the root provider registry: these are
-experiment dependencies, not ready catalogue providers. The experiment tests
-application actions, policy checks and tool dispatch with volatile ETS.
-Production storage, concurrency, authentication and jobs remain unadopted.
-
-Prefer upstream Ash extensions for corresponding resource capabilities before
-writing equivalent mechanisms. Evaluate AshPostgres for transactional state,
-AshOban for jobs, Reactor for dependency execution, and AshAuthentication for
-identity. AshMoney, AshDoubleEntry and AshPaperTrail remain separate candidates;
-this experiment does not certify them. Ash policies and Cedar have distinct
-contracts; do not silently run competing authority definitions.
-
-[Upstream/fork policy](development/08-upstream-and-forks.md): use upstream
-releases by default. A needed MIT fork belongs under balungpisah with preserved
-notices/provenance, exact consumed revisions and responsibility for our delta.
-No fork is currently required by the Ash experiment.
+[ADR-0005](adr/0005-ash-foundation-and-upstream-first.md) records the Ash
+evaluation and the checks required before adoption. AshAuthentication,
+AshMoney, AshDoubleEntry and AshPaperTrail remain candidates. Ash policies
+and Cedar have distinct contracts. Do not silently run competing authority
+definitions. See the [upstream/fork policy](development/08-upstream-and-forks.md).
 
 ## Deliberately deferred families
 

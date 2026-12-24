@@ -2,7 +2,6 @@
 """Measure BEAM scheduler choices in an otherwise idle Linux CI container.
 
 Run from a disposable, prepared checkout after mix setup && mix check.
-This deliberately rebuilds the Ash experiment's dependencies in compile mode.
 Logs and JSONL measurements go to an explicit directory outside the checkout.
 """
 
@@ -62,9 +61,7 @@ def main():
             raise RuntimeError(f'Expected {schedulers} schedulers, got {actual}')
         command = ['mix', 'check']
         if args.mode == 'compile':
-            command = ['sh', '-ec',
-                       '(cd spikes/ash_foundation && mix deps.compile --force && mix clean); '
-                       'mix clean; mix check']
+            command = ['sh', '-ec', 'mix clean; mix check']
         if args.mode == 'gleam':
             command = ['sh', '-ec', 'cd spikes/gleam_ui && ./scripts/check.sh']
         gleam_command = ('cd spikes/gleam_ui && '

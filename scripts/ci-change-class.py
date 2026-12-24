@@ -32,7 +32,7 @@ the full check; the full check runs on main after the merge.
 Commands:
   ci-change-class.py github                 for the workflow: writes docs_only=true|false to $GITHUB_OUTPUT
   ci-change-class.py github-piece           for the workflow: writes piece_only=true|false to $GITHUB_OUTPUT
-  ci-change-class.py github-spike           for the workflow: writes spike_only=true|false and ash=true|false
+  ci-change-class.py github-spike           for the workflow: writes spike_only=true|false
   ci-change-class.py range <base> <head>    prints true or false for `git diff base...head`
   ci-change-class.py piece-paths <path>...  for `mix check --piece`: prints one JSON object
                                             {"piece_only": bool, "pieces": [...], "refused": path or null}
@@ -261,33 +261,29 @@ def piece_only(entries):
     return (True, ids) if verdict else (False, [])
 
 
-SPIKE_PREFIXES = ("spikes/ash_foundation/", "spikes/gleam_ui/")
-
-
 def spike_only(entries):
-    """(spike-only, Ash changed) for regular spike files plus permitted documentation."""
-    found = ash = False
+    """Only regular Gleam spike files plus permitted documentation."""
+    found = False
     for old, new, status, path in entries:
         if old not in {"000000", "100644", "100755"} or new not in {"000000", "100644", "100755"}:
-            return False, False
+            return False
         if not doc_path_shape(path):
-            return False, False
-        if path.startswith(SPIKE_PREFIXES):
+            return False
+        if path.startswith("spikes/gleam_ui/"):
             found = True
-            ash = ash or path.startswith(SPIKE_PREFIXES[0])
         elif not doc_path(path):
-            return False, False
-    return found, ash if found else False
+            return False
+    return found
 
 
 def classify_spike_github(env, run=subprocess.run):
     pair = merge_parents(env, run)
     if pair is None:
-        return False, False
+        return False
     try:
         return spike_only(changed(*pair, run=run, dots=".."))
     except (Unclear, OSError, subprocess.TimeoutExpired, ValueError):
-        return False, False
+        return False
 
 
 def raw_records(output):
@@ -441,12 +437,12 @@ def main(argv, env=None, out=print):
                 handle.write(f"docs_only={'true' if verdict else 'false'}\n")
         return 0
     if len(argv) == 1 and argv[0] == "github-spike":
-        verdict, ash = classify_spike_github(env)
-        out(f"ELZOO CHANGE CLASS: spike_only={str(verdict).lower()} ash={str(ash).lower()}")
+        verdict = classify_spike_github(env)
+        out(f"ELZOO CHANGE CLASS: spike_only={str(verdict).lower()}")
         target = env.get("GITHUB_OUTPUT")
         if target:
             with open(target, "a", encoding="utf-8") as handle:
-                handle.write(f"spike_only={str(verdict).lower()}\nash={str(ash).lower()}\n")
+                handle.write(f"spike_only={str(verdict).lower()}\n")
         return 0
     if len(argv) == 1 and argv[0] == "github-piece":
         verdict, ids = classify_piece_github(env)

@@ -21,7 +21,7 @@ defmodule Elzoo.CheckSelection do
   # The tags of the aggregate part: one test per shard (`aggregate_shard: I`) and the whole-catalogue test.
   @aggregate_tags ~w(aggregate_shard aggregate_whole)
 
-  # ELZ-129: fixed slow files from the baseline module profile. Root-a keeps the rest and the Ash spike.
+  # ELZ-129: fixed slow files from the baseline module profile. Root-a keeps the rest.
   @root_b_tests ~w(test/export_test.exs test/install_configuration_test.exs test/registry_test.exs
                    test/elzoo_take_task_test.exs pieces/assembly/run-engine/test/elzoo/run_engine_test.exs
                    pieces/workflow/context-selection/test/elzoo/context_selection_test.exs
@@ -163,11 +163,6 @@ defmodule Elzoo.CheckSelection do
       {:ok, Map.put(selection, :root, root)}
     end
   end
-
-  @doc "The Ash spike runs in the full and affected checks and in root-a shard 1."
-  def ash_spike?(nil), do: true
-  def ash_spike?(%{part: "root-a", shard: 1}), do: true
-  def ash_spike?(_part), do: false
 
   defp select_shard(shards, spec, part, count_source, directory_key) do
     count = length(shards)
@@ -933,14 +928,13 @@ defmodule Elzoo.CheckSelection do
       "Test paths: #{inspect(selection.test_paths, limit: :infinity)}",
       "Root inputs: all Pieces; every ordinary test in test/ is selected",
       "Aggregate shards and whole-catalogue test: not run in piece mode",
-      "Ash spike: not run in piece mode",
       "Guard before the tests: " <>
         Enum.map_join(guards(selection), "; ", fn {name, command, args} ->
           "#{name} (#{Enum.join([command | args], " ")})"
         end),
       "LIMIT: a selected check, not the full check: only the test paths above run (unselected per-ID consumers " <>
         "excluded; the own consumer of a changed Piece runs the tests of that Piece only, and a dependant gets " <>
-        "none); the aggregate shards and the Ash spike do not run. The full check runs " <>
+        "none); the aggregate shards do not run. The full check runs " <>
         "on main after the merge."
     ]
     |> Enum.reject(&is_nil/1)
