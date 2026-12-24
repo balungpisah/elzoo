@@ -63,3 +63,10 @@ Upstream assumptions: pinned Cure and core/edge/core/envelope dependencies.
 Telemetry/Control are not applicable: pure checks, no runtime lifecycle or
 observations. Config is inherited from core/edge's per-check policy operands;
 no hot-reconfiguration or dynamic rewiring guarantee.
+
+## Changes
+
+- **2026-12-14 (breaking)**. `validate/1` now returns
+  `{:error, :invalid_shape}` for improper units or edges lists and
+  `{:error, {:unit, index, :invalid_shape}}` for improper ports lists.
+  Supply proper lists and match these errors in place of rescuing exceptions.

@@ -130,3 +130,8 @@ is finite evidence, not a proof. See `examples/elzoo/rate_limit.exs`.
   breaks: internal opaque state keys changed to include ordered expiry indexes.
   How to move: construct state via `Elzoo.RateLimit.new/1`; no public API call
   signature breaks.
+- **2026-12-14 (breaking for malformed state)**. Elixir structs in place of
+  tenant, principal, slot, live ticket or per-tenant order maps can no longer
+  cause an enumeration exception on access. Match `{:error, :malformed}` from
+  `admit/4` and `{:error, :unknown_ticket}` from `release/2`. Start with
+  `new/1` and pass the returned state through transitions unchanged.

@@ -43,5 +43,6 @@ of your modified application.
 
 The `duplicate_emits_nothing` and `fresh_preserves_message` proofs concern only
 `emit` after its duplicate flag is supplied. `seen` and `receiver`, including
-key detection, have finite test evidence, not those proofs. ELZ-005 will use
-the separate `delivery/windowed-idempotency` ID and preserve this Contract.
+key detection, have finite test evidence only. For bounded per-sender history
+with stale-input suppression, see
+[delivery/windowed-idempotency](../windowed-idempotency/README.md).
