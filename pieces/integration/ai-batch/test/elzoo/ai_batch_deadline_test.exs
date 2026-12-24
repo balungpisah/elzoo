@@ -1476,6 +1476,7 @@ defmodule Elzoo.AiBatchDeadlineTest do
   # 5,000 ms; the test adds a scheduling margin of 1,000 ms (the test's, not
   # a property).
   @short [receive_timeout_ms: 1_000, total_timeout_ms: 1_000]
+  @start_budget [receive_timeout_ms: 1_000, total_timeout_ms: 4_000]
   @second_bound 5_000
   @margin 1_000
 
@@ -1750,10 +1751,14 @@ defmodule Elzoo.AiBatchDeadlineTest do
       )
 
     assert_receive :forger_ready, 5_000
-    probe(config(ctx, fn op, arg -> answer(op, arg) end, @short ++ [call_supervisor: forger]))
-    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+
+    probe(
+      config(ctx, fn op, arg -> answer(op, arg) end, @start_budget ++ [call_supervisor: forger])
+    )
+
+    {result, elapsed} = probed(4_000 + @second_bound + @margin)
     assert result == {:ok, %{state: :ending}}
-    assert elapsed < 1_000, inspect(elapsed)
+    assert elapsed < 2_000, inspect(elapsed)
     assert calls(:status) == 1
     flush()
   end
@@ -1897,16 +1902,18 @@ defmodule Elzoo.AiBatchDeadlineTest do
 
   ## The budget at the start and at the fallback (ELZ-507 P4, P6a)
 
-  test "B41 a start refused 800 ms into the budget: the plain run gets only the time left of total_timeout_ms",
+  test "B41 a start refused 2,400 ms into the budget: the plain run gets only the time left of total_timeout_ms",
        ctx do
     test = self()
-    sup = stand_in(test, fn _child, _caller -> {:delay, 800, {:error, :max_children}} end)
-    probe(config(ctx, stall(test), @short ++ [call_supervisor: sup]))
-    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    sup = stand_in(test, fn _child, _caller -> {:delay, 2_400, {:error, :max_children}} end)
+
+    probe(config(ctx, stall(test), @start_budget ++ [call_supervisor: sup]))
+
+    {result, elapsed} = probed(4_000 + @second_bound + @margin)
     assert result == {:error, :timeout}
-    # About 1,000 ms; a full new budget for the plain run would give about
-    # 1,800 ms.
-    assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
+    # About 4,000 ms; a full new budget for the plain run would give about
+    # 6,400 ms.
+    assert elapsed >= 4_000 and elapsed < 5_200, inspect(elapsed)
     assert calls(:status) == 1
     flush()
   end

@@ -296,7 +296,7 @@ the socket closed by the client). The kit keeps no stub server and no process.
   process does not end the call; the store fetch leaves a trapping caller no
   message whether it answers, raises, exits or never answers, and a fetch
   killed in its process is the missing-body result with the caller alive; a
-  start refused 800 ms into the budget leaves the plain run only the time
+  start refused 2,400 ms into the budget leaves the plain run only the time
   left; a release that is never answered exhausts the budget with no
   callback; a start still pending in a suspended `Task.Supervisor` at the
   bound is a timeout, and the late start never invokes the callback; a store

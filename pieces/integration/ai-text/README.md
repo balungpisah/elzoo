@@ -374,7 +374,7 @@ refuses it.
   :owner`, and with a named supervisor that the send does not run under,
   `Supervisor.stop/1` returns with the call's process dead while its guard is
   suspended; a pid or a name that does not start the call runs it once in the
-  plain form; a start refused 800 ms into the budget leaves the plain run only
+  plain form; a start refused 2,400 ms into the budget leaves the plain run only
   the time left; a start request queued in a suspended supervisor at the
   bound is a timeout whose late start never calls the provider; a release
   that the supervisor never answers exhausts the budget with no provider

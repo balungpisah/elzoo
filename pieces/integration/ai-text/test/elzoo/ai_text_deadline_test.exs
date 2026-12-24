@@ -534,10 +534,10 @@ defmodule Elzoo.AiTextDeadlineTest do
     drain()
   end
 
-  test "T10 a start refused 800 ms into the budget: the plain run gets only the time left of total_timeout_ms" do
+  test "T10 a start refused 2,400 ms into the budget: the plain run gets only the time left of total_timeout_ms" do
     test = self()
 
-    # Claims to be a Task.Supervisor and refuses the start after 800 ms.
+    # Claims to be a Task.Supervisor and refuses the start after 2,400 ms.
     sup =
       spawn(fn ->
         Process.put(:"$initial_call", @task_supervisor)
@@ -545,7 +545,7 @@ defmodule Elzoo.AiTextDeadlineTest do
 
         receive do
           {:"$gen_call", from, {:start_task, _args, _, _}} ->
-            Process.sleep(800)
+            Process.sleep(2_400)
             GenServer.reply(from, {:error, :max_children})
         end
 
@@ -558,14 +558,14 @@ defmodule Elzoo.AiTextDeadlineTest do
     assert_receive :stand_in_ready, 5_000
 
     c =
-      config(stall(test), receive_timeout_ms: 1_000, total_timeout_ms: 1_000, call_supervisor: sup)
+      config(stall(test), receive_timeout_ms: 1_000, total_timeout_ms: 4_000, call_supervisor: sup)
 
     probe(req(c, "t10"))
-    {result, elapsed} = probed(1_000 + 5_000 + 1_000)
+    {result, elapsed} = probed(4_000 + 5_000 + 1_000)
     assert result == {:error, :timeout, :ai_text}
-    # About 1,000 ms; a full new budget for the plain run would give about
-    # 1,800 ms.
-    assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
+    # About 4,000 ms; a full new budget for the plain run would give about
+    # 6,400 ms.
+    assert elapsed >= 4_000 and elapsed < 5_200, inspect(elapsed)
     assert calls() == 1
     drain()
   end

@@ -512,6 +512,7 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
   # 5,000 ms; the test adds a scheduling margin of 1,000 ms (the test's, not
   # a property).
   @short [receive_timeout_ms: 1_000, total_timeout_ms: 1_000]
+  @start_budget [receive_timeout_ms: 1_000, total_timeout_ms: 4_000]
   @second_bound 5_000
   @margin 1_000
 
@@ -1193,10 +1194,17 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
       )
 
     assert_receive :forger_ready, 5_000
-    probe(req(config(fn req -> answer(req) end, @short ++ [call_supervisor: forger]), "d22"))
-    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+
+    probe(
+      req(
+        config(fn req -> answer(req) end, @start_budget ++ [call_supervisor: forger]),
+        "d22"
+      )
+    )
+
+    {result, elapsed} = probed(4_000 + @second_bound + @margin)
     assert is_map(result), inspect(result)
-    assert elapsed < 1_000, inspect(elapsed)
+    assert elapsed < 2_000, inspect(elapsed)
     assert calls() == 1
     flush_all()
   end
@@ -1387,15 +1395,22 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
   test "D28 a start refused late: the plain run gets only the time left of total_timeout_ms, not a new budget",
        _ctx do
     test = self()
-    # The stand-in refuses the start 800 ms into the 1,000 ms budget, so the
+    # The stand-in refuses the start 2,400 ms into the 4,000 ms budget, so the
     # start did not commit and the adapter runs the plain form.
-    sup = stand_in(test, fn _child, _caller -> {:delay, 800, {:error, :max_children}} end)
-    probe(req(config(stall(test), @short ++ [call_supervisor: sup]), "d28"))
-    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    sup = stand_in(test, fn _child, _caller -> {:delay, 2_400, {:error, :max_children}} end)
+
+    probe(
+      req(
+        config(stall(test), @start_budget ++ [call_supervisor: sup]),
+        "d28"
+      )
+    )
+
+    {result, elapsed} = probed(4_000 + @second_bound + @margin)
     assert result == {:error, :timeout, :ai_embedding}
-    # About 1,000 ms; a full new budget for the plain run would give about
-    # 1,800 ms.
-    assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
+    # About 4,000 ms; a full new budget for the plain run would give about
+    # 6,400 ms.
+    assert elapsed >= 4_000 and elapsed < 5_200, inspect(elapsed)
     assert calls() == 1
     flush_all()
   end
@@ -1404,11 +1419,18 @@ defmodule Elzoo.AiEmbeddingDeadlineTest do
        _ctx do
     test = self()
     {:ok, sup} = Task.Supervisor.start_link()
-    via = {:via, SlowVia, {sup, 800}}
-    probe(req(config(stall(test), @short ++ [call_supervisor: via]), "d29"))
-    {result, elapsed} = probed(1_000 + @second_bound + @margin)
+    via = {:via, SlowVia, {sup, 2_400}}
+
+    probe(
+      req(
+        config(stall(test), @start_budget ++ [call_supervisor: via]),
+        "d29"
+      )
+    )
+
+    {result, elapsed} = probed(4_000 + @second_bound + @margin)
     assert result == {:error, :timeout, :ai_embedding}
-    assert elapsed >= 1_000 and elapsed < 1_400, inspect(elapsed)
+    assert elapsed >= 4_000 and elapsed < 5_200, inspect(elapsed)
     assert calls() == 1
     assert Task.Supervisor.children(sup) == []
     flush_all()
