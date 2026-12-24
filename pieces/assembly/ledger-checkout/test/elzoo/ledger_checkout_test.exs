@@ -3178,4 +3178,84 @@ defmodule Elzoo.LedgerCheckoutTest do
       end
     end
   end
+
+  describe "unreadable checkout data" do
+    @unknown "elzoo-money/1 2000-01-01 EUR 978 2 100"
+
+    test "either money field or a broken frame stops the run before charge", ctx do
+      open!(ctx.b, top_up("old"))
+      table = ~s("#{ctx.p}".elzoo_checkout_checkouts)
+      [[original]] = Harness.scoped("T1", "SELECT declaration FROM #{table}")
+      {:ok, encoded} = Money.Codec.encode(eur(100))
+      assert [{first, size}, {second, size}] = :binary.matches(original, encoded)
+
+      unreadable =
+        for offset <- [first, second] do
+          <<left::binary-size(^offset), _::binary-size(^size), right::binary>> = original
+          left <> @unknown <> right
+        end
+
+      for bytes <- unreadable ++ [<<1>>] do
+        Harness.scoped("T1", "UPDATE #{table} SET declaration = $1", [bytes])
+        assert {:error, :unreadable} = get(ctx.b, "old")
+        assert {:error, :unreadable} = resume(ctx.b, "old")
+      end
+
+      Harness.scoped("T1", "UPDATE #{table} SET declaration = $1", [original])
+      assert %{state: :running, steps: []} = get!(ctx.b, "old")
+    end
+
+    test "unreadable invoice keeps the successful charge without requesting a refund", ctx do
+      invoice!(ctx, "inv-old")
+      open!(ctx.b, invoice_payment("old"))
+      charged!(ctx, "old")
+      Harness.scoped("T1", ~s{UPDATE "#{ctx.p}".elzoo_invoices SET total = $1}, [@unknown])
+      assert {:error, :unreadable} = resume(ctx.b, "old")
+      assert %{state: :running} = get!(ctx.b, "old")
+      assert %{state: :succeeded} = step(ctx.b, "old", :charge)
+      assert %{state: :started} = step(ctx.b, "old", :invoice)
+      assert refunds(ctx, "old") == []
+    end
+
+    test "unreadable payment does not fail a started charge", ctx do
+      open!(ctx.b, top_up("old"))
+      assert {:ok, %{wait: %{for: :charge_intent}}} = resume(ctx.b, "old")
+
+      Harness.scoped("T1", ~s{UPDATE "#{ctx.p}".elzoo_payment_payments SET amount = $1}, [
+        @unknown
+      ])
+
+      assert {:error, :unreadable} = resume(ctx.b, "old")
+      assert %{state: :running, steps: [%{state: :started}]} = get!(ctx.b, "old")
+    end
+
+    test "unreadable payment does not fail a pending refund", ctx do
+      open!(ctx.b, top_up("old", to: "missing"))
+      charged!(ctx, "old")
+      assert {:ok, %{wait: %{for: :refund_intent}}} = resume(ctx.b, "old")
+
+      Harness.scoped("T1", ~s{UPDATE "#{ctx.p}".elzoo_payment_payments SET amount = $1}, [
+        @unknown
+      ])
+
+      assert {:error, :unreadable} = resume(ctx.b, "old")
+      assert %{state: :compensating} = get!(ctx.b, "old")
+      assert %{state: :succeeded} = step(ctx.b, "old", :charge)
+    end
+
+    test "a malformed compensation frame cannot drive a refund", ctx do
+      open!(ctx.b, top_up("old", to: "missing"))
+      charged!(ctx, "old")
+      assert {:ok, %{wait: %{for: :refund_intent}}} = resume(ctx.b, "old")
+
+      Harness.scoped(
+        "T1",
+        ~s{UPDATE "#{ctx.p}".elzoo_checkout_steps SET compensation = $1 WHERE step = 'charge'},
+        [<<1>>]
+      )
+
+      assert {:error, :unreadable} = get(ctx.b, "old")
+      assert {:error, :unreadable} = resume(ctx.b, "old")
+    end
+  end
 end
