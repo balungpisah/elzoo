@@ -575,7 +575,7 @@ cold-BEAM PostgreSQL recovery of a pruned Approval checkpoint without preloading
 `Elzoo.Approval`. The copied dependency closure includes
 `integration/sql` and its helper at
 `test/support/durable_log_postgres_test_helper.exs`; the CheckedCommand tests
-load that helper and run all 39 tagged PostgreSQL cases against the disposable
+load that helper and run all 39 tagged PostgreSQL cases of the four split files against the disposable
 consumer database. The per-ID consumer runs the CheckedCommand tests, not the
 dependency Piece's own tests. The selected Piece gate is still a selected
 check, not the full repository check. Tests and local PostgreSQL observations
@@ -584,7 +584,7 @@ external effects or universally exactly-once behavior.
 
 ## Changes
 
-- **2026-12-25 (non-breaking, test organization):** Split `test/elzoo/checked_command_test.exs` into four balanced test files sharing one support helper so each test file runs in a balanced time budget in its own VM without changing the library, Contract, or any test case. A manual copy adds:
+- **2026-12-25 (non-breaking, test organization):** Split `test/elzoo/checked_command_test.exs` into four balanced test files sharing one support helper so each test file runs in a balanced time budget in its own VM without changing the library, Contract, or any test case. A manual copy replaces `test/elzoo/checked_command_test.exs` with the new version, because the old file defines the same helper module and tests again, and adds:
   - `test/support/checked_command_test_helper.exs`
   - `test/elzoo/checked_command_ten_thousand_ops_test.exs`
   - `test/elzoo/checked_command_approval_checkpoint_test.exs`

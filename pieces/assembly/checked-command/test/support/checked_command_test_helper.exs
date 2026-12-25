@@ -180,18 +180,15 @@ defmodule Elzoo.CheckedCommandTest.Support do
   def limits, do: @limits
 
   def setup_repo! do
-    case TestRepo.start_link(url: PostgresHarness.database_url!(), pool_size: 20, log: false) do
-      {:ok, repo} ->
-        Process.unlink(repo)
-        :ok = PostgresHarness.reachable!(TestRepo)
+    {:ok, repo} =
+      TestRepo.start_link(url: PostgresHarness.database_url!(), pool_size: 20, log: false)
 
-        on_exit(fn ->
-          if Process.alive?(repo), do: Supervisor.stop(repo)
-        end)
+    Process.unlink(repo)
+    :ok = PostgresHarness.reachable!(TestRepo)
 
-      {:error, {:already_started, _}} ->
-        :ok = PostgresHarness.reachable!(TestRepo)
-    end
+    on_exit(fn ->
+      if Process.alive?(repo), do: Supervisor.stop(repo)
+    end)
 
     :ok
   end
