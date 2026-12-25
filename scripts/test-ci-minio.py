@@ -295,35 +295,138 @@ class BucketTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.base = f"http://127.0.0.1:{server.server_port}"
 
-    def check(self, answers, error=None):
+    def check(self, answers, error=None, *, access="elzooTESTACCESS", secret="SuperSecretTestValue1234567890",
+              alive=lambda: True, seconds=minio.BUCKET_SECONDS, clock=None):
         self.answers[:] = answers
         self.requests.clear()
+        clock = clock or Clock()
+        sleeps = []
+
+        def sleep(delay):
+            sleeps.append(delay)
+            clock.sleep(delay)
+
         if error is None:
-            minio.check_bucket(self.base, "a", "s")
+            minio.check_bucket(self.base, access, secret, sleep=sleep, clock=clock, alive=alive, seconds=seconds)
         else:
-            with self.assertRaisesRegex(minio.Stop, error):
-                minio.check_bucket(self.base, "a", "s")
+            with self.assertRaisesRegex(minio.Stop, error) as ctx:
+                minio.check_bucket(self.base, access, secret, sleep=sleep, clock=clock, alive=alive, seconds=seconds)
+            message = str(ctx.exception)
+            self.assertNotIn(access, message)
+            self.assertNotIn(secret, message)
         for path, authorization in self.requests:
             self.assertEqual("/elzoo-test", path)
             self.assertIn("AWS4-HMAC-SHA256", authorization)
-        return len(self.requests)
+        return len(self.requests), sleeps, clock()
 
     def test_transient_then_ready(self):
         for status in (503, 500, 502, 504, None):
             with self.subTest(status=status):
-                self.assertEqual(2, self.check([status, 200]))
+                count, sleeps, _elapsed = self.check([status, 200])
+                self.assertEqual(2, count)
+                self.assertEqual([minio.BUCKET_POLL_INTERVAL], sleeps)
 
-    def test_exhaustion_names_the_last_status_or_connection_error(self):
-        for last, error in ((503, "HTTP 503"), (None, "RemoteDisconnected")):
+    def test_late_success_retries_until_deadline(self):
+        # Succeeds well past the former 3-attempt (~1 s) limit, including right before the 30 s deadline.
+        mixed = [500, 502, 503, 504] * 5 + [200]
+        count, sleeps, elapsed = self.check(mixed)
+        self.assertEqual(21, count)
+        self.assertEqual(20, len(sleeps))
+        self.assertAlmostEqual(10.0, elapsed)
+
+        boundary = [503] * 59 + [200]
+        count, sleeps, elapsed = self.check(boundary)
+        self.assertEqual(60, count)
+        self.assertEqual(59, len(sleeps))
+        self.assertAlmostEqual(29.5, elapsed)
+
+    def test_never_ready_stops_at_deadline_and_names_last_status(self):
+        for last, error in ((503, "HTTP 503"), (500, "HTTP 500"), (502, "HTTP 502"), (504, "HTTP 504"),
+                            (None, "RemoteDisconnected")):
             with self.subTest(last=last):
-                answers = [503] * (minio.ATTEMPTS - 1) + [last, 200]
-                self.assertEqual(minio.ATTEMPTS, self.check(answers, error))
+                # Trailing 200 sits beyond the 30 s deadline and must not be reached.
+                answers = [503] * 59 + [last, 200]
+                count, sleeps, elapsed = self.check(answers, rf"{error}.*30 s")
+                self.assertEqual(60, count)
+                self.assertEqual(59, len(sleeps))
+                self.assertAlmostEqual(29.5, elapsed)
+
+    def test_single_request_timeout_is_bounded_by_remaining_deadline(self):
+        access, secret = "elzooTESTACCESS", "SuperSecretTestValue1234567890"
+        for kind, expected_error in (("timeout", "TimeoutError"), ("http503", "HTTP 503")):
+            with self.subTest(kind=kind):
+                clock = Clock()
+                timeouts = []
+                sleeps = []
+
+                def sleep(delay):
+                    sleeps.append(delay)
+                    clock.sleep(delay)
+
+                def slow_urlopen(request, timeout=None):
+                    timeouts.append(timeout)
+                    # Simulate a request consuming its entire per-request timeout.
+                    clock.sleep(timeout)
+                    if kind == "timeout":
+                        raise TimeoutError(f"timed out for {access}:{secret}")
+                    raise urllib.error.HTTPError(request.full_url, 503, "Service Unavailable", {}, None)
+
+                with self.assertRaisesRegex(minio.Stop, rf"{expected_error}.*30 s") as ctx:
+                    minio.check_bucket(self.base, access, secret, urlopen=slow_urlopen,
+                                       sleep=sleep, clock=clock)
+                message = str(ctx.exception)
+                self.assertNotIn(access, message)
+                self.assertNotIn(secret, message)
+                # 0..10 (+0.5 sleep -> 10.5), 10.5..20.5 (+0.5 sleep -> 21.0), 21.0..30.0 (clamped to 9.0, no sleep).
+                self.assertEqual([10, 10, 9.0], timeouts)
+                self.assertEqual([0.5, 0.5], sleeps)
+                self.assertAlmostEqual(30.0, clock())
+
+    def test_process_died_stops_at_once(self):
+        # Already dead before the first request: zero HTTP attempts, zero sleeps.
+        count, sleeps, _elapsed = self.check([200], "ended before", alive=lambda: False)
+        self.assertEqual(0, count)
+        self.assertEqual([], sleeps)
+
+        # Dies during a retryable 503 or connection drop: stops immediately without sleeping.
+        for status in (503, None):
+            with self.subTest(status=status):
+                calls = 0
+
+                def alive_then_dead():
+                    nonlocal calls
+                    calls += 1
+                    return calls == 1
+
+                count, sleeps, _elapsed = self.check([status, 200], "ended before", alive=alive_then_dead)
+                self.assertEqual(1, count)
+                self.assertEqual([], sleeps)
+
+        # Dies while sleeping between attempts: stops before sending the next request.
+        state = {"alive": True}
+        clock = Clock()
+        sleeps = []
+
+        def sleep_and_die(delay):
+            sleeps.append(delay)
+            clock.sleep(delay)
+            state["alive"] = False
+
+        self.answers[:] = [503, 200]
+        self.requests.clear()
+        with self.assertRaisesRegex(minio.Stop, "ended before"):
+            minio.check_bucket(self.base, "elzooTESTACCESS", "SuperSecretTestValue1234567890",
+                               sleep=sleep_and_die, clock=clock, alive=lambda: state["alive"])
+        self.assertEqual(1, len(self.requests))
+        self.assertEqual([0.5], sleeps)
 
     def test_terminal_responses_take_one_request(self):
-        self.assertEqual(1, self.check([200]))
+        count, sleeps, _elapsed = self.check([200])
+        self.assertEqual((1, []), (count, sleeps))
         for status in (403, 404, 302, 501):
             with self.subTest(status=status):
-                self.assertEqual(1, self.check([status, 200], f"HTTP {status}"))
+                count, sleeps, _elapsed = self.check([status, 200], rf"HTTP {status}$")
+                self.assertEqual((1, []), (count, sleeps))
 
 
 class HealthTest(unittest.TestCase):
@@ -461,6 +564,36 @@ class MainTest(unittest.TestCase):
         code, _started, _ = self.run_main(popen=lambda argv, **kw: Dead())
         self.assertEqual(1, code)
         self.assertTrue(any("ended before" in l for l in self.lines))
+        self.assertFalse((self.dir / "env").exists())
+
+    def test_server_that_dies_during_bucket_check_stops_at_once(self):
+        net = FakeNet()
+        health_calls = 0
+
+        class DiesAfterHealth:
+            pid = 2
+
+            def poll(self):
+                return None if health_calls < 2 else 1
+
+        def get(url, headers, timeout=5):
+            nonlocal health_calls
+            if "/minio/health/" in url:
+                health_calls += 1
+                return 200, {}, b""
+            return net.get(url, headers, timeout)
+
+        sleeps = []
+
+        def sleep(delay):
+            sleeps.append(delay)
+            self.clock.sleep(delay)
+
+        code = minio.main(self.env, out=self.lines.append, get=get, sleep=sleep, clock=self.clock,
+                          popen=lambda argv, **kw: DiesAfterHealth())
+        self.assertEqual(1, code)
+        self.assertEqual([], sleeps)
+        self.assertTrue(any("ended before the bucket was ready" in l for l in self.lines))
         self.assertFalse((self.dir / "env").exists())
 
     def test_export_refuses_values_with_newlines(self):
