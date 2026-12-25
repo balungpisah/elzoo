@@ -548,9 +548,15 @@ substitute Memory for those SQL checks.
 
 ## Evidence
 
-With the SQL test helper available, `mix test
-pieces/assembly/checked-command/test` runs 89 finite Piece tests, including 39
-against real PostgreSQL. The scenarios cover public `stream/1`,
+With the SQL test helper available, the CheckedCommand test files
+(`test/elzoo/checked_command_test.exs`,
+`test/elzoo/checked_command_ten_thousand_ops_test.exs`,
+`test/elzoo/checked_command_approval_checkpoint_test.exs`, and
+`test/elzoo/checked_command_pending_approval_postgres_test.exs`, sharing
+`test/support/checked_command_test_helper.exs`, alongside
+`test/elzoo/checked_command_hardening_test.exs`) run 94 finite Piece tests
+(89 across the four split files, including 39 against real PostgreSQL, plus 5
+hardening tests, including 2 against real PostgreSQL). The scenarios cover public `stream/1`,
 `decode_stream/1`, `fold/0..1`, and `limits/0..1` helpers (canonical round-trip,
 malformed/non-canonical stream rejection, and Memory/PostgreSQL Store
 construction), message duplicate refusal,
@@ -569,7 +575,7 @@ cold-BEAM PostgreSQL recovery of a pruned Approval checkpoint without preloading
 `Elzoo.Approval`. The copied dependency closure includes
 `integration/sql` and its helper at
 `test/support/durable_log_postgres_test_helper.exs`; the CheckedCommand tests
-load that helper and run all 39 tagged PostgreSQL cases against the disposable
+load that helper and run all 39 tagged PostgreSQL cases of the four split files against the disposable
 consumer database. The per-ID consumer runs the CheckedCommand tests, not the
 dependency Piece's own tests. The selected Piece gate is still a selected
 check, not the full repository check. Tests and local PostgreSQL observations
@@ -577,6 +583,12 @@ are finite evidence, not proofs of production durability, host identity,
 external effects or universally exactly-once behavior.
 
 ## Changes
+
+- **2026-12-25 (non-breaking, test organization):** Split `test/elzoo/checked_command_test.exs` into four balanced test files sharing one support helper so each test file runs in a balanced time budget in its own VM without changing the library, Contract, or any test case. A manual copy replaces `test/elzoo/checked_command_test.exs` with the new version, because the old file defines the same helper module and tests again, and adds:
+  - `test/support/checked_command_test_helper.exs`
+  - `test/elzoo/checked_command_ten_thousand_ops_test.exs`
+  - `test/elzoo/checked_command_approval_checkpoint_test.exs`
+  - `test/elzoo/checked_command_pending_approval_postgres_test.exs`
 
 - **2026-12-10 (additive):** Eliminated multi-page read livelock under concurrent writes, batched outbox ack verification during maintenance, and added optional per-resource stream sharding:
   - `Projection.load/2..3` accepts monotonic `page_head.revision >= head.revision` with `page_head.low_water < from` across pages instead of failing with `:changed` on every concurrent append.
