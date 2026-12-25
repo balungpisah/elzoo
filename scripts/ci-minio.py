@@ -44,6 +44,9 @@ RETRY_STATUS = {500, 502, 503, 504}
 REDIRECT_STATUS = {301, 302, 303, 307, 308}
 DOWNLOAD_SECONDS = 420          # total time for obtaining the binary, all sources and attempts
 HEALTH_SECONDS = 60
+BUCKET_SECONDS = 30
+BUCKET_REQUEST_TIMEOUT = 10
+BUCKET_POLL_INTERVAL = 0.5
 USER_AGENT = "elzoo-ci-minio"
 HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 
@@ -252,15 +255,26 @@ def wait_health(base, sleep, clock, alive=lambda: True, seconds=HEALTH_SECONDS, 
         sleep(0.5)
 
 
-def check_bucket(base, access, secret, now=None, urlopen=_OPENER.open):
+def check_bucket(base, access, secret, now=None, urlopen=_OPENER.open,
+                 sleep=time.sleep, clock=time.monotonic, alive=lambda: True,
+                 seconds=BUCKET_SECONDS):
     """Signed HEAD of the bucket: 200 proves the credentials and the bucket (403 or 404 do not)."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     host = urllib.parse.urlsplit(base).netloc
     headers = sigv4_headers("HEAD", host, f"/{BUCKET}", access, secret, now)
     request = urllib.request.Request(f"{base}/{BUCKET}", headers=headers, method="HEAD")
-    for attempt in range(ATTEMPTS):
+    now_clock = clock()
+    deadline = now_clock + seconds
+    last = None
+    while True:
+        if not alive():
+            raise Stop("the server process ended before the bucket was ready")
+        remaining = deadline - now_clock
+        if remaining <= 0:
+            break
+        timeout = min(BUCKET_REQUEST_TIMEOUT, remaining)
         try:
-            with urlopen(request, timeout=10) as response:
+            with urlopen(request, timeout=timeout) as response:
                 status = response.status
         except urllib.error.HTTPError as error:
             status = error.code
@@ -273,10 +287,18 @@ def check_bucket(base, access, secret, now=None, urlopen=_OPENER.open):
         if status is not None:
             last = f"answered HTTP {status}"
             if status not in RETRY_STATUS:
-                break
-        if attempt + 1 < ATTEMPTS:
-            time.sleep(0.5)
-    raise Stop(f"signed HEAD of the bucket {last}")
+                raise Stop(f"signed HEAD of the bucket {last}")
+        if not alive():
+            raise Stop("the server process ended before the bucket was ready")
+        now_clock = clock()
+        remaining = deadline - now_clock
+        if remaining <= BUCKET_POLL_INTERVAL:
+            break
+        sleep(BUCKET_POLL_INTERVAL)
+        now_clock = clock()
+    if last is None:
+        raise Stop(f"signed HEAD of the bucket timed out before an attempt ({seconds} s)")
+    raise Stop(f"signed HEAD of the bucket {last} after {seconds} s")
 
 
 def export(variables, env):
@@ -324,7 +346,10 @@ def main(env=None, out=print, get=http_get, sleep=time.sleep, clock=time.monoton
                             start_new_session=True)
         try:
             wait_health(base, sleep, clock, alive=lambda: process.poll() is None, get=get)
-            (check or check_bucket)(base, access, secret)
+            if check is None:
+                check_bucket(base, access, secret, sleep=sleep, clock=clock, alive=lambda: process.poll() is None)
+            else:
+                check(base, access, secret)
             export({"ELZOO_TEST_S3_URL": base, "ELZOO_TEST_S3_BUCKET": BUCKET, "ELZOO_TEST_S3_ACCESS_KEY_ID": access,
                     "ELZOO_TEST_S3_SECRET_ACCESS_KEY": secret, "ELZOO_TEST_S3_REGION": REGION}, env)
             target = env.get("GITHUB_OUTPUT")
